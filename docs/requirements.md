@@ -1,5 +1,7 @@
 # OneDesk 第一个里程碑：需求汇总
 
+> **已作废（2026-11-27）。以 `docs/blueprint/` 为准。本文只留作历史。**
+
 本文件汇总用户的原始需求和全部补充要求（按收到顺序合并）。**每个会话开始前必须读完本文件**，与 CLAUDE.md、docs/architecture.md、docs/decisions.md 一起作为依据。冲突时：后来的补充要求 > 原始需求；接口摘要没写的由主会话决定（写进 decisions.md）。
 
 ---

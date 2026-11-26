@@ -1,5 +1,7 @@
 # 设计：SQL 插件（sql，用于验收框架）
 
+> **已作废（2026-11-27）。以 `docs/blueprint/` 为准。本文只留作历史。**
+
 状态：草案，待确认。未确认前不写代码。
 依据：docs/requirements.md I.0a–I.0d、I.4、I.5、I.10；docs/decisions.md D147、D160、D163、D168、D169、D170、D171、D172；sqlpool 现有功能（CLAUDE.md 与代码）。
 

@@ -1,5 +1,7 @@
 # OneDesk 内核设计
 
+> **已作废（2026-11-27）。以 `docs/blueprint/` 为准。本文只留作历史。**
+
 状态：待批准（第 3 稿，已按两轮复查修订）。批准前不写代码。
 依据：`docs/requirements.md`、`docs/decisions.md`（D01–D207）、`docs/redesign/plan.md`。
 验收：`docs/redesign/sqlpool-parity.md`、`docs/redesign/vioros-parity.md`（sqlpool 和 Vioros 的全部功能必须能用插件做出来）。

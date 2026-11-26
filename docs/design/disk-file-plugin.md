@@ -1,5 +1,7 @@
 # 设计：导入硬盘资源插件（disk-file，基础版）
 
+> **已作废（2026-11-27）。以 `docs/blueprint/` 为准。本文只留作历史。**
+
 状态：草案，待确认。未确认前不写代码。
 依据：docs/requirements.md I.10b；docs/decisions.md D157。
 

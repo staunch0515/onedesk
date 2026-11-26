@@ -6,7 +6,7 @@ OneDesk 是个人和企业日常工作的统一桌面入口：一个“内核 + 
 
 Tauri 2（Rust stable）· React 19 · TypeScript 7 · Vite 8 · SQLite（rusqlite）· rquickjs（插件沙箱）· ts-rs（协议类型生成）· Radix UI + 自有 CSS token · lucide 图标 · vitest · Playwright。仅 macOS 11.3+。包管理 pnpm，Node 22（`.nvmrc`）。
 
-设计在 `docs/redesign/`（内核 `kernel-design.md`、计划 `dev-plan.md`、AI 辅助 `ai-assist.md`、书 `book.md`）；**书相关的开发必须严格遵守 `book.md` §0：书只装订，逻辑放在担当它的角色（页类型）里，加功能就是加角色，先问实体书怎么做（D487）**；协议约定见 `docs/handoff/week1-protocol.md`。插件开发、测试、打包、验收见 `docs/plugins/`。第二十一轮之前的交接、验收记录、截图和技术小样已清理，需要时看标签 `v0-r21-before-cleanup`。
+总设计在 `docs/blueprint/`（从 `README.md` 读起；用户 2026-11-27 确认，D490），它是唯一的设计依据：原则在第一章，现有功能的去留在第十一章，开发顺序在第十二章。**书相关的开发必须严格遵守第一章的原-5 到原-11：书只装订，逻辑放在担当它的角色（页类型）里，加功能就是加角色，先问现实里怎么做（D487）**；每个阶段开工前先写详细设计给用户确认。`docs/redesign/` 等旧设计文档已作废，只留作历史。协议约定见 `docs/handoff/week1-protocol.md`。插件开发、测试、打包、验收见 `docs/plugins/`。第二十一轮之前的交接、验收记录、截图和技术小样已清理，需要时看标签 `v0-r21-before-cleanup`。
 
 ## 命令
 
@@ -36,7 +36,7 @@ pnpm check                # 以上全部，失败不得提交
 | `plugins/` | 随应用打包的基础插件（`manifest.json` + `main.js` + `locales/`）；`_testing/` 是共用测试工具 |
 | `plugins-external/` | 其他官方插件：在这里开发和测试，不进安装包，以 `.odplugin` 包文件发布（D456） |
 | `e2e/` | Playwright 界面检查 |
-| `docs/` | `redesign/`、`plugins/`（插件作者文档）、`decisions.md`、`handoff/`（会话交接）、`manual/` |
+| `docs/` | `blueprint/`（总设计）、`plugins/`（插件作者文档）、`book-spec/`（书的公开规范）、`decisions.md`、`handoff/`（会话交接）、`manual/`；`redesign/` 已作废 |
 
 ## 硬性规则
 
@@ -44,8 +44,8 @@ pnpm check                # 以上全部，失败不得提交
 2. 内置插件只通过宿主接口工作，运行在沙箱里，与外部插件同一条加载路径；插件不含 CSS/TSX，只返回视图树。
 3. 界面只用设计 token 和 `src/design` 的基础组件；页面不写一次性样式，不写死颜色/像素/时长（`pnpm lint` 检查）。
 4. 外壳文字放 `src/workbench/i18n/`（英语为兜底）；内核不含界面文字；插件自带语言文件。
-5. 占位符语法由插件定义，核心只提供按名字从当前环境取值（见 requirements.md I.0f）。
-6. 数据库结构变更只能新增迁移文件，不改已发布的迁移；每个迁移都有升级测试（从第一个正式发布版起执行；之前不考虑已有数据，D460）。
+5. 资源内容里的参数占位符，写法由插件定义。内核只认这几种通用记号：引用和嵌入（连同它参数值里按名字取环境值的 `{{名字}}`）、密钥代入、填写项位置；除此之外不解析任何内容里的写法（D490，核-24）。
+6. 数据库结构变更只能新增迁移文件，不改已发布的迁移；每个迁移都有升级测试（第一个正式发布版是 1.1.0；从它起每个迁移带升级测试，用装着数据的 1.1.0 样本库，D460、D490）。
 7. 密钥只在钥匙串，数据库、清单、导出文件中不得出现明文。
 8. 测试只用内存库或临时目录；重建数据的测试需 `ONEDESK_TEST_DB=1`，并拒绝正式库路径。
 9. 新依赖先在 `docs/decisions.md` 写用途、替代方案、许可证（仅 MIT/Apache-2.0/BSD/ISC/Zlib/Unicode-3.0）。
@@ -61,4 +61,4 @@ pnpm check                # 以上全部，失败不得提交
 - 仓库在 exFAT 盘上：macOS 会生成 `._*` 文件，已被 git、vitest、Playwright 和打包忽略；不要提交它们。界面测试的截图写到 `test-results/screenshots/`，不入库。
 - 多会话：一个文件同一时间只有一个写入者；会话间只通过 `docs/handoff/` 交流；范围外的问题记到 `docs/handoff/todo.md`。
 
-详细设计见 [docs/redesign/kernel-design.md](docs/redesign/kernel-design.md)，所有决定见 [docs/decisions.md](docs/decisions.md)。
+总设计见 [docs/blueprint/README.md](docs/blueprint/README.md)，所有决定见 [docs/decisions.md](docs/decisions.md)。

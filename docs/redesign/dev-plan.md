@@ -1,5 +1,7 @@
 # OneDesk 开发计划书
 
+> **已作废（2026-11-27）。以 `docs/blueprint/` 为准。本文只留作历史。**
+
 状态：待确认。
 依据：`kernel-design.md`（内核设计，已批准方向）、`sqlpool-parity.md` 和 `vioros-parity.md`（两份验收条件，已确认）、阶段 0 的结果（界面原型、技术小样）。
 本文件取代 `plan.md` 第 6 节的阶段表；`plan.md` 的其余部分（需求理解、冲突清单）仍然有效。

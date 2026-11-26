@@ -1,5 +1,7 @@
 # OneDesk 架构（截至 D181）
 
+> **已作废（2026-11-27）。以 `docs/blueprint/` 为准。本文只留作历史。**
+
 本文件描述当前的整体结构。具体需求见 docs/requirements.md，所有决定见 docs/decisions.md。两者冲突时，以 decisions.md 中较新的决定为准。
 
 ## 1. 定位

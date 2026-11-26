@@ -1,5 +1,7 @@
 # sqlpool 功能对照：OneDesk 的验收条件
 
+> **已作废（2026-11-27）。以 `docs/blueprint/` 为准。本文只留作历史。** `e2e/parity/make-report.py` 仍读本文的对照表，所以文件留在原处。
+
 状态：已由用户确认为验收条件（2026-11-15）。
 依据：sqlpool 的代码和文档（`/Users/zhongpingxue/quizbuks/sqlpool`，以代码为准，文档已落后于代码）；`docs/redesign/kernel-design.md` 第 3 稿。
 

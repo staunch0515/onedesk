@@ -1,5 +1,7 @@
 # AI 插件设计（Anthropic 与 Ollama）
 
+> **已作废（2026-11-27）。以 `docs/blueprint/` 为准。本文只留作历史。**
+
 状态：用户已确认（2026-11-21，D426）。排进第十八轮。依据：`sqlpool-parity.md` K 组（K1–K10）、`kernel-design.md` 9.5（结果区动作）与 §10（搜索）、`ai-interface.md`（MCP，已确认 D415，另排一轮）。
 
 ## 1. 现状检查
