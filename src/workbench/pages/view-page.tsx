@@ -209,6 +209,12 @@ function RunHeader({ runId }: { runId: string }) {
 }
 
 /** `protection.readonly` refuses saving and running (the run writes its record); the page says why in its banner. */
+const SHELL_SAVE = "shell:save";
+/** True for a page not saved yet whose plugin declares no save action: the shell saves it (see the action bar). */
+function shellSaves(descriptor: PageDescriptor, target: string): boolean {
+  return target.startsWith("new:") && !descriptor.actions.some((a) => a.role === "save" || a.role === "save-run");
+}
+
 function blockedByProtection(descriptor: PageDescriptor, action: ActionDecl): boolean {
   return Boolean(descriptor.restrictions?.includes("readonly")) && (action.role === "save" || action.role === "save-run" || action.role === "run");
 }
@@ -442,6 +448,18 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
   };
   const invokeRef = useRef(invoke);
   invokeRef.current = invoke;
+  const saveNew = async () => {
+    try {
+      setBusy(SHELL_SAVE);
+      if (await actions.save(tab.id)) toast({ tone: "success", title: t("page.saved") });
+    } catch (error) {
+      actions.fail(error);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const saveNewRef = useRef(saveNew);
+  saveNewRef.current = saveNew;
 
   // ⌘S saves, ⌘↵ runs the main action — only the active tab's page is mounted.
   useEffect(() => {
@@ -449,7 +467,13 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       const list = latest.current.descriptor.actions;
       const action = e.key === "s" && !e.shiftKey ? list.find((a) => a.role === "save") : e.key === "Enter" ? (list.find((a) => a.role === "run") ?? list.find((a) => a.role === "save-run")) : undefined;
-      if (!action) return;
+      if (!action) {
+        if (e.key === "s" && !e.shiftKey && shellSaves(latest.current.descriptor, latest.current.tab.target)) {
+          e.preventDefault();
+          void saveNewRef.current();
+        }
+        return;
+      }
       e.preventDefault();
       if (!action.disabled && !blockedByProtection(latest.current.descriptor, action)) void invokeRef.current(action);
     };
@@ -494,6 +518,13 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
     disabled: a.disabled || blockedByProtection(descriptor, a) || (a.role === "save" && !dirty) || (busy !== null && busy !== a.id),
     onSelect: () => void invoke(a),
   }));
+
+  // A new page whose plugin offers no save of its own (a page with nothing to edit: a contents page, a register)
+  // must still be saved, or it could never be made from "New": what is typed in the info panel — name, description,
+  // tags — is what gets stored. The shell offers the save then, and ⌘S finds it below.
+  if (shellSaves(descriptor, tab.target)) {
+    items.unshift({ key: SHELL_SAVE, label: t("close.save"), icon: "save", shortcut: ["Mod", "S"], disabled: !dirty || busy !== null, onSelect: () => void saveNew() });
+  }
 
   // D479: the one AI entry point — the conversation about this page (made the first time). The page is let AI see first:
   // asking for a chat about it is the user's word for that.

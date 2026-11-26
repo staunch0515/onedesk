@@ -711,8 +711,7 @@
         "reference",
         "index",
         "figures",
-        "colophon"
-      ]
+        "colophon", "conventions"]
     },
     "locales": {
       "en-US": "locales/en-US.json",
