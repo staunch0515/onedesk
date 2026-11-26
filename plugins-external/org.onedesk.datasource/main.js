@@ -68,6 +68,29 @@ export function checkConnection(c) {
   return "";
 }
 
+// The connection fields are templates (D466): `{{name}}` is replaced by that parameter of the environment of the
+// tab that runs the statement, so one data source can point at another host or database per environment. A missing
+// value stops the run and names the parameter. What comes out is checked by `checkConnection` exactly like typed
+// text, so a value from an environment cannot smuggle in an option either.
+const HOLE = /\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}/g;
+const TEMPLATE_FIELDS = ["host", "port", "database", "user", "sshHost", "container"];
+export async function fillConnection(ctx, c) {
+  const out = { ...c };
+  for (const field of TEMPLATE_FIELDS) {
+    const text = typeof out[field] === "string" ? out[field] : "";
+    if (!text.includes("{{")) continue;
+    const values = {};
+    for (const m of text.matchAll(HOLE)) {
+      if (m[1] in values) continue;
+      const found = await ctx.host.params.get(m[1]);
+      if (!found || !found.found || found.value === "") throw fail(ctx, "error.missingParam", { name: m[1] });
+      values[m[1]] = String(found.value);
+    }
+    out[field] = text.replace(HOLE, (all, name) => values[name]).trim();
+  }
+  return out;
+}
+
 // The script that runs a statement read-only: one transaction, always rolled back. The newline before the
 // statement and after it protects against a `--` comment on either end; `standard_conforming_strings` is forced
 // on because the SQL plugin writes values as '…' literals with only the quote doubled (D416).
@@ -327,8 +350,9 @@ async function numSetting(ctx, name, fallback) {
 /* ---------------------------------------------------------------- running */
 
 // Runs one read-only statement; returns { columns, rows, total, ms, truncated }.
-export async function runReadonly(ctx, c, sql, opts) {
+export async function runReadonly(ctx, typed, sql, opts) {
   const o = opts || {};
+  const c = await fillConnection(ctx, typed);
   const bad = checkConnection(c);
   if (bad) throw fail(ctx, "error.badField", { field: bad });
   if (!String(sql || "").trim()) throw fail(ctx, "error.emptySql", {});
@@ -363,8 +387,9 @@ export async function runReadonly(ctx, c, sql, opts) {
 let captureSeq = 0;
 
 // Like runReadonly, but psql's CSV goes straight into a file in the plugin's own folder (returned, relative).
-export async function captureReadonly(ctx, c, sql, opts) {
+export async function captureReadonly(ctx, typed, sql, opts) {
   const o = opts || {};
+  const c = await fillConnection(ctx, typed);
   const bad = checkConnection(c);
   if (bad) throw fail(ctx, "error.badField", { field: bad });
   if (!String(sql || "").trim()) throw fail(ctx, "error.emptySql", {});
@@ -494,7 +519,7 @@ function formatBytes(n) {
 // the server is touched, and `createdb` refuses one that appeared meanwhile. Returns { created, file, bytes, warning }
 // (warning: null, or { count, first } when pg_restore only ignored errors).
 export async function backupToLocal(ctx, source, plan) {
-  const c = connectionOf(source && source.body);
+  const c = await fillConnection(ctx, connectionOf(source && source.body));
   if (c.mode !== "ssh") throw fail(ctx, "error.backup.notSsh", {});
   const badSource = checkConnection(c);
   if (badSource) throw fail(ctx, "error.badField", { field: badSource });
@@ -608,9 +633,9 @@ export default {
             fields: [req(f("sshHost", "text", { placeholder: ctx.t("field.sshHost.placeholder") })), req(f("container", "text", { placeholder: ctx.t("field.container.placeholder") }))],
           });
         } else {
-          view.push({ type: "form", id: "server", layout: "strip", fields: [req(f("host", "text")), req(f("port", "text", { maxLength: 5 }))] });
+          view.push({ type: "form", id: "server", layout: "strip", fields: [req(f("host", "text")), req(f("port", "text"))] });
         }
-        view.push({ type: "form", id: "database", layout: "strip", fields: [req(f("database", "text")), req(f("user", "text"))] });
+        view.push({ type: "form", id: "database", layout: "strip", fields: [req(f("database", "text", { hint: ctx.t("field.template.hint") })), req(f("user", "text"))] });
         if (mode === "direct") {
           view.push({ type: "form", id: "auth", layout: "strip", fields: [f("password", "secret", { hint: ctx.t("field.password.hint") })] });
         } else {

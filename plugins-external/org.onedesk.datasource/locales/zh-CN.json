@@ -35,6 +35,8 @@
   "summary.rows": "{rows} 行 · {ms} 毫秒",
   "summary.rowsTruncated": "{rows} 行（已截断）· {ms} 毫秒",
   "error.badField": "“{field}” 为空或含有不允许的字符（只许字母、数字和 . _ - @ :，且不能以 - 开头）。",
+  "error.missingParam": "这个数据源用到了“{name}”，本标签页的环境里没有它的值。",
+  "field.template.hint": "这几项里可以写 {{名字}}：运行时按那个标签页的环境取值。",
   "error.emptySql": "没有可运行的内容。",
   "error.severalStatements": "一次只能运行一条语句。",
   "error.cannotRun": "无法运行程序",

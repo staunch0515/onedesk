@@ -35,6 +35,8 @@
   "summary.rows": "{rows} 行 · {ms} ms",
   "summary.rowsTruncated": "{rows} 行（切り捨て）· {ms} ms",
   "error.badField": "「{field}」が空か、使えない文字を含んでいます（英数字と . _ - @ : のみ、先頭に - は不可）。",
+  "error.missingParam": "このデータソースが使う「{name}」の値が、このタブの環境にありません。",
+  "field.template.hint": "これらの項目には {{名前}} を書けます。実行するタブの環境の値が入ります。",
   "error.emptySql": "実行する内容がありません。",
   "error.severalStatements": "一度に実行できる文は 1 つだけです。",
   "error.cannotRun": "プログラムを実行できません",

@@ -35,6 +35,8 @@
   "summary.rows": "{rows} rows · {ms} ms",
   "summary.rowsTruncated": "{rows} rows (truncated) · {ms} ms",
   "error.badField": "The setting “{field}” is empty or not allowed (letters, digits and . _ - @ : only; no leading -).",
+  "error.missingParam": "The environment of this tab has no value for “{name}”, which this data source uses.",
+  "field.template.hint": "These settings may contain {{name}}: it is filled from the environment of the tab that runs the statement.",
   "error.emptySql": "There is nothing to run.",
   "error.severalStatements": "Only one statement can run at a time.",
   "error.cannotRun": "Cannot run the program",

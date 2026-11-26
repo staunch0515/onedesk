@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 // @ts-ignore plain JS module, no types
-import plugin, { BACKUP_STEPS, backupPlanOf, backupToLocal, checkBackup, dockerArgs, dumpSpec, safeContainer, safeDbName, stampOf, suggestDbName, captureReadonly, checkConnection, connectionOf, errorText, parseConnectionUrl, parseCsv, NULL_TEXT, positiveInt, processSpec, readonlyScript, refuse, scanSql, runReadonly, safePart } from "./main.js";
+import plugin, { BACKUP_STEPS, backupPlanOf, backupToLocal, checkBackup, dockerArgs, dumpSpec, safeContainer, safeDbName, stampOf, suggestDbName, captureReadonly, fillConnection, checkConnection, connectionOf, errorText, parseConnectionUrl, parseCsv, NULL_TEXT, positiveInt, processSpec, readonlyScript, refuse, scanSql, runReadonly, safePart } from "./main.js";
 import { RENDER_KEYS, checkActionResult, checkView, hostError, onlyKeys, registry } from "../../plugins/_testing/view-check";
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(`./locales/${f}.json`, import.meta.url), "utf8")) as Record<string, string>;
@@ -105,6 +105,33 @@ describe("datasource: helpers", () => {
     expect(parseCsv("a\r\n1\r\n")).toEqual([["a"], ["1"]]);
     expect(parseCsv("")).toEqual([]);
     expect(parseCsv("a,b")).toEqual([["a", "b"]]);
+  });
+
+  it("the connection fields are templates: {{name}} comes from the tab's environment, another environment gives another database", async () => {
+    const envs: Record<string, Record<string, string>> = { prod: { db: "shop_prod", pg_host: "db.internal" }, test: { db: "shop_test", pg_host: "localhost" } };
+    const hostFor = (env: string) => fakeHost({ params: { get: vi.fn(async (name: string) => ({ found: name in envs[env]!, value: envs[env]![name] ?? "", sourceName: env })) } });
+    const typed = connectionOf({ mode: "direct", host: "{{pg_host}}", port: "5432", database: "{{ db }}", user: "app" });
+    const prod = hostFor("prod");
+    await runReadonly(ctxOf(prod), typed, "SELECT 1");
+    const args = prod.process.run.mock.calls[0]![0].args as string[];
+    expect(args[args.indexOf("-h") + 1]).toBe("db.internal");
+    expect(args[args.indexOf("-d") + 1]).toBe("shop_prod");
+    const other = hostFor("test");
+    await runReadonly(ctxOf(other), typed, "SELECT 1");
+    const args2 = other.process.run.mock.calls[0]![0].args as string[];
+    expect(args2[args2.indexOf("-d") + 1]).toBe("shop_test");
+    // A missing value stops the run and names the parameter; nothing is started.
+    const none = fakeHost();
+    await expect(runReadonly(ctxOf(none), typed, "SELECT 1")).rejects.toThrow("pg_host");
+    expect(none.process.run).not.toHaveBeenCalled();
+    // A value from the environment is checked like typed text: it cannot become an option of psql.
+    const evil = fakeHost({ params: { get: vi.fn(async () => ({ found: true, value: "-oProxyCommand=id", sourceName: "x" })) } });
+    await expect(runReadonly(ctxOf(evil), typed, "SELECT 1")).rejects.toThrow("not allowed");
+    expect(evil.process.run).not.toHaveBeenCalled();
+    // Text without a placeholder never asks the environment.
+    const plain = fakeHost();
+    await fillConnection(ctxOf(plain), connectionOf(SOURCE.body));
+    expect(plain.params.get).not.toHaveBeenCalled();
   });
 
   it("A2: NULL and an empty string differ — psql is told to write NULL as a marker text", async () => {
@@ -262,7 +289,8 @@ describe("datasource: page and actions", () => {
     expect(direct.view[3].fields[0]).toMatchObject({ kind: "secret", bind: "body.password" });
     expect(direct.view[1].fields.map((f: any) => f.name)).toEqual(["host", "port"]);
     expect(direct.view[1].fields.every((f: any) => f.required === true)).toBe(true);
-    expect(direct.view[1].fields[1].maxLength).toBe(5);
+    expect(direct.view[1].fields[1].maxLength).toBeUndefined(); // a {{name}} must fit; the port is checked when it is used
+    expect(direct.view[2].fields[0].hint).toBeTruthy(); // says that {{name}} may be written here
 
     const ssh = await pages.editor.render(ctxOf(fakeHost(), { resource: SSH }));
     expect(checkView(ssh.view)).toEqual([]);

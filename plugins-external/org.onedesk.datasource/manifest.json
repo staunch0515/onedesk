@@ -117,7 +117,7 @@
       {
         "id": "editor",
         "recompute": false,
-        "usesEnv": false,
+        "usesEnv": true,
         "actions": [
           {
             "id": "test",
