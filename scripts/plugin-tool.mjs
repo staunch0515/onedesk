@@ -7,6 +7,8 @@
  *   pnpm plugin:pack  <plugin-dir> [--out <dir>] [--skip-tests]
  *                                           check, then write <out>/<id>-<version>.odplugin (default out: dist/plugins)
  *   pnpm plugin:pack-all [--out <dir>]      pack every package under plugins-external/
+ *   pnpm plugin:check-all                   check every package under plugins/ and plugins-external/, without
+ *                                           running their tests (`pnpm test` runs them); part of `pnpm check`
  *
  * The .odplugin file is a plain zip: manifest.json at the root, no tests, no `._*` / `.DS_Store`, no links.
  * Entries are sorted and carry a fixed time, so packing the same files twice gives the same bytes.
@@ -155,6 +157,10 @@ if (isMain) {
   if (cmd === "check") check(dirOf(target), opts);
   else if (cmd === "pack") pack(dirOf(target), out, opts);
   else if (cmd === "pack-all") for (const d of packageDirs(join(root, "plugins-external"))) pack(d, out, opts);
-  else fail(`未知命令 ${cmd ?? ""}（check | pack | pack-all）`);
+  else if (cmd === "check-all") {
+    const dirs = ["plugins", "plugins-external"].flatMap((p) => packageDirs(join(root, p)));
+    for (const d of dirs) check(d, { tests: false });
+    console.log(`全部插件检查通过（${dirs.length} 个）`);
+  } else fail(`未知命令 ${cmd ?? ""}（check | pack | pack-all | check-all）`);
 }
 

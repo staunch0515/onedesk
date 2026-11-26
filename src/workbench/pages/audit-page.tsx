@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Badge, DataGrid, EmptyState, FieldStrip, Input, LoadingState, Pane, Select, StripField, Text, useToast, type ActionBarItem, type DataGridColumn, type Tone } from "../../design";
+import { Badge, DataGrid, EmptyState, FieldStrip, Input, LoadingState, Pane, Select, StripField, Text, type DataGridColumn, type Tone } from "../../design";
 import { useI18n } from "../i18n";
 import type { AuditResult, AuditRow, PageDescriptor } from "../protocol";
 import { useQuery, useUi, useWorkbench } from "../state/context";
@@ -34,7 +34,6 @@ function aiCall(row: AuditRow): AiCall | null {
 export function AuditPage({ tab, descriptor }: { tab: TabState; descriptor: PageDescriptor }) {
   const { store } = useWorkbench();
   const { t, pageTitle, operation: opName, dateTime, number } = useI18n();
-  const { toast } = useToast();
   const [range, setRange] = useState("168");
   const [actor, setActor] = useState(ALL);
   const [operation, setOperation] = useState(ALL);
@@ -75,11 +74,10 @@ export function AuditPage({ tab, descriptor }: { tab: TabState; descriptor: Page
     },
   ];
 
-  const items: ActionBarItem[] = [{ key: "export", label: t("audit.export"), icon: "download", onSelect: () => toast({ tone: "success", title: t("audit.exported", { count: rows.data?.length ?? 0 }) }) }];
   const any = { value: ALL, label: t("audit.any") };
 
   return (
-    <Frame tab={tab} descriptor={descriptor} actions={items} meta={rows.data ? <Badge>{t("audit.count", { count: number(rows.data.length) })}</Badge> : undefined}>
+    <Frame tab={tab} descriptor={descriptor} meta={rows.data ? <Badge>{t("audit.count", { count: number(rows.data.length) })}</Badge> : undefined}>
       <FieldStrip label={t("audit.filters")}>
         <StripField label={t("audit.time")}>
           <Select

@@ -448,8 +448,6 @@
   "audit.sourceAi": "AI",
   "audit.sourceSystem": "系统",
   "audit.count": "{count} 条记录",
-  "audit.export": "导出",
-  "audit.exported": "已导出 {count} 条记录到 ~/Exports/audit.csv",
   "audit.empty": "没有符合条件的记录",
   "deleted.title": "已删除",
   "deleted.name": "名称",

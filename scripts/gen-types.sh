@@ -13,8 +13,9 @@ gen() {
 if [ "${1:-}" = "--check" ]; then
   TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
   gen "$TMP/generated"
-  if ! diff -r "$TMP/generated" "$OUT" >/dev/null; then
-    diff -r "$TMP/generated" "$OUT" | head -40
+  # The repo lives on exFAT, where macOS leaves `._*` companion files; they are not generated output.
+  if ! diff -r -x '._*' "$TMP/generated" "$OUT" >/dev/null; then
+    diff -r -x '._*' "$TMP/generated" "$OUT" | head -40
     echo "协议类型已过期：运行 pnpm gen:types 并提交" >&2; exit 1
   fi
   echo "协议类型是最新的"

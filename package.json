@@ -27,17 +27,15 @@
     "e2e:parity": "ONEDESK_E2E_PARITY=1 playwright test e2e/parity",
     "e2e:app": "playwright test e2e/smoke-app.spec.ts",
     "smoke:app": "sh scripts/smoke-app.sh",
-    "check": "pnpm check:types && pnpm typecheck && pnpm lint && pnpm test && pnpm test:rust && pnpm clippy && ONEDESK_E2E_REQUIRE_DEVHOST=1 pnpm e2e",
+    "check": "pnpm check:types && pnpm typecheck && pnpm lint && pnpm test && pnpm test:rust && pnpm clippy && pnpm plugin:check-all && ONEDESK_E2E_REQUIRE_DEVHOST=1 pnpm e2e",
     "gen:types": "sh scripts/gen-types.sh",
     "check:types": "sh scripts/gen-types.sh --check",
     "plugin:check": "node scripts/plugin-tool.mjs check",
+    "plugin:check-all": "node scripts/plugin-tool.mjs check-all",
     "plugin:pack": "node scripts/plugin-tool.mjs pack",
     "plugin:pack-all": "node scripts/plugin-tool.mjs pack-all"
   },
   "dependencies": {
-    "@dnd-kit/core": "^6.3.1",
-    "@dnd-kit/sortable": "^10.0.0",
-    "@dnd-kit/utilities": "^3.2.2",
     "@radix-ui/react-dialog": "^1.3.1",
     "@radix-ui/react-dropdown-menu": "^2.2.1",
     "@radix-ui/react-popover": "^1.3.1",
@@ -53,9 +51,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1",
-    "sql.js": "^1.16.0",
-    "zod": "^4.6.7"
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.0",
@@ -65,7 +61,6 @@
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "@types/sql.js": "^1.4.11",
     "@vitejs/plugin-react": "^6.3.0",
     "@vitest/coverage-v8": "^5.1.0",
     "jsdom": "^31.0.1",

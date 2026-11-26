@@ -22,6 +22,7 @@ fn every_published_migration_file_is_registered_in_order() {
     let mut files: Vec<String> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().trim_end_matches(".sql").to_string())
+        .filter(|name| !name.starts_with("._")) // the repo lives on exFAT, where macOS leaves `._*` companion files
         .collect();
     files.sort();
     let registered: Vec<String> = MIGRATIONS.iter().map(|(n, _)| n.to_string()).collect();

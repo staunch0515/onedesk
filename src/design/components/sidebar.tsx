@@ -159,7 +159,7 @@ export interface DragHandleProps extends HTMLAttributes<HTMLButtonElement> {
   ref?: Ref<HTMLButtonElement>;
 }
 
-/** Grip button for drag sorting; spread dnd-kit `attributes` and `listeners` onto it. */
+/** Grip button for drag sorting; spread the drag library's `attributes` and `listeners` onto it. */
 export function DragHandle({ label, className, ref, ...rest }: DragHandleProps) {
   return (
     <button ref={ref} type="button" aria-label={label} className={cx("od-drag-handle", className)} {...rest}>

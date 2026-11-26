@@ -113,6 +113,18 @@ for (const f of walk(wb, /\.(ts|tsx)$/)) {
   }
 }
 
+// ---- 3b: tests never reach the real data folder or the real keychain (hard rule 8).
+// Rust tests pass their own temp folder and an in-memory secret store; these two calls are the only way to the
+// per-user defaults, so test code must not contain them. (Debug builds also use `onedesk-dev`, D264, D305.)
+for (const crate of ["host", "kernel", "worker", "mcp", "protocol"]) {
+  for (const f of walk(join(root, "crates", crate, "tests"), /\.rs$/)) {
+    const code = readFileSync(f, "utf8").replace(/\/\/.*$/gm, "");
+    for (const call of ["default_data_dir", "SecretStoreHandle::from_env"]) {
+      if (code.includes(call)) errors.push(`${rel(f)}: 测试不得使用 ${call}（硬性规则 8：测试只用临时目录和内存里的钥匙保管处）`);
+    }
+  }
+}
+
 // ---- 4: plugin packages
 let pluginFiles = 0;
 for (const p of plugins) {

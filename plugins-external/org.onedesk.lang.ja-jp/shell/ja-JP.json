@@ -448,8 +448,6 @@
   "audit.sourceAi": "AI",
   "audit.sourceSystem": "システム",
   "audit.count": "{count} 件の記録",
-  "audit.export": "エクスポート",
-  "audit.exported": "{count} 件の記録を ~/Exports/audit.csv にエクスポートしました",
   "audit.empty": "この条件に一致する記録はありません",
   "deleted.title": "削除済み",
   "deleted.name": "名前",

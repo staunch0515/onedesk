@@ -108,7 +108,8 @@ test("a failing run keeps its reason in the result area", async ({ page }) => {
   await openKernel(page, host);
   await openQuery(page, "Broken");
   await run(page).click();
-  await expect(page.getByText(/this run fails on purpose/)).toBeVisible({ timeout: 15_000 });
+  // The reason the plugin gave shows under the banner title (and again in the raw output below it).
+  await expect(page.locator(".od-banner__body").getByText(/this run fails on purpose/)).toBeVisible({ timeout: 15_000 });
   await shot(page, "run-failed");
 });
 

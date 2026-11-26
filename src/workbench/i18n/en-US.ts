@@ -597,8 +597,6 @@ export const enUS = {
   "audit.sourceAi": "AI",
   "audit.sourceSystem": "System",
   "audit.count": "{count} records",
-  "audit.export": "Export",
-  "audit.exported": "{count} records exported to ~/Exports/audit.csv",
   "audit.empty": "No record matches these filters",
 
   "deleted.title": "Deleted",
