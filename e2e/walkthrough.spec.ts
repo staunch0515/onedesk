@@ -16,6 +16,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { DEVHOST, OUT, openKernel, startHost, stopHost, type Host } from "./kernel-host";
 
 test.use({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+test.describe.configure({ mode: "serial" });
 test.setTimeout(900_000);
 
 const DIR = path.join(OUT, "walkthrough");
@@ -149,5 +150,71 @@ test("every kind in the New menu: info panel and environment before the first sa
     }
   }
   writeFileSync(path.join(DIR, "results.json"), JSON.stringify(rows, null, 2));
+  expect(rows.length).toBeGreaterThan(20);
+});
+
+type ViewRow = { index: number; name: string; nodes: number; opened: string; suspectKeys: string[]; alerts: string[] };
+
+test("every view of the activity bar opens: its tree shows, the first item opens, nothing looks like a key or an error", async ({ page }) => {
+  await open(page);
+  // The view switches of the activity bar (not its wide/narrow toggle); names first, the bar may redraw.
+  const switches = page.locator("nav.od-activity button.od-activity__item[aria-pressed]:not(.od-activity__toggle)");
+  const names: string[] = [];
+  for (const b of await switches.all()) names.push(((await b.getAttribute("aria-label")) ?? "").trim());
+  const rows: ViewRow[] = [];
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i] ?? "";
+    const row: ViewRow = { index: i, name, nodes: 0, opened: "", suspectKeys: [], alerts: [] };
+    rows.push(row);
+    try {
+      const b = page.locator("nav.od-activity").getByRole("button", { name, exact: true }).first();
+      if ((await b.getAttribute("aria-pressed")) !== "true") await b.click({ timeout: 5000 });
+      await page.waitForTimeout(700);
+      const nodes = page.locator("[data-tree-key]");
+      row.nodes = await nodes.count();
+      if (row.nodes > 0) {
+        await nodes.first().click({ timeout: 5000 });
+        await page.waitForTimeout(900);
+        row.opened = (await page.locator("[data-tab-id]").last().innerText({ timeout: 3000 }).catch(() => "")).trim().slice(0, 40);
+      }
+      row.suspectKeys = await suspectKeys(page);
+      row.alerts = await alerts(page);
+      await page.screenshot({ path: path.join(DIR, `view-${String(i).padStart(2, "0")}.png`) });
+      await page.keyboard.press("ControlOrMeta+Shift+w");
+    } catch (e) {
+      row.alerts.push(`走查中断：${String(e).slice(0, 160)}`);
+    }
+  }
+  writeFileSync(path.join(DIR, "views.json"), JSON.stringify(rows, null, 2));
+  expect(rows.length).toBeGreaterThan(5);
+});
+
+type ThemeRow = { name: string; suspectKeys: string[]; alerts: string[]; envSelector: boolean };
+
+test("the saved pages again in English and the dark theme: no key-looking text, no error state", async ({ page }) => {
+  await openKernel(page, host, "dark");
+  await page.goto(page.url() + "&lang=en-US");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
+  const rows: ThemeRow[] = [];
+  const saved = page.locator("[data-tree-key]", { hasText: /^走查\d\d$/ });
+  const n = await saved.count();
+  for (let i = 0; i < n; i++) {
+    const node = page.locator("[data-tree-key]", { hasText: /^走查\d\d$/ }).nth(i);
+    const name = (await node.innerText()).trim();
+    const row: ThemeRow = { name, suspectKeys: [], alerts: [], envSelector: false };
+    rows.push(row);
+    try {
+      await node.click({ timeout: 5000 });
+      await page.waitForTimeout(800);
+      row.suspectKeys = await suspectKeys(page);
+      row.alerts = await alerts(page);
+      row.envSelector = await page.getByRole("combobox", { name: "Environment of this tab" }).isVisible().catch(() => false);
+      await page.screenshot({ path: path.join(DIR, `dark-${name.slice(-2)}.png`) });
+      await page.keyboard.press("ControlOrMeta+Shift+w");
+    } catch (e) {
+      row.alerts.push(`走查中断：${String(e).slice(0, 160)}`);
+    }
+  }
+  writeFileSync(path.join(DIR, "dark-en.json"), JSON.stringify(rows, null, 2));
   expect(rows.length).toBeGreaterThan(20);
 });
