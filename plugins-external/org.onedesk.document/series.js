@@ -2,7 +2,7 @@
 // — the progress notes — kept in order (by when they were written, or by one of their items) and added one more at a
 // time. In the book it is a container: the contents reads what is in it.
 
-import { full, say, str } from "./common.js";
+import { full, refOf, say, str } from "./common.js";
 import { DOCUMENT, stateOf } from "./doc.js";
 
 export const SERIES = full("series");
@@ -48,14 +48,14 @@ export async function renderSeries(ctx) {
 export async function seriesEvent(ctx, event) {
   if (event !== "add") throw new Error(`unknown event ${event}`);
   const s = ctx.resource;
-  const tplId = s.body && s.body.template;
+  const tplId = refOf(s.body && s.body.template);
   if (!tplId) return { message: ctx.t("series.noTemplate") };
   const tpl = await ctx.host.resources.get(tplId);
   if (!tpl) return { message: ctx.t("series.noTemplate") };
   const d = new Date();
   const p = (n) => String(n).padStart(2, "0");
   const name = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${tpl.name}`;
-  const made = await ctx.host.resources.create({ kind: "document", parent: s.id, name, body: { template: tpl.id, text: str(tpl.body && tpl.body.text), levels: str(tpl.body && tpl.body.levels), templateRev: tpl.rev ?? null } });
+  const made = await ctx.host.resources.create({ kind: "document", parent: s.id, name, body: { template: { ref: tpl.id }, text: str(tpl.body && tpl.body.text), levels: str(tpl.body && tpl.body.levels), templateRev: tpl.rev ?? null } });
   await ctx.host.ui.open(`resource:${made.id}`);
   return undefined;
 }

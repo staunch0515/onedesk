@@ -152,6 +152,28 @@ fn binds(view: &[ViewNode]) -> Vec<String> {
         .collect()
 }
 
+/// D498: a declared single-reference field (`type: "ref"`) is stored `{ "ref": <id> }`, which is what
+/// records it as a reference. A page's form gives and takes the id as text; these two convert.
+fn wrap_refs(fields: &[String], changes: &mut JsonMap) {
+    for path in fields {
+        if let Some(v) = changes.get_mut(path) {
+            if let Value::String(s) = v {
+                *v = if s.is_empty() { json!({ "ref": null }) } else { json!({ "ref": s.as_str() }) };
+            }
+        }
+    }
+}
+
+fn unwrap_refs(fields: &[String], values: &mut JsonMap) {
+    for path in fields {
+        if let Some(v) = values.get_mut(path) {
+            if v.is_object() {
+                *v = Value::String(crate::refs::ref_id(v).unwrap_or_default().to_string());
+            }
+        }
+    }
+}
+
 fn blank(target: &str) -> PageDescriptor {
     PageDescriptor {
         target: target.to_string(),
@@ -280,6 +302,14 @@ fn page_frame(d: &mut PageDescriptor, p: &Plugin, page: &str) {
 }
 
 impl Inner {
+    /// D498: the declared single-reference fields of a kind, as `body.<key>`.
+    fn ref_fields(&self, kind: &str, version: Option<&str>) -> Vec<String> {
+        self.registry
+            .kind_at(kind, version)
+            .map(|(_, k)| k.fields.iter().filter(|(_, f)| f.ty == crate::manifest::DeclType::Ref).map(|(n, _)| format!("body.{n}")).collect())
+            .unwrap_or_default()
+    }
+
     pub async fn resolve(&self, target: &str, cx: PageContext, client: Option<String>) -> KResult<PageDescriptor> {
         if crate::runs::json_size(&cx.draft) + crate::runs::json_size(&cx.params) > crate::runs::MAX_INPUT_BYTES {
             return Err(err_p(ErrorCode::InvalidParams, &[("reason", "tooLarge")]));
@@ -295,7 +325,7 @@ impl Inner {
                 _ => Ok(missing(target)),
             },
             Target::Core(page) => Ok(core_page(target, &page)),
-            Target::Plugin(id) => Ok(self.resolve_plugin(target, &id)),
+            Target::Plugin(id) => Ok(self.resolve_plugin(target, &id, cx.locale.as_deref())),
             Target::Run(id) => self.resolve_run(target, &id, &cx, client).await,
             Target::New { kind, parent } => self.resolve_new(target, &kind, parent, &cx, client).await,
             Target::Node { tree, key } => self.resolve_node(target, &tree, &key, &cx, client).await,
@@ -528,6 +558,7 @@ impl Inner {
         let ctx = json!({ "target": target, "resource": resource, "draft": draft, "locale": cx.locale, "envId": cx.env_id, "params": ctx_params(cx) });
         let out = self.render(drawer, &page, ctx, client).await?;
         d.values = binds(&out.view).into_iter().filter_map(|b| store::value_at(r, &b).map(|v| (b, v))).collect();
+        unwrap_refs(&self.ref_fields(&r.kind, r.plugin_version.as_deref()), &mut d.values);
         // Round 16 e2e #19: what the plugin's `render` gives as values is shown (a page drawing
         // content that is not a stored field, e.g. a file's text), never for a secret field.
         for (k, v) in out.values.clone().unwrap_or_default() {
@@ -557,10 +588,11 @@ impl Inner {
         Ok(d)
     }
 
-    fn resolve_plugin(&self, target: &str, id: &str) -> PageDescriptor {
+    /// A plugin's page, titled with its name in the tab's language.
+    fn resolve_plugin(&self, target: &str, id: &str, locale: Option<&str>) -> PageDescriptor {
         match self.registry.plugin(id) {
             Some(p) => PageDescriptor {
-                title: p.text(&p.manifest.name, None),
+                title: p.text(&p.manifest.name, locale),
                 icon: p.manifest.icon.clone(),
                 page: PageKind::Plugin,
                 state: if self.plugin_enabled(id) { NodeState::Ok } else { NodeState::Disabled },
@@ -872,6 +904,7 @@ impl Inner {
                 let mut raw = p.changes.clone();
                 let secret_fields = self.secret_fields(&row.kind, row.plugin_version.as_deref());
                 let pending = self.take_secret_fields(&row.id, &secret_fields, &mut raw, Some(&row.body))?;
+                wrap_refs(&self.ref_fields(&row.kind, row.plugin_version.as_deref()), &mut raw);
                 let changes = Changes::from_bind_map(&raw)?;
                 let basis = match &p.basis {
                     Some(b) => Some(b.parse::<i64>().map_err(|_| invalid_params("basis is not a rev"))?),
@@ -891,6 +924,7 @@ impl Inner {
                 let secret_fields = self.secret_fields(&kind, Some(&plugin.version));
                 let mut raw = p.changes.clone();
                 let secrets: JsonMap = secret_fields.iter().filter_map(|f| raw.remove(f).map(|v| (f.clone(), v))).collect();
+                wrap_refs(&self.ref_fields(&kind, Some(&plugin.version)), &mut raw);
                 let changes = Changes::from_bind_map(&raw)?;
                 let default_name =
                     decl.new_name.as_deref().map(|k| plugin.text(k, cx.locale.as_deref())).unwrap_or_else(|| kind.clone());

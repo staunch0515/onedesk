@@ -21,16 +21,22 @@ export function bodyNow(ctx) {
   return b;
 }
 
-/** The resource above `res` (its book, for a step or a flow), as `{ id, name, kind }`, or null. */
+/** The resource above `res` (its book, for a flow), as `{ id, name, kind, parentId }`, or null. */
 export async function parentOf(ctx, res) {
   if (!res || !res.parentId) return null;
   try {
     const r = await ctx.host.resources.search({ ids: [res.parentId] });
     const info = (Array.isArray(r) ? r : r.items || [])[0];
-    return info ? { id: info.id, name: info.name, kind: info.kind } : null;
+    return info ? { id: info.id, name: info.name, kind: info.kind, parentId: info.parent || null } : null;
   } catch {
     return null;
   }
+}
+
+/** The id a reference field holds: stored `{ ref: id }`; typed in a form and not saved, or written before 0.1.1, the id. */
+export function refOf(v) {
+  if (v && typeof v === "object") return typeof v.ref === "string" ? v.ref : "";
+  return str(v);
 }
 
 export function clock(ms) {

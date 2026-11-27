@@ -50,7 +50,8 @@ export default {{ activate(host) {{
   host.commands.handle("probe", probe);
   host.pages.handle("p", {{ async render(ctx) {{
     return {{ view: [{{ type: "form", id: "f", layout: "stack",
-                        fields: [{{ name: "text", label: "t", kind: "longtext", bind: "body.text" }}] }}] }};
+                        fields: [{{ name: "text", label: "t", kind: "longtext", bind: "body.text" }},
+                                 {{ name: "link", label: "l", kind: "ref", bind: "body.link" }}] }}] }};
   }} }});
   host.actions.handle("tab", async () => ({{ output: {{ type: "table",
     columns: [{{ key: "a", label: "Name" }}, {{ key: "b", label: "Note, \"q\"" }}],
@@ -175,6 +176,29 @@ async fn refs_rows_follow_the_saved_text() {
     let v = c.ok("refs.outgoing", json!({ "id": s })).await;
     let link = v.as_array().unwrap().iter().find(|r| r["field"] == "body.link").expect("link row");
     assert_eq!((link["text"].as_str(), link["target"]["id"].as_str()), (Some("Alpha"), Some(a.as_str())));
+}
+
+/// D498: a page's form gives a reference field the id as text; it is stored `{ "ref": id }` and so recorded
+/// as a reference, and the page gets the id back as text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ref_field_saved_from_a_form_is_stored_and_recorded_as_a_reference() {
+    let w = world().await;
+    let c = &w.c;
+    let a = doc(c, "Alpha", "").await;
+    let r = c.ok("page.save", json!({ "target": "new:test.refs:doc", "changes": { "name": "Source", "body.link": a } })).await;
+    let s = r["page"]["resourceId"].as_str().unwrap().to_string();
+    assert_eq!(r["page"]["values"]["body.link"], a.as_str(), "the form gets the id as text");
+    assert_eq!(c.ok("resource.get", json!({ "id": s })).await["body"]["link"], json!({ "ref": a }));
+    let v = c.ok("refs.outgoing", json!({ "id": s })).await;
+    let link = v.as_array().unwrap().iter().find(|r| r["field"] == "body.link").expect("link row");
+    assert_eq!(link["target"]["id"].as_str(), Some(a.as_str()));
+    assert_eq!(incoming(c, &a).await, vec![s.clone()]);
+    // Chosen again, then cleared: no reference.
+    c.ok("page.save", json!({ "target": format!("resource:{s}"), "changes": { "body.link": "" } })).await;
+    assert_eq!(c.ok("resource.get", json!({ "id": s })).await["body"]["link"], json!({ "ref": null }));
+    assert!(incoming(c, &a).await.is_empty());
+    let p = c.ok("page.resolve", json!({ "target": format!("resource:{s}") })).await;
+    assert_eq!(p["values"]["body.link"], "");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

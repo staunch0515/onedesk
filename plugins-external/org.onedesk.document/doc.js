@@ -3,7 +3,7 @@
 // the environment's values are written in, and the kernel keeps what references show — a stamp, K6); revised with a
 // reason; voided with a stamp of its own.
 
-import { allWords, bodyNow, enteredOf, full, levelsOf, say, str } from "./common.js";
+import { allWords, bodyNow, enteredOf, full, levelsOf, refOf, say, str } from "./common.js";
 import { checkValues, fieldKind, itemsOf, outOfRange, replaceItems, shown, valuesOf, withValues } from "./items.js";
 import { filled, holeValues } from "./template.js";
 import { signoff, signoffNodes } from "./signoff.js";
@@ -94,9 +94,9 @@ async function renderDocumentCore(ctx) {
   if (!str(body.text)) {
     const view = [{ type: "form", id: "choose", layout: "strip", fields: [templateField] }];
     let tpl = null;
-    if (body.template) {
+    if (refOf(body.template)) {
       try {
-        tpl = await ctx.host.resources.get(body.template);
+        tpl = await ctx.host.resources.get(refOf(body.template));
       } catch {
         tpl = null;
       }
@@ -280,10 +280,10 @@ export async function copyTemplate(ctx, event) {
     return;
   }
   const b = (doc && doc.body) || {};
-  if (!doc || !b.template || str(b.text) || (doc.stamps && doc.stamps.length)) return;
+  if (!doc || !refOf(b.template) || str(b.text) || (doc.stamps && doc.stamps.length)) return;
   let tpl;
   try {
-    tpl = await ctx.host.resources.get(b.template);
+    tpl = await ctx.host.resources.get(refOf(b.template));
   } catch {
     return;
   }

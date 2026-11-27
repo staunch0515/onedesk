@@ -5,13 +5,13 @@
 
 import { NONE, say } from "./common.js";
 import { continueAction, flowEntries, flowEvent, renderFlow, runAction } from "./flow.js";
-import { embedStep, renderStep, runOneAction } from "./step.js";
+import { embedStep, migrateStep, renderStep, runOneAction } from "./step.js";
 import { exportAction, renderLog } from "./log.js";
 import { ROLES } from "./roles.js";
 
 export default {
   activate(host) {
-    host.kinds.handle("step", { embed: embedStep });
+    host.kinds.handle("step", { embed: embedStep, migrate: migrateStep });
 
     host.pages.handle("step", { render: renderStep });
     host.pages.handle("flow", { render: renderFlow, onEvent: flowEvent });

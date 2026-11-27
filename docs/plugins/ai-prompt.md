@@ -48,7 +48,7 @@ AI 辅助：           默认所有文本字段都有（外壳提供）；列出
 1. 只写插件目录里的文件。不改 crates/、src/、scripts/、其他插件、docs/decisions.md、CLAUDE.md、package.json。不加依赖。不 git commit。
 2. 清单严格：不写 spec.md 没列的字段；apiVersion 是字符串 "2"；所有名字引用都要存在；所有文字都是语言键。写完每个 JSON 立即 `python3 -m json.tool <文件>`。
 3. main.js 是 ES 模块，`export default { activate(host) { ... } }`；activate 里只注册处理函数，名字与清单一一对应。只 import 包内 ./x.js。不用 console、setTimeout、setInterval、fetch、XMLHttpRequest、window、document、localStorage、require、process。
-4. 不写 CSS、TSX/JSX、HTML；JS 里不出现 style、className、innerHTML、颜色、像素、时长。视图只用 form、text、table、link 四种节点，字段只用 spec.md §6 列出的。
+4. 不写 CSS、TSX/JSX、HTML；JS 里不出现 style、className、innerHTML、颜色、像素、时长。视图只用 spec.md §6 列出的节点（form、text、table、link、image、sequence、flow）和字段。
 5. 每段给人看的文字来自 locales/*.json；en-US 与 zh-CN（内置插件再加 ja-JP）键完全相同、{占位} 相同。需要纯文字的地方用 spec.md §8 的 tr(ctx, key, vars)。
 6. 权限只申请用到的。密钥用 type "secret" 字段 + {{secret:名字}} 占位符，绝不出现明文，不申请 secrets.plaintext。网络主机全部声明。外部程序参数用数组，不拼 shell。
 7. 不写任何 AI 代码：不调 AI 服务商插件，不 uses "onedesk.ai.chat/1"，不画 AI 界面。AI 辅助由外壳和 AI 工作台统一提供（“AI 对话”按钮），插件只在字段上写 assist: { hint, format, off }（spec.md §11）。

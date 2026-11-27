@@ -2,7 +2,7 @@
 // — a step whose condition does not hold is skipped; one that fails stops the run; one that asks for a confirmation
 // stops after it runs; “continue” goes on from there. Everything is written into the run log as it happens.
 
-import { full, IFACE, PLUGIN, say, str } from "./common.js";
+import { full, IFACE, PLUGIN, refOf, say, str } from "./common.js";
 import { check, fillText, lookupIn } from "./compare.js";
 import { ROLES } from "./roles.js";
 
@@ -105,9 +105,10 @@ export async function runStep(ctx, step, log) {
   }
   rec.inputs = inputs;
   let result = { status: "ok", output: null, data: null, ms: 0 };
-  if (b.target) {
+  const target = refOf(b.target);
+  if (target) {
     try {
-      result = await ctx.host.runs.call(b.target, { params });
+      result = await ctx.host.runs.call(target, { params });
     } catch (e) {
       result = { status: "failed", error: `${e.code || "error"}${e.params && e.params.reason ? `/${e.params.reason}` : ""}`, ms: 0 };
     }

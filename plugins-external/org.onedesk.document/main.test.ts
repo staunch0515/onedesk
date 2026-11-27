@@ -6,6 +6,8 @@ import plugin from "./main.js";
 import { checkValues, itemsOf, parseItem, replaceItems, valuesOf, withValues } from "./items.js";
 // @ts-ignore
 import { readText, prepared, stateOf } from "./doc.js";
+// @ts-ignore
+import { migrateTemplate } from "./common.js";
 import { checkView, registry, RENDER_KEYS, onlyKeys } from "../../plugins/_testing/view-check";
 
 const manifest = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
@@ -229,7 +231,7 @@ describe("series and the book (D487 §23.6)", () => {
   it("adds one from its template, opened; documents land in order; a changed order item moves it", async () => {
     const w = world([
       ["tpl", k("template"), "日常病程记录", null, { text: "时间 {{?时间 | 文字}}\n{{?记录 | 长文字}}" }],
-      ["s", k("series"), "病程记录", null, { template: "tpl", order: "时间" }],
+      ["s", k("series"), "病程记录", null, { template: { ref: "tpl" }, order: "时间" }],
       ["d1", k("document"), "a", "s", { "v.时间": "2026-11-24" }],
       ["d2", k("document"), "b", "s", { "v.时间": "2026-11-26" }],
     ]);
@@ -238,6 +240,7 @@ describe("series and the book (D487 §23.6)", () => {
     const made = [...w.res.values()].find((r) => r.id.startsWith("n"))!;
     expect(made).toMatchObject({ parentId: "s", kind: k("document") });
     expect(made.body.text).toContain("{{?记录");
+    expect(made.body.template).toEqual({ ref: "tpl" });
     expect(made.name).toMatch(/日常病程记录$/);
     expect(w.opened).toEqual([`resource:${made.id}`]);
     // Landing in order: the 25th goes between.
@@ -249,6 +252,19 @@ describe("series and the book (D487 §23.6)", () => {
     const view = (await pages.series.render(w.ctx("s"))).view;
     expect(checkView(view)).toEqual([]);
     expect(view.find((n: any) => n.id === "docs").rows.length).toBe(3);
+  });
+
+  it("0.1.0's template (the id's text) becomes a reference; a document still reads either", async () => {
+    expect(migrateTemplate({ template: "tpl", text: "" })).toEqual({ template: { ref: "tpl" }, text: "" });
+    expect(migrateTemplate({ template: "" })).toEqual({ template: { ref: null } });
+    expect(migrateTemplate({ template: { ref: "tpl" } })).toBeNull();
+    expect(migrateTemplate({ template: null })).toBeNull();
+    const w = world([
+      ["tpl", k("template"), "模板", null, { text: "姓名 {{?姓名 | 文字}}" }],
+      ["doc", k("document"), "新的", null, { template: { ref: "tpl" } }],
+    ]);
+    const { pages } = registry(plugin);
+    expect(JSON.stringify((await pages.document.render(w.ctx("doc"))).view)).toContain("姓名");
   });
 
   it("roles in a book; the manifest; every key in every language", async () => {

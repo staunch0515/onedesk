@@ -405,6 +405,10 @@ async fn palette_plugins_tree_and_broken_packages() {
     assert_eq!(c.ok("plugin.get", json!({ "plugin": "test.broken" })).await["load"]["state"], "error");
     let p = c.ok("page.resolve", json!({ "target": "plugin:test.runner" })).await;
     assert_eq!((p["page"].as_str(), p["title"].as_str()), (Some("plugin"), Some("Runner")));
+    // A plugin's page is titled in the tab's language.
+    let zh = c.ok("page.resolve", json!({ "target": "plugin:test.alpha", "context": { "locale": "zh-CN" } })).await;
+    assert_eq!(zh["title"], "阿尔法");
+    assert_eq!(c.ok("page.resolve", json!({ "target": "plugin:test.alpha", "context": { "locale": "en-US" } })).await["title"], "Alpha");
     // The runs tree separates recent runs from results explicitly kept by the user.
     let j = job(&c, "").await;
     let a = run_text(&c, &j, "rows 1").await;

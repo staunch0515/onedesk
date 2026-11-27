@@ -3,7 +3,7 @@
 // book). Its kinds play roles in books through the interface `onedesk.book/1`.
 // Runs in the sandbox: no console, timers or fetch; everything goes through ctx.host.
 
-import { NONE, say } from "./common.js";
+import { migrateTemplate, NONE, say } from "./common.js";
 import { copyTemplate, documentEvent, embedDocument, renderDocument } from "./doc.js";
 import { renderTemplate } from "./template-page.js";
 import { keepInOrder, placeInSeries, renderSeries, seriesEvent } from "./series.js";
@@ -12,8 +12,8 @@ import { letterReply, letterTasks, letterTodo, onLetterReply, renderSignoff } fr
 
 export default {
   activate(host) {
-    host.kinds.handle("document", { embed: embedDocument });
-    host.kinds.handle("series", { place: placeInSeries });
+    host.kinds.handle("document", { embed: embedDocument, migrate: migrateTemplate });
+    host.kinds.handle("series", { place: placeInSeries, migrate: migrateTemplate });
 
     host.pages.handle("template", { render: renderTemplate });
     host.pages.handle("document", { render: renderDocument, onEvent: documentEvent });

@@ -5,6 +5,18 @@ export const full = (k) => `${PLUGIN}:${k}`;
 export const NONE = { type: "none" };
 export const str = (v) => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
+/** The id a reference field holds: stored `{ ref: id }`; typed in a form and not saved, or written before 0.1.1, the id. */
+export function refOf(v) {
+  if (v && typeof v === "object") return typeof v.ref === "string" ? v.ref : "";
+  return str(v);
+}
+
+/** 0.1.0 kept the template as the id's text, so it was not a reference; from 0.1.1 it is `{ ref: id }`. */
+export function migrateTemplate(body) {
+  if (!body || typeof body.template !== "string") return null;
+  return { ...body, template: { ref: body.template || null } };
+}
+
 /** A plugin text as a string in the context's language, `{name}` filled from `vars`. */
 export function say(ctx, key, vars) {
   const label = ctx.t(key);

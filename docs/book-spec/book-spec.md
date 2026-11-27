@@ -429,7 +429,7 @@
 ### 6.5 图、表、公式
 
 - 按章编号：`<前缀>-<序号>`，如“2-1”。前缀是书的直接下级那一章的章号（数字）或附录的字母；同一章里图、表、公式各自从 1 数。
-- 前面的部分、后面的部分里不编号的页：没有前缀，只有序号，前面和后面各自数。
+- 前面的部分、后面的部分里不编号的页：没有前缀，只有序号，前面和后面各自数。书的直接下级里在正文段、但不编号的页（例如直接放在书下面的账页）也一样：没有前缀，正文里这样的页合在一起数（书插件 0.1.2 起，B22）。
 - 目录设置是 `none` 时：没有前缀，全书连着数。
 - 显示时：“图 2-1　说明”“表 2-1　说明”“式（2-1）　说明”（英文 “Figure 2-1”“Table 2-1”“Equation (2-1)”）。编号和说明之间是一个全角空格。
 
@@ -1223,28 +1223,37 @@ onedesk-plugin/1
 
 | 键 | 内容 |
 |---|---|
-| `resources` | 数组，每项 `{ "id", "kind"?, "name"?, "parentId"? 或 "parent"?, "body"? }`。没写的：`kind`、`name` 是空文字，父是 `null`，`body` 是 `{}` |
+| `resources` | 数组，每项 `{ "id", "kind"?, "name"?, "description"?, "tags"?, "parentId"? 或 "parent"?, "body"? }`。没写的：`kind`、`name`、`description` 是空文字，`tags` 是空数组，父是 `null`，`body` 是 `{}` |
 | `storage` | 对象：键 → 值 |
-| `params` | 对象：名字 → 值 |
+| `params` | 对象：名字 → 值（`params.get` 用） |
+| `config` | 对象：名字 → 值（`params.config` 用） |
+| `settings` | 对象：名字 → 值（`settings.get` 用） |
 
-回答的对象（除 `all` 之外，每个函数都是异步的；存进去和取出来的值都经过一次 JSON 拷贝）：
+回答的对象和真的宿主接口（`docs/plugins/spec.md` §7.2）同名、同形状（除 `all` 之外，每个函数都是异步的；存进去和取出来的值都经过一次 JSON 拷贝）：
 
 | 函数 | 行为 |
 |---|---|
-| `resources.get(id)` | 那个资源 `{ id, kind, name, parentId, body }` 的拷贝；没有是 `null` |
+| `resources.get(id)` | 那个资源 `{ id, kind, name, description, tags, parentId, body, rev }` 的拷贝；没有是 `null` |
 | `resources.list({ kind?, parent? })` | 全部资源里符合的。`kind` 可以是全名，也可以是短名（按 `:<短名>` 结尾比）；给了 `parent` 才按父筛 |
-| `resources.tree(id)` | `{ "nodes": [{ id, name, kind, depth }], "next": null }`：`id` 下面的全部，先深后广，`depth` 从 1 起 |
-| `resources.create({ id?, kind?, name?, parent?, body? })` | 加一个资源，回答 `{ id }`。没给 `id` 的依次是 `r1`、`r2`… |
-| `resources.update(id, changes)` | `changes` 里只认 `name` 和 `body.<键>`，别的键忽略。回答 `{ "rev": 1 }`。没有这个资源时抛出 `notFound` |
-| `resources.delete(id)` | 去掉这一个（它下面的不动） |
+| `resources.tree(id)` | `{ "nodes": [{ id, name, kind, icon, depth, parent, rev }], "next": null }`：`id` 下面的全部，先深后广，`depth` 从 1 起 |
+| `resources.create({ id?, kind?, name?, description?, tags?, parent?, body? })` | 加一个资源，回答整个资源。没给 `id` 的依次是 `r1`、`r2`… |
+| `resources.update(id, changes)` | `changes` 里认 `name`、`description`、`tags` 和 `body.<键>`，别的键忽略。回答 `{ "rev" }`。没有这个资源时抛出 `notFound` |
+| `resources.move(id, { parent } 或 { before })` | 换父。没有这个资源时抛出 `notFound` |
+| `resources.remove(id)` | 去掉这一个（它下面的不动）。没有时抛出 `notFound` |
+| `resources.search(opts)` | 给 `query`：名字里含这段字的 `[{ id, kind, name, snippet, score }]`；否则（`ids`、`text`、`kinds`）`{ items: [{ id, name, kind, parent, tags, deleted }], total }` |
+| `resources.refs(id)`、`resources.kinds()` | 空数组 |
 | `storage.get(key)` | 值的拷贝；没有是 `null` |
-| `storage.set(key, value)`、`storage.delete(key)`、`storage.keys()` | 存、删、全部的键 |
-| `params.get(name)` | `seed.params` 里的值；没有是 `null` |
+| `storage.set(key, value)`、`storage.remove(key)`、`storage.keys()` | 存（`null` = 删）、删、全部的键 |
+| `params.get(name)`、`params.config(name)` | `{ found, value, sourceName }`：找到时 `value` 是 `seed` 里的值（文字），`sourceName` 是 `test`；没有时 `{ found: false, value: "", sourceName: "" }` |
+| `settings.get(name)` | `seed.settings` 里的值（文字）；没有是空文字 |
+| `ui.open`、`ui.notify`、`ui.copy` | 什么也不做 |
 | `files.roots()` | 空数组 |
-| `network.request`、`files.list`、`files.readText`、`files.writeText`、`process.run`、`secrets.get` | 一律拒绝：`fakeHost: <network 等> is not available in tests` |
+| `process.ready()` | `{ ready: false, reason: "test" }` |
+| `runs.partial()` | 什么也不做 |
+| `resources.embed`、`storage.readFrom`、`network.request`、`files.list`、`files.stat`、`files.readText`、`files.writeText`、`process.run`、`transfer.*`、`secrets.get`、`interfaces.call`、`actions.call`、`runs.call` | 一律拒绝：`fakeHost: <network 等> is not available in tests`。`interfaces.list()` 是空数组 |
 | `all()` | 同步的：现在全部资源的拷贝。给测试在事后查看用 |
 
-没有列出的宿主接口，假宿主上**没有**（调用会得到“不是函数”）。假宿主和真的宿主接口有几处不一样，见附录 B 的 B44。
+没有列出的宿主接口，假宿主上**没有**（调用会得到“不是函数”）。程序书插件 0.1.0 的假宿主和真的不一样（删除叫 `delete`、`params.get` 直接给值等），0.1.1 起改成上面这样，见附录 B 的 B44。
 
 **结果**。每个测试一项：
 
@@ -1288,7 +1297,7 @@ test("页面显示厘米", async () => {
 | 键 | 界面上叫 | 类型 | 说明 |
 |---|---|---|---|
 | `text` | 说明 | 长文字，`refs: true` | 这一步做什么、看什么。Markdown，可以引用和嵌入（§7.1） |
-| `target` | 运行 | 文字或 `null` | 这一步运行哪个资源：它的编号。空 = 人来做的一步，不运行任何东西。（现状）存的是编号的文字，不是 §2.3 的 `{ "ref": … }`，见附录 B 的 B41 |
+| `target` | 运行 | 单个引用（§2.3）`{ "ref": "<编号>" }` 或 `{ "ref": null }` | 这一步运行哪个资源。空 = 人来做的一步，不运行任何东西。流程插件 0.1.0 存的是编号的文字；0.1.1 接管时转成引用，读的时候两种都认（2026-11-27，B41）
 | `inputs` | 给它的值 | 多行文字 | 一行一个 `名字 = 值`，交给被运行的资源，见下 |
 | `expect` | 期望 | 多行文字 | 一行一条比较（§16.2）。运行之后检查，**全部**成立才算通过 |
 | `when` | 条件 | 文字 | 比较（§16.2）。运行之前检查，有一条不成立就跳过这一步。按行拆，可以写几行，要全部成立 |
@@ -1770,7 +1779,7 @@ AI 客户端（以及任何替人读书、改书的自动程序）通过一组�
 | B19 | 没提 | 容器下面的页一律按层级编号，不看自己的 `numbering`（账页声明 `none`，在存货下面仍然有“1.1”这样的号） |
 | B20 | “前言、后记、不编号的角色不编号”（指图表） | 它们里面的图、表、公式**有**编号，只是没有章的前缀，前面和后面各自数 |
 | B21 | `number` 的例子是“第三章” | 是各级编号用空格连起来的（“第一册 第三章”“第三章 第一节”；数字编号时是“3 3.1”） |
-| B22 | — | **疑似缺陷**：书的直接下级里，段是 `body`、`numbering` 是 `none` 的页（现有角色里只有直接放在书下面的账页会这样），它的题注前缀会是字面的 `body`（`toc.js` `prefixOf` 只把 `front`、`back` 当作没有前缀）。正文没有把这个行为写成规范 |
+| B22 | — | **疑似缺陷**：书的直接下级里，段是 `body`、`numbering` 是 `none` 的页（现有角色里只有直接放在书下面的账页会这样），它的题注前缀会是字面的 `body`（`toc.js` `prefixOf` 只把 `front`、`back` 当作没有前缀）。正文没有把这个行为写成规范 | **（已修，2026-11-27：书插件 0.1.2 起这种页没有前缀，见 §6.5）**
 
 **正文的写法**
 
@@ -1808,11 +1817,11 @@ AI 客户端（以及任何替人读书、改书的自动程序）通过一组�
 | B37 | 步骤页“给它的值”的占位符写 `token = @登录.token` | 现有的可运行类型没有一个给出 `token` 这个值名。HTTP 响应里的字段要写 `@登录.json.token`。（“期望”的占位符 `@健康检查.状态码 = 200` 是对的） |
 | B38 | 0.1 §13.1：`when` 是“条件，一条” | 按行拆，几行都算，全部成立才做（界面上这一栏是单行的） |
 | B39 | 0.1 §13.3：`@步骤名` 是结果的文字，“表格是第一行” | 是第一行各格用空格连起来。命令和脚本的结果是“流、行”两列的表格，所以 `@步骤` 是 `stdout 2.3.1` 这样的，不是输出本身 |
-| B40 | 0.1 没提 | **疑似缺陷**：步骤页上的“运行这一步”和“上次的结果”把步骤页的**父资源**当作书去找流程目录（`step.js` `lastOf`）。步骤页放在篇、章（分组）里时，找不到流程，提示“这一步不在有流程目录的书里”，也不显示上次的结果；而从流程目录“运行”时这些步骤照常执行。正文 §16.5 没有把这个限制写成规范 |
-| B41 | 清单把步骤页的 `target` 声明成 `type: "ref"`（§2.3：值是 `{ "ref": "<编号>" }`） | 页面存进去的、执行时用的都是编号的文字（`engine.js` 直接把 `body.target` 交给 `host.runs.call`，它只收文字；`e2e/runbook.spec.ts` 也是这样建的）。内核记引用时只认 `{ "ref": … }`（`refs.rs` `ref_id`），所以步骤和它运行的资源之间现在没有被记成引用 |
+| B40 | 0.1 没提 | **疑似缺陷**：步骤页上的“运行这一步”和“上次的结果”把步骤页的**父资源**当作书去找流程目录（`step.js` `lastOf`）。步骤页放在篇、章（分组）里时，找不到流程，提示“这一步不在有流程目录的书里”，也不显示上次的结果；而从流程目录“运行”时这些步骤照常执行。正文 §16.5 没有把这个限制写成规范 | **（已修，2026-11-27：流程插件 0.1.1 起往上找到有流程目录的那一层书）**
+| B41 | 清单把步骤页的 `target` 声明成 `type: "ref"`（§2.3：值是 `{ "ref": "<编号>" }`） | 页面存进去的、执行时用的都是编号的文字（`engine.js` 直接把 `body.target` 交给 `host.runs.call`，它只收文字；`e2e/runbook.spec.ts` 也是这样建的）。内核记引用时只认 `{ "ref": … }`（`refs.rs` `ref_id`），所以步骤和它运行的资源之间现在没有被记成引用 | **（已修，2026-11-27：流程插件 0.1.1 起存成 `{ "ref": … }`；页面表单交回的编号文字由内核换成这个形状（D498），旧的文字在接管时转换）**
 | B42 | 0.1 §13.5：运行记录有“书、开始和结束时间、运行人” | 还有 `flow`、`number`、`env`、`status`、`next`；每一步另有 `first`（表格第一行）。表格只留列的键，不留列的标题。报告里表格只出前 50 行、文字只出前 4000 个字符 |
 | B43 | 0.1 没提 | 运行人取环境里的哪个值，名字来自流程插件的语言文件（中文“运行人”，英文 `Operator`），随界面语言变；同一个工作区换了语言就取不到原来的值 |
-| B44 | 0.1 §13.6：`fakeHost` 是“只在内存里的资源、存储、参数” | 它和真的宿主接口有几处不一样，按真接口写的代码在测试里会出错：删除叫 `resources.delete`、`storage.delete`（真的叫 `remove`）；`params.get` 直接给值或 `null`（真的给 `{ found, value, sourceName }`）；`resources.update` 只认 `name` 和 `body.<键>`；没有 `resources.search`、`move`、`embed`、`refs`、`interfaces`、`actions`、`runs`、`settings`、`ui` |
+| B44 | 0.1 §13.6：`fakeHost` 是“只在内存里的资源、存储、参数” | 它和真的宿主接口有几处不一样，按真接口写的代码在测试里会出错：删除叫 `resources.delete`、`storage.delete`（真的叫 `remove`）；`params.get` 直接给值或 `null`（真的给 `{ found, value, sourceName }`）；`resources.update` 只认 `name` 和 `body.<键>`；没有 `resources.search`、`move`、`embed`、`refs`、`interfaces`、`actions`、`runs`、`settings`、`ui` | **（已修，2026-11-27：程序书插件 0.1.1 的 `fakeHost` 按真接口改了，见 §15.6）**
 | B45 | 0.1 §13.6：“时间、内存有上限” | 10 秒是整次运行的，不是每个测试的；32 MB；200 个文件的上限里含测试工具自己的两个文件和每个测试页一个 |
 | B46 | `ai.js` 的说明、工具 `book_page` 的说明：给出一页的“大纲” | 只有书插件自己的正文页、前言、后记有 `outline`；别的插件的页是 `null`（没有向它们调用接口的 `outline`） |
 | B47 | 0.1 §12.1：先读凡例和目录 | 一致，并且是一个工具做到的：`book_contents` 的回答里带着凡例和一段读法（`how`）。手册 `14-ai.md` 的工具表和代码一致；实际的工具名带插件前缀（`org_onedesk_book__book_contents`） |
@@ -1840,7 +1849,7 @@ AI 客户端（以及任何替人读书、改书的自动程序）通过一组�
 | C13 | §16 流程、§17 AI、§15.6 测试 | 这三部分只读了代码、单元测试和界面测试，没有运行程序去验证。`@步骤名.值名` 的各语言别名是从 `named()`、语言文件、`sandbox.rs`（`ctx.t` 给出一个键的全部语言）和命令插件的单元测试推出来的 |
 | C14 | 书的直接下级之外的 `single` | 代码只在书的直接下级里查“已经有一页”。放在容器深处的第二页版权页、第二页目录会怎样，没有验证 |
 | C15 | §16.1“给它的值”里写 `{{secret:名字}}` | 运行记录不记它的值，这一点有测试。但被运行的资源实际收到什么没有核实：代码把 `secret:名字` 当作环境值的名字去取，取不到就代入空文字 |
-| C16 | §16.1 `target` 存成什么 | 界面测试直接写入编号的文字。用户在页面上选了之后保存下来的是不是同样的形状，没有在保存的代码里核对（见 B41） |
+| C16 | §16.1 `target` 存成什么 | 界面测试直接写入编号的文字。用户在页面上选了之后保存下来的是不是同样的形状，没有在保存的代码里核对（见 B41） | **（已核对，2026-11-27：表单保存的是编号文字，内核换成 `{ "ref": … }`（D498））**
 | C17 | §16.3 AI 提示（`org.onedesk.prompt:prompt`）作步骤的目标 | 它能被选，页面上的“运行”是预览动作；它给出什么文字、有没有数据，没有读，表里没有列 |
 | C18 | §16.3 SQL 的 `rows` | 结果里没有行的数组时取 `total`；数据源插件的结果什么时候是这种形状，没有读 |
 | C19 | §15.6 空沙箱里“基本对象”有哪些 | 代码只列出额外开的七类。`Math`、`Symbol`、`Proxy`、`Reflect`、`BigInt`、生成器等在不在，没有核实 |

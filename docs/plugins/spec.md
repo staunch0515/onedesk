@@ -214,6 +214,7 @@
 | `withheld` | `true`：保留字段（D487 §21）。资源发布成学生版时不带它，除非这次 `reveal` 了它，或类型的 `seal` 给出了它的写法（那时带指纹和原文，原文导入后只进钥匙串，见 §5.7、§7 `sealed`） |
 
 - `type: "secret"` 的字段由框架直接写进钥匙串；资源里只存 `{ "secret": "<名字>" }`，插件永远拿不到值，也不能写它。
+- `type: "ref"` 的字段存成 `{ "ref": "<资源编号>" }`（没选时 `{ "ref": null }`），内核据此记成引用：改名、删除目标时会提示，导出导入时跟着换编号。页面表单里绑定它的 `kind: "ref"` 字段拿到和交回的都是编号的文字，由内核换成这个形状（D498）；插件自己 `resources.update` 时要写 `{ "ref": id }`。
 - 带 `grants`、`secrets` 或 `type: "secret"` 的字段是**受保护字段**：插件不能改（只有用户能改），升级迁移也不能改（§9）。
 
 ### 4.2 `pages`（页面）
@@ -438,7 +439,7 @@ export default {
 
 ## 6. 视图树（`render` 返回的 `view`）
 
-内核严格校验每个节点：未知节点类型或字段 → `pluginError/badOutput`。只有四种节点。测试里用 `checkView(view)`（`plugins/_testing/view-check.ts`）检查，空数组 = 合法。
+内核严格校验每个节点：未知节点类型或字段 → `pluginError/badOutput`。共有八种节点：`form`、`text`、`table`、`link`（§6.1–6.4）、`image`（§6.4b）、`sequence`（§6.4c）、`conversation`（§6.4a，只有写作辅助的实现者用）、`flow`（§6.4d）。嵌入视图（§5.7 `embed`）只能用其中的 `text`、`table`、`link`、`image`、`sequence`，可交互的嵌入另外可以有不带 `bind` 的 `form`。节点的定义以 `crates/protocol` 的 `ViewNode` 为准。测试里用 `checkView(view)`（`plugins/_testing/view-check.ts`）检查，空数组 = 合法。
 
 ### 6.1 `form`
 
@@ -457,7 +458,7 @@ export default {
 |---|---|
 | `name`（必填） | 字段名 |
 | `label`（必填） | `Label`（直接给 `ctx.t("…")`） |
-| `kind`（必填） | `text`、`longtext`、`code`、`number`、`boolean`、`date`、`datetime`、`enum`、`secret`、`time`（`HH:MM[:SS]`，UTC）、`ref`（值是资源 id）、`multi`（从 `options` 里选多个，值是选中项的 `value` 按 `options` 的顺序用 `,` 连起来，所以 `value` 里不能有逗号；D477） |
+| `kind`（必填） | `text`、`longtext`、`code`、`number`、`boolean`、`date`、`datetime`、`enum`、`secret`、`time`（`HH:MM[:SS]`，UTC）、`ref`（值是资源 id；绑定到清单里声明为 `type: "ref"` 的字段时，内核存成 `{ "ref": id }` 并记成引用，页面拿到的仍是 id，D498）、`multi`（从 `options` 里选多个，值是选中项的 `value` 按 `options` 的顺序用 `,` 连起来，所以 `value` 里不能有逗号；D477）、`attachment`（放图片的区域，§6.4b）、`rows`（可以填的表，见上） |
 | `bind` | 编辑的页面值：资源页是 `name`、`description`、`tags`、`body.<键>`；其他页面是 `values` 里的名字。外壳负责未保存标记、⌘S、关闭前询问 |
 | `param` | `true`：运行参数，只在标签页状态里，不保存 |
 | `options` | `[{ value, label }]`（`enum`、`ref`、`multi`） |
@@ -468,6 +469,9 @@ export default {
 | `envValue`、`envSource` | 来自环境的值和来源名（只显示） |
 | `readOnly`、`required`、`maxLength` | 只读；必填（外壳检查，内核不查）；最多字符数 |
 | `kinds` | `ref` 字段可指向的 kind（全名，或本插件短名） |
+| `columns` | 只用于 `rows`：表的列（见上） |
+| `assist` | `{ off?, hint?, format? }`：`off: true` 时 AI 对话的“应用到”不写这个字段；`hint` 说这个字段该装什么 |
+| `refs` | 由内核填，插件不写：这个字段绑定的是声明了 `refs: true` 的文字字段（§4.1），外壳在里面给出引用的候选 |
 
 ### 6.2 `text`
 
@@ -517,7 +521,7 @@ export default {
 - `targetTab`：从这个页面开始的运行带上那个标签页的当前值（`input["target.draft"]`，不含密钥）和信息面板里写的说明（`input["target.description"]`）；标签页没开着时不带。
 - 同一页面上的表格不再撑满页面，按行数显示。
 
-### 6.4c `flow`（D487 §23，K4）
+### 6.4d `flow`（D487 §23，K4）
 
 `{ type: "flow", id, text, fields }`：一段 Markdown，`{{field:<名字>}}` 的地方是字段 `<名字>` 的输入控件（字段和 `form` 的一样，`bind` 或 `param`）。每个字段在文中恰好出现一次（否则 `badOutput`），最多 500 个。外壳把控件排在文字中间；长文字、代码单独成段；没有控件的行照常是 Markdown。像一张印好的、留着空的表。参考 `org.onedesk.document`。
 
@@ -525,7 +529,7 @@ export default {
 
 **页面的视图状态（D467）**：不由字段显示、只属于这个标签页的状态（例如笔记的“阅读/编辑”），用名为 `view.<名字>` 的页面参数保存。页面事件可以在返回的 `params` 里设置它（不需要对应的字段），之后 `render` 和 `onEvent` 的 `ctx.params` 里都有它；它**不会**交给运行。值是字符串，最长 1000 个字符。操作栏的切换按钮就用它，页面里不要再放同作用的控件（§0.5）。
 
-插件自己负责用这四种节点表达**空状态、错误状态、加载/未就绪状态**：例如没有数据时给一条 `tone: "muted"` 的 `text` 说明下一步；出错时给 `tone: "danger"` 的 `text`；需要用户先授权文件夹或配置连接时说明并提供按钮（页面 `event`/`command`）。颜色、间距、明暗主题由外壳和设计 token 负责，插件不管。
+插件自己负责用这些节点表达**空状态、错误状态、加载/未就绪状态**：例如没有数据时给一条 `tone: "muted"` 的 `text` 说明下一步；出错时给 `tone: "danger"` 的 `text`；需要用户先授权文件夹或配置连接时说明并提供按钮（页面 `event`/`command`）。颜色、间距、明暗主题由外壳和设计 token 负责，插件不管。
 
 ---
 

@@ -6,6 +6,8 @@ import plugin from "./main.js";
 import { check, holds, lookupIn, parseLine } from "./compare.js";
 // @ts-ignore
 import { reportOf } from "./log.js";
+// @ts-ignore
+import { migrateStep } from "./step.js";
 import { checkView, registry } from "../../plugins/_testing/view-check";
 
 const manifest = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
@@ -207,6 +209,36 @@ describe("carrying out a flow (D487 §25.4)", () => {
     expect(md).toContain("## ✓ 健康检查");
     expect(md).toContain("- ✓ @健康检查.status = 200");
     expect(reportOf({ t, locale: "zh-CN" }, log)).toContain("| version |");
+  });
+
+  it("a step in a chapter finds its book's flow; what it runs is a reference ({ ref }), or the id written before 0.1.1", async () => {
+    const w = world(
+      [
+        ["s1", "新的", { target: { ref: "x" } }],
+        ["s2", "旧的", { target: "y" }],
+      ],
+      { x: { status: "ok", output: { type: "text", text: "x" }, ms: 1 }, y: { status: "ok", output: { type: "text", text: "y" }, ms: 1 } },
+    );
+    // A part with a chapter in it: 书 → 篇 → 章 → 步骤.
+    w.res.set("pt", { id: "pt", kind: "core:group", name: "第一篇", parentId: "bk", body: {} });
+    w.res.set("ch", { id: "ch", kind: "core:group", name: "第一章", parentId: "pt", body: {} });
+    w.res.get("s1")!.parentId = "ch";
+    const { actions, pages } = registry(plugin);
+    const one = await actions.runOne(w.ctx("s1"), {});
+    expect(one.failed).toBeUndefined();
+    expect(JSON.stringify(one.output)).toContain("完成");
+    expect(w.calls.map((c: any) => c[0])).toEqual(["x"]);
+    expect(w.log().body.steps.s1).toMatchObject({ state: "ok" });
+    expect(JSON.stringify((await pages.step.render(w.ctx("s1"))).view)).not.toContain("还没运行过");
+    await actions.runOne(w.ctx("s2"), {});
+    expect(w.calls.map((c: any) => c[0])).toEqual(["x", "y"]);
+  });
+
+  it("0.1.0's “what it runs” (the id's text) becomes a reference", () => {
+    expect(migrateStep({ text: "a", target: "q1" })).toEqual({ text: "a", target: { ref: "q1" } });
+    expect(migrateStep({ text: "a", target: "" })).toEqual({ text: "a", target: { ref: null } });
+    expect(migrateStep({ text: "a", target: { ref: "q1" } })).toBeNull();
+    expect(migrateStep({ text: "a", target: null })).toBeNull();
   });
 
   it("roles in a book; the manifest; every key in every language", async () => {

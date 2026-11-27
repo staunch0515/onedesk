@@ -11,14 +11,25 @@ import { currentLog, flowOfBook } from "./flow.js";
 export const RUNNABLE = ["org.onedesk.http:request", "org.onedesk.sql:query", "org.onedesk.command:command", "org.onedesk.script:script", "org.onedesk.prompt:prompt"];
 const MARK = { ok: "✓", failed: "✗", skipped: "⏭", waiting: "⏸", confirmed: "✓" };
 
-/** The step's record in its flow's current log, with the log. */
+/** How far up a step looks for the book with its flow (a step may sit in a part, a chapter, a section…). */
+const MAX_UP = 32;
+
+/** The step's record in its flow's current log, with the log. The book is the nearest one above with a flow. */
 export async function lastOf(ctx, step) {
-  const book = await parentOf(ctx, step);
-  if (!book) return {};
-  const flow = await flowOfBook(ctx, book.id);
-  if (!flow) return { book };
-  const log = await currentLog(ctx, flow.id);
-  return { book, flow, log, rec: log && log.body.steps ? log.body.steps[step.id] : null };
+  let book = null;
+  let at = step;
+  for (let i = 0; i < MAX_UP; i += 1) {
+    const up = await parentOf(ctx, at);
+    if (!up) break;
+    book = book || up;
+    const flow = await flowOfBook(ctx, up.id);
+    if (flow) {
+      const log = await currentLog(ctx, flow.id);
+      return { book: up, flow, log, rec: log && log.body.steps ? log.body.steps[step.id] : null };
+    }
+    at = up;
+  }
+  return book ? { book } : {};
 }
 
 const short = (v) => {
@@ -99,6 +110,12 @@ export async function runOneAction(ctx) {
   await ctx.host.resources.update(log.id, { "body.steps": steps });
   const text = `${MARK[rec.state] || "·"} ${say(ctx, `state.${rec.state}`)}${rec.error ? ` — ${rec.error}` : ""}`;
   return rec.state === "failed" ? { output: { type: "text", text }, failed: { message: text } } : { output: { type: "text", text } };
+}
+
+/** 0.1.0 kept “what it runs” as the id's text, so it was not a reference; from 0.1.1 it is `{ ref: id }`. */
+export function migrateStep(body) {
+  if (!body || typeof body.target !== "string") return null;
+  return { ...body, target: { ref: body.target || null } };
 }
 
 export { STEP, carryOn, stepsOf };
