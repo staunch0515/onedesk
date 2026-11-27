@@ -36,7 +36,6 @@ export { Page, PageHeader, PageBody, Stack, type PageProps, type PageHeaderProps
 export { Section, type SectionProps } from "./components/section";
 export { Text, type TextProps } from "./components/text";
 export { CommandPalette, type CommandPaletteProps, type CommandGroup, type CommandItem } from "./components/command-palette";
-export { Markdown, type MarkdownProps } from "./components/markdown";
 export { isOpenableUrl, normalizeLinkHref } from "./components/open-url";
 export { MarkdownText, renderMarkdown, type CallValue, type MarkdownTextProps, type ReferenceState } from "./components/markdown-text";
 export { EmbedBlock, type EmbedBlockProps } from "./components/embed-block";
