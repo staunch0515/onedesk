@@ -21,21 +21,13 @@ struct HostState {
 }
 
 fn builtin_plugins_dir() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("ONEDESK_BUILTIN_PLUGINS") {
-        return Some(PathBuf::from(p));
-    }
     // Debug builds only: the checkout's plugins. Release builds must not embed the builder's path.
     #[cfg(debug_assertions)]
-    {
-        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins");
-        if dev.is_dir() {
-            return Some(dev);
-        }
-    }
-    // Release bundle: `OneDesk.app/Contents/Resources/plugins`.
-    let exe = std::env::current_exe().ok()?;
-    let bundled = exe.parent()?.parent()?.join("Resources").join("plugins");
-    bundled.is_dir().then_some(bundled)
+    let dev = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins"));
+    #[cfg(not(debug_assertions))]
+    let dev = None;
+    // The variable, then the checkout (debug), then `OneDesk.app/Contents/Resources/plugins`.
+    onedesk_host::plugins::bundled_dir_or(dev)
 }
 
 /// The window's label is its `client` id: interface state is kept per client.
@@ -129,7 +121,7 @@ async fn pick_save_file(app: tauri::AppHandle, name: Option<String>) -> Option<S
 #[tauri::command]
 async fn open_external(url: String) -> Result<(), String> {
     // `open` is waited for, so it runs off the async threads; a failure goes back to the interface (D380).
-    tauri::async_runtime::spawn_blocking(move || onedesk_host::external::open_external(&url).map_err(|e| e.to_string()))
+    tauri::async_runtime::spawn_blocking(move || onedesk_host::open_link::open_external(&url).map_err(|e| e.to_string()))
         .await
         .map_err(|e| e.to_string())?
 }

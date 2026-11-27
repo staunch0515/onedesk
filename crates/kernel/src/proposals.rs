@@ -475,7 +475,7 @@ impl Inner {
         body.insert("items".into(), Value::Array(items));
         body.insert("reviewedBy".into(), json!(Actor::User.as_text()));
         if let Some(n) = p.comment.as_ref().map(|n| n.trim()).filter(|n| !n.is_empty()) {
-            let (n, _) = crate::mcp::cut_chars(n, MAX_COMMENT);
+            let (n, _) = crate::ai_tools::cut_chars(n, MAX_COMMENT);
             body.insert("reviewComment".into(), json!(n));
         }
         let summary = json!({ "proposer": proposer, "accepted": accepted, "rejected": rejected, "void": void });

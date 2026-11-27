@@ -187,7 +187,7 @@ impl Inner {
                     if it.title.chars().count() > MAX_SEQUENCE_TITLE {
                         return Err(bad(&format!("a title is over {MAX_SEQUENCE_TITLE} characters")));
                     }
-                    if it.args.as_ref().is_some_and(|a| crate::runs::json_size(a) > crate::transfer::MAX_EMBED_ARGS) {
+                    if it.args.as_ref().is_some_and(|a| crate::runs::json_size(a) > crate::embed::MAX_EMBED_ARGS) {
                         return Err(bad("args over 4 KB"));
                     }
                     if let Some(r) = &it.resource {
@@ -391,9 +391,9 @@ impl Inner {
         let relevance = o.rank == Some(SearchRank::Relevance);
         if let Some(text) = text.filter(|_| any || relevance || force_rank) {
             // Round 18 (X6): ranked; every candidate is read, ordered, then paged.
-            let words = crate::round18::query_words(text)?;
+            let words = crate::search::query_words(text)?;
             let mut cands = self.search_candidates(&words, any, &wheres, &args)?;
-            crate::round18::rank(&mut cands, &words, relevance);
+            crate::search::rank(&mut cands, &words, relevance);
             let total = cands.len() as u32;
             let page: Vec<_> = cands.into_iter().skip(offset as usize).take(limit as usize).collect();
             let mut rows = Vec::new();
@@ -415,7 +415,7 @@ impl Inner {
             // index, short ones fuzzily (round 17, `search_words`) — as `search.query`.
             join = "JOIN search s ON s.rowid = r.rowid";
             let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-            crate::round2::search_words(&words, &mut args, &mut wheres);
+            crate::search::search_words(&words, &mut args, &mut wheres);
         }
         let from = format!("FROM resources r {join} WHERE {}", wheres.join(" AND "));
         let total: u32 = self.read(|c| {

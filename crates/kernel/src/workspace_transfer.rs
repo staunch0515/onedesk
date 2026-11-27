@@ -1,38 +1,30 @@
-//! Round 5 methods (docs/handoff/round5-plan.md §3–§7): reference queries, known parameters,
-//! workspace export / import (kernel-design §3.5, D324–D326) and exporting a run's table (D328).
+//! Export and import of a whole workspace as a folder of files (the export file format, the
+//! import plan and its write, the checks on both sides), and the paths outside the data folder
+//! that exports may write to.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use onedesk_protocol::method5 as M;
 use onedesk_protocol::*;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::kernel::{parse, Inner};
+use crate::kernel::Inner;
 use crate::manifest::{DeclType, KindDecl, Registry};
 use crate::pipeline::{Actor, Command, Tx};
 use crate::refs::RefRow;
 use crate::store::{self, Row, KIND_CONFIG, KIND_ENV, KIND_GROUP, TREE_PLUGIN_STATE, TREE_RESOURCES};
 use crate::util::*;
 
-pub const METHODS: &[&str] =
-    &[M::REFS_OUTGOING, M::REFS_INCOMING, M::RESOURCE_EMBED, M::RESOURCE_EMBED_ACT, M::REFS_SUGGEST, M::REFS_REWRITE, M::PARAMS_KNOWN, M::WORKSPACE_EXPORT, M::WORKSPACE_IMPORT_PREVIEW, M::WORKSPACE_IMPORT, M::RUN_EXPORT];
-
 pub const EXPORT_FORMAT: &str = "onedesk-export";
 pub const EXPORT_VERSION: u32 = 1;
-
-fn to_value<T: Serialize>(v: T) -> KResult<Value> {
-    serde_json::to_value(v).map_err(internal)
-}
 
 fn db_err(e: rusqlite::Error) -> ProtocolError {
     internal(e)
 }
 
-fn write_failed(e: std::io::Error) -> ProtocolError {
+pub(crate) fn write_failed(e: std::io::Error) -> ProtocolError {
     let mut x = invalid("writeFailed");
     x.detail = Some(e.to_string());
     x
@@ -405,513 +397,29 @@ fn valid_body(decl: Option<&KindDecl>, r: &ExportResource) -> bool {
     })
 }
 
-/// D481: an embed view, serialized, at most this many bytes.
-const MAX_EMBED_BYTES: usize = 512 * 1024;
-/// D487 §13 (K-e): the largest `args` an embed may be asked with (serialized).
-pub const MAX_EMBED_ARGS: usize = 4 * 1024;
-/// D487 §17 (K3): the longest inline answer, and how many results are kept.
-pub const MAX_INLINE_TEXT: usize = 200;
-pub const EMBED_CACHE_SIZE: usize = 1000;
-/// D487 §19 (K11): buttons one embedded view may have.
-pub const MAX_EMBED_ACTIONS: usize = 4;
-
-/// D487 §17: results of calls, kept by everything they depend on; the oldest go first.
-#[derive(Default)]
-pub struct EmbedCache {
-    map: HashMap<String, (u64, EmbedResult)>,
-    tick: u64,
-}
-
-impl EmbedCache {
-    pub fn get(&mut self, k: &str) -> Option<EmbedResult> {
-        self.tick += 1;
-        let t = self.tick;
-        self.map.get_mut(k).map(|e| {
-            e.0 = t;
-            e.1.clone()
-        })
+/// Rows in tree order: per tree, parents before children, siblings by position.
+fn depth_first(rows: Vec<(Row, Option<String>)>) -> Vec<(Row, Option<String>)> {
+    let ids: BTreeSet<String> = rows.iter().map(|(r, _)| r.id.clone()).collect();
+    let mut children: BTreeMap<Option<String>, Vec<(Row, Option<String>)>> = BTreeMap::new();
+    for (r, k) in rows {
+        let p = r.parent_id.clone().filter(|p| ids.contains(p));
+        children.entry(p).or_default().push((r, k));
     }
-
-    pub fn put(&mut self, k: String, v: EmbedResult) {
-        self.tick += 1;
-        if self.map.len() >= EMBED_CACHE_SIZE {
-            if let Some(old) = self.map.iter().min_by_key(|(_, e)| e.0).map(|(k, _)| k.clone()) {
-                self.map.remove(&old);
-            }
+    for v in children.values_mut() {
+        v.sort_by(|(a, _), (b, _)| (&a.tree, a.pos, &a.id).cmp(&(&b.tree, b.pos, &b.id)));
+    }
+    let mut out = Vec::new();
+    let mut stack: Vec<(Row, Option<String>)> = children.remove(&None).unwrap_or_default().into_iter().rev().collect();
+    while let Some((r, k)) = stack.pop() {
+        if let Some(kids) = children.remove(&Some(r.id.clone())) {
+            stack.extend(kids.into_iter().rev());
         }
-        self.map.insert(k, (self.tick, v));
+        out.push((r, k));
     }
-}
-
-/// D481: whether the reference is written `![[…]]`, and its section (none when the target's whole name is the text).
-/// D487 §17: whether a reference is a call (`[[=…]]`, or `![[…]]` with parameters), and its parameters as written.
-fn call_of(text: &str, embed: Option<bool>) -> (Option<bool>, Option<String>) {
-    let p = crate::refs::parse(text);
-    let params = p.params.filter(|x| !x.is_empty());
-    ((p.call || (embed == Some(true) && params.is_some())).then_some(true), params)
-}
-
-fn mark_of(src: &Row, r: &crate::refs::RefRow, target_name: Option<&str>) -> (Option<bool>, Option<String>) {
-    let key = r.field.strip_prefix("body.").unwrap_or(&r.field);
-    let embed = src
-        .body
-        .get(key)
-        .and_then(Value::as_str)
-        .and_then(|t| crate::refs::marks(t).into_iter().nth(r.seq as usize))
-        .is_some_and(|m| m.embed && m.text == r.text);
-    let section = match crate::refs::parse(&r.text).section {
-        Some(s) if target_name != Some(r.text.as_str()) => Some(s),
-        _ => None,
-    };
-    (embed.then_some(true), section)
+    out
 }
 
 impl Inner {
-    pub async fn handle5(&self, m: &str, params: Value) -> Option<KResult<Value>> {
-        Some(match m {
-            M::REFS_OUTGOING => parse::<RefsParams>(params).and_then(|p| self.refs_outgoing(&p.id)).and_then(to_value),
-            M::REFS_INCOMING => parse::<RefsParams>(params).and_then(|p| self.refs_incoming(&p.id)).and_then(to_value),
-            M::REFS_SUGGEST => parse::<RefsSuggestParams>(params).and_then(|p| self.refs_suggest(p)).and_then(to_value),
-            M::REFS_REWRITE => match parse::<RefsRewriteParams>(params) {
-                Ok(p) => self.refs_rewrite(p).await.and_then(to_value),
-                Err(e) => Err(e),
-            },
-            M::RESOURCE_EMBED => match parse::<ResourceEmbedParams>(params) {
-                Ok(p) => self.resource_embed(p).await.and_then(to_value),
-                Err(e) => Err(e),
-            },
-            M::RESOURCE_EMBED_ACT => match parse::<ResourceEmbedActParams>(params) {
-                Ok(p) => self.resource_embed_act(p).await.and_then(to_value),
-                Err(e) => Err(e),
-            },
-            M::PARAMS_KNOWN => to_value(crate::policy::known()),
-            M::WORKSPACE_EXPORT => match parse::<WorkspaceFolderParams>(params) {
-                Ok(p) => self.export(&p.folder).await.and_then(to_value),
-                Err(e) => Err(e),
-            },
-            M::WORKSPACE_IMPORT_PREVIEW => parse::<WorkspaceFolderParams>(params).and_then(|p| self.import_preview(&p.folder)).and_then(to_value),
-            M::WORKSPACE_IMPORT => match parse::<ImportParams>(params) {
-                Ok(p) => self.import(p).await.and_then(to_value),
-                Err(e) => Err(e),
-            },
-            M::RUN_EXPORT => match parse::<RunExportParams>(params) {
-                Ok(p) => self.run_export(p).await.and_then(to_value),
-                Err(e) => Err(e),
-            },
-            _ => return None,
-        })
-    }
-
-    /* ---------------------------------------------------------------- references */
-
-    fn named(&self, r: &Row) -> NamedRef {
-        NamedRef { id: r.id.clone(), name: r.name.clone() }
-    }
-
-    fn ref_target(&self, target: Option<&str>) -> KResult<(Option<NamedRef>, RefState)> {
-        let Some(t) = target else { return Ok((None, RefState::Missing)) };
-        Ok(match self.read(|c| store::get_any(c, t))? {
-            Some(r) if r.deleted_at.is_some() => (Some(self.named(&r)), RefState::Deleted),
-            Some(r) => (Some(self.named(&r)), RefState::Ok),
-            None => (None, RefState::Missing),
-        })
-    }
-
-    /// Round 6: the label the source kind's declaration gives the field (`body.<key>`), if any.
-    fn field_label(&self, src: &Row, field: &str) -> Option<Label> {
-        let key = field.strip_prefix("body.")?;
-        let (p, k) = self.registry.kind_at(&src.kind, src.plugin_version.as_deref()).or_else(|| self.registry.kind(&src.kind))?;
-        k.fields.get(key)?.label.as_deref().map(|l| p.label(l))
-    }
-
-    fn visible_row(&self, id: &str) -> KResult<Row> {
-        match self.read(|c| store::get_any(c, id))? {
-            Some(r) if !self.hidden_tree(&r) => Ok(r),
-            _ => Err(not_found("resource")),
-        }
-    }
-
-    /// D487 §17: `{{name}}` in a parameter value, filled from the environment `env` (as `host.params.get` finds it);
-    /// a name that has no value stays as written.
-    fn fill_env(&self, env: Option<&str>, value: &str) -> KResult<String> {
-        let mut out = String::new();
-        let mut rest = value;
-        while let Some(i) = rest.find("{{") {
-            out.push_str(&rest[..i]);
-            let after = &rest[i + 2..];
-            match after.find("}}") {
-                Some(j) => {
-                    let name = &after[..j];
-                    let ok = !name.is_empty() && name.chars().count() <= 64 && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
-                    let found = if ok { self.resolve_param(ParamsResolveParams { env_id: env.map(String::from), name: name.to_string() }).ok().filter(|r| r.found) } else { None };
-                    match found {
-                        Some(r) => out.push_str(&r.value),
-                        None => out.push_str(&rest[i..i + 2 + j + 2]),
-                    }
-                    rest = &after[j + 2..];
-                }
-                None => {
-                    out.push_str(&rest[i..]);
-                    rest = "";
-                }
-            }
-        }
-        out.push_str(rest);
-        Ok(out)
-    }
-
-    /// D481 `resource.embed`: what `id` shows where another resource embeds it. Its plugin's `embed` (when the kind
-    /// declares it and the plugin runs) gives a read-only view — text, table and link nodes only, at most
-    /// `MAX_EMBED_BYTES`, in the environment of the tab it is shown on; otherwise only the card's facts come back.
-    pub async fn resource_embed(&self, p: ResourceEmbedParams) -> KResult<EmbedResult> {
-        // D487 §23 (K6): in a stamped resource, a reference shows what it showed then.
-        if let Some(w) = p.within.as_deref() {
-            if let Some(frozen) = self.frozen_embed(w, &p)? {
-                return Ok(frozen);
-            }
-        }
-        let row = self.visible_row(&p.id)?;
-        if row.deleted_at.is_some() || !crate::refs::referenceable(&row) {
-            return Err(not_found("resource"));
-        }
-        let meta = self.row_meta(&row);
-        let mut out = EmbedResult {
-            id: row.id.clone(),
-            name: row.name.clone(),
-            icon: meta.icon.clone(),
-            kind_label: Some(meta.label.clone()),
-            description: (!row.description.is_empty()).then(|| row.description.clone()),
-            view: None,
-            section_missing: None,
-            refs: self.refs_outgoing(&row.id)?,
-            path: self.read(|c| store::ancestors(c, &row))?.into_iter().map(|a| a.name).collect(),
-            text: None,
-            error: None,
-            bad_params: None,
-            args: None,
-            actions: None,
-            values: None,
-        };
-        // D487 §17 (K3): the parameters written after `|`, environment values filled in; given to the kind as `args`.
-        let mut call_args: Option<serde_json::Map<String, Value>> = match &p.args {
-            Some(Value::Object(m)) => Some(m.clone()),
-            _ => None,
-        };
-        if let Some(raw) = p.params.as_deref().filter(|r| !r.trim().is_empty()) {
-            let Some(list) = crate::refs::read_params(raw) else {
-                out.bad_params = Some(true);
-                return Ok(out);
-            };
-            let mut shown = std::collections::BTreeMap::new();
-            let m = call_args.get_or_insert_with(Default::default);
-            for (name, value) in list {
-                let v = self.fill_env(p.env_id.as_deref(), &value)?;
-                m.insert(name.clone(), Value::String(v.clone()));
-                shown.insert(name, v);
-            }
-            out.args = Some(shown);
-        }
-        let inline = p.inline == Some(true);
-        let Some((plugin, kind)) = self.registry.kind_at(&row.kind, row.plugin_version.as_deref()) else { return Ok(out) };
-        if !kind.embed || meta.state != NodeState::Ok || !self.plugin_enabled(&plugin.id) {
-            return Ok(out);
-        }
-        // D487 §17: calls are kept a while (same resource version, section, parameters, environment and language).
-        let key = (inline || p.params.is_some()).then(|| {
-            let epoch = self.read(|c| c.query_row(
-                "SELECT COALESCE(MAX(updated_at), 0) || ':' || COUNT(*) || ':' || COALESCE(MAX(rev), 0) FROM resources WHERE kind IN (?1, ?2)",
-                [store::KIND_ENV, store::KIND_CONFIG],
-                |r| r.get::<_, String>(0),
-            )).unwrap_or_default();
-            format!(
-                "{}|{}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}",
-                row.id, row.rev, row.plugin_version, p.section, p.env_id, p.locale, inline, Value::Object(call_args.clone().unwrap_or_default()), epoch, plugin.version
-            )
-        });
-        if let Some(k) = &key {
-            if let Some(hit) = self.embed_cache.lock().unwrap().get(k) {
-                return Ok(hit.clone());
-            }
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct EmbedOut {
-            view: Vec<ViewNode>,
-            #[serde(default, rename = "sectionMissing")]
-            section_missing: bool,
-            /// D487 §19 (K11).
-            #[serde(default)]
-            actions: Option<Vec<TableRowAction>>,
-            #[serde(default)]
-            values: Option<std::collections::BTreeMap<String, String>>,
-        }
-        // D487 §13 (K-e): the caller's arguments go to the kind as they are.
-        if p.args.as_ref().is_some_and(|a| crate::runs::json_size(a) > MAX_EMBED_ARGS) {
-            return Err(invalid_params("args: at most 4 KB"));
-        }
-        let resource = serde_json::to_value(self.resource(&row)?).map_err(internal)?;
-        let resource = crate::deps::without_secrets(resource, &self.secret_fields(&row.kind, row.plugin_version.as_deref()));
-        let ctx = json!({ "resource": resource, "envId": p.env_id, "locale": p.locale, "params": {} });
-        let info = crate::sandbox::CallInfo { env_id: p.env_id.clone(), resource_id: Some(row.id.clone()), ..Default::default() };
-        let bad = |why: String| {
-            let mut e = err_p(ErrorCode::PluginError, &[("reason", "badOutput"), ("plugin", &plugin.id)]);
-            e.detail = Some(format!("embed: {why}"));
-            e
-        };
-        let args = call_args.map(Value::Object);
-        let ask = if inline { json!({ "section": p.section, "args": args, "inline": true }) } else { json!({ "section": p.section, "args": args }) };
-        let raw = self.call_version(plugin, "kinds", &kind.id, "embed", json!([ctx, ask]), info, None, None).await.map_err(|e| e.to_protocol())?;
-        if inline {
-            // D487 §17: an inline call answers one line.
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct InlineOut {
-                text: String,
-                #[serde(default)]
-                error: bool,
-            }
-            let answer: InlineOut = serde_json::from_value(raw).map_err(|e| bad(e.to_string()))?;
-            if answer.text.contains('\n') || answer.text.chars().count() > MAX_INLINE_TEXT {
-                return Err(bad("an inline answer is one line of at most 200 characters".into()));
-            }
-            out.text = Some(answer.text);
-            out.error = answer.error.then_some(true);
-            if let Some(k) = key {
-                self.embed_cache.lock().unwrap().put(k, out.clone());
-            }
-            return Ok(out);
-        }
-        if serde_json::to_vec(&raw).map(|v| v.len()).unwrap_or(usize::MAX) > MAX_EMBED_BYTES {
-            return Err(bad("too large".into()));
-        }
-        let mut answer: EmbedOut = serde_json::from_value(raw).map_err(|e| bad(e.to_string()))?;
-        self.check_embed_view(plugin, &row.id, &mut answer.view, answer.actions.as_deref()).map_err(bad)?;
-        self.check_tables(plugin, Some(&row.id), &mut answer.view)?;
-        out.actions = answer.actions.filter(|a| !a.is_empty());
-        out.values = answer.values.filter(|v| !v.is_empty());
-        out.view = Some(answer.view);
-        out.section_missing = answer.section_missing.then_some(true);
-        if let Some(k) = key {
-            self.embed_cache.lock().unwrap().put(k, out.clone());
-        }
-        Ok(out)
-    }
-
-    /// D487 §13, §19: what an embedded view may hold — text, tables, links, images, sequences, and (K11) forms whose
-    /// fields are bound to nothing (their values stay with the embed); at most `MAX_EMBED_ACTIONS` buttons.
-    fn check_embed_view(&self, _plugin: &crate::manifest::Plugin, _id: &str, view: &mut [ViewNode], actions: Option<&[TableRowAction]>) -> Result<(), String> {
-        for n in view.iter() {
-            match n {
-                ViewNode::Text { .. } | ViewNode::Table { .. } | ViewNode::Link { .. } | ViewNode::Image { .. } | ViewNode::Sequence { .. } => {}
-                ViewNode::Form { fields, .. } => {
-                    if fields.iter().any(|f| f.bind.is_some()) {
-                        return Err("a form in an embedded view binds nothing".into());
-                    }
-                }
-                _ => return Err("only text, table, link, image, sequence and form nodes".into()),
-            }
-        }
-        if let Some(a) = actions {
-            if a.len() > MAX_EMBED_ACTIONS || a.iter().any(|x| x.id.is_empty()) {
-                return Err(format!("at most {MAX_EMBED_ACTIONS} buttons, each with an id"));
-            }
-        }
-        Ok(())
-    }
-
-    /// D487 §19 (K11) `resource.embedAct`: the reader clicked a button inside an embedded view. The kind's
-    /// `embedAct(ctx, { section, args, action, values })` answers `{ view?, actions?, message? }`; as a user's act, it may
-    /// write the plugin's own resources (audited as the plugin), as a page event may.
-    pub async fn resource_embed_act(&self, p: ResourceEmbedActParams) -> KResult<EmbedActResult> {
-        let row = self.visible_row(&p.id)?;
-        if row.deleted_at.is_some() || !crate::refs::referenceable(&row) {
-            return Err(not_found("resource"));
-        }
-        if p.action.is_empty() || p.values.len() > 200 || p.values.values().any(|v| v.chars().count() > 20_000) {
-            return Err(invalid_params("action and values"));
-        }
-        let Some((plugin, kind)) = self.registry.kind_at(&row.kind, row.plugin_version.as_deref()) else { return Err(invalid("noEmbedAct")) };
-        if !kind.embed || !self.plugin_enabled(&plugin.id) {
-            return Err(invalid("noEmbedAct"));
-        }
-        let mut call_args: Option<serde_json::Map<String, Value>> = match &p.args {
-            Some(Value::Object(m)) => Some(m.clone()),
-            _ => None,
-        };
-        if let Some(raw) = p.params.as_deref().filter(|r| !r.trim().is_empty()) {
-            let list = crate::refs::read_params(raw).ok_or_else(|| invalid("badParams"))?;
-            let m = call_args.get_or_insert_with(Default::default);
-            for (name, value) in list {
-                let v = self.fill_env(p.env_id.as_deref(), &value)?;
-                m.insert(name, Value::String(v));
-            }
-        }
-        let resource = serde_json::to_value(self.resource(&row)?).map_err(internal)?;
-        let resource = crate::deps::without_secrets(resource, &self.secret_fields(&row.kind, row.plugin_version.as_deref()));
-        let ctx = json!({ "resource": resource, "envId": p.env_id, "locale": p.locale, "params": {} });
-        let info = crate::sandbox::CallInfo { env_id: p.env_id.clone(), resource_id: Some(row.id.clone()), page_event: true, ..Default::default() };
-        let ask = json!({ "section": p.section, "args": call_args.map(Value::Object), "action": p.action, "values": p.values });
-        let bad = |why: String| {
-            let mut e = err_p(ErrorCode::PluginError, &[("reason", "badOutput"), ("plugin", &plugin.id)]);
-            e.detail = Some(format!("embedAct: {why}"));
-            e
-        };
-        let raw = self.call_version(plugin, "kinds", &kind.id, "embedAct", json!([ctx, ask]), info, None, None).await.map_err(|e| e.to_protocol())?;
-        if raw.is_null() {
-            return Ok(EmbedActResult::default());
-        }
-        if serde_json::to_vec(&raw).map(|v| v.len()).unwrap_or(usize::MAX) > MAX_EMBED_BYTES {
-            return Err(bad("too large".into()));
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct ActOut {
-            #[serde(default)]
-            view: Option<Vec<ViewNode>>,
-            #[serde(default)]
-            actions: Option<Vec<TableRowAction>>,
-            #[serde(default)]
-            values: Option<std::collections::BTreeMap<String, String>>,
-            #[serde(default)]
-            message: Option<Label>,
-        }
-        let mut answer: ActOut = serde_json::from_value(raw).map_err(|e| bad(e.to_string()))?;
-        if let Some(v) = answer.view.as_mut() {
-            self.check_embed_view(plugin, &row.id, v, answer.actions.as_deref()).map_err(bad)?;
-            self.check_tables(plugin, Some(&row.id), v)?;
-        } else if let Some(a) = answer.actions.as_deref() {
-            self.check_embed_view(plugin, &row.id, &mut [], Some(a)).map_err(bad)?;
-        }
-        Ok(EmbedActResult { view: answer.view, actions: answer.actions, values: answer.values, message: answer.message })
-    }
-
-    /// D482 `refs.suggest`: resources whose name holds `text` (its name part; a path narrows them down), exact names
-    /// first, then those that start with it, then the rest, each by name; with where it is and the shortest text that
-    /// means only it.
-    pub fn refs_suggest(&self, p: RefsSuggestParams) -> KResult<Vec<RefSuggestion>> {
-        let limit = p.limit.unwrap_or(20).clamp(1, 50) as usize;
-        let parsed = crate::refs::parse(&p.text);
-        let want = parsed.name.to_lowercase();
-        let rows: Vec<Row> = self.read(|c| {
-            let mut st = c.prepare_cached(&format!(
-                "SELECT {} FROM resources WHERE deleted_at IS NULL AND instr(lower(name), ?1) > 0 ORDER BY name LIMIT 1000",
-                store::COLUMNS
-            ))?;
-            let v = st.query_map([&want], store::from_row)?.collect::<Result<Vec<_>, _>>();
-            v
-        })?;
-        let mut hits: Vec<(u8, Row, Vec<String>)> = Vec::new();
-        for r in rows {
-            if !crate::refs::referenceable(&r) || self.hidden_tree(&r) || !self.in_stored_tree(&r) {
-                continue;
-            }
-            let path: Vec<String> = self.read(|c| store::ancestors(c, &r))?.into_iter().map(|a| a.name).collect();
-            if !parsed.path.is_empty() && !(parsed.path.len() <= path.len() && path[path.len() - parsed.path.len()..] == parsed.path[..]) {
-                continue;
-            }
-            let lower = r.name.to_lowercase();
-            let rank = if lower == want { 0 } else if lower.starts_with(&want) { 1 } else { 2 };
-            hits.push((rank, r, path));
-        }
-        hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)).then_with(|| a.2.cmp(&b.2)));
-        hits.truncate(limit);
-        let mut memo = HashMap::new();
-        let mut out = Vec::new();
-        for (_, r, path) in hits {
-            let (short, name) = self.read(|c| crate::refs::shortest(c, &r))?;
-            let info = self.resource_info(&r, &mut memo);
-            out.push(RefSuggestion {
-                id: r.id.clone(),
-                name: r.name.clone(),
-                icon: info.icon,
-                kind_label: info.kind_label,
-                path,
-                write: crate::refs::Parsed::default().write(&short, &name),
-            });
-        }
-        Ok(out)
-    }
-
-    /// D482 `refs.rewrite`: one reference written again as the shortest text that means only its target (keeping `!`,
-    /// `=`, the section and the parameters). An ordinary write of the source: in its history, undoable.
-    pub async fn refs_rewrite(&self, p: RefsRewriteParams) -> KResult<RefsRewriteResult> {
-        let src = self.live_row(&p.source)?;
-        let key = p.field.strip_prefix("body.").ok_or_else(|| invalid_params("field"))?.to_string();
-        let row = self
-            .read(|c| crate::refs::rows_of(c, &src.id))?
-            .into_iter()
-            .find(|r| r.field == p.field && r.seq == i64::from(p.seq))
-            .ok_or_else(|| not_found("reference"))?;
-        let target = row.target.clone().ok_or_else(|| invalid("noTarget"))?;
-        let target = self.live_row(&target)?;
-        let text = src.body.get(&key).and_then(Value::as_str).unwrap_or_default().to_string();
-        let m = crate::refs::marks(&text).into_iter().nth(p.seq as usize).filter(|m| m.text == row.text).ok_or_else(|| invalid("changed"))?;
-        let (path, name) = self.read(|c| crate::refs::shortest(c, &target))?;
-        let inner = crate::refs::parse(&m.text).write(&path, &name);
-        let new_text = format!("{}[[{}]]{}", &text[..m.start], inner, &text[m.end..]);
-        let mut changes = BTreeMap::new();
-        changes.insert(p.field.clone(), Value::String(new_text));
-        let changes = crate::pipeline::Changes::from_bind_map(&changes)?;
-        self.execute(crate::pipeline::Actor::User, crate::pipeline::Command::Update { id: src.id.clone(), changes, basis: None, overwrite: vec![] }).await?;
-        Ok(RefsRewriteResult { text: inner })
-    }
-
-    pub fn refs_outgoing(&self, id: &str) -> KResult<Vec<RefInfo>> {
-        let src = self.visible_row(id)?;
-        let mut out = Vec::new();
-        for r in self.read(|c| crate::refs::rows_of(c, id))? {
-            let (target, state) = self.ref_target(r.target.as_deref())?;
-            let field_label = self.field_label(&src, &r.field);
-            let (embed, section) = mark_of(&src, &r, target.as_ref().map(|t| t.name.as_str()));
-            // D482: what is written may mean several resources, or no longer lead to the target.
-            let (ambiguous, stale, place) = self.read(|c| {
-                let exact = crate::refs::named(c, &r.text)?;
-                let n = if exact.is_empty() { crate::refs::candidates(c, &r.text)?.len() } else { exact.len() };
-                let path = crate::refs::parse(&r.text).path;
-                let stale = match (&r.target, exact.is_empty() && !path.is_empty()) {
-                    (Some(t), true) => match store::get(c, t)? {
-                        Some(row) => !crate::refs::path_matches(c, &row, &path)?,
-                        None => false,
-                    },
-                    _ => false,
-                };
-                let place = match (&r.target, n > 1 || stale) {
-                    (Some(t), true) => match store::get(c, t)? {
-                        Some(row) => Some(store::ancestors(c, &row)?.into_iter().map(|a| a.name).collect::<Vec<_>>()),
-                        None => None,
-                    },
-                    _ => None,
-                };
-                Ok(((n > 1).then_some(n as u32), stale.then_some(true), place))
-            })?;
-            let (call, params) = call_of(&r.text, embed);
-            out.push(RefInfo { source: self.named(&src), field: r.field, text: r.text, target, state, field_label, embed, section, ambiguous, stale, place, call, params });
-        }
-        Ok(out)
-    }
-
-    pub fn refs_incoming(&self, id: &str) -> KResult<Vec<RefInfo>> {
-        let me = self.visible_row(id)?;
-        let state = if me.deleted_at.is_some() { RefState::Deleted } else { RefState::Ok };
-        let mut out = Vec::new();
-        for (src, r) in self.read(|c| crate::refs::sources_of(c, id, false))? {
-            let Some(s) = self.read(|c| store::get(c, &src))? else { continue };
-            let field_label = self.field_label(&s, &r.field);
-            let (embed, section) = mark_of(&s, &r, Some(&me.name));
-            let (call, params) = call_of(&r.text, embed);
-            out.push(RefInfo { source: self.named(&s), field: r.field, text: r.text, target: Some(self.named(&me)), state, field_label, embed, section, ambiguous: None, stale: None, place: None, call, params });
-        }
-        Ok(out)
-    }
-
-    /// The row as readers see it: resolved `[[old]]` marks show the target's current name (D321).
-    pub fn display_row(&self, r: &Row) -> KResult<Row> {
-        let rule = self.rules.read().unwrap().get(&r.kind).cloned();
-        self.read(|c| crate::refs::display(c, rule.as_ref(), r))
-    }
-
-    /* ---------------------------------------------------------------- paths */
-
     /// The data folder (the workspace folder, the data root above `workspaces/`, the plugins folder):
     /// nothing is exported into it (§3.5).
     pub(crate) fn data_roots(&self) -> Vec<PathBuf> {
@@ -926,7 +434,7 @@ impl Inner {
 
     /// An absolute path whose parent exists, outside the data folder; returns it with the parent
     /// resolved (links followed).
-    fn outside_path(&self, raw: &str) -> KResult<PathBuf> {
+    pub(crate) fn outside_path(&self, raw: &str) -> KResult<PathBuf> {
         let p = Path::new(raw);
         if !p.is_absolute() {
             return Err(invalid("notAbsolute"));
@@ -945,8 +453,6 @@ impl Inner {
         }
         Ok(full)
     }
-
-    /* ---------------------------------------------------------------- export */
 
     pub async fn export(&self, folder: &str) -> KResult<ExportResult> {
         if let Err(e) = self.read(|c| Ok(crate::policy::check(c, crate::policy::NO_EXPORT, None)))? {
@@ -1005,7 +511,7 @@ impl Inner {
     }
 
     /// Writes the refusal's audit row (the pipeline does it for refused writes).
-    async fn refused(&self, op: &str, object: &str, error: ProtocolError) {
+    pub(crate) async fn refused(&self, op: &str, object: &str, error: ProtocolError) {
         let _ = self.pipeline.execute(Actor::User, Command::Refused { op: op.into(), object: object.into(), error }).await;
     }
 
@@ -1127,8 +633,6 @@ impl Inner {
         ];
         Ok((files, counts))
     }
-
-    /* ---------------------------------------------------------------- import */
 
     /// `manifest.json` and `resources.json` of an export folder, and their fingerprint. Review #5:
     /// sizes are checked before reading; review #8: ids must be unique.
@@ -1529,128 +1033,11 @@ impl Inner {
         let group = out.rows.first().cloned().ok_or_else(|| internal("no group"))?;
         Ok(ImportResult { created, updated, skipped, group: self.named(&group) })
     }
-
-    /* ---------------------------------------------------------------- run.export (D328) */
-
-    pub async fn run_export(&self, p: RunExportParams) -> KResult<RunExportResult> {
-        if p.format != "csv" {
-            return Err(invalid("badFormat"));
-        }
-        let run = self.read(|c| store::run_get(c, &p.run))?.ok_or_else(|| not_found("run"))?;
-        if let Err(e) = self.read(|c| Ok(crate::policy::check(c, crate::policy::NO_EXPORT, run.env_id.as_deref())))? {
-            self.refused("run.export", &p.run, e.clone()).await;
-            return Err(e);
-        }
-        if run.status == "running" {
-            return Err(invalid("notFinished"));
-        }
-        // Review #10: a result that was cleared is not "not a table".
-        let Some(raw) = run.output.clone().filter(|o| !o.is_null()) else { return Err(invalid("noOutput")) };
-        let Ok(RunOutput::Table { columns, rows, .. }) = serde_json::from_value::<RunOutput>(raw) else { return Err(invalid("notTable")) };
-        let path = self.outside_path(&p.path)?;
-        let mut text = String::from("\u{feff}");
-        let line = |cells: Vec<String>| cells.iter().map(|c| csv_field(c)).collect::<Vec<_>>().join(",") + "\r\n";
-        text.push_str(&line(columns.iter().map(|c| c.label.clone()).collect()));
-        let mut count = rows.len();
-        match crate::datafile::kept(&self.ws.dir, &p.run) {
-            // X2 (round 15): a table cut from a data file is exported whole from the kept copy.
-            Some((full, header)) => {
-                let f = std::fs::File::open(&full).map_err(internal)?;
-                let mut rd = crate::datafile::CsvReader::new(f);
-                if header {
-                    rd.record().map_err(internal)?;
-                }
-                count = 0;
-                while let Some(rec) = rd.record().map_err(internal)? {
-                    if rec.len() == 1 && rec[0].is_none() {
-                        continue;
-                    }
-                    count += 1;
-                    text.push_str(&line((0..columns.len()).map(|i| rec.get(i).cloned().flatten().unwrap_or_default()).collect()));
-                }
-            }
-            None => {
-                for r in &rows {
-                    // Review #10: as many fields as the header, cut or padded.
-                    text.push_str(&line((0..columns.len()).map(|i| cell_text(r.get(i))).collect()));
-                }
-            }
-        }
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                invalid("exists")
-            } else {
-                write_failed(e)
-            }
-        })?;
-        if let Err(e) = f.write_all(text.as_bytes()).and_then(|_| f.sync_all()) {
-            drop(f);
-            let _ = std::fs::remove_file(&path);
-            return Err(write_failed(e));
-        }
-        let shown = path.to_string_lossy().into_owned();
-        let summary = json!({ "rows": count, "format": "csv" });
-        self.execute(Actor::User, Command::Audit { op: "run.export".into(), object: p.run.clone(), summary }).await?;
-        Ok(RunExportResult { path: shown, rows: count as u32 })
-    }
-}
-
-/// RFC 4180: quoted when it holds a comma, quote or line break; quotes doubled.
-pub fn csv_field(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
-}
-
-fn cell_text(v: Option<&Value>) -> String {
-    match v {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) => n.to_string(),
-        Some(Value::Bool(b)) => b.to_string(),
-        Some(other) => other.to_string(),
-    }
-}
-
-/// Rows in tree order: per tree, parents before children, siblings by position.
-fn depth_first(rows: Vec<(Row, Option<String>)>) -> Vec<(Row, Option<String>)> {
-    let ids: BTreeSet<String> = rows.iter().map(|(r, _)| r.id.clone()).collect();
-    let mut children: BTreeMap<Option<String>, Vec<(Row, Option<String>)>> = BTreeMap::new();
-    for (r, k) in rows {
-        let p = r.parent_id.clone().filter(|p| ids.contains(p));
-        children.entry(p).or_default().push((r, k));
-    }
-    for v in children.values_mut() {
-        v.sort_by(|(a, _), (b, _)| (&a.tree, a.pos, &a.id).cmp(&(&b.tree, b.pos, &b.id)));
-    }
-    let mut out = Vec::new();
-    let mut stack: Vec<(Row, Option<String>)> = children.remove(&None).unwrap_or_default().into_iter().rev().collect();
-    while let Some((r, k)) = stack.pop() {
-        if let Some(kids) = children.remove(&Some(r.id.clone())) {
-            stack.extend(kids.into_iter().rev());
-        }
-        out.push((r, k));
-    }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn csv_fields_are_quoted_only_when_needed() {
-        assert_eq!(csv_field("plain"), "plain");
-        assert_eq!(csv_field("a,b"), "\"a,b\"");
-        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
-        assert_eq!(csv_field("two\nlines"), "\"two\nlines\"");
-        assert_eq!(csv_field("cr\r"), "\"cr\r\"");
-        assert_eq!(cell_text(Some(&json!(1.5))), "1.5");
-        assert_eq!(cell_text(Some(&json!(null))), "");
-        assert_eq!(cell_text(Some(&json!(true))), "true");
-    }
 
     #[test]
     fn pretty_sorts_keys_at_every_level() {

@@ -185,7 +185,7 @@ impl Inner {
             if !self.plugin_enabled(&p.id) {
                 self.stop_runs_of(&p.id);
                 self.drop_runtime(&p.id).await;
-                self.drop_install_request(&p.id, crate::install::GONE_DISABLED);
+                self.drop_install_request(&p.id, crate::install_requests::GONE_DISABLED);
             }
             for t in self.plugin_trees(p) {
                 self.emit(format!("{}{t}", topic::TREE), None, None);

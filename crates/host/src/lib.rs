@@ -25,12 +25,12 @@ use tokio::net::UnixStream;
 use tokio::sync::{broadcast, oneshot, watch};
 
 pub mod data_dir;
-pub mod external;
 pub mod index;
 pub mod install;
 pub mod mcp_socket;
+pub mod open_link;
 pub mod plugins;
-pub mod process_groups;
+pub mod socket_path;
 pub mod unpack;
 pub mod workspaces;
 pub mod ws;
@@ -166,15 +166,7 @@ async fn read_loop(read: tokio::net::unix::OwnedReadHalf, conn: Arc<Conn>, event
 
 fn socket_path() -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let name = format!("od-{}-{}.sock", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst));
-    // macOS limits Unix socket paths to 103 bytes.
-    let base = std::env::temp_dir();
-    let path = base.join(&name);
-    if path.as_os_str().len() < 100 {
-        path
-    } else {
-        PathBuf::from("/tmp").join(name)
-    }
+    socket_path::short_path(&format!("od-{}-{}.sock", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)))
 }
 
 struct Started {
@@ -332,7 +324,6 @@ impl Shared {
     }
 }
 
-/// Brings `plugins/.index` up to date (D364). A failure only costs the cache: the kernel scans directly without it.
 /// A package file unpacked for one request (D456); the folder is removed on drop.
 struct Unpacked {
     dir: PathBuf,
@@ -345,6 +336,7 @@ impl Drop for Unpacked {
     }
 }
 
+/// Brings `plugins/.index` up to date (D364). A failure only costs the cache: the kernel scans directly without it.
 fn refresh_index(plugin_root: &Path, builtin: &[String]) {
     if let Err(e) = index::refresh(plugin_root, builtin) {
         eprintln!("onedesk-host: could not refresh plugins/.index: {e}");
@@ -443,6 +435,8 @@ impl Host {
         };
         let plugin_root = cfg.data_dir.join("plugins");
         std::fs::create_dir_all(&plugin_root).map_err(|e| HostError(format!("plugins dir: {e}")))?;
+        // What a crashed install or inspection left behind (`plugins/.tmp`); nothing else ever removes it.
+        install::clean_tmp(&plugin_root);
         let mut builtin = Vec::new();
         if let Some(src) = &cfg.builtin_plugins {
             builtin = plugins::install_builtin(src, &plugin_root).map_err(|e| HostError(format!("copy built-in plugins: {e}")))?.present;
@@ -773,12 +767,12 @@ async fn monitor(cfg: HostConfig, shared: Arc<Shared>, first: Started, restarts:
                 }
                 let _ = std::fs::remove_file(&started.socket);
                 // A worker that was killed (by us or from outside) cannot end its programs itself (D340).
-                process_groups::cleanup_recorded(&workspace_path(&cfg.data_dir, &shared.folder));
+                onedesk_kernel::process::cleanup_recorded(&workspace_path(&cfg.data_dir, &shared.folder));
                 return;
             }
         }
         let _ = std::fs::remove_file(&started.socket);
-        process_groups::cleanup_recorded(&workspace_path(&cfg.data_dir, &shared.folder));
+        onedesk_kernel::process::cleanup_recorded(&workspace_path(&cfg.data_dir, &shared.folder));
         shared.current.send_replace(None);
         shared.connection_event(ConnectionState::Lost);
         quick_failures = if began.elapsed() < Duration::from_secs(10) { quick_failures + 1 } else { 0 };

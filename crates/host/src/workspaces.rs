@@ -4,8 +4,6 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-
 use crate::data_dir::workspace_path;
 
 pub const INFO_FILE: &str = "workspace.json";
@@ -15,44 +13,12 @@ pub const MAX_NAME_CHARS: usize = 100;
 
 pub use onedesk_protocol::WorkspaceEntry;
 
-/// The same file the kernel writes (`WorkspaceFile` in `onedesk-kernel`): the main process reads it without a database.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InfoFile {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub last_opened_at: i64,
-    /// Where the last window of this workspace was (logical pixels); written by the main process (D403).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window: Option<WindowBounds>,
-}
+/// `workspace.json` as the kernel defines it (one definition for both sides): the main process reads it without a
+/// database, and the window's place it writes there survives the kernel rewriting the file.
+pub use onedesk_kernel::workspace::{WindowBounds, WorkspaceFile as InfoFile};
 
-/// Position and size of a window, in logical pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct WindowBounds {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
-/// 32 random hex characters (the kernel's id shape), from the system's random source.
-pub fn new_id() -> String {
-    use std::io::Read;
-    let mut b = [0u8; 16];
-    let ok = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_ok();
-    if !ok {
-        // Only if the system source is unavailable: time and process id still make a distinct id.
-        let n = now_ms() as u128 * 1_000_003 + std::process::id() as u128;
-        b.copy_from_slice(&n.to_le_bytes());
-    }
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
+/// The kernel's clock and ids (32 hex characters): one way of making an id in the whole application.
+pub use onedesk_kernel::util::{new_id, now_ms};
 
 /// `Some(trimmed)` when the name is 1–100 characters.
 pub fn valid_name(name: &str) -> Option<String> {
@@ -83,7 +49,9 @@ pub fn read_info(dir: &Path) -> Option<InfoFile> {
     std::fs::read(dir.join(INFO_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
-/// Puts a remembered window position back into `workspace.json` after the kernel rewrote the file.
+/// Puts a remembered window position back into `workspace.json` if it is not there after the worker started. The
+/// kernel carries the position over when it rewrites the file; this only matters when it could not read the file
+/// (then it wrote a new one).
 pub fn keep_window(dir: &Path, window: Option<WindowBounds>) {
     if let (Some(w), Some(mut info)) = (window, read_info(dir)) {
         if info.window != Some(w) {

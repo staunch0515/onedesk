@@ -99,6 +99,39 @@ pub fn tmp_dir(plugin_root: &Path) -> PathBuf {
     plugin_root.join(".tmp")
 }
 
+/// The process named in a `.tmp` entry: `<id>-<version>-<pid>` (a copy being installed) or `unpacked-<pid>-<n>`
+/// (a package file unpacked for one request).
+fn tmp_owner(name: &str) -> Option<i32> {
+    let last = || name.rsplit_once('-').and_then(|(_, pid)| pid.parse::<i32>().ok());
+    let unpacked = name.strip_prefix("unpacked-").and_then(|rest| rest.split('-').next()).and_then(|pid| pid.parse::<i32>().ok());
+    unpacked.or_else(last).filter(|pid| *pid > 0)
+}
+
+fn process_alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks.
+    unsafe { libc::kill(pid, 0) == 0 || *libc::__error() == libc::EPERM }
+}
+
+/// Removes what a process that crashed left in `<plugins>/.tmp` (called once when the main process starts): every
+/// entry there is in use only for the length of one install or one inspection, by the process named in it. An entry
+/// whose process still runs (this one, another instance, `onedesk-mcp`) is left alone. Returns how many were removed.
+pub fn clean_tmp(plugin_root: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(tmp_dir(plugin_root)) else { return 0 };
+    let mut removed = 0;
+    for entry in entries.filter_map(|e| e.ok()) {
+        if tmp_owner(&entry.file_name().to_string_lossy()).is_some_and(process_alive) {
+            continue;
+        }
+        let path = entry.path();
+        // A link is removed itself, never followed.
+        let gone = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        if gone.is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// `<plugins>/.removed`: removed versions are moved here, never deleted.
 pub fn removed_dir(plugin_root: &Path) -> PathBuf {
     plugin_root.join(".removed")
@@ -131,6 +164,47 @@ pub fn was_removed(plugin_root: &Path, id: &str, version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leftovers_in_tmp_are_removed_but_not_those_of_a_running_process() {
+        let root = tempfile::tempdir().unwrap();
+        let tmp = tmp_dir(root.path());
+        // No `.tmp` at all: nothing to do.
+        assert_eq!(clean_tmp(root.path()), 0);
+        // A process that is certainly gone: one we started and waited for.
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let me = std::process::id();
+        std::fs::create_dir_all(tmp.join(format!("org.x-1.0.0-{dead}/locales"))).unwrap();
+        std::fs::write(tmp.join(format!("org.x-1.0.0-{dead}/main.js")), "x").unwrap();
+        std::fs::create_dir_all(tmp.join(format!("unpacked-{dead}-3/pkg"))).unwrap();
+        std::fs::write(tmp.join("stray"), "x").unwrap();
+        std::fs::create_dir_all(tmp.join(format!("org.y-2.0.0-{me}"))).unwrap();
+        std::fs::create_dir_all(tmp.join(format!("unpacked-{me}-0"))).unwrap();
+        // Outside `.tmp` nothing is touched, also not through a link.
+        std::fs::create_dir_all(root.path().join("org.z/1.0.0")).unwrap();
+        std::fs::create_dir_all(root.path().join(".removed/org.z/0.9.0-1")).unwrap();
+        std::os::unix::fs::symlink(root.path().join("org.z"), tmp.join("link")).unwrap();
+        assert_eq!(clean_tmp(root.path()), 4);
+        let mut left: Vec<String> = std::fs::read_dir(&tmp).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, [format!("org.y-2.0.0-{me}"), format!("unpacked-{me}-0")]);
+        assert!(root.path().join("org.z/1.0.0").is_dir());
+        assert!(root.path().join(".removed/org.z/0.9.0-1").is_dir());
+        assert_eq!(clean_tmp(root.path()), 0);
+    }
+
+    #[test]
+    fn tmp_entries_name_their_process() {
+        assert_eq!(tmp_owner("org.x-1.0.0-123"), Some(123));
+        assert_eq!(tmp_owner("org.x-pre-1.0.0-rc.1-77"), Some(77));
+        assert_eq!(tmp_owner("unpacked-456-2"), Some(456));
+        // A plugin whose id is `unpacked`: the last part is the process.
+        assert_eq!(tmp_owner("unpacked-1.0.0-9"), Some(9));
+        assert_eq!(tmp_owner("stray"), None);
+        assert_eq!(tmp_owner("x-0"), None);
+    }
 
     fn package(root: &Path) {
         std::fs::create_dir_all(root).unwrap();

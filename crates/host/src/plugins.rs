@@ -43,8 +43,17 @@ pub struct Builtin {
 /// Where the built-in packages are: `ONEDESK_BUILTIN_PLUGINS`, else `Resources/plugins` of the `.app` the running program is in
 /// (`Contents/MacOS/<exe>` → `Contents/Resources/plugins`).
 pub fn bundled_dir() -> Option<PathBuf> {
+    bundled_dir_or(None)
+}
+
+/// `bundled_dir`, with a folder tried between the variable and the `.app`: the checkout's `plugins/` in a debug build of
+/// the app (a release build passes `None`, so it never carries the builder's path).
+pub fn bundled_dir_or(dev: Option<PathBuf>) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("ONEDESK_BUILTIN_PLUGINS").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
+    }
+    if let Some(dev) = dev.filter(|d| d.is_dir()) {
+        return Some(dev);
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.parent()?.join("Resources").join("plugins");

@@ -1,5 +1,5 @@
 //! `ctx.host.transfer` (round 8 §3, D353–D355): moving large data without it entering the sandbox.
-//! (`transfer.rs` is the workspace export / import of round 5; this module is the host capability.)
+//! (`workspace_transfer.rs` is the workspace export / import of round 5; this module is the host capability.)
 //!
 //! - `download`: an HTTP response body into a file; `upload`: a file as an HTTP request body;
 //!   `capture`: a program's standard output into a file.
@@ -12,7 +12,7 @@
 //!   when complete (download: a 2xx response read to its end; capture: the program ended, whatever
 //!   its exit code). Failure, timeout, cancellation: the partial file is removed (`files::PartFile`).
 //! - Only in a run. The time the action waits for a transfer is not counted against its budget
-//!   (D355); the transfer has its own timeout (default 10 minutes, at most 1 hour).
+//!   (D355); the transfer has its own timeout (default 10 minutes, at most 2 hours).
 //! - `onProgress({ bytes, total? })`: at most every 100 ms, through the same polled stream as
 //!   `process.run`'s `onOutput` (see the sandbox bootstrap).
 

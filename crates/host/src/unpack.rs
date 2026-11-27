@@ -10,7 +10,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The extension of a package file.
-pub const EXTENSION: &str = "odplugin";
+pub use onedesk_kernel::util::PACKAGE_EXTENSION as EXTENSION;
 /// At most this many entries in one package.
 pub const MAX_ENTRIES: usize = 10_000;
 
@@ -42,11 +42,9 @@ impl Problem {
     }
 }
 
-/// Whether `path` names a package file (by extension; `.zip` is accepted too).
-pub fn is_package_file(path: &Path) -> bool {
-    let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
-    matches!(ext.as_deref(), Some(EXTENSION) | Some("zip")) && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
-}
+/// Whether `path` names a package file (by extension; `.zip` is accepted too). The kernel's, so that what a plugin
+/// may ask to install and what the main process unpacks are judged by the same rule.
+pub use onedesk_kernel::util::is_package_file;
 
 fn u16_at(b: &[u8], i: usize) -> Result<u16, Problem> {
     b.get(i..i + 2).map(|s| u16::from_le_bytes([s[0], s[1]])).ok_or(Problem::Corrupt)

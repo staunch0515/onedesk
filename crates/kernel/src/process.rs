@@ -117,7 +117,7 @@ pub fn cleanup_recorded(workspace: &Path) -> usize {
     for line in text.lines() {
         let f: Vec<i64> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
         let [pg, sec, usec] = f[..] else { continue };
-        let pg = pg as i32;
+        let Ok(pg) = i32::try_from(pg) else { continue };
         if pg <= 1 || !group_exists(pg) {
             continue;
         }
@@ -1188,5 +1188,72 @@ mod search_tests {
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(safe_location(&open.join("tool")).is_none());
         assert_eq!(safe_location(Path::new("/bin/sh")), Some(PathBuf::from("/bin/sh")));
+    }
+}
+
+/// `cleanup_recorded` (D340), as the worker (at start-up) and the main process (after a worker went away) call it.
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+
+    fn sleeper() -> Child {
+        // Its own process group, like a program the worker starts.
+        Command::new("/bin/sleep").arg("100").process_group(0).spawn().expect("sleep")
+    }
+
+    fn record(dir: &Path, child: &Child, shift: i64) {
+        let pid = child.id() as i32;
+        let (s, u) = start_time(pid).expect("start time");
+        std::fs::write(dir.join(PROCESS_GROUPS_FILE), format!("{pid} {} {u}\n", s + shift)).unwrap();
+    }
+
+    #[test]
+    fn ends_a_recorded_group_and_empties_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = sleeper();
+        record(dir.path(), &child, 0);
+        assert_eq!(cleanup_recorded(dir.path()), 1);
+        let status = child.wait().unwrap();
+        assert!(!status.success());
+        assert!(!dir.path().join(PROCESS_GROUPS_FILE).exists());
+    }
+
+    #[test]
+    fn leaves_a_reused_number_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = sleeper();
+        record(dir.path(), &child, 5);
+        assert_eq!(cleanup_recorded(dir.path()), 0);
+        assert!(child.try_wait().unwrap().is_none(), "another process with that number must survive");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!dir.path().join(PROCESS_GROUPS_FILE).exists());
+    }
+
+    #[test]
+    fn ends_a_group_whose_leader_is_gone_but_members_remain() {
+        let dir = tempfile::tempdir().unwrap();
+        // The leader starts a background member and exits at once.
+        let mut leader = Command::new("/bin/sh").args(["-c", "/bin/sleep 100 >/dev/null 2>&1 & echo $!"]).process_group(0).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let pg = leader.id() as i32;
+        let mut out = String::new();
+        std::io::Read::read_to_string(leader.stdout.as_mut().unwrap(), &mut out).unwrap();
+        let member: i32 = out.trim().parse().unwrap();
+        leader.wait().unwrap();
+        std::fs::write(dir.path().join(PROCESS_GROUPS_FILE), format!("{pg} 1 1\n")).unwrap();
+        assert_eq!(cleanup_recorded(dir.path()), 1);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // SAFETY: signal 0 only checks that the member is gone.
+        assert_ne!(unsafe { libc::kill(member, 0) }, 0, "the member must have been ended");
+    }
+
+    #[test]
+    fn missing_file_or_garbage_is_fine() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(cleanup_recorded(dir.path()), 0);
+        std::fs::write(dir.path().join(PROCESS_GROUPS_FILE), "x y z\n0 0 0\n1 1 1\n").unwrap();
+        assert_eq!(cleanup_recorded(dir.path()), 0);
     }
 }

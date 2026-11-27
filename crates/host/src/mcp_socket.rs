@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
+use crate::socket_path::{short_path_in, MAX_PATH};
 use crate::{workspaces, Host};
 
 /// Only commands with this prefix pass the door.
@@ -47,9 +48,6 @@ pub fn info() -> Value {
     serde_json::to_value(onedesk_protocol::McpInfo { path: path.to_string_lossy().into_owned(), exists: path.is_file(), config: serde_json::to_string_pretty(&config).expect("json") }).expect("McpInfo serializes")
 }
 
-/// macOS limits socket paths to 103 bytes.
-const MAX_PATH: usize = 100;
-
 /// `<data dir>/mcp.sock`; when that is too long for a socket path, `$TMPDIR/onedesk-<hash>.sock` (the per-user temporary
 /// folder, so no other user can plant a socket there). Both ends (the app and `onedesk-mcp`) call this with the same data dir.
 pub fn socket_path(data_dir: &Path) -> PathBuf {
@@ -67,12 +65,7 @@ pub fn socket_path_in(data_dir: &Path, tmp: &Path) -> PathBuf {
         h ^= u64::from(*b);
         h = h.wrapping_mul(0x100000001b3);
     }
-    let path = tmp.join(format!("onedesk-{h:016x}.sock"));
-    if path.as_os_str().len() < MAX_PATH {
-        path
-    } else {
-        PathBuf::from(format!("/tmp/onedesk-{h:016x}.sock"))
-    }
+    short_path_in(tmp, &format!("onedesk-{h:016x}.sock"))
 }
 
 /// Whether the process on the other end of `stream` runs as us.

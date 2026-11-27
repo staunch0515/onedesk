@@ -118,7 +118,7 @@ impl Inner {
         match res {
             Ok(v) => {
                 let data = v.get("data").cloned().unwrap_or(Value::Null);
-                if crate::runs::json_size(&data) > crate::round18::ARTIFACT_MAX_BYTES {
+                if crate::runs::json_size(&data) > crate::artifacts::ARTIFACT_MAX_BYTES {
                     let mut e = err_p(ErrorCode::PluginError, &[("reason", "badOutput")]);
                     e.detail = Some("data is over 1 MB".into());
                     return Err(e);
@@ -192,7 +192,7 @@ impl Inner {
         let ms = started.elapsed().as_millis() as u64;
         let res = match res {
             // D441: `data` goes to the caller as it is, at most 1 MB.
-            Ok(v) if v.get("data").is_some_and(|d| crate::runs::json_size(d) > crate::round18::ARTIFACT_MAX_BYTES) => {
+            Ok(v) if v.get("data").is_some_and(|d| crate::runs::json_size(d) > crate::artifacts::ARTIFACT_MAX_BYTES) => {
                 let mut e = err_p(ErrorCode::PluginError, &[("reason", "badOutput")]);
                 e.detail = Some("data is over 1 MB".into());
                 Err(e)

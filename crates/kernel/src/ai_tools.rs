@@ -1,6 +1,6 @@
 //! Round 19 (D448): the AI actor. An AI client (MCP) reaches the kernel through `mcp.tools` and
 //! `mcp.call` only; every other request is refused (`gate`). The kernel knows no particular plugin:
-//! the tools beyond the four general ones are whatever manifests declare (`aiTools`).
+//! the tools beyond the seven general ones (`general_tools`) are whatever manifests declare (`aiTools`).
 //! Names, fields, limits: `docs/handoff/round19-protocol.md`.
 
 use std::collections::HashMap;

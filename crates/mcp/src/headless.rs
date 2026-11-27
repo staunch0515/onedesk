@@ -206,12 +206,5 @@ async fn stop(mut r: Running) {
 
 fn socket_path() -> PathBuf {
     let n = SOCKETS.fetch_add(1, Ordering::SeqCst);
-    let name = format!("od-mcp-{}-{n}.sock", std::process::id());
-    let base = std::env::temp_dir();
-    let p = base.join(&name);
-    if p.as_os_str().len() < 100 {
-        p
-    } else {
-        PathBuf::from("/tmp").join(name)
-    }
+    onedesk_host::socket_path::short_path(&format!("od-mcp-{}-{n}.sock", std::process::id()))
 }

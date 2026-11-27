@@ -30,6 +30,16 @@ pub fn is_junk_name(name: &std::ffi::OsStr) -> bool {
     n.starts_with("._") || n == ".DS_Store"
 }
 
+/// D461: whether `path` names a plugin package file — a regular file (a link is not one) whose extension is
+/// `.odplugin`, or `.zip`, in any letter case.
+pub fn is_package_file(path: &std::path::Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some(PACKAGE_EXTENSION) | Some("zip")) && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// The extension of a plugin package file.
+pub const PACKAGE_EXTENSION: &str = "odplugin";
+
 pub fn internal(e: impl std::fmt::Display) -> ProtocolError {
     err_d(ErrorCode::Internal, e.to_string())
 }
@@ -95,6 +105,11 @@ pub fn fingerprint(bytes: &[u8]) -> String {
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A result as the JSON a protocol method answers with.
+pub(crate) fn to_value<T: serde::Serialize>(v: T) -> KResult<serde_json::Value> {
+    serde_json::to_value(v).map_err(internal)
 }
 
 #[cfg(test)]

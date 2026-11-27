@@ -185,7 +185,7 @@ pub(crate) struct Inner {
     /// Round 6: one ordered delivery queue per plugin (D335).
     pub event_queues: Mutex<HashMap<String, Arc<crate::events::Queue>>>,
     /// Round 7: unanswered install requests of plugins (D345).
-    pub(crate) install_requests: crate::install::Requests,
+    pub(crate) install_requests: crate::install_requests::Requests,
     /// Start-up only (many packages): every plugin's state row, read in one query, so the
     /// first-sight and active-version passes do not query once per plugin. `None` otherwise.
     pub(crate) state_snapshot: Mutex<Option<HashMap<String, store::Row>>>,
@@ -195,20 +195,16 @@ pub(crate) struct Inner {
     /// Round 17 (D430): plugin warnings already written (each once).
     pub(crate) warned: Mutex<std::collections::HashSet<String>>,
     /// Round 19: rate-limit memory of the AI clients.
-    pub(crate) mcp: crate::mcp::McpState,
+    pub(crate) mcp: crate::ai_tools::McpState,
     /// D484 §16: blobs each client has put and may read before any resource uses them.
     pub(crate) blob_pending: Mutex<HashMap<String, std::collections::HashSet<String>>>,
     /// D487 §17 (K3): results of calls (`[[=…]]`, `![[… | …]]`).
-    pub(crate) embed_cache: Mutex<crate::transfer::EmbedCache>,
+    pub(crate) embed_cache: Mutex<crate::embed::EmbedCache>,
 }
 
 pub(crate) fn parse<T: DeserializeOwned>(v: Value) -> KResult<T> {
     let v = if v.is_null() { json!({}) } else { v };
     serde_json::from_value(v).map_err(|e| invalid_params(e.to_string()))
-}
-
-fn to_value<T: serde::Serialize>(v: T) -> KResult<Value> {
-    serde_json::to_value(v).map_err(internal)
 }
 
 pub(crate) fn kernel_cmd(id: &str, icon: &str) -> MenuCommand {
@@ -360,8 +356,8 @@ impl Kernel {
     /// with `ai_only` takes every request as that AI client's, whatever the envelope says.
     pub async fn request_as(&self, actor: Option<&str>, client: Option<String>, method: &str, params: Value) -> KResult<Value> {
         let ai = match (&self.inner.cfg.ai_only, actor) {
-            (Some(name), _) => Some(crate::mcp::clean_client(name)),
-            (None, Some(a)) => Some(crate::mcp::ai_client(a)?),
+            (Some(name), _) => Some(crate::ai_tools::clean_client(name)),
+            (None, Some(a)) => Some(crate::ai_tools::ai_client(a)?),
             (None, None) => None,
         };
         match ai {
@@ -681,7 +677,7 @@ impl Inner {
                 if crate::i18n::METHODS.contains(&m) {
                     return self.handle11(m, params);
                 }
-                if crate::install::METHODS.contains(&m) {
+                if crate::install_requests::METHODS.contains(&m) {
                     return self.handle7(m, params).await;
                 }
                 if crate::blobs::METHODS.contains(&m) {
@@ -699,7 +695,7 @@ impl Inner {
                 if crate::identity::METHODS.contains(&m) {
                     return self.handle_identity(m, params).await;
                 }
-                if crate::transfer::METHODS.contains(&m) {
+                if crate::dispatch::METHODS5.contains(&m) {
                     return self.handle5(m, params).await.unwrap_or_else(|| Err(err_p(ErrorCode::UnknownMethod, &[("method", m)])));
                 }
                 if crate::versions::METHODS.contains(&m) {

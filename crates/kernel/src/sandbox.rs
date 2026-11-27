@@ -55,7 +55,7 @@ impl Default for SandboxConfig {
             activate_timeout: Duration::from_secs(10),
             call_timeout: Duration::from_secs(15),
             sync_slice: Duration::from_secs(1),
-            max_wait_pause: crate::install::MAX_WAIT_PAUSE,
+            max_wait_pause: crate::time_budget::MAX_WAIT_PAUSE,
         }
     }
 }
@@ -135,7 +135,7 @@ pub struct CallInfo {
     /// Round 11 (D386): `ui.openExternal` calls made so far in this invocation.
     pub external_opens: Arc<std::sync::atomic::AtomicUsize>,
     /// Round 7 (D345): held while a host call waits for the user; that time is not counted.
-    pub hold: Arc<crate::install::Hold>,
+    pub hold: Arc<crate::time_budget::Hold>,
     /// Round 12 (D394): set while a kind's `drop` runs — its `resources.update` calls are kept
     /// here and written together after it answers `handled: true`; other writes are refused.
     pub drop_writes: Option<Arc<std::sync::Mutex<Vec<crate::pipeline::Command>>>>,

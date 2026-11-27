@@ -36,6 +36,9 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("0020_letters", include_str!("../migrations/0020_letters.sql")),
 ];
 
+/// `workspace.json`: what can be known about a workspace without opening its database. The kernel writes it
+/// whenever it opens the workspace; the main process reads it to list the workspaces, rewrites it to rename one
+/// and keeps the window's place in it. Both use this one definition, so neither drops what the other wrote.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFile {
@@ -43,6 +46,24 @@ pub struct WorkspaceFile {
     pub name: String,
     #[serde(default)]
     pub last_opened_at: i64,
+    /// Where the last window of this workspace was (logical pixels); written by the main process (D403). The kernel
+    /// does nothing with it but carry it over when it rewrites the file. Anything unreadable here counts as absent:
+    /// the rest of the file stays usable.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "window_or_none")]
+    pub window: Option<WindowBounds>,
+}
+
+/// Position and size of a window, in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+fn window_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<WindowBounds>, D::Error> {
+    Ok(serde_json::Value::deserialize(d).ok().and_then(|v| serde_json::from_value(v).ok()))
 }
 
 #[derive(Debug)]
@@ -169,7 +190,8 @@ impl Workspace {
             .map(|f| f.name.clone())
             .or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "workspace".into());
-        let info = WorkspaceFile { id: id.clone(), name: name.clone(), last_opened_at: crate::util::now_ms() };
+        let window = file.as_ref().and_then(|f| f.window);
+        let info = WorkspaceFile { id: id.clone(), name: name.clone(), last_opened_at: crate::util::now_ms(), window };
         let tmp = dir.join(".workspace.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&info).expect("serializes"))
             .and_then(|_| std::fs::rename(&tmp, dir.join(INFO_FILE)))
@@ -315,6 +337,30 @@ mod tests {
         assert_eq!(ws.id, third.id);
     }
 
+    /// 核-20: opening a workspace rewrites `workspace.json` and keeps what the main process wrote there.
+    #[test]
+    fn opening_keeps_the_window_the_main_process_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_dir = dir.path().join("ws");
+        let (ws, conn) = Workspace::open(&ws_dir).unwrap();
+        drop(conn);
+        let info = ws_dir.join(INFO_FILE);
+        // Without a window the file has no such key (as before).
+        assert!(!std::fs::read_to_string(&info).unwrap().contains("window"));
+        let bounds = WindowBounds { x: 10.0, y: 20.5, width: 1200.0, height: 800.0 };
+        let f = WorkspaceFile { id: ws.id.clone(), name: "Work".into(), last_opened_at: 1, window: Some(bounds) };
+        std::fs::write(&info, serde_json::to_vec_pretty(&f).unwrap()).unwrap();
+        let (again, conn) = Workspace::open(&ws_dir).unwrap();
+        drop(conn);
+        let read = read_info(&ws_dir).unwrap();
+        assert_eq!((again.name.as_str(), read.name.as_str(), read.window), ("Work", "Work", Some(bounds)));
+        assert!(read.last_opened_at > 1);
+        // A window that cannot be read is dropped; the id and the name are still read.
+        std::fs::write(&info, format!(r#"{{"id":"{}","name":"Work","window":"left"}}"#, ws.id)).unwrap();
+        let read = read_info(&ws_dir).unwrap();
+        assert_eq!((read.name.as_str(), read.window), ("Work", None));
+    }
+
     /// Round 14 review #3: `workspace.json` is read only as a small regular file; the name is bounded.
     #[test]
     fn workspace_json_is_read_only_as_a_small_regular_file() {
@@ -324,7 +370,7 @@ mod tests {
         drop(conn);
         let info = ws_dir.join(INFO_FILE);
         let write = |name: &str| {
-            let f = WorkspaceFile { id: ws.id.clone(), name: name.into(), last_opened_at: 0 };
+            let f = WorkspaceFile { id: ws.id.clone(), name: name.into(), last_opened_at: 0, window: None };
             std::fs::write(&info, serde_json::to_vec(&f).unwrap()).unwrap();
         };
         write("Fine");
@@ -333,7 +379,7 @@ mod tests {
         write(&"名".repeat(150));
         assert_eq!(read_info(&ws_dir).unwrap().name, "名".repeat(MAX_NAME_CHARS));
         // Too large: not read, the name read at opening stays.
-        let mut big = serde_json::to_vec(&WorkspaceFile { id: ws.id.clone(), name: "Big".into(), last_opened_at: 0 }).unwrap();
+        let mut big = serde_json::to_vec(&WorkspaceFile { id: ws.id.clone(), name: "Big".into(), last_opened_at: 0, window: None }).unwrap();
         big.extend(std::iter::repeat_n(b' ', MAX_INFO_BYTES as usize));
         std::fs::write(&info, &big).unwrap();
         assert!(read_info(&ws_dir).is_none());

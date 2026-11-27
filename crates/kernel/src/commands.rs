@@ -246,9 +246,20 @@ impl Inner {
                 }
                 // D356: not while a tree or page the kind borrows is not exported.
                 self.kind_usable(kind)?;
-                // D473: inside the chosen group, else at the top of the tree in view.
+                // D473, widened in stage 0 (docs/blueprint/stages/0-check-and-tidy.md §5): inside the chosen node when
+                // it takes this kind — a group, but also a book, a register, a box of letters — else inside the
+                // nearest node above it that does, else at the top of the tree in view. A copy never takes anything
+                // (the write would be refused), nor does a deleted node.
+                let rules = self.registry.rules();
+                let takes = |r: &store::Row| r.deleted_at.is_none() && r.origin == "original" && rules.get(&r.kind).is_some_and(|x| x.accepts.iter().any(|a| a == "*" || a == kind));
                 let parent = match &c.node_key {
-                    Some(k) => self.read(|conn| store::get(conn, k))?.filter(|r| r.kind == KIND_GROUP).map(|r| r.id),
+                    Some(k) => self.read(|conn| {
+                        let Some(row) = store::get(conn, k)? else { return Ok(None) };
+                        if takes(&row) {
+                            return Ok(Some(row.id));
+                        }
+                        Ok(store::ancestors(conn, &row)?.into_iter().rev().find(|a| takes(a)).map(|a| a.id))
+                    })?,
                     None => None,
                 }
                 .or_else(|| c.tree.as_deref().and_then(|t| self.resource_view(t)).flatten());

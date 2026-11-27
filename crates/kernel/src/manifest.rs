@@ -2504,4 +2504,13 @@ mod tests {
         d["drop"] = json!("yes");
         assert_eq!(reason(kind(d)), "schema");
     }
+
+    #[test]
+    fn interface_names() {
+        use crate::manifest::valid_interface as v;
+        assert!(v("onedesk.ai.chat/1") && v("a/12"));
+        for bad in ["", "x", "x/", "/1", "X/1", "a/b", "a b/1", "a/1/2"] {
+            assert!(!v(bad), "{bad}");
+        }
+    }
 }

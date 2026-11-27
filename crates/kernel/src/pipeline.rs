@@ -286,7 +286,7 @@ pub enum Command {
     /// A plugin's key-value storage, per plugin and version (D286); not audited.
     Storage { plugin: String, version: String, key: String, value: Option<String> },
     /// Round 5 (§3.5): everything of one import, in one transaction.
-    Import(Box<crate::transfer::ImportPlan>),
+    Import(Box<crate::workspace_transfer::ImportPlan>),
     /// D487 §21 (K9): a read-only copy made or updated, in one transaction.
     ImportPackage(Box<crate::packages::PackagePlan>),
     /// D487 §23 (K6): a stamp put on (`frozen`: what its references show, kept with the first one).

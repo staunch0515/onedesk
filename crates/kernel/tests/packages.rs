@@ -593,3 +593,40 @@ async fn publishing_needs_an_identity() {
     let e = publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "teacher", "path": file(&t, "x.odpack") })).await;
     assert_eq!(e["params"]["reason"], "noIdentity", "{e}");
 }
+
+/// Stage 0: "New" puts the new resource inside what is chosen in the tree when that takes it — a container of a
+/// plugin just like a group — else inside the nearest node above that does, else at the top of the tree.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_goes_into_the_chosen_container_or_the_nearest_one_above() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    let s = side(tempfile::tempdir().unwrap(), &root).await;
+    let c = &s.c;
+    let target = |eff: Value| eff[0]["target"].as_str().unwrap().to_string();
+    let new = |node: Option<String>| async move {
+        let context = match node {
+            Some(k) => json!({ "tree": "resources", "nodeKey": k }),
+            None => json!({ "tree": "resources" }),
+        };
+        target(c.ok("command.execute", json!({ "id": "new:test.pub:q", "context": context })).await)
+    };
+
+    let shelf = create(c, "test.pub:shelf", None, json!({ "name": "Shelf" })).await;
+    let inner = create(c, "test.pub:shelf", Some(&shelf), json!({ "name": "Inner" })).await;
+    let leaf = create(c, "test.pub:q", Some(&inner), json!({ "name": "Leaf" })).await;
+    let loose = create(c, "test.pub:q", None, json!({ "name": "Loose" })).await;
+
+    // The chosen container takes it.
+    assert_eq!(new(Some(shelf.clone())).await, format!("new:test.pub:q?parent={shelf}"));
+    assert_eq!(new(Some(inner.clone())).await, format!("new:test.pub:q?parent={inner}"));
+    // A page that takes nothing: the nearest container above it.
+    assert_eq!(new(Some(leaf.clone())).await, format!("new:test.pub:q?parent={inner}"));
+    // Nothing above a loose page takes it but the tree itself: the same place as with nothing chosen.
+    let top = new(None).await;
+    assert_eq!(new(Some(loose.clone())).await, top);
+    assert!(!top.contains(&shelf) && !top.contains(&inner), "{top}");
+
+    // What the command names is where the save puts it.
+    let made = c.ok("page.save", json!({ "target": new(Some(leaf)).await, "changes": { "name": "Second" } })).await;
+    assert_eq!(made["page"]["breadcrumb"].as_array().unwrap().iter().map(|b| b["label"].as_str().unwrap()).collect::<Vec<_>>(), vec!["Shelf", "Inner", "Second"]);
+}

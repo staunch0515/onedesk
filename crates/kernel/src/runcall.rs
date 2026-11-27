@@ -102,7 +102,7 @@ impl Inner {
                     output = Value::Null;
                     truncated = true;
                 }
-                let data = v.get("data").cloned().filter(|d| crate::runs::json_size(d) <= crate::round18::ARTIFACT_MAX_BYTES);
+                let data = v.get("data").cloned().filter(|d| crate::runs::json_size(d) <= crate::artifacts::ARTIFACT_MAX_BYTES);
                 json!({
                     "status": if failed.is_some() { "failed" } else { "ok" },
                     "output": output,

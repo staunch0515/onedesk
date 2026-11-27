@@ -30,10 +30,6 @@ pub const METHODS: &[&str] = &[
     M::SECRETS_DELETE,
 ];
 
-fn to_value<T: serde::Serialize>(v: T) -> KResult<Value> {
-    serde_json::to_value(v).map_err(internal)
-}
-
 impl Inner {
     pub async fn handle4(&self, m: &str, params: Value) -> Option<KResult<Value>> {
         Some(match m {
@@ -277,7 +273,7 @@ impl Inner {
         }
         for (id, _) in &diff.removed {
             if self.registry.active_version(id).is_none() {
-                self.drop_install_request(id, crate::install::GONE_DISABLED);
+                self.drop_install_request(id, crate::install_requests::GONE_DISABLED);
             }
         }
         self.settle_dependents().await;
