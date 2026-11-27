@@ -157,7 +157,7 @@ pnpm plugin:pack plugins-external/org.example.wordcount
 
 1. 改代码，补测试。
 2. 升 `version`（semver，见 spec.md §9）。
-3. 设 `upgradesFrom`：能接管哪些旧版本的数据，如 `">=0.1.0 <0.3.0"`。body 结构变了就写 `migrate` 并测每个旧形状。不写 `upgradesFrom` 时旧资源留在旧版本上，不会被新版本处理。
+3. 设 `upgradesFrom`：能接管哪些旧版本的数据，如 `">=0.1.0, <0.3.0"`。body 结构变了就写 `migrate` 并测每个旧形状。不写 `upgradesFrom` 时旧资源留在旧版本上，不会被新版本处理。
 4. 权限变了（`requires`、`uses`、外部 kind/页面）：在变更记录里写明，用户升级时要重新确认。
 5. 在插件目录的 `CHANGELOG.md`（可选，但官方插件必须有）里写这个版本改了什么。
 6. `pnpm plugin:check`，然后 `pnpm plugin:pack`。

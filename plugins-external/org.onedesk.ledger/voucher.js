@@ -332,15 +332,20 @@ export async function postAction(ctx) {
   return { output: { type: "text", text: say(ctx, "post.done", { n: lines.length }) } };
 }
 
-/** A new voucher gets the next number of its kind for its month (RK-202611-001). */
+/**
+ * A voucher gets the next number of its kind for its month (RK-202611-001) once it is in a book: when it is made
+ * there, or when one made elsewhere is moved in. Outside a book there is nothing to count, so it stays unnumbered
+ * (it used to get 001 every time).
+ */
 export async function numberVoucher(ctx, event) {
-  if (!event || event.change !== "created" || !VOUCHERS.some((k) => event.kind === full(k))) return;
+  if (!event || (event.change !== "created" && event.change !== "updated") || !VOUCHERS.some((k) => event.kind === full(k))) return;
   const v = await ctx.host.resources.get(event.id);
   if (!v || str(v.body && v.body.no)) return;
   const kind = shortKind(v);
   const date = str(v.body && v.body.date) || today();
   const book = await bookAbove(ctx, v.id);
-  const c = book ? await contentsOf(ctx, book.id) : { [kind]: [] };
+  if (!book) return;
+  const c = await contentsOf(ctx, book.id);
   const prefix = `${PREFIX[kind]}-${date.slice(0, 4)}${date.slice(5, 7)}-`;
   let n = 0;
   for (const node of c[kind] || []) {

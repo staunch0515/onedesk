@@ -8,7 +8,7 @@
 |---|---|
 | 清单字段与拒收原因 | `crates/kernel/src/manifest.rs`（`parse_package`） |
 | 视图树、运行输出、错误码 | `crates/protocol/src/lib.rs`（TS 生成在 `src/workbench/protocol/generated/`） |
-| 宿主接口 | `crates/kernel/src/sandbox.rs`（`BOOTSTRAP` 里的 `makeHost`）、`crates/kernel/src/host.rs` 及 `network.rs`、`process.rs`、`carry.rs`、`round18.rs`、`calls.rs`、`secrets.rs`、`install.rs`、`reach.rs` |
+| 宿主接口 | `crates/kernel/src/sandbox.rs`（`BOOTSTRAP` 里的 `makeHost`）、`crates/kernel/src/host.rs` 及 `network.rs`、`process.rs`、`carry.rs`、`result_actions.rs`、`artifacts.rs`、`interfaces.rs`、`assist.rs`、`calls.rs`、`secrets.rs`、`install_requests.rs`、`reach.rs` |
 | 动作返回值的校验 | `crates/kernel/src/runs.rs`（`ActionOut`、`check_output`） |
 | 页面返回值的校验 | `crates/kernel/src/pages.rs`（`RenderOut`） |
 | 测试辅助 | `plugins/_testing/view-check.ts` |
@@ -100,7 +100,7 @@
 | `author` | string | 否 | 纯文字 | — |
 | `license` | string | 否 | 纯文字（官方插件写 `MIT`） | — |
 | `homepage` | string | 否 | 纯文字 | — |
-| `upgradesFrom` | string | 否 | semver 范围（如 `>=0.1.0 <0.3.0`），见 §9 | `badUpgradesFrom` |
+| `upgradesFrom` | string | 否 | semver 范围（如 `>=0.1.0, <0.3.0`（两个条件之间要有逗号）），见 §9 | `badUpgradesFrom` |
 | `requires` | object | 否 | 权限，见 §7 | 见 §7 |
 | `depends` | array | 否 | 依赖的其他插件，见 §3.4 | `badDepends`、`undeclaredDepend` |
 | `exports` | object | 否 | 给依赖方的能力，见 §3.4 | `badExports` |
@@ -711,7 +711,7 @@ export function tr(ctx, key, vars) {
 - 接管时对每个资源调用新版本的 `host.kinds.handle(kind, { migrate(body, fromVersion, ctx) })`：返回新 body，或 `null`/不注册 = body 不变。`migrate` 是纯计算（只读）；可以用 `storage.readFrom(旧版本, key)` 读旧版本的存储。**任何一个资源迁移失败（抛错、返回非对象），整批都不接管**（`pluginError/migrateFailed`）。迁移不能改受保护字段（`denied/grantField`）；`secrets` 文字字段可以改，但其中的密钥名字集合不能变。
 - 接管是一批，可以撤销（插件页“撤销升级”）。手动切回旧版本会把插件固定在那个版本。
 - 删除的版本移到数据目录 `plugins/.removed/<id>/<version>-<毫秒>`，不会真删。
-- 推荐写法：每次发布都写 `"upgradesFrom": ">=<最早能接管的版本> <<本版本>"`，例如 0.3.0 能接管 0.1 与 0.2 的数据就写 `">=0.1.0 <0.3.0"`，并为变化的 body 写 `migrate` 和测试。
+- 推荐写法：每次发布都写 `"upgradesFrom": ">=<最早能接管的版本>, <<本版本>"`，例如 0.3.0 能接管 0.1 与 0.2 的数据就写 `">=0.1.0, <0.3.0"`，并为变化的 body 写 `migrate` 和测试。
 
 ---
 

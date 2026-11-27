@@ -222,6 +222,18 @@ describe("a stock ledger (D487 §27)", () => {
     const v = w.voucher("receipt", "2026-11-03", [], { no: "" });
     await P.events["resource.changed"](w.ctx(null), { change: "created", kind: k("receipt"), id: v });
     expect(w.res.get(v)!.body.no).toBe("RK-202611-001");
+    // The next one of the month counts on; one made outside any book waits for its number until it is moved in.
+    const v2 = w.voucher("receipt", "2026-11-09", [], { no: "" });
+    await P.events["resource.changed"](w.ctx(null), { change: "created", kind: k("receipt"), id: v2 });
+    expect(w.res.get(v2)!.body.no).toBe("RK-202611-002");
+    const loose = w.voucher("receipt", "2026-11-10", [], { no: "" });
+    const home = w.res.get(loose)!.parentId;
+    w.res.get(loose)!.parentId = undefined;
+    await P.events["resource.changed"](w.ctx(null), { change: "created", kind: k("receipt"), id: loose });
+    expect(w.res.get(loose)!.body.no).toBe("");
+    w.res.get(loose)!.parentId = home;
+    await P.events["resource.changed"](w.ctx(null), { change: "updated", kind: k("receipt"), id: loose });
+    expect(w.res.get(loose)!.body.no).toBe("RK-202611-003");
     const roles = (await P.actions.roles({}, {})).data.kinds;
     expect(roles.find((r: any) => r.kind === "catalog")).toMatchObject({ role: "toc", single: true });
     expect(roles.find((r: any) => r.kind === "item")).toMatchObject({ role: "account", container: true });
