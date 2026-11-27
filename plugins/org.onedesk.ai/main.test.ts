@@ -137,6 +137,11 @@ describe("ai: reference documents (K2)", () => {
     expect(host.resources.upsertByKey).toHaveBeenCalledWith("doc", [{ key: "/docs/a.md", name: "a.md", body: { path: "/docs/a.md", text: "text of /docs/a.md" } }, { key: "/docs/sub/c.txt", name: "c.txt", body: { path: "/docs/sub/c.txt", text: "text of /docs/sub/c.txt" } }], { othersMissing: true });
     const res = await A(host, "syncDocs");
     expect(checkActionResult(res)).toEqual([]);
+    // The same from the command palette: a toast says how many.
+    expect(await registry(plugin).commands.syncDocs(ctxOf(host), {})).toEqual([{ type: "toast", message: "2 documents updated.", tone: "success" }]);
+    const none = await registry(plugin).commands.syncDocs(ctxOf(fakeHost()), {});
+    expect(none[0]).toMatchObject({ type: "toast", tone: "danger" });
+    expect(none[0].message).toContain("No document folder");
   });
   it("sync refuses a folder that was not authorized, or none set", async () => {
     await expect(syncDocs(ctxOf(fakeHost({}, { settings: { docFolder: "/etc" } })))).rejects.toThrow("not a folder you authorized");
@@ -366,8 +371,10 @@ describe("ai: generate (K7–K9)", () => {
     expect(manifest.contributes.actions.map((a: any) => a.id).sort()).toEqual(["analyze", "clear", "generate", "send", "syncDocs"]);
     expect(Object.keys(registry(plugin).actions).sort()).toEqual(["analyze", "clear", "generate", "send", "syncDocs"]);
     // D479: the shell's "AI chat" button is the command openChat; a chat takes drops
-    expect(manifest.contributes.commands.map((c: any) => c.id)).toEqual(["openChat"]);
-    expect(Object.keys(registry(plugin).commands)).toEqual(["openChat"]);
+    expect(manifest.contributes.commands.map((c: any) => c.id)).toEqual(["openChat", "syncDocs"]);
+    expect(Object.keys(registry(plugin).commands)).toEqual(["openChat", "syncDocs"]);
+    // “Update reference documents” is reached from the command palette.
+    expect(manifest.contributes.commands.find((c: any) => c.id === "syncDocs")).toMatchObject({ palette: true, label: "action.syncDocs" });
     expect(Object.keys(registry(plugin).kinds)).toEqual(["analysis"]);
     expect(manifest.contributes.kinds[0]).toMatchObject({ id: "analysis", drop: true, draggable: true });
   });

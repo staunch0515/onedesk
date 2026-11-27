@@ -274,6 +274,8 @@ describe("grades, mistakes, textbook contents (D487 §19.8, §19.10)", () => {
     expect(manifest.implements["onedesk.book/1"].kinds).toEqual(["question", "test", "lessons", "answers"]);
     expect(roles.find((r: any) => r.kind === "answers")).toMatchObject({ part: "back", numbering: "letter", edition: "teacher" });
     expect(manifest.contributes.trees[0]).toMatchObject({ id: "records", source: "stored" });
+    // Grades and the mistake book are made once, the first time anything is handed in; a second one by hand showed the same.
+    expect(manifest.contributes.menus.new).toEqual(["question", "practice", "test", "lessons", "answers"]);
     for (const f of ["en-US", "ja-JP"]) expect(Object.keys(locale(f)).sort(), f).toEqual(Object.keys(ZH).sort());
   });
 });

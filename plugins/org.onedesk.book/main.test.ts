@@ -197,6 +197,26 @@ describe("the contents (D487 §13.4)", () => {
     expect(items.find((x: any) => x.key === "b").args.book).toEqual({ prefix: "1", figure: 2, table: 1, equation: 0 });
   });
 
+  it("an unnumbered page in the body has no prefix: its captions are 图 1, not 图 body-1", async () => {
+    const implementers = {
+      "x.ledger": {
+        roles: () => ({ kinds: [{ kind: "sheet", role: "calc", part: "body", numbering: "none", container: false }] }),
+        outline: () => ({ headings: [], figures: [{ type: "figure", caption: "x" }, { type: "table", caption: "y" }] }),
+      },
+    };
+    const w = world(
+      [
+        ["bk", k("book"), "B", null],
+        ["c1", k("page"), "c1", "bk"],
+        ["x.ledger/sh", "x.ledger:sheet", "账页", "bk"],
+      ],
+      { implementers },
+    );
+    const e = await entriesOf(w.ctx(null), "bk", settingsOf(w.ctx(null), {}, null));
+    expect(e.items.find((x: any) => x.key === "x.ledger/sh").args.book.prefix).toBe("");
+    expect(e.figures.filter((f: any) => f.item === "x.ledger/sh").map((f: any) => f.number)).toEqual(["1", "1"]);
+  });
+
   it("sub-books start numbering again with their own settings, or the outer ones; volumes are named", async () => {
     const w = world([
       ["bk", k("book"), "全集", null],

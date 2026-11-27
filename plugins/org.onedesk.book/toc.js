@@ -287,8 +287,11 @@ function countKey(s, chapterKey) {
   return s.numbering === "none" ? "all" : chapterKey;
 }
 
+/** Pages that are not numbered are counted by their part ("front", "body", "back"), which is not a prefix. */
+const UNNUMBERED = new Set(["front", "body", "back"]);
+
 function prefixOf(s, chapterKey) {
-  return s.numbering === "none" || chapterKey === "front" || chapterKey === "back" ? "" : chapterKey;
+  return s.numbering === "none" || UNNUMBERED.has(chapterKey) ? "" : chapterKey;
 }
 
 async function addFigures(env, n, r, chapterKey, s) {

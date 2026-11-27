@@ -1,6 +1,7 @@
 {
   "id": "org.onedesk.ai",
-  "version": "0.2.0",
+  "version": "0.2.1",
+  "upgradesFrom": ">=0.2.0, <0.2.1",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -233,6 +234,12 @@
         "id": "openChat",
         "label": "command.openChat",
         "icon": "messages-square"
+      },
+      {
+        "id": "syncDocs",
+        "label": "action.syncDocs",
+        "icon": "refresh-cw",
+        "palette": true
       }
     ]
   },

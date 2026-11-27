@@ -545,6 +545,16 @@ export default {
     // D479: the shell's "AI chat" button (interface onedesk.assist/2).
     host.commands.handle("openChat", (ctx, context) => openChat(ctx, context, deps));
 
+    // K2, from the command palette (the only way in): the document folder → reference documents.
+    host.commands.handle("syncDocs", async (ctx) => {
+      try {
+        const n = await syncDocs(ctx);
+        return [{ type: "toast", message: tr(ctx, "summary.synced", { count: n }), tone: "success" }];
+      } catch (e) {
+        return [{ type: "toast", message: String((e && e.message) || e), tone: "danger" }];
+      }
+    });
+
     // K1 (result action): the user clicked "Analyze" on a run's result → a draft to look at, nothing sent.
     host.actions.handle("analyze", async (ctx, input) => {
       await requireAllowed(ctx);

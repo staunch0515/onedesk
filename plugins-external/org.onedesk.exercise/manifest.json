@@ -1,6 +1,7 @@
 {
   "id": "org.onedesk.exercise",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "upgradesFrom": ">=0.1.0, <0.1.1",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -432,8 +433,6 @@
         "practice",
         "test",
         "lessons",
-        "grades",
-        "mistakes",
         "answers"
       ]
     },
