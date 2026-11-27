@@ -1,20 +1,192 @@
 //! Release 1.0 (D452 §3): a database at ANY published migration version upgrades to the latest, opened the way the
-//! app opens it (file in a temporary folder, `Workspace::open`). Never touches user data.
+//! app opens it (file in a temporary folder, `Workspace::open` / `Kernel::open`). Never touches user data.
+//!
+//! From the first formal release (1.1.0 = migrations 0001–0014, D460) the databases upgraded here hold data that
+//! looks real (`common/sample_db.rs`), and every row written before the upgrade must still be there after it.
 
+mod common;
+#[path = "common/sample_db.rs"]
+mod sample_db;
+
+use std::collections::BTreeMap;
+
+use common::{config_for, fixtures, open_exact, Client, Env};
 use onedesk_kernel::workspace::{Workspace, DB_FILE, MIGRATIONS};
+use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
+use sample_db::{sample_database, Sample, V_1_1_0, V_1_1_0_LAST, WORKSPACE_ID, WORKSPACE_NAME};
+use serde_json::{json, Value};
 
 fn schema_version(conn: &Connection) -> usize {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get::<_, String>(0)).unwrap().parse().unwrap()
 }
 
-/// Builds a database exactly as an app of version `k` (first `k` migrations) would have left it.
+/// Builds an empty database exactly as an app of version `k` (first `k` migrations) would have created it.
 fn database_at(dir: &std::path::Path, k: usize) {
     let conn = Connection::open(dir.join(DB_FILE)).unwrap();
     for (i, (_, sql)) in MIGRATIONS.iter().enumerate().take(k) {
         conn.execute_batch(sql).unwrap();
         conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [(i + 1).to_string()]).unwrap();
     }
+}
+
+/* ------------------------------------------------------------------ comparing a database before and after */
+
+struct Table {
+    cols: Vec<String>,
+    rows: Vec<Vec<Sql>>,
+}
+
+fn rows_of(conn: &Connection, table: &str, cols: &[String]) -> Vec<Vec<Sql>> {
+    let mut st = conn.prepare(&format!("SELECT {} FROM {table}", cols.join(", "))).unwrap();
+    let n = cols.len();
+    let rows = st.query_map([], |r| (0..n).map(|i| r.get::<_, Sql>(i)).collect::<rusqlite::Result<Vec<_>>>()).unwrap();
+    rows.collect::<rusqlite::Result<_>>().unwrap()
+}
+
+fn has_table(conn: &Connection, name: &str) -> bool {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [name], |r| r.get(0)).unwrap()
+}
+
+fn columns(conn: &Connection, table: &str) -> Vec<String> {
+    let mut st = conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')")).unwrap();
+    let cols = st.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    cols
+}
+
+fn count(conn: &Connection, table: &str) -> i64 {
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+}
+
+/// Every row of every table, by table. The search index is left out: it is derived from the resources (0003 drops
+/// and the kernel rebuilds it), and is checked by searching.
+fn dump(conn: &Connection) -> BTreeMap<String, Table> {
+    let mut st = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'search%'").unwrap();
+    let names: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    names
+        .into_iter()
+        .map(|t| {
+            let cols = columns(conn, &t);
+            let rows = rows_of(conn, &t, &cols);
+            (t, Table { cols, rows })
+        })
+        .collect()
+}
+
+/// What the rows written by version `k` must look like after the upgrade and the kernel's start: the same, but for
+/// the three changes the design asks for.
+fn expected(k: usize, mut before: BTreeMap<String, Table>, s: &Sample) -> BTreeMap<String, Table> {
+    // The version itself.
+    let meta = before.get_mut("meta").unwrap();
+    meta.rows.retain(|r| r[0] != Sql::Text("schema_version".into()));
+    // 0014 (D448): nothing is visible to AI clients until someone says so.
+    if k < 14 {
+        let res = before.get_mut("resources").unwrap();
+        let i = res.cols.iter().position(|c| c == "ai_visible").unwrap();
+        res.rows.iter_mut().for_each(|r| r[i] = Sql::Integer(0));
+    }
+    // Kernel-design §8: a run that was going when the app stopped is ended at the next start (checked on its own).
+    if let Some(runs) = before.get_mut("runs") {
+        runs.rows.retain(|r| r[0] != Sql::Text(s.run_running.clone()));
+    }
+    before
+}
+
+/// Every expected row is in the database, column by column (rows the new version added are fine). `except`: ids
+/// of resources the test itself changed since.
+fn assert_rows_kept(conn: &Connection, want: &BTreeMap<String, Table>, except: &[String], what: &str) {
+    for (name, t) in want {
+        assert!(has_table(conn, name), "{what}: table {name} is gone");
+        let now_cols = columns(conn, name);
+        for c in &t.cols {
+            assert!(now_cols.contains(c), "{what}: column {name}.{c} is gone");
+        }
+        let now = rows_of(conn, name, &t.cols);
+        for row in &t.rows {
+            if except.iter().any(|id| row.iter().any(|v| matches!(v, Sql::Text(x) if x.contains(id.as_str())))) {
+                continue;
+            }
+            assert!(now.contains(row), "{what}: a row of {name} was lost or changed:\n  {:?}\n  columns {:?}", row, t.cols);
+        }
+    }
+}
+
+/// The sample of version `k`, what must survive of it, and the kernel opened on it (the way the app does).
+struct Upgraded {
+    s: Sample,
+    want: BTreeMap<String, Table>,
+    env: Env,
+    c: Client,
+}
+
+impl Upgraded {
+    fn db(&self) -> Connection {
+        Connection::open(self.env.kernel.db_path()).unwrap()
+    }
+}
+
+/// The sample of version `k` in a new temporary folder, not opened yet.
+fn sample_in(k: usize) -> (tempfile::TempDir, Sample) {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = sample_database(&tmp.path().join("ws"), k);
+    (tmp, s)
+}
+
+async fn upgrade(tmp: tempfile::TempDir, s: Sample, k: usize) -> Upgraded {
+    let before = {
+        let conn = Connection::open(tmp.path().join("ws").join(DB_FILE)).unwrap();
+        assert_eq!(schema_version(&conn), k);
+        dump(&conn)
+    };
+    // The sample has rows in every table its version has (a new migration's table needs sample rows too).
+    for (name, t) in &before {
+        assert!(!t.rows.is_empty(), "the sample of version {k} has no rows in {name}");
+    }
+    let want = expected(k, before, &s);
+    let env = open_exact(tmp, &fixtures(), config_for(&fixtures()));
+    let c = Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    Upgraded { s, want, env, c }
+}
+
+async fn upgrade_sample(k: usize) -> Upgraded {
+    let (tmp, s) = sample_in(k);
+    upgrade(tmp, s, k).await
+}
+
+/// Version, soundness of the file, and the run that was going when the old app stopped.
+fn assert_upgraded(u: &Upgraded, k: usize) {
+    let db = u.db();
+    assert_eq!(schema_version(&db), MIGRATIONS.len(), "from version {k}");
+    let ok: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+    assert_eq!(ok, "ok", "from version {k}");
+    let id: String = db.query_row("SELECT value FROM meta WHERE key = 'workspace_id'", [], |r| r.get(0)).unwrap();
+    assert_eq!(id, WORKSPACE_ID, "from version {k}");
+    let ai: i64 = db.query_row("SELECT COUNT(*) FROM resources WHERE ai_visible <> 0", [], |r| r.get(0)).unwrap();
+    assert_eq!(ai, 0, "from version {k}: 0014 turns every old row off");
+    if k >= 5 {
+        let (title, status, error, ended, progress, input): (String, String, String, Option<i64>, Option<String>, String) = db
+            .query_row("SELECT title, status, error, ended_at, progress, input FROM runs WHERE id = ?1", [&u.s.run_running], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })
+            .unwrap();
+        assert_eq!((title.as_str(), status.as_str(), input.as_str()), ("上线检查清单", "error", "{}"), "from version {k}");
+        assert_eq!(serde_json::from_str::<Value>(&error).unwrap()["code"], "interrupted");
+        assert!(ended.is_some() && progress.is_none());
+    }
+}
+
+async fn item(c: &Client, name: &str, text: &str) -> String {
+    let r = c.ok("page.save", json!({ "target": "new:test.alpha:item", "changes": { "name": name, "body.text": text } })).await;
+    r["page"]["resourceId"].as_str().unwrap().to_string()
+}
+
+fn titles(found: &Value) -> Vec<String> {
+    found.as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap().to_string()).collect()
+}
+
+fn labels(nodes: &Value) -> Vec<String> {
+    nodes["nodes"].as_array().unwrap().iter().map(|n| n["label"].as_str().unwrap_or_default().to_string()).collect()
 }
 
 #[test]
@@ -32,8 +204,9 @@ fn every_published_migration_file_is_registered_in_order() {
     }
 }
 
+/// A database that was created but never used (no rows at all); with data: see the end of this file.
 #[test]
-fn a_database_at_every_published_version_opens_and_reaches_the_latest() {
+fn an_empty_database_at_every_published_version_opens_and_reaches_the_latest() {
     for k in 1..=MIGRATIONS.len() {
         let tmp = tempfile::tempdir().unwrap();
         database_at(tmp.path(), k);
@@ -69,3 +242,340 @@ fn stamps_and_copies_before_signatures_are_kept_unsigned() {
     assert_eq!(n, 0);
 }
 
+
+/* ------------------------------------------------------------------ databases that hold data (D460) */
+
+#[test]
+fn the_first_formal_release_is_migration_0014() {
+    // `git show v1.1.0:crates/kernel/src/workspace.rs` registers 0001–0014.
+    assert_eq!(MIGRATIONS[V_1_1_0 - 1].0, V_1_1_0_LAST);
+}
+
+/// The whole of rule 6 for the first release: a 1.1.0 workspace that was really used opens in this version with
+/// every row it had, and the kernel shows that data as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_1_1_0_workspace_with_data_upgrades_and_keeps_every_row() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let (s, c) = (&u.s, &u.c);
+    assert_upgraded(&u, V_1_1_0);
+    // Before anything is opened (opening a page counts a use).
+    assert_rows_kept(&u.db(), &u.want, &[], "1.1.0");
+    // `workspace.json` keeps the name; the id is the database's.
+    let info: Value = serde_json::from_slice(&std::fs::read(u.env.tmp.path().join("ws/workspace.json")).unwrap()).unwrap();
+    assert_eq!((info["id"].as_str(), info["name"].as_str()), (Some(WORKSPACE_ID), Some(WORKSPACE_NAME)));
+    // The start added one resource and no other: the node of the default tree (D473), which 1.1.0 did not have.
+    let db = u.db();
+    let added: Vec<String> = {
+        let old: Vec<&Sql> = u.want["resources"].rows.iter().map(|r| &r[0]).collect();
+        let mut st = db.prepare("SELECT id, kind FROM resources").unwrap();
+        let all: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        all.into_iter().filter(|(id, _)| !old.contains(&&Sql::Text(id.clone()))).map(|(_, kind)| kind).collect()
+    };
+    assert_eq!(added, vec!["core:tree"]);
+
+    /* The old data, through the kernel. */
+    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "resources" })).await), vec!["支付网关", "周报与纪要", "上线检查清单", "旧版对账脚本"]);
+    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "resources", "parent": s.group_gateway })).await), vec!["订单接口", "退款流程说明"]);
+    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "resources", "parent": s.group_orders })).await), vec!["查询订单状态", "创建退款单"]);
+    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "env" })).await), vec!["Default"]);
+    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "env", "parent": s.env_default })).await), vec!["测试环境", "生产环境"]);
+    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "config" })).await), vec!["Workspace"]);
+    let favorites = labels(&c.ok("tree.children", json!({ "tree": "favorites" })).await);
+    for name in ["查询订单状态", "退款流程说明", "支付网关"] {
+        assert!(favorites.iter().any(|f| f == name), "{name} in {favorites:?}");
+    }
+
+    let q = c.ok("resource.get", json!({ "id": s.item_query })).await;
+    assert_eq!((q["name"].as_str(), q["rev"].as_i64(), q["favorite"].as_bool()), (Some("查询订单状态"), Some(3), Some(true)));
+    assert_eq!(q["tags"], json!(["订单", "只读"]));
+    assert_eq!(q["location"], json!(["", "支付网关", "订单接口"]));
+    assert!(q["body"]["text"].as_str().unwrap().ends_with("对账见 [[尚未写的对账文档]]"));
+    // A kind whose plugin is not here: the nested body comes back whole.
+    let n = c.ok("resource.get", json!({ "id": s.note_refund })).await;
+    assert_eq!(n["state"], "missing-plugin");
+    assert_eq!(n["body"]["owner"], json!({ "name": "王芳", "dept": "财务结算组", "contacts": ["wangfang@example.com", "分机 8021"] }));
+    assert_eq!(n["body"]["sections"][1]["children"][1]["text"], "超过 ¥5,000 需主管复核（见 [[上线检查清单]]）。");
+    assert_eq!(n["body"]["limits"], json!({ "perDay": 200, "maxAmount": 50000.5, "currencies": ["CNY", "USD"], "autoApprove": false, "note": null }));
+    let k = c.ok("resource.get", json!({ "id": s.item_checklist })).await;
+    assert_eq!((k["origin"].as_str(), k["createdBy"].as_str()), (Some("original"), Some("plugin:test.alpha@0.1.0")));
+    let key: String = db.query_row("SELECT external_key FROM resources WHERE id = ?1", [&s.item_checklist], |r| r.get(0)).unwrap();
+    assert_eq!(key, "jira:OPS-1287");
+
+    // History with its restore link (0002).
+    let h = c.ok("resource.history", json!({ "id": s.item_refund })).await;
+    assert_eq!((h[0]["op"].as_str(), h[0]["restoredFrom"].as_str(), h[0]["rev"].as_i64()), (Some("restore"), Some("1:body.text"), Some(3)));
+    assert_eq!((h[1]["op"].as_str(), h[1]["after"].as_str()), (Some("update"), Some("POST /v3/refunds（草稿，未上线）")));
+    // The deleted batch: its top only.
+    let del = c.ok("resource.listDeleted", Value::Null).await;
+    assert_eq!(del.as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["旧版接口（已下线）"]);
+    // Search (the index 1.1.0 kept), names and text.
+    assert_eq!(titles(&c.ok("search.query", json!({ "text": "退款流程" })).await), vec!["退款流程说明", "查询订单状态"]);
+    assert_eq!(titles(&c.ok("search.query", json!({ "text": "财务结算组" })).await), vec!["退款流程说明"]);
+    assert_eq!(titles(&c.ok("search.query", json!({ "text": "v1 退款" })).await), Vec::<String>::new(), "deleted resources are not found");
+    // Runs.
+    let kept = c.ok("run.get", json!({ "id": s.run_kept })).await;
+    assert_eq!((kept["status"].as_str(), kept["keptName"].as_str(), kept["envName"].as_str()), (Some("success"), Some("拆单订单的返回样例"), Some("生产环境")));
+    assert_eq!(kept["summary"], json!({ "rows": 2, "message": "两笔拆单", "durationMs": 430 }));
+    assert_eq!(c.ok("run.get", json!({ "id": s.run_failed })).await["error"]["code"], "timeout");
+    assert_eq!(c.ok("run.get", json!({ "id": s.run_running })).await["error"]["code"], "interrupted");
+    // Secret names and who uses them; references; the audit view.
+    let secrets = c.ok("secrets.list", json!({})).await;
+    assert_eq!(secrets.as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["github.token", "支付网关/测试密钥"]);
+    assert_eq!(secrets[1]["usedBy"], json!([s.env_default]));
+    let out = c.ok("refs.outgoing", json!({ "id": s.item_query })).await;
+    assert_eq!(out.as_array().unwrap().iter().map(|r| r["state"].as_str().unwrap()).collect::<Vec<_>>(), vec!["ok", "missing", "ok"]);
+    assert_eq!(out[0]["target"]["id"], s.note_refund.as_str());
+    assert_eq!(c.ok("refs.incoming", json!({ "id": s.note_refund })).await.as_array().unwrap().len(), 2);
+    let denied = c.ok("audit.list", json!({ "result": "denied" })).await;
+    assert_eq!((denied.as_array().unwrap().len(), denied[0]["target"].as_str()), (1, Some("查询订单状态")));
+}
+
+/// After the upgrade the kernel writes: a new resource, a change to an old one, a deletion, bringing a deleted
+/// batch back. Old and new rows live together, and the workspace opens again afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_the_upgrade_the_kernel_writes_next_to_the_old_data() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let (s, c) = (&u.s, &u.c);
+    assert_upgraded(&u, V_1_1_0);
+    let history_before = rows_of(&u.db(), &format!("revisions WHERE resource_id = '{}' ORDER BY rev", s.item_query), &u.want["revisions"].cols);
+    assert_eq!(history_before.len(), 3);
+
+    // A new resource, moved into a group that 1.1.0 made.
+    let new = item(c, "退款对账（新版）", "GET /v2/refunds/reconcile").await;
+    c.ok("tree.move", json!({ "tree": "resources", "key": new, "target": s.group_orders, "position": "inside" })).await;
+    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "resources", "parent": s.group_orders })).await), vec!["查询订单状态", "创建退款单", "退款对账（新版）"]);
+    // An old resource changed: one more revision on top of the three it had.
+    c.ok("page.save", json!({ "target": format!("resource:{}", s.item_query), "changes": { "body.text": "GET /v2/orders/{orderId}?expand=refunds", "name": "查询订单状态（含退款）" } })).await;
+    let q = c.ok("resource.get", json!({ "id": s.item_query })).await;
+    assert_eq!((q["name"].as_str(), q["rev"].as_i64(), q["favorite"].as_bool()), (Some("查询订单状态（含退款）"), Some(4), Some(true)));
+    assert_eq!(q["tags"], json!(["订单", "只读"]), "fields that were not changed stay");
+    let history_after = rows_of(&u.db(), &format!("revisions WHERE resource_id = '{}' ORDER BY rev", s.item_query), &u.want["revisions"].cols);
+    assert_eq!(history_after.len(), 4);
+    assert_eq!(history_after[..3], history_before[..], "the old revisions are as they were");
+    let h = c.ok("resource.history", json!({ "id": s.item_query })).await;
+    assert!(h.as_array().unwrap().iter().any(|e| e["rev"] == 4 && e["field"] == "name" && e["before"] == "查询订单状态"));
+    assert_eq!(titles(&c.ok("search.query", json!({ "text": "expand=refunds" })).await), vec!["查询订单状态（含退款）"]);
+    // An old resource deleted.
+    c.ok("resource.delete", json!({ "id": s.item_checklist })).await;
+    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "resources" })).await), vec!["支付网关", "周报与纪要", "旧版对账脚本"]);
+    // The batch 1.1.0 deleted comes back whole.
+    c.ok("resource.undelete", json!({ "id": s.deleted_group })).await;
+    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "resources", "parent": s.deleted_group })).await), vec!["v1 查询订单", "v1 退款"]);
+    let del = c.ok("resource.listDeleted", Value::Null).await;
+    assert_eq!(del.as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["上线检查清单"]);
+    // An old environment's value changed, an old favorite removed.
+    c.ok("params.set", json!({ "node": s.env_test, "name": "host", "value": "gateway.uat.example.com" })).await;
+    c.ok("resource.setFavorite", json!({ "id": s.note_refund, "favorite": false })).await;
+
+    // Everything the test did not touch is as 1.1.0 left it.
+    let touched = [&s.item_query, &s.item_checklist, &s.deleted_group, &s.deleted_items[0], &s.deleted_items[1], &s.env_test, &s.note_refund, &s.group_orders].map(String::clone);
+    assert_rows_kept(&u.db(), &u.want, &touched, "1.1.0 after writes");
+    assert_upgraded(&u, V_1_1_0);
+
+    // The upgraded workspace opens again, with the old and the new.
+    let Upgraded { env, c, s, want, .. } = u;
+    drop(c);
+    let Env { tmp, kernel } = env;
+    drop(kernel);
+    let env = open_exact(tmp, &fixtures(), config_for(&fixtures()));
+    let c = Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    assert_eq!(c.ok("resource.get", json!({ "id": new })).await["name"], "退款对账（新版）");
+    assert_eq!(c.ok("resource.get", json!({ "id": s.item_query })).await["rev"], 4);
+    assert_rows_kept(&Connection::open(env.kernel.db_path()).unwrap(), &want, &touched, "1.1.0 reopened");
+}
+
+/* ------------------------------------------------------------------ one check per migration without one elsewhere
+   (0002–0008, 0010–0014 and 0019 have theirs in workspace.rs, round5.rs, round19.rs, refs.rs and above) */
+
+/// 0009: the index on names. A database of 0008 with data gets it, and looking an old resource up by name uses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0009_indexes_the_names_of_existing_resources() {
+    let before_0009 = MIGRATIONS.iter().position(|(n, _)| *n == "0009_resource_names").unwrap();
+    let (tmp, s) = sample_in(before_0009);
+    {
+        let conn = Connection::open(tmp.path().join("ws").join(DB_FILE)).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'resources_name'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
+    let u = upgrade(tmp, s, before_0009).await;
+    let db = u.db();
+    let (table, sql): (String, String) =
+        db.query_row("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'index' AND name = 'resources_name'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(table, "resources");
+    assert!(sql.replace(' ', "").ends_with("(name)"), "{sql}");
+    let plan: String = db.query_row("EXPLAIN QUERY PLAN SELECT id FROM resources WHERE name = '退款流程说明'", [], |r| r.get(3)).unwrap();
+    assert!(plan.contains("resources_name"), "{plan}");
+    // Every old resource, deleted ones too, is found by its name through the index.
+    let res = &u.want["resources"];
+    let (id, name) = (res.cols.iter().position(|c| c == "id").unwrap(), res.cols.iter().position(|c| c == "name").unwrap());
+    assert!(res.rows.len() >= 20);
+    for row in &res.rows {
+        let mut st = db.prepare("SELECT id FROM resources INDEXED BY resources_name WHERE name = ?1").unwrap();
+        let found: Vec<Sql> = st.query_map([&row[name]], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert!(found.contains(&row[id]), "{:?} not found by name", row[name]);
+    }
+    assert_eq!(c_names(&u.c, "退款流程说明").await, vec![u.s.note_refund.clone()]);
+    assert_rows_kept(&db, &u.want, &[], "0008");
+}
+
+/// What `[[name]]` completion offers for a name (the kernel's own look-up by name).
+async fn c_names(c: &Client, text: &str) -> Vec<String> {
+    let v = c.ok("refs.suggest", json!({ "text": text })).await;
+    v.as_array().unwrap().iter().filter(|x| x["name"] == text).map(|x| x["id"].as_str().unwrap().to_string()).collect()
+}
+
+/// 0015: `default_env`. Old rows follow the place above (NULL); the kernel can then name an environment on them.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0015_leaves_old_resources_without_a_default_environment() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let (s, c, db) = (&u.s, &u.c, u.db());
+    assert!(columns(&db, "resources").contains(&"default_env".to_string()));
+    let named: i64 = db.query_row("SELECT COUNT(*) FROM resources WHERE default_env IS NOT NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(named, 0);
+    for id in [&s.item_query, &s.group_orders, &s.env_test] {
+        assert_eq!(c.ok("page.resolve", json!({ "target": format!("resource:{id}"), "context": {} })).await["defaultEnv"], Value::Null);
+    }
+    // An old group gets one; the old item under it shows it, and may name its own.
+    c.ok("page.save", json!({ "target": format!("resource:{}", s.group_orders), "changes": { "defaultEnv": s.env_test } })).await;
+    let of = |id: &str| db.query_row("SELECT default_env FROM resources WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0)).unwrap();
+    assert_eq!(of(&s.group_orders), Some(s.env_test.clone()));
+    assert_eq!(of(&s.item_query), None);
+    c.ok("page.save", json!({ "target": format!("resource:{}", s.item_query), "changes": { "defaultEnv": s.env_prod } })).await;
+    assert_eq!(of(&s.item_query), Some(s.env_prod.clone()));
+    assert_eq!(c.ok("page.resolve", json!({ "target": format!("resource:{}", s.item_query), "context": {} })).await["defaultEnv"], s.env_prod.as_str());
+}
+
+/// 0016: `blobs` and `blob_uses` start empty on an old workspace and take rows about old resources.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0016_adds_empty_blob_tables() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let db = u.db();
+    assert_eq!((count(&db, "blobs"), count(&db, "blob_uses")), (0, 0));
+    let hash = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
+    db.execute("INSERT INTO blobs (hash, type, size, created_at) VALUES (?1, 'image/png', 1024, 1)", [hash]).unwrap();
+    db.execute("INSERT INTO blob_uses (resource_id, hash) VALUES (?1, ?2)", [u.s.note_review.as_str(), hash]).unwrap();
+    // Width and height are optional; one use per resource and content.
+    let (w, h): (Option<i64>, Option<i64>) = db.query_row("SELECT width, height FROM blobs WHERE hash = ?1", [hash], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((w, h), (None, None));
+    assert!(db.execute("INSERT INTO blob_uses (resource_id, hash) VALUES (?1, ?2)", [u.s.note_review.as_str(), hash]).is_err());
+    assert!(db.execute("INSERT INTO blobs (hash, type, size, created_at) VALUES (?1, 'image/png', 1024, 1)", [hash]).is_err());
+    let plan: String = db.query_row("EXPLAIN QUERY PLAN SELECT resource_id FROM blob_uses WHERE hash = 'x'", [], |r| r.get(3)).unwrap();
+    assert!(plan.contains("blob_uses_hash"), "{plan}");
+}
+
+/// 0017: `copies` and `sealed` start empty: nothing of an old workspace is taken for a read-only copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0017_adds_empty_copy_tables_and_old_resources_stay_writable() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let (s, c, db) = (&u.s, &u.c, u.db());
+    assert_eq!((count(&db, "copies"), count(&db, "sealed")), (0, 0));
+    for id in [&s.group_gateway, &s.item_query, &s.note_refund, &s.env_prod] {
+        assert_eq!(c.ok("resource.get", json!({ "id": id })).await["readOnly"], false);
+    }
+    db.execute(
+        "INSERT INTO copies (root_id, publisher, publisher_name, title, edition, printing, variant, published_at, imported_at) VALUES (?1, 'ws', '架构组', '接口规范', 1, 1, 'reader', 1, 2)",
+        [s.group_reports.as_str()],
+    )
+    .unwrap();
+    db.execute("INSERT INTO sealed (resource_id, field, salt, hashes) VALUES (?1, 'body.answer', 'salt', '[]')", [s.note_weekly.as_str()]).unwrap();
+    assert_eq!((count(&db, "copies"), count(&db, "sealed")), (1, 1));
+    // One copy per root, one fingerprint set per field.
+    assert!(db.execute("INSERT INTO copies (root_id, publisher, publisher_name, title, edition, printing, variant, published_at, imported_at) VALUES (?1, 'ws', 'P', 'T', 2, 1, 'reader', 1, 2)", [s.group_reports.as_str()]).is_err());
+    assert!(db.execute("INSERT INTO sealed (resource_id, field, salt, hashes) VALUES (?1, 'body.answer', 'salt2', '[]')", [s.note_weekly.as_str()]).is_err());
+    // 0019 on top: the publisher's key is unknown for such a row.
+    let key: Option<String> = db.query_row("SELECT publisher_key FROM copies WHERE root_id = ?1", [s.group_reports.as_str()], |r| r.get(0)).unwrap();
+    assert_eq!(key, None);
+}
+
+/// 0018: `stamps`, `stamp_log`, `frozen` start empty: no old resource is stamped, so all can still be changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0018_adds_empty_stamp_tables() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let (s, db) = (&u.s, u.db());
+    assert_eq!((count(&db, "stamps"), count(&db, "stamp_log"), count(&db, "frozen")), (0, 0, 0));
+    // With the columns 0018 gave them (0019's stay empty: an unsigned stamp).
+    db.execute("INSERT INTO stamps (resource_id, seq, label, signer, at, actor) VALUES (?1, 1, '已评审', '李雷', 1, 'user')", [s.note_review.as_str()]).unwrap();
+    db.execute("INSERT INTO stamps (resource_id, seq, label, signer, at, actor) VALUES (?1, 2, '已归档', '王芳', 2, 'user')", [s.note_review.as_str()]).unwrap();
+    assert!(db.execute("INSERT INTO stamps (resource_id, seq, label, signer, at, actor) VALUES (?1, 2, 'x', 'y', 3, 'user')", [s.note_review.as_str()]).is_err());
+    db.execute("INSERT INTO stamp_log (resource_id, action, label, signer, rev, at, actor) VALUES (?1, 'stamp', '已评审', '李雷', 1, 1, 'user')", [s.note_review.as_str()]).unwrap();
+    db.execute("INSERT INTO stamp_log (resource_id, action, reason, rev, at, actor) VALUES (?1, 'remove', '盖错了', 1, 2, 'user')", [s.note_review.as_str()]).unwrap();
+    let ids: Vec<i64> = db.prepare("SELECT id FROM stamp_log ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    assert_eq!(ids, vec![1, 2]);
+    db.execute("INSERT INTO frozen (resource_id, key, result) VALUES (?1, 'body.decisions:0', '{}')", [s.note_review.as_str()]).unwrap();
+    assert!(db.execute("INSERT INTO frozen (resource_id, key, result) VALUES (?1, 'body.decisions:0', '{}')", [s.note_review.as_str()]).is_err());
+    let (key, sig): (Option<String>, Option<String>) = db.query_row("SELECT signer_key, signature FROM stamps WHERE seq = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((key, sig), (None, None));
+    let plan: String = db.query_row("EXPLAIN QUERY PLAN SELECT id FROM stamp_log WHERE resource_id = 'x'", [], |r| r.get(3)).unwrap();
+    assert!(plan.contains("stamp_log_resource"), "{plan}");
+}
+
+/// 0019 on a 1.1.0 workspace (its tables of 0017/0018 are new and empty; `stamps_and_copies_before_signatures_are_kept_unsigned`
+/// above covers rows of 0018): no identity until one is made, and only one can be.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0019_leaves_an_old_workspace_without_an_identity() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let db = u.db();
+    assert_eq!(count(&db, "identity"), 0);
+    db.execute("INSERT INTO identity (id, name, org, public_key, created_at) VALUES (1, '李雷', '研发部', 'k', 1)", []).unwrap();
+    assert!(db.execute("INSERT INTO identity (id, name, org, public_key, created_at) VALUES (2, '王芳', '研发部', 'k2', 1)", []).is_err());
+}
+
+/// 0020: `letters` and `letter_replies` start empty; a letter may be kept once sent and once received under one id.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0020_adds_empty_letter_tables() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let (s, db) = (&u.s, u.db());
+    assert_eq!((count(&db, "letters"), count(&db, "letter_replies")), (0, 0));
+    let letter = "INSERT INTO letters (id, dir, resource_id, peer_name, subject, comment, to_json, tasks_json, pages_json, at) VALUES ('l1', ?1, ?2, '韩梅梅', '请确认评审纪要', '', '[]', '[]', '[]', 1)";
+    db.execute(letter, ["out", s.note_review.as_str()]).unwrap();
+    db.execute(letter, ["in", s.note_review.as_str()]).unwrap();
+    assert!(db.execute(letter, ["out", s.note_review.as_str()]).is_err());
+    // The optional columns of a letter are empty unless given.
+    let (peer_key, due): (Option<String>, Option<String>) = db.query_row("SELECT peer_key, due FROM letters WHERE dir = 'out'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((peer_key, due), (None, None));
+    let reply = "INSERT INTO letter_replies (letter_id, from_key, from_name, at, payload) VALUES ('l1', ?1, '韩梅梅', 2, '{}')";
+    db.execute(reply, ["key-a"]).unwrap();
+    db.execute(reply, ["key-b"]).unwrap();
+    assert!(db.execute(reply, ["key-a"]).is_err(), "one reply per sender");
+    let plan: String = db.query_row("EXPLAIN QUERY PLAN SELECT id FROM letters WHERE resource_id = 'x'", [], |r| r.get(3)).unwrap();
+    assert!(plan.contains("letters_resource"), "{plan}");
+}
+
+/* ------------------------------------------------------------------ every version, with data */
+
+/// From every published version `k`, a database holding what an app of that version could have written (only the
+/// tables and columns it had) reaches the latest with every row kept, takes writes, and opens again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_with_data_at_every_published_version_reaches_the_latest_with_its_rows() {
+    for k in 1..=MIGRATIONS.len() {
+        let what = format!("from version {k}");
+        let u = upgrade_sample(k).await;
+        assert_upgraded(&u, k);
+        assert_rows_kept(&u.db(), &u.want, &[], &what);
+        let (s, c) = (&u.s, &u.c);
+        // The search index, whether it was kept (from 0003), rebuilt (0002's shape) or built for the first time.
+        assert_eq!(titles(&c.ok("search.query", json!({ "text": "财务结算组" })).await), vec!["退款流程说明"], "{what}");
+        assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "resources", "parent": s.group_orders })).await), vec!["查询订单状态", "创建退款单"], "{what}");
+        // Old and new together.
+        let new = item(c, "升级后新建", &what).await;
+        c.ok("page.save", json!({ "target": format!("resource:{}", s.item_query), "changes": { "body.text": "改过了" } })).await;
+        c.ok("resource.delete", json!({ "id": s.item_checklist })).await;
+        let q = c.ok("resource.get", json!({ "id": s.item_query })).await;
+        assert_eq!((q["rev"].as_i64(), q["body"]["text"].as_str()), (Some(4), Some("改过了")), "{what}");
+        let touched = [s.item_query.clone(), s.item_checklist.clone()];
+        assert_rows_kept(&u.db(), &u.want, &touched, &what);
+        // Opening again is a no-op for the schema and the data.
+        let Upgraded { env, c, want, .. } = u;
+        drop(c);
+        let Env { tmp, kernel } = env;
+        drop(kernel);
+        let (_ws, conn) = Workspace::open(&tmp.path().join("ws")).unwrap_or_else(|e| panic!("reopen, {what}: {e}"));
+        assert_eq!(schema_version(&conn), MIGRATIONS.len(), "{what}");
+        let ok: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(ok, "ok", "{what}");
+        assert_rows_kept(&conn, &want, &touched, &what);
+        let name: String = conn.query_row("SELECT name FROM resources WHERE id = ?1", [&new], |r| r.get(0)).unwrap();
+        assert_eq!(name, "升级后新建", "{what}");
+    }
+}
