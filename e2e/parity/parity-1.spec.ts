@@ -134,7 +134,7 @@ const expectRows = (got: string[][], want: string[][]) => expect(got).toEqual(wa
 test("setup: data source through the page (F-form), workspace default, granted folder, first index", async ({ page }) => {
   await openKernel(page, host);
   ids.shop = await create(page, "org.onedesk.datasource:source", { name: "Shop", "body.mode": "direct", "body.host": "127.0.0.1", "body.port": String(pg.port), "body.database": DB1, "body.user": PG_USER, "body.password": PG_PASSWORD });
-  const cfg = (await nodes(page, "config")).find((n) => n.label === "Workspace")!.key;
+  const cfg = (await nodes(page, "config")).find((n) => n.label === "core:config.default")!.key;
   await call(page, "params.set", { node: cfg, name: "datasource.default", value: ids.shop, type: "ref" });
   await call(page, "plugin.grantFolder", { plugin: "org.onedesk.catalog", path: catalog });
   await row("A1", async () => {
@@ -497,7 +497,7 @@ test("C1–C6: parameters and the form", async ({ page }) => {
     return "空值=NULL；值以 SQL 字面量代入（单引号加倍，实际发出的 SQL 里可见），恶意值只是字符串，orders 仍 4 行";
   }, page);
   await row("C5", async () => {
-    await call(page, "params.set", { node: (await nodes(page, "env")).find((n) => n.label === "Default")!.key, name: "m", value: "7" });
+    await call(page, "params.set", { node: (await nodes(page, "env")).find((n) => n.label === "core:env.default")!.key, name: "m", value: "7" });
     await sqlBox(page).fill("SELECT :m::int + 1 AS m1");
     await expect(field("m")).toHaveAttribute("placeholder", /7/);
     await runBtn(page).click();

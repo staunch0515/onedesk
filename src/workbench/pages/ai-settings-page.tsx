@@ -48,7 +48,7 @@ function NumberSetting({ label, description, name, stored, min, max }: { label: 
  */
 export function AiSettingsPage({ tab }: { tab: TabState }) {
   const { client, actions } = useWorkbench();
-  const { t } = useI18n();
+  const { t, pageTitle } = useI18n();
   const { toast } = useToast();
   const topics = ["config", "mcp"];
   const status = useQuery((c) => c.mcp.status(), [], topics);
@@ -86,7 +86,7 @@ export function AiSettingsPage({ tab }: { tab: TabState }) {
               aria-label={t("ai.env")}
               value={raw.data["mcp.env"] || NONE}
               onValueChange={(v) => set("mcp.env", v === NONE ? "" : v)}
-              options={[{ value: NONE, label: t("ai.envNone") }, ...(envs.data ?? []).map((e) => ({ value: e.id, label: e.name, depth: e.depth }))]}
+              options={[{ value: NONE, label: t("ai.envNone") }, ...(envs.data ?? []).map((e) => ({ value: e.id, label: pageTitle(e.name), depth: e.depth }))]}
             />
           </FormField>
           <Text size="sm" tone="muted">{t("ai.toolCount", { count: status.data.tools })}</Text>

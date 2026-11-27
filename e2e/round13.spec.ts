@@ -320,10 +320,12 @@ const menu = (page: Page, current: string) => page.getByRole("button", { name: c
 test("UI: the workspace menu creates, renames, switches and deletes; a second page on another workspace is unaffected", async ({ page, context }) => {
   const h: Host = host;
   await openKernel(page, h);
-  await expect(page.getByText(mainWs.name).first()).toBeVisible();
+  // The workspace the main process made is named by a key, said in the interface's language (D501).
+  const mainShown = mainWs.name === "core:workspace.default" ? "Default" : mainWs.name;
+  await expect(page.getByText(mainShown).first()).toBeVisible();
 
   // Create through the dialog (menu → New workspace…).
-  await menu(page, mainWs.name).click();
+  await menu(page, mainShown).click();
   await page.getByRole("menuitem", { name: "New workspace…" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
@@ -333,7 +335,7 @@ test("UI: the workspace menu creates, renames, switches and deletes; a second pa
   await until(async () => !!(await byName(main, "UI space")), "UI space listed");
 
   // Switch: the page reloads onto the other workspace.
-  await menu(page, mainWs.name).click();
+  await menu(page, mainShown).click();
   await page.getByRole("menuitem", { name: "UI space" }).click();
   await expect(page.getByText("UI space").first()).toBeVisible();
   await shot(page, "switched");
@@ -341,7 +343,7 @@ test("UI: the workspace menu creates, renames, switches and deletes; a second pa
   // A second page pinned to the default workspace shows the original name; the first stays on "UI space".
   const other = await context.newPage();
   await other.goto(`/workbench.html?quiet&theme=light&kernel=${encodeURIComponent(`ws://127.0.0.1:${h.port}`)}&token=${h.token}&workspace=${mainWs.id}`);
-  await expect(other.getByText(mainWs.name).first()).toBeVisible();
+  await expect(other.getByText(mainShown).first()).toBeVisible();
   await expect(page.getByText("UI space").first()).toBeVisible();
   await other.close();
 
@@ -355,9 +357,9 @@ test("UI: the workspace menu creates, renames, switches and deletes; a second pa
 
   // Back on the default workspace, delete "UI space" with the confirmation.
   await menu(page, "UI space").click();
-  await page.getByRole("menuitem", { name: mainWs.name }).click();
-  await expect(page.getByText(mainWs.name).first()).toBeVisible();
-  await menu(page, mainWs.name).click();
+  await page.getByRole("menuitem", { name: mainShown }).click();
+  await expect(page.getByText(mainShown).first()).toBeVisible();
+  await menu(page, mainShown).click();
   await page.getByRole("menuitem", { name: "Manage workspaces…" }).click();
   await page.getByRole("button", { name: "Rename UI space" }).click();
   const rename = page.getByRole("dialog").last();
@@ -377,7 +379,7 @@ test("UI: the workspace menu creates, renames, switches and deletes; a second pa
 
 test("UI: \"Open in a new window\" in a browser opens a new tab bound to that workspace", async ({ page, context }) => {
   await openKernel(page, host);
-  await menu(page, mainWs.name).click();
+  await menu(page, mainWs.name === "core:workspace.default" ? "Default" : mainWs.name).click();
   await page.getByRole("menuitem", { name: "Manage workspaces…" }).click();
   const manage = page.getByRole("dialog");
   const popup = context.waitForEvent("page");

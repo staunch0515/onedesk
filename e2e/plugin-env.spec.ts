@@ -60,7 +60,7 @@ test("an environment parameter is added by typing any name and value under the t
   await page.screenshot({ path: path.join(OUT, "plugin-env-add-param.png") });
   await page.getByRole("textbox", { name: "Value", exact: true }).press("Enter");
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  const root = (await children(page, "env")).find((n) => n.label === "Default")!.key;
+  const root = (await children(page, "env")).find((n) => n.label === "core:env.default")!.key;
   type P = { name: string; value: string };
   await expect.poll(async () => (await call<{ params: P[] }>(page, "params.env", { envId: root })).params.find((p) => p.name === "tenant_id")?.value).toBe("1001");
   // A second environment with another value, for the next test.
@@ -74,7 +74,7 @@ test("an environment parameter is added by typing any name and value under the t
 
 test("a parameter is renamed and retyped in its row; Comes from shows how it is set from the top environment down (D472)", async ({ page }) => {
   await openKernel(page, host);
-  const root = (await children(page, "env")).find((n) => n.label === "Default")!.key;
+  const root = (await children(page, "env")).find((n) => n.label === "core:env.default")!.key;
   const other = (await children(page, "env", root)).find((n) => n.label === "Other")!.key;
   await call(page, "params.set", { node: root, name: "price", value: "12" });
   await call(page, "params.set", { node: other, name: "price", value: "15" });

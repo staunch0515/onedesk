@@ -45,6 +45,22 @@ fn slug(name: &str) -> String {
     }
 }
 
+/// The name of the workspace the main process makes on a fresh data directory: a key the interface says in its
+/// language (`core:workspace.default`), the way the kernel names the environment and configuration node it starts with.
+pub const DEFAULT_WORKSPACE_NAME: &str = "core:workspace.default";
+
+/// That workspace, made before the key (named `Default`, in the folder `default`) and never renamed, is named by the
+/// key now. Anything else is left as it is.
+pub fn rename_old_default(data_dir: &Path) {
+    let dir = data_dir.join("workspaces").join("default");
+    if let Some(mut info) = read_info(&dir) {
+        if info.name == "Default" {
+            info.name = DEFAULT_WORKSPACE_NAME.into();
+            let _ = write_info(&dir, &info);
+        }
+    }
+}
+
 pub fn read_info(dir: &Path) -> Option<InfoFile> {
     std::fs::read(dir.join(INFO_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }

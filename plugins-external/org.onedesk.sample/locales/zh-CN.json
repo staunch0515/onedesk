@@ -33,6 +33,7 @@
   "explain.head": "这段正文用到的参数：",
   "explain.none": "这段正文没有用到参数。",
   "explain.hand": "在这里填写",
+  "explain.defaultEnv": "默认",
   "explain.env": "来自环境 {source}",
   "explain.unset": "未设置",
   "summary.explain": "已说明",

@@ -49,7 +49,7 @@ async function open(page: Page, name: string) {
 
 test("a stock ledger: receipt, issue, reversal, stocktake, month-end close", async ({ page }) => {
   await openKernel(page, host);
-  const env = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "Default")!.key;
+  const env = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "core:env.default")!.key;
   await call(page, "params.set", { node: env, name: "Signer", value: "Wang" });
   const book = await make(page, "org.onedesk.book:book", null, { name: "Materials ledger" });
   await expect.poll(async () => (await kids(page, book)).length).toBe(2);

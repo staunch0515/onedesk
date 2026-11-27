@@ -66,7 +66,7 @@ function NameDialog({ title, ok, initial, onSubmit, onClose }: { title: string; 
 /** Asks before a workspace goes to the trash folder; the button is busy while the main process works. */
 function DeleteDialog({ entry, setDialog }: { entry: WorkspaceEntry; setDialog: (d: WorkspaceDialog) => void }) {
   const { client, actions } = useWorkbench();
-  const { t } = useI18n();
+  const { t, pageTitle } = useI18n();
   const [busy, setBusy] = useState(false);
   const back = () => setDialog({ kind: "manage" });
   return (
@@ -74,7 +74,7 @@ function DeleteDialog({ entry, setDialog }: { entry: WorkspaceEntry; setDialog: 
       open
       onOpenChange={(open) => !open && !busy && back()}
       size="sm"
-      title={t("workspace.deleteTitle", { name: entry.name })}
+      title={t("workspace.deleteTitle", { name: pageTitle(entry.name) })}
       description={t("workspace.deleteBody")}
       footer={
         <>
@@ -99,7 +99,7 @@ function DeleteDialog({ entry, setDialog }: { entry: WorkspaceEntry; setDialog: 
 /** The dialogs behind the title bar's workspace menu: new, rename, delete and the list to manage them. */
 export function WorkspaceDialogs({ dialog, setDialog }: { dialog: WorkspaceDialog; setDialog: (d: WorkspaceDialog) => void }) {
   const { client, actions } = useWorkbench();
-  const { t } = useI18n();
+  const { t, pageTitle } = useI18n();
   const list = useQuery((c) => c.workspace.list(), [dialog?.kind === "manage"], ["app.workspacesChanged"]);
   const close = () => setDialog(null);
 
@@ -118,12 +118,12 @@ export function WorkspaceDialogs({ dialog, setDialog }: { dialog: WorkspaceDialo
     );
   }
   if (dialog.kind === "rename") {
-    return <NameDialog title={t("workspace.renameTitle")} ok={t("workspace.rename")} initial={dialog.entry.name} onClose={() => setDialog({ kind: "manage" })} onSubmit={(name) => client.workspace.rename(dialog.entry.id, name)} />;
+    return <NameDialog title={t("workspace.renameTitle")} ok={t("workspace.rename")} initial={pageTitle(dialog.entry.name)} onClose={() => setDialog({ kind: "manage" })} onSubmit={(name) => client.workspace.rename(dialog.entry.id, name)} />;
   }
   if (dialog.kind === "delete") return <DeleteDialog entry={dialog.entry} setDialog={setDialog} />;
 
   const columns: Array<TableColumn<WorkspaceEntry>> = [
-    { key: "name", header: t("workspace.name"), render: (w) => (w.current ? <>{w.name} <Badge tone="accent">{t("workspace.current")}</Badge></> : w.name) },
+    { key: "name", header: t("workspace.name"), render: (w) => (w.current ? <>{pageTitle(w.name)} <Badge tone="accent">{t("workspace.current")}</Badge></> : pageTitle(w.name)) },
     { key: "folder", header: t("workspace.folder"), mono: true, muted: true, render: (w) => w.folder ?? "" },
     {
       key: "actions",
@@ -132,9 +132,9 @@ export function WorkspaceDialogs({ dialog, setDialog }: { dialog: WorkspaceDialo
       align: "end",
       render: (w) => (
         <>
-          <IconButton icon="app-window" label={t("workspace.openWindowAction", { name: w.name })} onClick={() => void client.workspace.openWindow(w.id).catch(actions.fail)} />
-          <IconButton icon="pencil" label={t("workspace.renameAction", { name: w.name })} disabled={isPendingWorkspace(w)} onClick={() => setDialog({ kind: "rename", entry: w })} />
-          <IconButton icon="trash-2" label={t("workspace.deleteAction", { name: w.name })} disabled={w.current || isPendingWorkspace(w)} onClick={() => setDialog({ kind: "delete", entry: w })} />
+          <IconButton icon="app-window" label={t("workspace.openWindowAction", { name: pageTitle(w.name) })} onClick={() => void client.workspace.openWindow(w.id).catch(actions.fail)} />
+          <IconButton icon="pencil" label={t("workspace.renameAction", { name: pageTitle(w.name) })} disabled={isPendingWorkspace(w)} onClick={() => setDialog({ kind: "rename", entry: w })} />
+          <IconButton icon="trash-2" label={t("workspace.deleteAction", { name: pageTitle(w.name) })} disabled={w.current || isPendingWorkspace(w)} onClick={() => setDialog({ kind: "delete", entry: w })} />
         </>
       ),
     },

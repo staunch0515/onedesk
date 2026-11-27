@@ -341,7 +341,7 @@ export function OutputTab({ tab, run, widthKey }: { tab: TabState; run: Run | nu
 
 function HistoryTab({ resourceId }: { resourceId: string }) {
   const { actions } = useWorkbench();
-  const { t, dateTime, number, duration } = useI18n();
+  const { t, dateTime, number, duration, pageTitle } = useI18n();
   const runs = useQuery((c) => c.run.listFor(resourceId), [resourceId], ["runs"]);
   const grid = useGridWidths("history");
   const statusName: Record<RunStatus, string> = { running: t("run.running"), success: t("run.success"), error: t("run.error"), cancelled: t("run.cancelled") };
@@ -350,7 +350,7 @@ function HistoryTab({ resourceId }: { resourceId: string }) {
     { key: "seq", header: "#", numeric: true, width: 72, value: (r) => r.seq },
     { key: "started", header: t("run.started"), width: 152, value: (r) => r.startedAt, render: (r) => dateTime(r.startedAt) },
     { key: "status", header: t("run.status"), width: 104, value: (r) => r.status, render: (r) => <Badge tone={STATUS_TONE[r.status]} dot>{statusName[r.status]}</Badge> },
-    { key: "env", header: t("run.environment"), width: 176, value: (r) => r.envName ?? "" },
+    { key: "env", header: t("run.environment"), width: 176, value: (r) => (r.envName ? pageTitle(r.envName) : "") },
     { key: "rows", header: t("run.rows"), numeric: true, width: 88, value: (r) => r.summary?.rows, render: (r) => (r.summary?.rows === undefined ? "" : number(r.summary.rows)) },
     { key: "duration", header: t("run.duration"), numeric: true, width: 96, value: (r) => r.summary?.durationMs, render: (r) => (r.summary?.durationMs === undefined ? "" : duration(r.summary.durationMs)) },
     { key: "actor", header: t("run.actor"), width: 104, value: (r) => r.actor },
@@ -397,7 +397,7 @@ export const isForeignAction = (action: string | undefined, owner?: string): boo
 /** Result area of a page (§9.5): the page chooses the sub-tabs, the frame owns the toolbar. */
 export function ResultArea({ tab, descriptor }: { tab: TabState; descriptor: PageDescriptor }) {
   const { client, store, actions } = useWorkbench();
-  const { t, tx, number, duration, time, runError, plural } = useI18n();
+  const { t, tx, number, duration, time, runError, plural, pageTitle } = useI18n();
   const { toast } = useToast();
   const panelOpen = useUi((s) => s.panelOpen);
   const runId = descriptor.runId ?? tab.runId ?? null;
@@ -425,7 +425,7 @@ export function ResultArea({ tab, descriptor }: { tab: TabState; descriptor: Pag
       {r.status === "error" && <span>{r.error ? runError(r.error) : null}</span>}
       {r.summary?.rows !== undefined && <span>{plural("result.rows", r.summary.rows, { count: number(r.summary.rows) })}</span>}
       {r.summary?.durationMs !== undefined && <span>{duration(r.summary.durationMs)}</span>}
-      {r.envName && <span>{r.envName}</span>}
+      {r.envName && <span>{pageTitle(r.envName)}</span>}
       <span>{time(r.startedAt)}</span>
     </>
   ) : undefined;

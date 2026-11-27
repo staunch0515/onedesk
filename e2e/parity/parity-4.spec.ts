@@ -97,7 +97,7 @@ const box = async (loc: ReturnType<Page["locator"]>) => (await loc.boundingBox()
 test("L1–L10: the interface", async ({ page }) => {
   await openKernel(page, host);
   ids.shop = await create(page, DSK, { name: "Shop", "body.mode": "direct", "body.host": "127.0.0.1", "body.port": String(pg.port), "body.database": DB1, "body.user": PG_USER, "body.password": PG_PASSWORD });
-  const cfg = (await nodes(page, "config")).find((n) => n.label === "Workspace")!.key;
+  const cfg = (await nodes(page, "config")).find((n) => n.label === "core:config.default")!.key;
   await call(page, "params.set", { node: cfg, name: "datasource.default", value: ids.shop, type: "ref" });
   const g = (await call<{ key: string }>(page, "tree.createGroup", { tree: "resources", name: "Folder one" })).key;
   const q1 = await create(page, SQLK, { name: "Inside query", "body.sql": "SELECT 1 AS one", "body.source": ids.shop });

@@ -62,7 +62,7 @@ async fn the_settings_snapshot_answers_only_the_main_process() {
     assert_eq!(serde_json::to_value(refused.code).unwrap(), "denied");
     assert_eq!(refused.params.get("reason").map(String::as_str), Some("mainProcessOnly"));
     let s = c.call_as(None, "workspace.settingsSnapshot", json!({})).await.unwrap();
-    assert_eq!(s["config"][0]["name"], "Workspace");
+    assert_eq!(s["config"][0]["name"], "core:config.default");
     assert_eq!(s["config"][0]["params"], json!([{ "name": "ui.theme", "type": "text", "value": "dark" }]));
     assert!(s["plugins"].as_array().unwrap().contains(&json!({ "plugin": "t.two", "enabled": false })), "{s}");
     assert!(s["plugins"].as_array().unwrap().contains(&json!({ "plugin": "t.one", "enabled": true })), "{s}");

@@ -338,7 +338,7 @@ async fn params_get_inherits_from_the_tab_environment_or_finds_nothing() {
     let j = job(&c, "").await;
     let id = start(&c, Some(&j), "run", json!({ "body.text": "plain" }), Some(&child), json!({})).await;
     let r = finished(&c, &id).await;
-    assert_eq!(r["output"]["rows"][0][1], "db.local@Default");
+    assert_eq!(r["output"]["rows"][0][1], "db.local@core:env.default");
     assert_eq!(r["envName"], "Dev");
     let id = start(&c, Some(&j), "run", json!({ "body.text": "plain" }), None, json!({})).await;
     assert_eq!(finished(&c, &id).await["output"]["rows"][0][1], "-");

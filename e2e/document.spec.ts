@@ -58,7 +58,7 @@ let formula = "";
 
 test("from New: a document written from a template, filled in place, BMI computed as it is typed", async ({ page }) => {
   await openKernel(page, host);
-  env = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "Default")!.key;
+  env = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "core:env.default")!.key;
   for (const [name, value] of [["Name", "Zhang San"], ["Weight", "70"], ["Signer", "Dr Wang"]]) await call(page, "params.set", { node: env, name, value });
   formula = await make(page, "org.onedesk.formula:formula", null, { name: "BMI", "body.text": "BMI = W / (H * H)", "body.decimals": 1 });
   await make(page, `${D}:template`, null, { name: "Admission template", "body.text": ADMISSION, "body.levels": "Written / Reviewed" });

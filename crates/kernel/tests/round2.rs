@@ -54,10 +54,10 @@ async fn kernel_trees_and_default_nodes_exist() {
         assert!(ids.contains(&t), "{t} in {ids:?}");
     }
     let envs = c.ok("tree.children", json!({ "tree": "env" })).await;
-    assert_eq!(envs["nodes"][0]["label"], "Default");
+    assert_eq!(envs["nodes"][0]["label"], "core:env.default", "a key the interface says in its language");
     assert_eq!(envs["nodes"][0]["kind"], "core:env");
     let cfg = c.ok("tree.children", json!({ "tree": "config" })).await;
-    assert_eq!(cfg["nodes"][0]["label"], "Workspace");
+    assert_eq!(cfg["nodes"][0]["label"], "core:config.default");
     // No groups in parameter trees; environments cannot leave their tree.
     let e = c.call("tree.createGroup", json!({ "tree": "env", "name": "G" })).await.unwrap_err();
     assert_eq!(e.code, ErrorCode::Invalid);
@@ -81,7 +81,7 @@ async fn kernel_trees_and_default_nodes_exist() {
     // Options list the environment tree by depth.
     let child = new_env(&c, Some(&def), "Child").await;
     let opts = c.ok("params.envOptions", Value::Null).await;
-    assert_eq!(opts, json!([{ "id": def, "name": "Default", "depth": 0 }, { "id": child, "name": "Child", "depth": 1 }]));
+    assert_eq!(opts, json!([{ "id": def, "name": "core:env.default", "depth": 0 }, { "id": child, "name": "Child", "depth": 1 }]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -93,14 +93,14 @@ async fn params_inherit_along_the_parent_chain_with_source_layers() {
     set(&c, &def, "host", "prod.example").await;
     set(&c, &dev, "port", "8080").await;
     let v = c.ok("params.env", json!({ "envId": local })).await;
-    assert_eq!(v["chain"].as_array().unwrap().iter().map(|n| n["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["Default", "Dev", "Local"]);
+    assert_eq!(v["chain"].as_array().unwrap().iter().map(|n| n["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["core:env.default", "Dev", "Local"]);
     let host = param(&v, "host");
-    assert_eq!((host["value"].as_str(), host["sourceName"].as_str(), host["own"].as_bool()), (Some("prod.example"), Some("Default"), Some(false)));
+    assert_eq!((host["value"].as_str(), host["sourceName"].as_str(), host["own"].as_bool()), (Some("prod.example"), Some("core:env.default"), Some(false)));
     let layers: Vec<(Value, bool)> = host["layers"].as_array().unwrap().iter().map(|l| (l["value"].clone(), l["effective"].as_bool().unwrap())).collect();
     assert_eq!(layers, vec![(json!("prod.example"), true), (Value::Null, false)]);
     assert_eq!(param(&v, "port")["sourceName"], "Dev");
     let r = c.ok("params.resolve", json!({ "envId": local, "name": "host" })).await;
-    assert_eq!((r["found"].as_bool(), r["value"].as_str(), r["sourceName"].as_str()), (Some(true), Some("prod.example"), Some("Default")));
+    assert_eq!((r["found"].as_bool(), r["value"].as_str(), r["sourceName"].as_str()), (Some(true), Some("prod.example"), Some("core:env.default")));
     assert_eq!(c.ok("params.resolve", json!({ "name": "host" })).await["found"], false);
     assert_eq!(c.ok("params.resolve", json!({ "envId": local, "name": "nope" })).await["found"], false);
     // Override, then unset: the inherited value is back; unset at the only layer removes it.
@@ -538,7 +538,7 @@ async fn review8_set_config_recreates_a_deleted_root() {
     assert_eq!(c.ok("tree.children", json!({ "tree": "config" })).await["nodes"], json!([]));
     c.ok("workspace.setConfig", json!({ "name": "ui.theme", "value": "dark" })).await;
     assert_eq!(c.ok("workspace.getConfig", json!({ "name": "ui.theme" })).await, "dark");
-    assert_eq!(c.ok("tree.children", json!({ "tree": "config" })).await["nodes"][0]["label"], "Workspace");
+    assert_eq!(c.ok("tree.children", json!({ "tree": "config" })).await["nodes"][0]["label"], "core:config.default");
 }
 
 #[tokio::test(flavor = "multi_thread")]

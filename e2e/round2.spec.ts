@@ -48,7 +48,7 @@ const treeItem = (page: Page, name: string) => page.getByRole("treeitem", { name
 
 test("environments: a child inherits and shows where the value comes from", async ({ page }) => {
   await openKernel(page, host);
-  const root = await nodeId(page, "env", "Default");
+  const root = await nodeId(page, "env", "core:env.default");
   await call(page, "params.set", { node: root, name: "region", value: "eu" });
   await call(page, "params.set", { node: root, name: "retries", value: "3" });
 
@@ -72,7 +72,7 @@ test("environments: a child inherits and shows where the value comes from", asyn
 // with "The request was malformed" (invalidParams). See round2-tests-done.md, S-B1. Remove `.fixme` when fixed.
 test("environments (UI): override, changed upstream, keep mine, use the inherited value", async ({ page }) => {
   await openKernel(page, host);
-  const root = await nodeId(page, "env", "Default");
+  const root = await nodeId(page, "env", "core:env.default");
   await call(page, "params.set", { node: root, name: "region", value: "eu" });
   await showTree(page, "Environments");
   await treeItem(page, "Default").click();
@@ -107,7 +107,7 @@ test("environments (UI): override, changed upstream, keep mine, use the inherite
 
 test("environments (protocol): override, changed upstream, acknowledge, unset", async ({ page }) => {
   await openKernel(page, host);
-  const root = await nodeId(page, "env", "Default");
+  const root = await nodeId(page, "env", "core:env.default");
   const kid = (await children(page, "env", root)).find((n) => n.label === "Staging")!.key;
   type P = { name: string; value: string; own: boolean; changedUpstream?: { was: string; now: string }; inherited?: { value: string } };
   const param = async (name: string) => (await call<{ params: P[] }>(page, "params.env", { envId: kid })).params.find((p) => p.name === name)!;
@@ -237,7 +237,7 @@ test("deleted items: delete, restore, delete again, delete permanently with conf
 // FIXME(shell): same cause as above (S-B1): editing the value on the environment page is refused.
 test("history (UI): environment page lists rename and value changes and restores one", async ({ page }) => {
   await openKernel(page, host);
-  const root = await nodeId(page, "env", "Default");
+  const root = await nodeId(page, "env", "core:env.default");
   await call(page, "command.execute", { id: "env.newChild", context: { tree: "env", nodeKey: root } });
   const kid = (await children(page, "env", root)).find((n) => n.label === "New environment")!.key;
   await call(page, "tree.rename", { tree: "env", key: kid, name: "History env" });

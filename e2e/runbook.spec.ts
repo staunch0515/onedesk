@@ -55,9 +55,9 @@ async function make(page: Page, kind: string, parent: string | null, changes: Re
 
 test("a release procedure run from its flow contents: confirm, continue, a failed check, fixed, done; the log exported", async ({ page }) => {
   await openKernel(page, host);
-  const cfg = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "config" })).nodes.find((n) => n.label === "Workspace")!.key;
+  const cfg = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "config" })).nodes.find((n) => n.label === "core:config.default")!.key;
   await call(page, "params.set", { node: cfg, name: "network.allow", value: `127.0.0.1:${port}` });
-  const env = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "Default")!.key;
+  const env = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "core:env.default")!.key;
   for (const [name, value] of [["host", `127.0.0.1:${port}`], ["stage", "test"], ["Operator", "Zhang"]]) await call(page, "params.set", { node: env, name, value });
   const out = path.join(base, "reports");
   mkdirSync(out, { recursive: true });

@@ -26,7 +26,7 @@ export function valueForType(p: Pick<EnvParam, "type" | "value" | "display">, ty
  */
 export function EnvPage({ tab, descriptor }: { tab: TabState; descriptor: PageDescriptor }) {
   const { client, store, actions } = useWorkbench();
-  const { t, tx, dateTime } = useI18n();
+  const { t, tx, dateTime, pageTitle } = useI18n();
   const { toast } = useToast();
   const id = descriptor.resourceId!;
   const env = useQuery((c) => c.params.env(id), [id], ["env", `resource:${id}`]);
@@ -198,9 +198,9 @@ export function EnvPage({ tab, descriptor }: { tab: TabState; descriptor: PageDe
       key: "source",
       header: t("env.source"),
       width: 220,
-      value: (p) => (p.own ? "" : p.sourceName || "~"),
+      value: (p) => (p.own ? "" : p.sourceName ? pageTitle(p.sourceName) : "~"),
       render: (p) => {
-        const label = p.own ? t("env.sourceOwn") : p.sourceName ? t("env.sourceInherited", { name: p.sourceName }) : t("env.sourceNone");
+        const label = p.own ? t("env.sourceOwn") : p.sourceName ? t("env.sourceInherited", { name: pageTitle(p.sourceName) }) : t("env.sourceNone");
         // Never set in a parent environment: nothing to show but where it is.
         if (!p.layers) {
           return p.own ? (
@@ -236,7 +236,7 @@ export function EnvPage({ tab, descriptor }: { tab: TabState; descriptor: PageDe
             <LineageList
               label={t("env.layersTitle", { name: p.name })}
               numeric={p.type === "number"}
-              items={p.layers.map((l) => ({ key: l.envId, label: l.name, value: shown(l.value) }))}
+              items={p.layers.map((l) => ({ key: l.envId, label: pageTitle(l.name), value: shown(l.value) }))}
             />
           </Popover>
         );
@@ -251,7 +251,7 @@ export function EnvPage({ tab, descriptor }: { tab: TabState; descriptor: PageDe
         <Pane direction="row" align="center" gap="xs">
           {p.changedUpstream && (
             <>
-              <Tooltip content={t("env.changedUpstreamHint", { was: p.changedUpstream.was, now: p.changedUpstream.now, name: p.inherited?.sourceName ?? "" })}>
+              <Tooltip content={t("env.changedUpstreamHint", { was: p.changedUpstream.was, now: p.changedUpstream.now, name: pageTitle(p.inherited?.sourceName ?? "") })}>
                 <span tabIndex={0}>
                   <Badge tone="warning" icon="triangle-alert">
                     {t("env.changedUpstream")}
@@ -274,7 +274,7 @@ export function EnvPage({ tab, descriptor }: { tab: TabState; descriptor: PageDe
           )}
           {p.own && p.inherited && !p.changedUpstream && !p.restricted && (
             <Text size="xs" tone="muted" truncate>
-              {t("env.overrides", { name: p.inherited.sourceName, value: p.inherited.value })}
+              {t("env.overrides", { name: pageTitle(p.inherited.sourceName), value: p.inherited.value })}
             </Text>
           )}
         </Pane>

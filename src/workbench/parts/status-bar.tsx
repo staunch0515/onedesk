@@ -12,7 +12,7 @@ export interface Settings {
 
 export function StatusBarPart({ settings, languages, onSetting, resolvedTheme }: { settings: Settings; languages: LanguageInfo[]; onSetting: (name: "ui.language" | "ui.theme" | "ui.density", value: string) => void; resolvedTheme: "light" | "dark" }) {
   const { client, store, actions } = useWorkbench();
-  const { t, number, duration, runError, plural } = useI18n();
+  const { t, number, duration, runError, plural, pageTitle } = useI18n();
   const tab = useUi((s) => s.tabs.find((x) => x.id === s.activeTabId) ?? null);
   const activity = useUi((s) => s.activity);
   const tasksOpen = useUi((s) => s.tasksOpen);
@@ -38,11 +38,11 @@ export function StatusBarPart({ settings, languages, onSetting, resolvedTheme }:
       start={
         <>
           <StatusItem icon="box" title={t("status.workspace")}>
-            {workspaces.data?.find((w) => w.current)?.name ?? "…"}
+            {pageTitle(workspaces.data?.find((w) => w.current)?.name ?? "…")}
           </StatusItem>
           {tab?.usesEnv && (
             <StatusItem icon="layers" tone={env ? "default" : "warning"} title={t("status.environment")} onClick={env ? () => actions.open(`resource:${env.id}`) : undefined}>
-              {env?.name ?? t("status.noEnvironment")}
+              {env ? pageTitle(env.name) : t("status.noEnvironment")}
             </StatusItem>
           )}
         </>

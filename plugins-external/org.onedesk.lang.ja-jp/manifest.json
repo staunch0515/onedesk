@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.lang.ja-jp",
-  "version": "0.1.16",
-  "upgradesFrom": ">=0.1.0, <0.1.16",
+  "version": "0.1.17",
+  "upgradesFrom": ">=0.1.0, <0.1.17",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",

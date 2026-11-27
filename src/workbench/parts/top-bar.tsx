@@ -11,7 +11,7 @@ import { switchWorkspace, WorkspaceDialogs, type WorkspaceDialog } from "./works
 
 export function TopBarPart({ onSettings }: { onSettings: () => void }) {
   const { client, store, actions } = useWorkbench();
-  const { t, tx } = useI18n();
+  const { t, tx, pageTitle } = useI18n();
   const { toast } = useToast();
   const workspaces = useQuery((c) => c.workspace.list(), [], ["app.workspacesChanged"]);
   const [workspaceDialog, setWorkspaceDialog] = useState<WorkspaceDialog>(null);
@@ -50,7 +50,7 @@ export function TopBarPart({ onSettings }: { onSettings: () => void }) {
   const current = workspaces.data?.find((w) => w.current);
   const workspaceMenu: MenuEntry[] = [
     { type: "label", key: "label", label: t("topbar.workspaces") },
-    ...(workspaces.data ?? []).map((w): MenuEntry => ({ key: w.id, label: w.name, icon: w.current ? "check" : undefined, onSelect: () => (w.current ? undefined : void switchWorkspace(client, w.id).catch(actions.fail)) })),
+    ...(workspaces.data ?? []).map((w): MenuEntry => ({ key: w.id, label: pageTitle(w.name), icon: w.current ? "check" : undefined, onSelect: () => (w.current ? undefined : void switchWorkspace(client, w.id).catch(actions.fail)) })),
     { type: "separator", key: "sep-workspaces" },
     { key: "new-workspace", label: t("topbar.newWorkspace"), icon: "plus", onSelect: () => setWorkspaceDialog({ kind: "create" }) },
     { key: "new-window", label: t("topbar.openInNewWindow"), icon: "app-window", onSelect: () => setWorkspaceDialog({ kind: "manage" }) },
@@ -83,7 +83,7 @@ export function TopBarPart({ onSettings }: { onSettings: () => void }) {
             items={workspaceMenu}
             trigger={
               <Button variant="ghost" icon="box" trailingIcon="chevrons-up-down">
-                {current?.name ?? "…"}
+                {current ? pageTitle(current.name) : "…"}
               </Button>
             }
           />

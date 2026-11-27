@@ -113,7 +113,7 @@ const treeCmd = (page: Page, id: string, tree: string) => call(page, "command.ex
 test("setup: a data source, the workspace default, the granted folder, the first index", async ({ page }) => {
   await openKernel(page, host);
   ids.shop = await create(page, "org.onedesk.datasource:source", { name: "Shop", "body.mode": "direct", "body.host": "127.0.0.1", "body.port": String(pg.port), "body.database": DB1, "body.user": PG_USER, "body.password": PG_PASSWORD });
-  const cfg = (await nodes(page, "config")).find((n) => n.label === "Workspace")!.key;
+  const cfg = (await nodes(page, "config")).find((n) => n.label === "core:config.default")!.key;
   await call(page, "params.set", { node: cfg, name: "datasource.default", value: ids.shop, type: "ref" });
   await call(page, "plugin.grantFolder", { plugin: "org.onedesk.catalog", path: catalog });
   const effects = await treeCmd(page, "org.onedesk.catalog:reindex", CAT);
@@ -333,7 +333,7 @@ test("G3: a child environment inherits the data source reference; a stale refere
   const root = (await nodes(page, "env"))[0]!.key;
   await call(page, "command.execute", { id: "env.newChild", context: { tree: "env", nodeKey: root } });
   const kid = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env", parent: root })).nodes.find((n) => n.label === "New environment")!.key;
-  const cfg = (await nodes(page, "config")).find((n) => n.label === "Workspace")!.key;
+  const cfg = (await nodes(page, "config")).find((n) => n.label === "core:config.default")!.key;
   const run = (env: string) => startRun(page, "run", `resource:${rid}`, {}, { resourceId: rid, input: { "body.sql": sql, "body.source": "" }, envId: env });
   // the workspace default (set in setup) answers when nothing else does
   const a = await run(kid);

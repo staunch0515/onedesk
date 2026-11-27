@@ -140,7 +140,7 @@ test("the teacher takes the reply: who answered and how; the attempt is filed", 
 
 test("a document sent for review: reviewed, signed, sent back, listed on the sender's document", async ({ page }) => {
   await openKernel(page, a);
-  const env = (await rpc<{ nodes: Node[] }>(page, a, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "Default")!.key;
+  const env = (await rpc<{ nodes: Node[] }>(page, a, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "core:env.default")!.key;
   await rpc(page, a, "params.set", { node: env, name: "Signer", value: "Zhang" });
   const tpl = await make(page, a, `${D}:template`, null, { name: "Leave template", "body.text": "Leave from {{?From | text}}" });
   doc = await make(page, a, `${D}:document`, null, { name: "Leave request", "body.template": tpl, "body.v.From": "Monday" });
@@ -153,7 +153,7 @@ test("a document sent for review: reviewed, signed, sent back, listed on the sen
   void sent;
 
   await openKernel(page, b);
-  const envB = (await rpc<{ nodes: Node[] }>(page, b, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "Default")!.key;
+  const envB = (await rpc<{ nodes: Node[] }>(page, b, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "core:env.default")!.key;
   await rpc(page, b, "params.set", { node: envB, name: "Signer", value: "Director Li" });
   await takeFile(page, path.join(outA, "Please review.odletter"), /Letter: Please review/, "Take it");
   await expect(page.getByRole("row", { name: /Leave request Review and sign To do/ })).toBeVisible({ timeout: 15_000 });

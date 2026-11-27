@@ -46,7 +46,7 @@ impl Inner {
                             kind: KIND_CONFIG.into(),
                             tree: None,
                             parent: None,
-                            name: "Workspace".into(),
+                            name: store::DEFAULT_CONFIG_NAME.into(),
                             description: String::new(),
                             tags: vec![],
                             body: JsonMap::new(),

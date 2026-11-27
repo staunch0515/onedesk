@@ -16,6 +16,10 @@ pub const KIND_PLUGIN_STATE: &str = "core:plugin-state";
 pub const TREE_RESOURCES: &str = "resources";
 pub const TREE_PLUGIN_STATE: &str = "core:plugin-state";
 pub const KIND_ENV: &str = "core:env";
+/// The name of the environment and of the configuration node a workspace starts with: keys the interface says in
+/// its language (the kernel has no words of its own), like the default resource tree's `core:resources`.
+pub const DEFAULT_ENV_NAME: &str = "core:env.default";
+pub const DEFAULT_CONFIG_NAME: &str = "core:config.default";
 pub const KIND_CONFIG: &str = "core:config";
 pub const TREE_ENV: &str = "env";
 pub const TREE_CONFIG: &str = "config";

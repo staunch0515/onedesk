@@ -235,7 +235,7 @@ test("C2: the declared checks stop a bad value before anything is sent (the form
 
 test("C5: a parameter takes the environment's value when the form is empty, and says where it came from", async ({ page }) => {
   await openKernel(page, host);
-  await call(page, "params.set", { node: await nodeId(page, "env", "Default"), name: "m", value: "7" });
+  await call(page, "params.set", { node: await nodeId(page, "env", "core:env.default"), name: "m", value: "7" });
   await newSql(page, "SELECT :m::int + 1 AS m1", "Local shop");
   await expect(page.getByLabel("m", { exact: true })).toHaveAttribute("placeholder", /7/);
   await runBtn(page).click();
@@ -412,8 +412,8 @@ test("F5: the data source of a statement: its own, else the environment's, else 
   await openKernel(page, host);
   const sql = "SELECT current_database() AS db";
   const rid = await create(page, SQLK, { name: "Which db", "body.sql": sql, "body.source": "" });
-  const envId = await nodeId(page, "env", "Default");
-  const cfg = await nodeId(page, "config", "Workspace");
+  const envId = await nodeId(page, "env", "core:env.default");
+  const cfg = await nodeId(page, "config", "core:config.default");
   const db = async (source = "") => {
     const r = await runSaved(page, rid, sql, source, {}, envId);
     if (r.status !== "success") return `error: ${JSON.stringify(r.error)}`;

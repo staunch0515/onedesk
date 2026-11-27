@@ -290,7 +290,7 @@ test("with note-tools off the note plugin can be disabled; enabling note-tools t
 
 test("under the read-only policy the dependent's action is refused (readonly) like any run", async ({ page }) => {
   await bare(page);
-  const cfg = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "config" })).nodes.find((n) => n.label === "Workspace")!.key;
+  const cfg = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "config" })).nodes.find((n) => n.label === "core:config.default")!.key;
   await call(page, "params.set", { node: cfg, name: "protection.readonly", value: "true" });
   try {
     const e = await refused(page, "run.start", { action: `${TOOLS}:count`, resourceId: noteId, target: `resource:${noteId}`, tabId: "t", input: {}, params: {} });

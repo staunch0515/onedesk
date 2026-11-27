@@ -122,7 +122,7 @@ test("D2: a link, a prompt, a note and an HTTP request are created from the page
 
 type TNode = { key: string; label: string; kind: string; state?: string };
 const roots = async (page: Page, tree = "resources") => (await call<{ nodes: TNode[] }>(page, "tree.children", { tree, locale: "en-US" })).nodes;
-const configNode = async (page: Page) => (await roots(page, "config")).find((n) => n.label === "Workspace")!.key;
+const configNode = async (page: Page) => (await roots(page, "config")).find((n) => n.label === "core:config.default")!.key;
 
 /* ------------------------------------------------------------------ D3: disabling the HTTP plugin hides it, keeps the data */
 

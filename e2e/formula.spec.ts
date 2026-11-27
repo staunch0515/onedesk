@@ -72,7 +72,7 @@ test("from New: a formula finds its parameter, is tried out, and is called from 
   formula = (await kids(page)).find((n) => n.label === "C2F")!.key;
 
   // A note calls it inline and as a block; the environment fills {{room}}.
-  const env = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "Default")!.key;
+  const env = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "core:env.default")!.key;
   await call(page, "params.set", { node: env, name: "room", value: "25" });
   await make(page, "org.onedesk.note:note", null, { name: "Fever", "body.text": "Body temperature is about [[=C2F | C=37]].\n\n![[C2F | C={{room}}]]\n\nBroken: [[=C2F | C]]." });
   await page.reload();

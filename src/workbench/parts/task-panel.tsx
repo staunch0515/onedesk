@@ -6,7 +6,7 @@ import { useQuery, useWorkbench } from "../state/context";
 /** Task panel (§8): running and just-finished runs with progress, cancel, clear finished. */
 export function TaskPanel() {
   const { client, store, actions } = useWorkbench();
-  const { t, tx, time, number, duration, runError } = useI18n();
+  const { t, tx, time, number, duration, runError, pageTitle } = useI18n();
   const tasks = useQuery((c) => c.run.tasks(), [], ["runs"]);
   const list = tasks.data ?? [];
   const statusName: Record<RunStatus, string> = { running: t("run.running"), success: t("run.success"), error: t("run.error"), cancelled: t("run.cancelled") };
@@ -29,7 +29,7 @@ export function TaskPanel() {
           status={r.status}
           statusLabel={statusName[r.status]}
           title={`#${r.seq} ${r.title}`}
-          subtitle={[tx(r.actionLabel), r.envName, time(r.startedAt)].filter(Boolean).join(" · ")}
+          subtitle={[tx(r.actionLabel), r.envName ? pageTitle(r.envName) : "", time(r.startedAt)].filter(Boolean).join(" · ")}
           progress={typeof r.progress?.fraction === "number" ? r.progress.fraction * 100 : undefined}
           detail={
             r.status === "running"

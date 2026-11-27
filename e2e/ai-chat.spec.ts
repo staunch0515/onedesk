@@ -47,7 +47,7 @@ const userText = (r: { body: any }): string => {
   return typeof m?.content === "string" ? m.content : Array.isArray(m?.content) ? m.content.map((c: any) => c.text ?? "").join("") : "";
 };
 const systemOf = (r: { body: any }) => JSON.stringify(r.body?.system ?? "");
-const env = async (page: Page) => (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "Default")!.key;
+const env = async (page: Page) => (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "core:env.default")!.key;
 const setPolicy = async (page: Page, value: string) => call(page, "params.set", { node: await env(page), name: "ai.policy", value });
 const treeItem = (page: Page, name: string) => page.getByRole("treeitem", { name, exact: true });
 const box = (page: Page) => page.getByRole("textbox", { name: "Message" });

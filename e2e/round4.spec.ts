@@ -394,8 +394,8 @@ test("HTTP request: the same host on another port is refused (D317), and a secre
 test("network.allow in the workspace configuration narrows the allowed hosts; the environment page marks what the upper layer forbids", async ({ page }) => {
   await newRequest(page, "Narrowed", urlA("/ok"));
   await openKernel(page, host);
-  const cfg = (await call<{ nodes: { key: string; label: string }[] }>(page, "tree.children", { tree: "config" })).nodes.find((n) => n.label === "Workspace")!.key;
-  const env = (await call<{ nodes: { key: string; label: string }[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "Default")!.key;
+  const cfg = (await call<{ nodes: { key: string; label: string }[] }>(page, "tree.children", { tree: "config" })).nodes.find((n) => n.label === "core:config.default")!.key;
+  const env = (await call<{ nodes: { key: string; label: string }[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "core:env.default")!.key;
   await call(page, "params.set", { node: cfg, name: "network.allow", value: "example.com" });
   await call(page, "params.set", { node: env, name: "network.allow", value: "127.0.0.1" });
   try {

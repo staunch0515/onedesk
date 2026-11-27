@@ -463,7 +463,7 @@ let httpSeq = 0;
 let netReady = false;
 async function allowLocal(page: Page) {
   if (netReady) return;
-  const cfg = (await call<{ nodes: { key: string; label: string }[] }>(page, "tree.children", { tree: "config" })).nodes.find((n) => n.label === "Workspace")!.key;
+  const cfg = (await call<{ nodes: { key: string; label: string }[] }>(page, "tree.children", { tree: "config" })).nodes.find((n) => n.label === "core:config.default")!.key;
   await call(page, "params.set", { node: cfg, name: "network.allow", value: `127.0.0.1:${srv.port}` });
   netReady = true;
 }
@@ -553,7 +553,7 @@ test("http: the request page shows the method list, address, query, headers and 
   try {
     await bare(page);
     const call2 = <T = unknown>(method: string, params: unknown = null) => rpc<T>(page, host2, method, params);
-    const cfg = (await call2<{ nodes: { key: string; label: string }[] }>("tree.children", { tree: "config" })).nodes.find((n) => n.label === "Workspace")!.key;
+    const cfg = (await call2<{ nodes: { key: string; label: string }[] }>("tree.children", { tree: "config" })).nodes.find((n) => n.label === "core:config.default")!.key;
     await call2("params.set", { node: cfg, name: "network.allow", value: `127.0.0.1:${srv.port}` });
     await call2("page.save", { target: `new:${REQUEST}`, changes: { name: "Shown request", "body.method": "POST", "body.url": `${srv.url}/echo`, "body.query": "q=1", "body.headers": "X-Test: yes", "body.body": '{"a":1}' } });
     await openKernel(page, host2);

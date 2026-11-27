@@ -81,8 +81,8 @@ const treeItem = (page: Page, name: string | RegExp) => page.getByRole("treeitem
 type Node = { key: string; label: string };
 const children = async (page: Page, tree: string) => (await call<{ nodes: Node[] }>(page, "tree.children", { tree })).nodes;
 const idOf = async (page: Page, tree: string, label: string) => (await children(page, tree)).find((n) => n.label === label)!.key;
-const cfgNode = (page: Page) => idOf(page, "config", "Workspace");
-const envNode = (page: Page) => idOf(page, "env", "Default");
+const cfgNode = (page: Page) => idOf(page, "config", "core:config.default");
+const envNode = (page: Page) => idOf(page, "env", "core:env.default");
 
 type RunInfo = {
   id: string;

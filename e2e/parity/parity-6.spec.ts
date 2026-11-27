@@ -55,7 +55,7 @@ test("K11 setup: data source (trust role), saved query, catalog + mapping + tabl
   await asUser(async (u) => {
     ids.ds = await create(u, DS, { name: "Shop", "body.mode": "direct", "body.host": "127.0.0.1", "body.port": String(pg.port), "body.database": DB1, "body.user": PG_TRUST_USER });
     ids.q = await create(u, SQLK, { name: "Orders over n", "body.sql": "-- @param n type=number required -- minimum\nSELECT id, customer FROM orders WHERE amount >= :n::numeric ORDER BY id", "body.source": ids.ds });
-    const cfg = (await u.rpc("tree.children", { tree: "config" })).nodes.find((n: any) => n.label === "Workspace").key;
+    const cfg = (await u.rpc("tree.children", { tree: "config" })).nodes.find((n: any) => n.label === "core:config.default").key;
     await u.rpc("params.set", { node: cfg, name: "datasource.default", value: ids.ds, type: "ref" });
     await u.rpc("plugin.grantFolder", { plugin: "org.onedesk.catalog", path: path.join(base, "catalog") });
     await u.rpc("command.execute", { id: "org.onedesk.catalog:reindex", context: { tree: "org.onedesk.catalog:catalog" } });

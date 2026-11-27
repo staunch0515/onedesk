@@ -19,6 +19,10 @@ export const KERNEL_LABELS: Table = {
   "core:group": "kernel.label.core:group",
   "core:tree": "kernel.label.core:tree",
   "core:resources": "kernel.label.resources",
+  // The names the kernel and the main process give what a workspace starts with (stage 0 wrap-up): said in the interface's language.
+  "core:env.default": "kernel.label.env.default",
+  "core:config.default": "kernel.label.config.default",
+  "core:workspace.default": "kernel.label.workspace.default",
   "tree.info": "kernel.label.tree.info",
   "tree.new": "kernel.label.tree.new",
   "node.moveToTree": "kernel.label.node.moveToTree",

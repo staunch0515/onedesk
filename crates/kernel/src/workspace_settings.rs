@@ -51,7 +51,7 @@ impl Tx<'_> {
             }
             table.insert(p.name.clone(), json!({ "type": p.param_type, "value": p.value }));
         }
-        let name = if n.name.trim().is_empty() { "Workspace".to_string() } else { n.name.clone() };
+        let name = if n.name.trim().is_empty() { store::DEFAULT_CONFIG_NAME.to_string() } else { n.name.clone() };
         let row = match reuse {
             Some(mut r) => {
                 r.name = name;

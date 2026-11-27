@@ -64,7 +64,7 @@ test("from New: a note embeds a section of another; live, across a rename, in th
   await shot(page, "section");
 
   // The environment fills the embedded template.
-  const env = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "Default")!.key;
+  const env = (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "core:env.default")!.key;
   await call(page, "params.set", { node: env, name: "who", value: "drivers" });
   await page.reload();
   await treeItem(page, "Contract").click();

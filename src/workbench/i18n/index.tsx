@@ -82,7 +82,13 @@ function build(locale: Locale, texts?: Record<string, string>): I18n {
       const known = typeof label === "string" ? KERNEL_CONFIRMS[label] : undefined;
       return known ? { title: t(known.title), ok: t(known.ok) } : undefined;
     },
-    pageTitle: (title) => (title.startsWith("core:") && Object.hasOwn(KERNEL_LABELS, title) ? t(KERNEL_LABELS[title]!) : title),
+    pageTitle: (title) => {
+      if (!title.startsWith("core:")) return title;
+      if (Object.hasOwn(KERNEL_LABELS, title)) return t(KERNEL_LABELS[title]!);
+      // A key with a number the kernel added to keep a name unique (an imported `core:env.default` becomes `… 2`).
+      const m = /^(core:\S+) (\d+)$/.exec(title);
+      return m && Object.hasOwn(KERNEL_LABELS, m[1]!) ? `${t(KERNEL_LABELS[m[1]!]!)} ${m[2]}` : title;
+    },
     tx: (label) => (label === undefined ? "" : typeof label === "string" ? (KERNEL_LABELS[label] ? t(KERNEL_LABELS[label]!) : warnMissing(label)) : (label[locale] ?? label["en-US"] ?? "")),
     error: (error) => {
       const known = kernelErrorCode(error);

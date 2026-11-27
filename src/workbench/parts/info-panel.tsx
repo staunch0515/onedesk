@@ -277,7 +277,7 @@ function DefaultEnvField({ value, inherited, inheritedName, disabled, onChange }
   const { t, tx, pageTitle } = useI18n();
   const envs = useQuery((c) => c.params.envOptions(), [], ["env", "tree:environments"]);
   const follow = inherited
-    ? t("info.envFollow", { env: inherited.envName, from: inherited.fromName ? inherited.fromName : tx("resources") })
+    ? t("info.envFollow", { env: pageTitle(inherited.envName), from: inherited.fromName ? inherited.fromName : tx("resources") })
     : inheritedName
       ? t("info.envFollowOnly", { env: inheritedName })
       : t("info.envFollowNone");
@@ -326,7 +326,7 @@ function TreeIconField({ icon, disabled, onPick }: { icon: string; disabled?: bo
 /** Frame-owned info about a resource (§9.3): name, location, description, tags, created / modified. */
 export function InfoPanelPart({ resourceId, side }: { resourceId: string; side?: "left" | "right" }) {
   const { client, store, actions } = useWorkbench();
-  const { t, tx, dateTime } = useI18n();
+  const { t, tx, dateTime, pageTitle } = useI18n();
   const { data: res } = useQuery((c) => c.resource.get(resourceId), [resourceId], [`resource:${resourceId}`, "plugins"]);
 
   const update = (patch: Record<string, unknown>) => client.page.save(`resource:${resourceId}`, patch).catch(actions.fail);
@@ -339,14 +339,15 @@ export function InfoPanelPart({ resourceId, side }: { resourceId: string; side?:
           key={`name-${res.rev}`}
           size="sm"
           aria-label={t("info.name")}
-          defaultValue={res.name}
-          // The default resource tree starts without a name: the shell's word for it (D473).
+          defaultValue={pageTitle(res.name)}
+          // The default resource tree starts without a name: the shell's word for it (D473). The environment and the
+          // configuration node a workspace starts with are named by a key, shown in words (stage 0 wrap-up).
           placeholder={res.kind === "core:tree" ? tx("resources") : undefined}
           readOnly={res.readOnly}
           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
           onBlur={(e) => {
             const name = e.currentTarget.value.trim();
-            if (name && name !== res.name) void update({ name });
+            if (name && name !== res.name && name !== pageTitle(res.name)) void update({ name });
           }}
         />
       </InfoField>

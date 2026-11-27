@@ -134,7 +134,7 @@ test("after reopening the page the last-run summary is there", async ({ page }) 
 test("environment values: the strip shows the value and where it comes from; Explain lists them", async ({ page }) => {
   await newQuery(page, "Explainer", "select :tenant_id, :channel");
   await openKernel(page, host);
-  const env = (await call<{ nodes: { key: string; label: string }[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "Default")!.key;
+  const env = (await call<{ nodes: { key: string; label: string }[] }>(page, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "core:env.default")!.key;
   await call(page, "params.set", { node: env, name: "tenant_id", value: "42" });
   await openKernel(page, host);
   await openQuery(page, "Explainer");

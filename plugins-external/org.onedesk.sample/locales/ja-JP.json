@@ -33,6 +33,7 @@
   "explain.head": "このテキストで使われているパラメータ：",
   "explain.none": "このテキストにはパラメータがありません。",
   "explain.hand": "ここで入力",
+  "explain.defaultEnv": "デフォルト",
   "explain.env": "環境 {source} から",
   "explain.unset": "未設定",
   "summary.explain": "説明しました",

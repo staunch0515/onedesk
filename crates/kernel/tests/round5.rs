@@ -495,7 +495,7 @@ async fn export_then_import_gives_new_ids_rewired_references_and_an_import_histo
     // The environment came in with a number; the configuration did not come in.
     let envs = c.ok("tree.children", json!({ "tree": "env" })).await;
     let names: Vec<&str> = envs["nodes"].as_array().unwrap().iter().map(|n| n["label"].as_str().unwrap()).collect();
-    assert_eq!(names, ["Default", "Default 2"]);
+    assert_eq!(names, ["core:env.default", "core:env.default 2"]);
     assert_eq!(c.ok("tree.children", json!({ "tree": "config" })).await["nodes"].as_array().unwrap().len(), 1);
     assert_eq!(w.count("SELECT count(*) FROM audit WHERE op = 'workspace.import' AND result = 'ok'"), 1);
     // A second import gets a numbered group.

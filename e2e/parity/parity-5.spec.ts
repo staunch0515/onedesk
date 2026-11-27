@@ -78,7 +78,7 @@ test("K: setup", async ({ page }) => {
   ids.ds = await create(page, DSK, { name: "Shop", "body.mode": "direct", "body.host": "127.0.0.1", "body.port": String(pg.port), "body.database": DB1, "body.user": PG_USER, "body.password": PG_PASSWORD });
   ids.anth = await create(page, `${ANTH}:connection`, { name: "Fake Anthropic", "body.baseUrl": ai.url, "body.secret": KEY });
   await call(page, "plugin.setSetting", { plugin: AI, name: "connection", value: ids.anth });
-  const cfg = (await call<{ nodes: { key: string; label: string }[] }>(page, "tree.children", { tree: "config" })).nodes.find((n) => n.label === "Workspace")!.key;
+  const cfg = (await call<{ nodes: { key: string; label: string }[] }>(page, "tree.children", { tree: "config" })).nodes.find((n) => n.label === "core:config.default")!.key;
   await call(page, "params.set", { node: cfg, name: "datasource.default", value: ids.ds, type: "ref" });
 });
 

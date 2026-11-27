@@ -429,6 +429,24 @@ async fn next_topic(rx: &mut tokio::sync::broadcast::Receiver<onedesk_host::Host
     }
 }
 
+/// Stage 0 wrap-up: the workspace an older main process made (`Default` in the folder `default`) is named by the key now;
+/// a workspace the user called `Default` somewhere else keeps its name.
+#[tokio::test]
+async fn the_old_default_workspace_is_named_by_the_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (folder, id) in [("default", "id-old-default"), ("mine", "id-mine")] {
+        let dir = tmp.path().join("data/workspaces").join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("workspace.json"), serde_json::to_vec(&json!({ "id": id, "name": "Default", "lastOpenedAt": 0 })).unwrap()).unwrap();
+    }
+    let host = start(tmp.path()).await;
+    let items = list(&host, "w").await;
+    let name = |folder: &str| items.iter().find(|w| w["folder"] == folder).unwrap()["name"].as_str().unwrap().to_string();
+    assert_eq!(name("default"), "core:workspace.default");
+    assert_eq!(name("mine"), "Default");
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_fresh_data_dir_has_one_default_workspace_that_is_current() {
     let tmp = tempfile::tempdir().unwrap();
@@ -436,7 +454,8 @@ async fn a_fresh_data_dir_has_one_default_workspace_that_is_current() {
     let items = list(&host, "w").await;
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["folder"], "default");
-    assert_eq!(items[0]["name"], "Default");
+    // A key the interface says in its language, not an English word.
+    assert_eq!(items[0]["name"], "core:workspace.default");
     assert_eq!(items[0]["current"], true);
     assert!(items[0]["id"].as_str().unwrap().len() >= 16);
     assert!(items[0]["lastOpened"].as_i64().unwrap() > 0, "opening it was recorded");
@@ -679,7 +698,7 @@ async fn the_window_position_is_kept_in_workspace_json_across_restarts_of_the_wo
     assert_eq!(host.window_bounds("default"), Some(b));
     let file: Value = serde_json::from_slice(&std::fs::read(tmp.path().join("data/workspaces/default/workspace.json")).unwrap()).unwrap();
     assert_eq!(file["window"]["width"], 1200.0);
-    assert_eq!(file["name"], "Default", "the rest of the file is kept");
+    assert_eq!(file["name"], "core:workspace.default", "the rest of the file is kept");
     host.shutdown().await;
     // A second host on the same data directory still has it.
     let again = start(tmp.path()).await;

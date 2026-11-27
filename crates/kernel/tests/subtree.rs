@@ -470,7 +470,7 @@ async fn calls_read_their_parameters_fill_the_environment_answer_inline_and_are_
     assert_eq!(incoming[0]["call"], true);
     // The environment fills `{{…}}`; a block gets the values as `args`.
     let envs = c.ok("tree.children", json!({ "tree": "env" })).await;
-    let env = envs["nodes"].as_array().unwrap().iter().find(|n| n["label"] == "Default").unwrap()["key"].as_str().unwrap().to_string();
+    let env = envs["nodes"].as_array().unwrap().iter().find(|n| n["label"] == "core:env.default").unwrap()["key"].as_str().unwrap().to_string();
     c.ok("params.set", json!({ "node": env, "name": "室温", "value": "25" })).await;
     let b = c.ok("resource.embed", json!({ "id": calc, "params": "C={{室温}}, note=\"a, b\"", "envId": env })).await;
     assert_eq!(b["args"], json!({ "C": "25", "note": "a, b" }), "{b}");

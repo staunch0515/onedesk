@@ -200,7 +200,7 @@ export function FieldControl({ field, value, onChange, size, readOnly, id, secre
 }
 
 function RunHeader({ runId }: { runId: string }) {
-  const { t, dateTime, duration, number } = useI18n();
+  const { t, dateTime, duration, number, pageTitle } = useI18n();
   const run = useQuery((c) => c.run.get(runId), [runId], [`run:${runId}`]);
   const r = run.data;
   if (!r) return null;
@@ -213,7 +213,7 @@ function RunHeader({ runId }: { runId: string }) {
         { key: "started", label: t("run.started"), value: dateTime(r.startedAt) },
         { key: "duration", label: t("run.duration"), value: r.summary?.durationMs !== undefined ? duration(r.summary.durationMs) : "—" },
         { key: "rows", label: t("run.rows"), value: r.summary?.rows !== undefined ? number(r.summary.rows) : "—" },
-        { key: "env", label: t("run.environment"), value: r.envName ?? "—" },
+        { key: "env", label: t("run.environment"), value: r.envName ? pageTitle(r.envName) : "—" },
         { key: "actor", label: t("run.actor"), value: `${r.actor} (${r.source})` },
         ...(r.kept ? [{ key: "kept", label: t("run.keptLabel"), value: <Badge tone="accent" icon="pin">{t("run.kept")}</Badge> }] : []),
       ]}
@@ -241,7 +241,7 @@ function blockedByProtection(descriptor: PageDescriptor, action: ActionDecl): bo
  */
 export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descriptor: PageDescriptor }) {
   const { client, store, actions } = useWorkbench();
-  const { t, tx, locale } = useI18n();
+  const { t, tx, locale, pageTitle } = useI18n();
   const { toast } = useToast();
   const draft = useUi((s) => s.drafts[tab.id]) ?? EMPTY;
   const [descriptor, setDescriptor] = useState(initial);
@@ -619,7 +619,7 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
                 key={f.name}
                 label={tx(f.label)}
                 hint={f.hint ? tx(f.hint) : undefined}
-                source={f.param && f.envSource && !tab.params[f.name] ? t("field.fromEnv", { name: f.envSource }) : undefined}
+                source={f.param && f.envSource && !tab.params[f.name] ? t("field.fromEnv", { name: pageTitle(f.envSource) }) : undefined}
                 wide={f.kind === "date" || f.kind === "datetime" || f.kind === "time"}
                 required={f.required}
                 fill={f.fill}

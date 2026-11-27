@@ -423,12 +423,13 @@ impl Host {
     /// starts the worker of the most recently opened workspace and says hello.
     pub async fn start(cfg: HostConfig) -> Result<Arc<Host>, HostError> {
         std::fs::create_dir_all(&cfg.data_dir).map_err(|e| HostError(format!("data dir: {e}")))?;
+        workspaces::rename_old_default(&cfg.data_dir);
         let first = match workspaces::sorted(workspaces::scan(&cfg.data_dir)).into_iter().next() {
             Some((folder, _)) => folder,
             None => {
                 let dir = workspace_dir(&cfg.data_dir);
                 std::fs::create_dir_all(&dir).map_err(|e| HostError(format!("data dir: {e}")))?;
-                let info = workspaces::InfoFile { id: workspaces::new_id(), name: "Default".into(), last_opened_at: 0, window: None };
+                let info = workspaces::InfoFile { id: workspaces::new_id(), name: workspaces::DEFAULT_WORKSPACE_NAME.into(), last_opened_at: 0, window: None };
                 workspaces::write_info(&dir, &info).map_err(|e| HostError(format!("workspace.json: {e}")))?;
                 "default".to_string()
             }

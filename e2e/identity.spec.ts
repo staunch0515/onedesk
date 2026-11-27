@@ -91,7 +91,7 @@ test("A makes its identity and gives its card; B imports it and checks the finge
 
 test("A signs a document: the signature is valid and A's", async ({ page }) => {
   await openKernel(page, a);
-  const env = (await rpc<{ nodes: Node[] }>(page, a, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "Default")!.key;
+  const env = (await rpc<{ nodes: Node[] }>(page, a, "tree.children", { tree: "env" })).nodes.find((n) => n.label === "core:env.default")!.key;
   await rpc(page, a, "params.set", { node: env, name: "Signer", value: "Zhang" });
   const tpl = await make(page, a, `${D}:template`, null, { name: "Note template", "body.text": "Note {{?Note | text}}" });
   await make(page, a, `${D}:document`, null, { name: "Signed note", "body.template": tpl, "body.v.Note": "All well" });

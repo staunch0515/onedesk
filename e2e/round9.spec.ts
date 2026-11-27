@@ -86,7 +86,7 @@ async function finished(page: Page, runId: string, timeout = 60_000): Promise<Ru
   return getRun(page, runId);
 }
 type Node = { key: string; label: string };
-const cfgNode = async (page: Page) => (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "config" })).nodes.find((n) => n.label === "Workspace")!.key;
+const cfgNode = async (page: Page) => (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "config" })).nodes.find((n) => n.label === "core:config.default")!.key;
 
 type IndexEntry = { dir: string; mtime: number; size: number; manifest?: string; error?: string };
 const indexOf = (dir: string) => JSON.parse(readFileSync(path.join(dir, "plugins/.index"), "utf8")) as { version: number; entries: IndexEntry[] };

@@ -53,7 +53,7 @@ export const stripRunNumber = (text: string): string => text.replace(/^#\d+\s*/,
 
 export function TreePanel({ tree }: { tree: TreeInfo }) {
   const { client, store, actions } = useWorkbench();
-  const { t, tx, locale, error } = useI18n();
+  const { t, tx, locale, error, pageTitle } = useI18n();
   const { toast } = useToast();
   const expanded = useUi((s) => s.expanded[tree.id] ?? EMPTY);
   const selected = useUi((s) => s.selected[tree.id] ?? null);
@@ -247,7 +247,7 @@ export function TreePanel({ tree }: { tree: TreeInfo }) {
     const shown = new Set<string>();
     const matches = (n: TreeNode, trail: ReadonlySet<string>): boolean => {
       if (trail.has(n.key)) return false;
-      if (n.label.toLowerCase().includes(needle)) return true;
+      if (pageTitle(n.label).toLowerCase().includes(needle)) return true;
       const inner = new Set(trail).add(n.key);
       return childrenOf(n.key).some((c) => matches(c, inner));
     };
@@ -260,7 +260,8 @@ export function TreePanel({ tree }: { tree: TreeInfo }) {
         const isOpen = n.expandable && (needle ? childrenOf(n.key).some((c) => matches(c, inner)) : open.has(n.key));
         out.push({
           key: n.key,
-          label: n.label || (n.state === "load-failed" || n.state === "broken" ? t("tree.loadFailed") : n.label),
+          // A name the kernel gives as a key (the environment a workspace starts with…) is said in words.
+          label: n.label ? pageTitle(n.label) : n.state === "load-failed" || n.state === "broken" ? t("tree.loadFailed") : n.label,
           icon: n.icon === "folder" && isOpen ? "folder-open" : n.icon,
           depth,
           expandable: n.expandable,

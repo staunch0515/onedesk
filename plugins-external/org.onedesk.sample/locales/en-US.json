@@ -33,6 +33,7 @@
   "explain.head": "Parameters used by this text:",
   "explain.none": "This text uses no parameters.",
   "explain.hand": "entered here",
+  "explain.defaultEnv": "Default",
   "explain.env": "from environment {source}",
   "explain.unset": "not set",
   "summary.explain": "Explained",

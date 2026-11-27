@@ -1751,7 +1751,7 @@ impl Tx<'_> {
             self.audit("run.end", id, &json!({ "status": "error", "code": "interrupted" }))?;
         }
         let mut rows = Vec::new();
-        for (kind, name) in [(KIND_ENV, "Default"), (KIND_CONFIG, "Workspace")] {
+        for (kind, name) in [(KIND_ENV, store::DEFAULT_ENV_NAME), (KIND_CONFIG, store::DEFAULT_CONFIG_NAME)] {
             let has_root: bool = self
                 .tx
                 .query_row(

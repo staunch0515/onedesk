@@ -191,7 +191,7 @@ test("setup + F1/F2/F4/F6: data source in the page, password, test connection, c
     ids.other = (await nodes(page, "resources")).find((n) => n.label === "Other")!.key;
     return "连接串 postgres://… 拆进主机/端口/库/用户；连接串里的密码不取（提示 without the password）；之后手填密码可连（F6-import.png）" + (ids.f6flaky ? "。注意：在刚建过第一个数据源的同一个页面里再新建一个并导入，这次没有填进表单（F6-fail.png），刷新页面后重做就好；单独循环 6 次全部正常，偶发" : "");
   }, page);
-  const cfg = (await nodes(page, "config")).find((n) => n.label === "Workspace")!.key;
+  const cfg = (await nodes(page, "config")).find((n) => n.label === "core:config.default")!.key;
   await call(page, "params.set", { node: cfg, name: "datasource.default", value: ids.shop, type: "ref" });
   await call(page, "plugin.grantFolder", { plugin: "org.onedesk.catalog", path: catalog });
   await treeCmd(page, "org.onedesk.catalog:reindex", CAT);
@@ -221,7 +221,7 @@ test("F3/F5/F7: ssh, order of data sources, keychain reads", async ({ page }) =>
     const sql = "SELECT current_database() AS db";
     const rid = await create(page, SQLK, { name: "Which db", "body.sql": sql, "body.source": "" });
     const envId = (await nodes(page, "env"))[0]!.key;
-    const cfg = (await nodes(page, "config")).find((n) => n.label === "Workspace")!.key;
+    const cfg = (await nodes(page, "config")).find((n) => n.label === "core:config.default")!.key;
     const db = async (source = "") => {
       const r = await runSaved(page, rid, sql, {}, source, envId);
       return r.status === "success" ? (await rowsOf(page, r))[0]![0]! : `error: ${JSON.stringify(r.error)}`;
@@ -417,7 +417,7 @@ test("G1–G7: environments", async ({ page }) => {
   await row("G3", async () => {
     const sql = "SELECT current_database() AS db";
     const rid = await create(page, SQLK, { name: "Which db 2", "body.sql": sql, "body.source": "" });
-    const cfg = (await nodes(page, "config")).find((n) => n.label === "Workspace")!.key;
+    const cfg = (await nodes(page, "config")).find((n) => n.label === "core:config.default")!.key;
     await call(page, "params.unset", { node: cfg, name: "datasource.default" });
     await call(page, "params.set", { node: b, name: "datasource", value: ids.other, type: "ref" });
     try {

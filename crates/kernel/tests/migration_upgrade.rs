@@ -85,6 +85,20 @@ fn expected(k: usize, mut before: BTreeMap<String, Table>, s: &Sample) -> BTreeM
         let i = res.cols.iter().position(|c| c == "ai_visible").unwrap();
         res.rows.iter_mut().for_each(|r| r[i] = Sql::Integer(0));
     }
+    // 0021 (stage 0 wrap-up): the environment and the configuration node a workspace started with are named by a key.
+    if k < 21 {
+        let res = before.get_mut("resources").unwrap();
+        let col = |n: &str| res.cols.iter().position(|c| c == n).unwrap();
+        let (kind, parent, name) = (col("kind"), col("parent_id"), col("name"));
+        for r in res.rows.iter_mut() {
+            let root = matches!(r[parent], Sql::Null);
+            match (&r[kind], &r[name]) {
+                (Sql::Text(k), Sql::Text(n)) if root && k == "core:env" && n == "Default" => r[name] = Sql::Text("core:env.default".into()),
+                (Sql::Text(k), Sql::Text(n)) if root && k == "core:config" && n == "Workspace" => r[name] = Sql::Text("core:config.default".into()),
+                _ => {}
+            }
+        }
+    }
     // Kernel-design §8: a run that was going when the app stopped is ended at the next start (checked on its own).
     if let Some(runs) = before.get_mut("runs") {
         runs.rows.retain(|r| r[0] != Sql::Text(s.run_running.clone()));
@@ -277,9 +291,9 @@ async fn a_1_1_0_workspace_with_data_upgrades_and_keeps_every_row() {
     assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "resources" })).await), vec!["支付网关", "周报与纪要", "上线检查清单", "旧版对账脚本"]);
     assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "resources", "parent": s.group_gateway })).await), vec!["订单接口", "退款流程说明"]);
     assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "resources", "parent": s.group_orders })).await), vec!["查询订单状态", "创建退款单"]);
-    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "env" })).await), vec!["Default"]);
+    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "env" })).await), vec!["core:env.default"]);
     assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "env", "parent": s.env_default })).await), vec!["测试环境", "生产环境"]);
-    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "config" })).await), vec!["Workspace"]);
+    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "config" })).await), vec!["core:config.default"]);
     let favorites = labels(&c.ok("tree.children", json!({ "tree": "favorites" })).await);
     for name in ["查询订单状态", "退款流程说明", "支付网关"] {
         assert!(favorites.iter().any(|f| f == name), "{name} in {favorites:?}");
@@ -540,6 +554,28 @@ async fn migration_0020_adds_empty_letter_tables() {
     assert!(db.execute(reply, ["key-a"]).is_err(), "one reply per sender");
     let plan: String = db.query_row("EXPLAIN QUERY PLAN SELECT id FROM letters WHERE resource_id = 'x'", [], |r| r.get(3)).unwrap();
     assert!(plan.contains("letters_resource"), "{plan}");
+}
+
+/// 0021: on a 1.1.0 workspace the environment and configuration node it started with (`Default`, `Workspace`) are named
+/// by a key the interface says in its language; a renamed one, or one below them, keeps its name; search finds them by the key.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0021_names_the_starting_environment_and_configuration_by_a_key() {
+    let (tmp, s) = sample_in(V_1_1_0);
+    {
+        let conn = Connection::open(tmp.path().join("ws").join(DB_FILE)).unwrap();
+        // A child environment that happens to be called `Default` is not the one the workspace started with.
+        conn.execute("UPDATE resources SET name = 'Default' WHERE parent_id = ?1 AND kind = 'core:env' AND name = '测试环境'", [&s.env_default]).unwrap();
+    }
+    let u = upgrade(tmp, s, V_1_1_0).await;
+    let db = u.db();
+    let name = |id: &str| -> String { db.query_row("SELECT name FROM resources WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+    assert_eq!(name(&u.s.env_default), "core:env.default");
+    let cfg: String = db.query_row("SELECT name FROM resources WHERE kind = 'core:config' AND parent_id IS NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(cfg, "core:config.default");
+    let kids = labels(&u.c.ok("tree.children", json!({ "tree": "env", "parent": u.s.env_default })).await);
+    assert!(kids.contains(&"Default".to_string()), "{kids:?}");
+    let hits: i64 = db.query_row("SELECT COUNT(*) FROM search WHERE search MATCH 'name:\"env.default\"'", [], |r| r.get(0)).unwrap();
+    assert_eq!(hits, 1, "the search index has the new name");
 }
 
 /* ------------------------------------------------------------------ every version, with data */

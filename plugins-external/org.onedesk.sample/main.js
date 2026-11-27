@@ -197,7 +197,9 @@ export default {
           continue;
         }
         const found = await ctx.host.params.get(name);
-        lines.push(found.found ? `${name} = ${found.value} (${tr(ctx, "explain.env", { source: found.sourceName })})` : `${name} (${tr(ctx, "explain.unset")})`);
+        // The environment a workspace starts with is named by a key (D501): said in this plugin's words.
+        const source = found.sourceName === "core:env.default" ? tr(ctx, "explain.defaultEnv") : found.sourceName;
+        lines.push(found.found ? `${name} = ${found.value} (${tr(ctx, "explain.env", { source })})` : `${name} (${tr(ctx, "explain.unset")})`);
       }
       return { output: { type: "text", text: lines.join("\n") }, summary: { message: tr(ctx, "summary.explain") } };
     });
