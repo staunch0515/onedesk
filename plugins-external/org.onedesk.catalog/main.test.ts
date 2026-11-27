@@ -737,6 +737,9 @@ describe("catalog: on a data source's page", () => {
 });
 
 describe("catalog: manifest", () => {
+  it("every page can choose an environment, the index page too (the user, 2026-11-27: original-13)", () => {
+    expect(manifest.contributes.pages.filter((p: any) => p.usesEnv === false).map((p: any) => p.id)).toEqual([]);
+  });
   it("may read data sources: an action on the data source kind and a dependency on its plugin (kernel foreign_kinds, review #21)", () => {
     // mirrors crates/kernel/src/manifest.rs foreign_kinds + deps.rs export_allows
     const foreign = manifest.contributes.actions.flatMap((a: any) => a.kinds ?? []).filter((k: string) => k.includes(":") && !k.startsWith(`${manifest.id}:`));
