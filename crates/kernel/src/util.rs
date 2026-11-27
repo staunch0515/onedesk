@@ -1,7 +1,6 @@
 //! Small shared helpers: errors, ids, time.
 
 use std::collections::BTreeMap;
-use std::hash::{BuildHasher, Hasher};
 
 use onedesk_protocol::{ErrorCode, ProtocolError};
 
@@ -74,31 +73,14 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// 64 random bits from the standard library's randomly keyed hasher (no extra dependency).
-fn random_u64() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-    h.write_u32(std::process::id());
-    h.finish()
-}
-
-/// 128-bit random id as 32 lowercase hex digits.
+/// 128 random bits from the system's random source (`getentropy` on macOS), as 32 lowercase hex digits (K11).
 pub fn new_id() -> String {
-    format!("{:016x}{:016x}", random_u64(), random_u64())
-}
-
-/// Content fingerprint used as an opaque `basis` (not cryptographic; detects changes).
-pub fn fingerprint(bytes: &[u8]) -> String {
-    // FNV-1a 64, stable across processes (unlike the std hasher).
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+    let mut b = [0u8; 16];
+    if getrandom::fill(&mut b).is_err() {
+        // One retry; the system source failing twice means the system is broken: stop, never fall back.
+        getrandom::fill(&mut b).expect("system random source unavailable");
     }
-    format!("{:016x}-{}", h, bytes.len())
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// D359: the fingerprint the user confirms (install and import): SHA-256, lowercase hex.
@@ -126,9 +108,30 @@ mod tests {
     }
 
     #[test]
-    fn fingerprint_changes_with_content() {
-        assert_eq!(fingerprint(b"abc"), fingerprint(b"abc"));
-        assert_ne!(fingerprint(b"abc"), fingerprint(b"abd"));
+    fn many_ids_are_unique_lowercase_hex() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..100_000 {
+            let id = new_id();
+            assert_eq!(id.len(), 32);
+            assert!(id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')), "{id}");
+            assert!(seen.insert(id));
+        }
+    }
+
+    /// A rough look (not a test of randomness): every hex digit about 1/16 of the time, so not a constant or a counter.
+    #[test]
+    fn hex_digits_are_spread_evenly() {
+        let mut count = [0usize; 16];
+        for _ in 0..10_000 {
+            for c in new_id().chars() {
+                count[c.to_digit(16).unwrap() as usize] += 1;
+            }
+        }
+        let total: usize = count.iter().sum();
+        for n in count {
+            let share = n as f64 / total as f64;
+            assert!((share - 1.0 / 16.0).abs() < 0.01, "{count:?}");
+        }
     }
 
     #[test]

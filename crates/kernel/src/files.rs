@@ -137,7 +137,7 @@ pub fn read_text(grants: &[PathBuf], raw: &str) -> KResult<Value> {
     if bytes.len() as u64 > MAX_TEXT {
         return Err(invalid("tooLarge"));
     }
-    let basis = crate::util::fingerprint(&bytes);
+    let basis = crate::util::sha256_hex(&bytes);
     let text = String::from_utf8(bytes).map_err(|_| invalid("notText"))?;
     Ok(json!({ "text": text, "basis": basis }))
 }
@@ -267,7 +267,7 @@ fn write_text_full(
                 // SAFETY: fresh descriptor we own.
                 let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
                 let mut buf = Vec::new();
-                f.read_to_end(&mut buf).ok().map(|_| crate::util::fingerprint(&buf))
+                f.read_to_end(&mut buf).ok().map(|_| crate::util::sha256_hex(&buf))
             }
         } else {
             None
@@ -317,7 +317,7 @@ fn write_text_full(
         unsafe { libc::unlinkat(d, tmp.as_ptr(), 0) };
         return Err(internal(e));
     }
-    Ok((p, crate::util::fingerprint(text.as_bytes())))
+    Ok((p, crate::util::sha256_hex(text.as_bytes())))
 }
 
 /// Round 8 (`transfer.download`, `transfer.capture`): a file written next to its target as
@@ -1070,8 +1070,14 @@ mod tests {
         let p = s.grant.join("in.txt").display().to_string();
         let r = read_text(&g, &p).unwrap();
         assert_eq!(r["text"], "inside");
+        // Stage 1 §7: the basis is the content's SHA-256 (64 lowercase hex digits); same content, same basis.
+        let b1 = r["basis"].as_str().unwrap();
+        assert!(b1.len() == 64 && b1.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')), "{b1}");
+        assert_eq!(read_text(&g, &p).unwrap()["basis"], b1);
         let (_, b2) = write_text(&g, &p, "changed", r["basis"].as_str()).unwrap();
         assert_eq!(read_text(&g, &p).unwrap()["basis"], b2.as_str());
+        let (_, b3) = write_text(&g, &p, "changeD", Some(&b2)).unwrap();
+        assert_ne!(b2, b3, "one byte changed, another basis");
         let new = s.grant.join("new.txt").display().to_string();
         write_text(&g, &new, "fresh", None).unwrap();
         let l = list(&g, &s.grant.display().to_string(), &json!({})).unwrap();

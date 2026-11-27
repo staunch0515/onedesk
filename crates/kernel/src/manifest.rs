@@ -971,7 +971,7 @@ pub fn parse_package(dir: &Path, bytes: &[u8], check_folder: bool) -> Result<Plu
     let folder_id = dir.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| reject(dir, "badJson", e.to_string()))?;
     let m: Manifest = serde_json::from_value(raw).map_err(|e| reject(dir, "schema", e.to_string()))?;
-    let manifest_hash = crate::util::fingerprint(bytes);
+    let manifest_hash = crate::util::sha256_hex(bytes);
 
     if m.api_version != "2" {
         return Err(reject(dir, "apiVersion", m.api_version.clone()));

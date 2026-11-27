@@ -325,7 +325,7 @@ async fn file_write_finished_after_call_timeout_is_still_audited() {
     // so the plugin call times out while the write is still in progress.
     let fifo = grant.join("slow.txt");
     assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-    let basis = onedesk_kernel::util::fingerprint(b"old");
+    let basis = onedesk_kernel::util::sha256_hex(b"old");
     let args = json!({ "method": "files.writeText", "args": [fifo.display().to_string(), "new", { "basis": basis }] });
     let e = c.call("command.execute", json!({ "id": "test.alpha:probe", "context": { "args": args } })).await.unwrap_err();
     assert_eq!(e.code, ErrorCode::PluginTimeout);
