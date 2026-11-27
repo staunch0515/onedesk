@@ -1,0 +1,13 @@
+{
+  "note": "Public keys of the identities that signed the samples (stage 1, step 0). The private keys were never written down.",
+  "student": {
+    "fingerprint": "7441 D9B2 89AB FE61 4226 C7D7 B4A4 4DC8",
+    "name": "Sample Student",
+    "publicKey": "9f6fae49b20208a9ca1a97641f11eb400920fb75b5344cfb2f8ea5c867d275bf"
+  },
+  "teacher": {
+    "fingerprint": "FC79 473E D564 25AA 6A38 6742 A5FF 05DA",
+    "name": "Sample Teacher 样本",
+    "publicKey": "db3cb7418e5e5c5bdc5cefd4cd36b801a68f4c7a894eba89b6dcac715fa0d08f"
+  }
+}

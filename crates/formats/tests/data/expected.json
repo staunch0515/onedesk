@@ -1,0 +1,480 @@
+{
+  "ids": {
+    "blob": "2639d3a16325856937dafab163deeecd183e6e4484d93704580f3a21cc95f5b0",
+    "book": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+    "page": "5bc38dc42666cd0dea29f0398cadd2ba",
+    "q1": "99f1048c5afc968a3ce0313ae15dd52b",
+    "q2": "8f98eb24ab990b1f88632a64753d942a",
+    "x": "35d277efd6eafb328cd6488b364b13e6"
+  },
+  "v1-archive.odpack": {
+    "blobs": [
+      "2639d3a16325856937dafab163deeecd183e6e4484d93704580f3a21cc95f5b0"
+    ],
+    "edition": 1,
+    "format": 1,
+    "printing": 0,
+    "publishedAt": 1795794680294,
+    "publisher": "3815233ea4569b20ebdc2b78ea1ac603",
+    "publisherName": "ws",
+    "resources": [
+      {
+        "body": {},
+        "description": "数学 \"引号\" \\ 反斜杠\n换行\t制表 é 😀 </script> \u0001   ",
+        "id": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "kind": "test.sample:shelf",
+        "name": "Math 数学",
+        "parent": null,
+        "pos": 0,
+        "tags": [
+          "a",
+          "标签"
+        ]
+      },
+      {
+        "body": {
+          "answer": "8",
+          "big": 1e+21,
+          "image": {
+            "blob": "2639d3a16325856937dafab163deeecd183e6e4484d93704580f3a21cc95f5b0",
+            "name": "a.png",
+            "size": 30,
+            "type": "image/png"
+          },
+          "int": 42,
+          "negative": -2.25,
+          "note": "because",
+          "number": 1.5,
+          "seal": true,
+          "small": 0.1,
+          "text": "数学 \"引号\" \\ 反斜杠\n换行\t制表 é 😀 </script> \u0001   "
+        },
+        "description": "",
+        "id": "99f1048c5afc968a3ce0313ae15dd52b",
+        "kind": "test.sample:q",
+        "name": "Q1",
+        "parent": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "pos": 0,
+        "tags": []
+      },
+      {
+        "body": {
+          "answer": "secret",
+          "note": "n"
+        },
+        "description": "",
+        "id": "8f98eb24ab990b1f88632a64753d942a",
+        "kind": "test.sample:q",
+        "name": "Q2",
+        "parent": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "pos": 1,
+        "tags": []
+      },
+      {
+        "body": {},
+        "description": "",
+        "id": "35d277efd6eafb328cd6488b364b13e6",
+        "kind": "test.sample:shelf",
+        "name": "Teacher notes",
+        "parent": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "pos": 2,
+        "tags": []
+      },
+      {
+        "body": {
+          "answer": "1"
+        },
+        "description": "",
+        "id": "6df737b8bf052692dce3b04223554631",
+        "kind": "test.sample:q",
+        "name": "Inside notes",
+        "parent": "35d277efd6eafb328cd6488b364b13e6",
+        "pos": 0,
+        "tags": []
+      }
+    ],
+    "root": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+    "sealed": [],
+    "title": "Math 数学",
+    "variant": "archive"
+  },
+  "v1-letter.odletter": {
+    "blobs": [
+      "2639d3a16325856937dafab163deeecd183e6e4484d93704580f3a21cc95f5b0"
+    ],
+    "edition": 1,
+    "format": 1,
+    "letter": {
+      "comment": "by Friday",
+      "due": "2026-12-01",
+      "id": "9039303c37de69d46f6a6abdfc19df61",
+      "pages": {
+        "1cf94c72339a0b8504db9cf69769fc9c": "5bc38dc42666cd0dea29f0398cadd2ba",
+        "b77e7b65e1e355a03d0bdc7cba7612a9": "99f1048c5afc968a3ce0313ae15dd52b"
+      },
+      "subject": "Homework 1",
+      "tasks": [
+        {
+          "label": "Answer",
+          "page": "1cf94c72339a0b8504db9cf69769fc9c",
+          "task": "answer"
+        }
+      ],
+      "to": [
+        "7441 D9B2 89AB FE61 4226 C7D7 B4A4 4DC8"
+      ]
+    },
+    "printing": 1,
+    "publishedAt": 1795794680394,
+    "publisher": "3815233ea4569b20ebdc2b78ea1ac603",
+    "publisherKey": "db3cb7418e5e5c5bdc5cefd4cd36b801a68f4c7a894eba89b6dcac715fa0d08f",
+    "publisherName": "Sample Teacher 样本",
+    "resources": [
+      {
+        "body": {},
+        "description": "",
+        "id": "94260d99f3a2a1673e14c59407ae18fa",
+        "kind": "test.sample:letter",
+        "name": "Homework 1",
+        "parent": null,
+        "pos": 0,
+        "tags": []
+      },
+      {
+        "body": {
+          "text": "2+2"
+        },
+        "description": "",
+        "id": "1cf94c72339a0b8504db9cf69769fc9c",
+        "kind": "test.sample:page",
+        "name": "Quiz",
+        "parent": "94260d99f3a2a1673e14c59407ae18fa",
+        "pos": 0,
+        "tags": []
+      },
+      {
+        "body": {
+          "big": 1e+21,
+          "image": {
+            "blob": "2639d3a16325856937dafab163deeecd183e6e4484d93704580f3a21cc95f5b0",
+            "name": "a.png",
+            "size": 30,
+            "type": "image/png"
+          },
+          "int": 42,
+          "negative": -2.25,
+          "number": 1.5,
+          "seal": true,
+          "small": 0.1,
+          "text": "数学 \"引号\" \\ 反斜杠\n换行\t制表 é 😀 </script> \u0001   "
+        },
+        "description": "",
+        "id": "b77e7b65e1e355a03d0bdc7cba7612a9",
+        "kind": "test.sample:q",
+        "name": "Q1",
+        "parent": "94260d99f3a2a1673e14c59407ae18fa",
+        "pos": 1,
+        "tags": []
+      }
+    ],
+    "root": "94260d99f3a2a1673e14c59407ae18fa",
+    "sealed": [
+      {
+        "field": "answer",
+        "hashes": [
+          "a301f063d1459f76bafb5ac7d944fca3a9987d67dcecb443b9378f457d666dc4",
+          "998dd7f29efef1ce2ab85071418c1b9d421b86961471ce4fe9a34616467fe17b"
+        ],
+        "resource": "b77e7b65e1e355a03d0bdc7cba7612a9",
+        "salt": "b34444f145ed6b39b9614c68c2511645",
+        "value": "8"
+      }
+    ],
+    "title": "Homework 1",
+    "variant": "letter"
+  },
+  "v1-reply.odletter": {
+    "blobs": [],
+    "edition": 1,
+    "format": 1,
+    "letter": {
+      "comment": "",
+      "id": "de648f7c6a767cfa2a31222c64f1ae78",
+      "inReplyTo": "9039303c37de69d46f6a6abdfc19df61",
+      "pages": {},
+      "reply": {
+        "pages": [
+          {
+            "data": {
+              "score": 8.5,
+              "total": 10
+            },
+            "page": "5bc38dc42666cd0dea29f0398cadd2ba",
+            "summary": "8.5/10",
+            "task": "answer"
+          }
+        ],
+        "response": {
+          "agree": true,
+          "comment": "done 完成"
+        }
+      },
+      "subject": "Homework 1",
+      "tasks": [],
+      "to": []
+    },
+    "printing": 1,
+    "publishedAt": 1795794680429,
+    "publisher": "6b80bb2bdd78294a9b8afc95b0b87ab7",
+    "publisherKey": "9f6fae49b20208a9ca1a97641f11eb400920fb75b5344cfb2f8ea5c867d275bf",
+    "publisherName": "Sample Student",
+    "resources": [],
+    "root": "9039303c37de69d46f6a6abdfc19df61",
+    "sealed": [],
+    "title": "Homework 1",
+    "variant": "reply"
+  },
+  "v1-student.odpack": {
+    "blobs": [
+      "2639d3a16325856937dafab163deeecd183e6e4484d93704580f3a21cc95f5b0"
+    ],
+    "edition": 1,
+    "format": 1,
+    "printing": 2,
+    "publishedAt": 1795794680314,
+    "publisher": "3815233ea4569b20ebdc2b78ea1ac603",
+    "publisherKey": "db3cb7418e5e5c5bdc5cefd4cd36b801a68f4c7a894eba89b6dcac715fa0d08f",
+    "publisherName": "Sample Teacher 样本",
+    "resources": [
+      {
+        "body": {},
+        "description": "数学 \"引号\" \\ 反斜杠\n换行\t制表 é 😀 </script> \u0001   ",
+        "id": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "kind": "test.sample:shelf",
+        "name": "Math 数学",
+        "parent": null,
+        "pos": 0,
+        "tags": [
+          "a",
+          "标签"
+        ]
+      },
+      {
+        "body": {
+          "big": 1e+21,
+          "image": {
+            "blob": "2639d3a16325856937dafab163deeecd183e6e4484d93704580f3a21cc95f5b0",
+            "name": "a.png",
+            "size": 30,
+            "type": "image/png"
+          },
+          "int": 42,
+          "negative": -2.25,
+          "number": 1.5,
+          "seal": true,
+          "small": 0.1,
+          "text": "数学 \"引号\" \\ 反斜杠\n换行\t制表 é 😀 </script> \u0001   "
+        },
+        "description": "",
+        "id": "99f1048c5afc968a3ce0313ae15dd52b",
+        "kind": "test.sample:q",
+        "name": "Q1",
+        "parent": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "pos": 0,
+        "tags": []
+      },
+      {
+        "body": {},
+        "description": "",
+        "id": "8f98eb24ab990b1f88632a64753d942a",
+        "kind": "test.sample:q",
+        "name": "Q2",
+        "parent": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "pos": 1,
+        "tags": []
+      }
+    ],
+    "root": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+    "sealed": [
+      {
+        "field": "answer",
+        "hashes": [
+          "deeada1aa8ce04b9d60a77eeadf1ee64e77fa9f64b0c0ab53350313b77350902",
+          "dcd01494e607f907dbb0480cf3308fc7f5069e7f777cd109af879c7abaf7fb59"
+        ],
+        "resource": "99f1048c5afc968a3ce0313ae15dd52b",
+        "salt": "e0b91c4d358d02fab3ab5fca092cce7d",
+        "value": "8"
+      }
+    ],
+    "title": "Math 数学",
+    "variant": "student"
+  },
+  "v1-teacher.odpack": {
+    "blobs": [
+      "2639d3a16325856937dafab163deeecd183e6e4484d93704580f3a21cc95f5b0"
+    ],
+    "edition": 1,
+    "format": 1,
+    "printing": 1,
+    "publishedAt": 1795794680295,
+    "publisher": "3815233ea4569b20ebdc2b78ea1ac603",
+    "publisherKey": "db3cb7418e5e5c5bdc5cefd4cd36b801a68f4c7a894eba89b6dcac715fa0d08f",
+    "publisherName": "Sample Teacher 样本",
+    "resources": [
+      {
+        "body": {},
+        "description": "数学 \"引号\" \\ 反斜杠\n换行\t制表 é 😀 </script> \u0001   ",
+        "id": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "kind": "test.sample:shelf",
+        "name": "Math 数学",
+        "parent": null,
+        "pos": 0,
+        "tags": [
+          "a",
+          "标签"
+        ]
+      },
+      {
+        "body": {
+          "answer": "8",
+          "big": 1e+21,
+          "image": {
+            "blob": "2639d3a16325856937dafab163deeecd183e6e4484d93704580f3a21cc95f5b0",
+            "name": "a.png",
+            "size": 30,
+            "type": "image/png"
+          },
+          "int": 42,
+          "negative": -2.25,
+          "note": "because",
+          "number": 1.5,
+          "seal": true,
+          "small": 0.1,
+          "text": "数学 \"引号\" \\ 反斜杠\n换行\t制表 é 😀 </script> \u0001   "
+        },
+        "description": "",
+        "id": "99f1048c5afc968a3ce0313ae15dd52b",
+        "kind": "test.sample:q",
+        "name": "Q1",
+        "parent": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "pos": 0,
+        "tags": []
+      },
+      {
+        "body": {
+          "answer": "secret",
+          "note": "n"
+        },
+        "description": "",
+        "id": "8f98eb24ab990b1f88632a64753d942a",
+        "kind": "test.sample:q",
+        "name": "Q2",
+        "parent": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "pos": 1,
+        "tags": []
+      },
+      {
+        "body": {},
+        "description": "",
+        "id": "35d277efd6eafb328cd6488b364b13e6",
+        "kind": "test.sample:shelf",
+        "name": "Teacher notes",
+        "parent": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "pos": 2,
+        "tags": []
+      },
+      {
+        "body": {
+          "answer": "1"
+        },
+        "description": "",
+        "id": "6df737b8bf052692dce3b04223554631",
+        "kind": "test.sample:q",
+        "name": "Inside notes",
+        "parent": "35d277efd6eafb328cd6488b364b13e6",
+        "pos": 0,
+        "tags": []
+      }
+    ],
+    "root": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+    "sealed": [],
+    "title": "Math 数学",
+    "variant": "teacher"
+  },
+  "v1-unsigned.odpack": {
+    "blobs": [
+      "2639d3a16325856937dafab163deeecd183e6e4484d93704580f3a21cc95f5b0"
+    ],
+    "edition": 1,
+    "format": 1,
+    "printing": 2,
+    "publishedAt": 1795794680314,
+    "publisher": "3815233ea4569b20ebdc2b78ea1ac603",
+    "publisherName": "Sample Teacher 样本",
+    "resources": [
+      {
+        "body": {},
+        "description": "数学 \"引号\" \\ 反斜杠\n换行\t制表 é 😀 </script> \u0001   ",
+        "id": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "kind": "test.sample:shelf",
+        "name": "Math 数学",
+        "parent": null,
+        "pos": 0,
+        "tags": [
+          "a",
+          "标签"
+        ]
+      },
+      {
+        "body": {
+          "big": 1e+21,
+          "image": {
+            "blob": "2639d3a16325856937dafab163deeecd183e6e4484d93704580f3a21cc95f5b0",
+            "name": "a.png",
+            "size": 30,
+            "type": "image/png"
+          },
+          "int": 42,
+          "negative": -2.25,
+          "number": 1.5,
+          "seal": true,
+          "small": 0.1,
+          "text": "数学 \"引号\" \\ 反斜杠\n换行\t制表 é 😀 </script> \u0001   "
+        },
+        "description": "",
+        "id": "99f1048c5afc968a3ce0313ae15dd52b",
+        "kind": "test.sample:q",
+        "name": "Q1",
+        "parent": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "pos": 0,
+        "tags": []
+      },
+      {
+        "body": {},
+        "description": "",
+        "id": "8f98eb24ab990b1f88632a64753d942a",
+        "kind": "test.sample:q",
+        "name": "Q2",
+        "parent": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+        "pos": 1,
+        "tags": []
+      }
+    ],
+    "root": "d1d145cf9e871ec18c5f8fc3a9eb0fb2",
+    "sealed": [
+      {
+        "field": "answer",
+        "hashes": [
+          "deeada1aa8ce04b9d60a77eeadf1ee64e77fa9f64b0c0ab53350313b77350902",
+          "dcd01494e607f907dbb0480cf3308fc7f5069e7f777cd109af879c7abaf7fb59"
+        ],
+        "resource": "99f1048c5afc968a3ce0313ae15dd52b",
+        "salt": "e0b91c4d358d02fab3ab5fca092cce7d",
+        "value": "8"
+      }
+    ],
+    "title": "Math 数学",
+    "variant": "student"
+  }
+}

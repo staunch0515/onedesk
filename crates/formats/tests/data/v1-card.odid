@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "Sample Teacher 样本",
+  "org": "",
+  "publicKey": "db3cb7418e5e5c5bdc5cefd4cd36b801a68f4c7a894eba89b6dcac715fa0d08f",
+  "fingerprint": "FC79 473E D564 25AA 6A38 6742 A5FF 05DA",
+  "createdAt": 1795794680254,
+  "signature": "93adae5cf4c8b19b1e14164db5da7e9a196dd72f67842e4f206240612418c844901d0e0b2ac79c6a7aef700a251eb7452b7640ba657a38c8aa8c5cca140a7201"
+}
