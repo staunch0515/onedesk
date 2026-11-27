@@ -60,7 +60,7 @@ describe("switching the interface language", () => {
     expect(resolve.mock.calls.some(([target]) => target === "resource:b")).toBe(true);
   });
 
-  it("leaves the secrets page and the plugin page to name themselves, and asks for the new language explicitly", async () => {
+  it("leaves the secrets page to name itself; asks the kernel again for a plugin page in the new language", async () => {
     const mock = createMockClient({ fresh: true, quiet: true });
     const resolve = vi.fn(async (target: string, context?: { locale?: string }) => ({ ...(await mock.page.resolve("resource:b", {})), title: `T:${target}:${context?.locale}` }));
     const client = kernelLikeClient(mock, { page: { ...mock.page, resolve } as never });
@@ -79,10 +79,9 @@ describe("switching the interface language", () => {
     expect(s2.missing).toBeFalsy();
     expect(s2.icon).toBe("key-round");
     expect(s2.title).not.toBe("shell:secrets");
-    const p2 = store.get().tabs.find((x) => x.id === "p")!;
-    expect(p2.title).toBe("Plugin X");
+    // The kernel titles a plugin's page with its name in the language asked for.
+    await waitFor(() => expect(store.get().tabs.find((x) => x.id === "p")!.title).toBe("T:plugin:org.example.x:zh-CN"));
     expect(resolve.mock.calls.map(([t]) => t)).not.toContain("shell:secrets");
-    expect(resolve.mock.calls.map(([t]) => t)).not.toContain("plugin:org.example.x");
   });
 });
 

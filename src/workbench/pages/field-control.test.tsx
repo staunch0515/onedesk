@@ -53,6 +53,26 @@ describe("ui.language on the configuration page (D379)", () => {
   });
 });
 
+describe("ui.theme and ui.density on the configuration page", () => {
+  it("are chosen from a list, not typed; a value typed before stays visible", () => {
+    const onChange = vi.fn();
+    const theme: ViewField = { name: "ui.theme", label: "ui.theme", kind: "text", bind: "params.ui.theme" };
+    render(
+      <I18nProvider locale="en-US">
+        <FieldControl field={theme} value="dark" onChange={onChange} size="md" readOnly={false} />
+        <FieldControl field={{ ...theme, name: "ui.density", label: "ui.density", bind: "params.ui.density" }} value="roomy" onChange={onChange} size="md" readOnly={false} />
+      </I18nProvider>,
+    );
+    const box = screen.getByRole("combobox", { name: "Appearance" });
+    expect(box.textContent).toBe("Dark");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Follow the system", "Light", "Dark"]);
+    fireEvent.click(screen.getByRole("option", { name: "Light" }));
+    expect(onChange).toHaveBeenCalledWith("light");
+    expect(screen.getByRole("combobox", { name: "Density" }).textContent).toBe("roomy");
+  });
+});
+
 describe("time and reference fields (D414)", () => {
   it("a time field is a text box with a UTC hint and its preset menu", () => {
     const time = { name: "at", label: "At", kind: "time", presets: [{ value: "00:00", label: "Midnight" }] } as unknown as ViewField;

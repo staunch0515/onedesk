@@ -19,6 +19,13 @@ describe("Tree states", () => {
     expect(onActivate.mock.calls.map((c) => c[0])).toEqual(["off", "gone", "bad", "clash"]);
     expect(screen.getByText("off").closest('[role="treeitem"]')!.getAttribute("data-state")).toBe("disabled");
   });
+
+  it("says the whole name on hover (a long one is cut off in the row), with its state when it has one", () => {
+    const long = "A very long plugin name that does not fit in the side panel";
+    render(<Tree rows={[{ key: "a", label: long, icon: "file", depth: 0, expandable: false }, { ...row("b", "broken"), stateLabel: "Failed to load" }]} label="t" onActivate={() => undefined} onToggle={() => undefined} />);
+    expect(screen.getByText(long).closest('[role="treeitem"]')!.getAttribute("title")).toBe(long);
+    expect(screen.getByText("b").closest('[role="treeitem"]')!.getAttribute("title")).toBe("b — Failed to load");
+  });
 });
 
 describe("Tree windowing (D373)", () => {

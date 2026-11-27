@@ -44,6 +44,15 @@ describe("round 19 shell", () => {
     await waitFor(async () => expect((await client.resource.get(group.key))?.aiVisible).toBe(true));
   });
 
+  it("any resource with something below it (a book, a series…) switches it all, like a group", async () => {
+    const client = createMockClient({ fresh: true, quiet: true });
+    await client.tree.move("resources", "q-orders-overdue", "q-orders-today", "inside");
+    wrap(client, <InfoPanelPart resourceId="q-orders-today" />);
+    const sw = await screen.findByRole("switch", { name: /including everything below/ });
+    fireEvent.click(sw);
+    await waitFor(async () => expect((await client.resource.get("q-orders-overdue"))?.aiVisible).toBe(true));
+  });
+
   it("the policy defaults to off and a change is written to the workspace configuration", async () => {
     const client = createMockClient({ fresh: true, quiet: true });
     wrap(client, <AiSettingsPage tab={{ id: "t", target: "shell:ai" } as never} />);

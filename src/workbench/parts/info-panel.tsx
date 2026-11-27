@@ -19,8 +19,18 @@ function fieldOf(r: { name: string; description: string; tags: string[]; body: R
   return undefined;
 }
 
+/** The words for a field a history entry names: the info panel's own, else the label of the page field bound to it. */
+function useFieldNames(resourceId: string, open: boolean): (field: string) => string {
+  const { t, tx } = useI18n();
+  const page = useQuery((c) => (open ? c.page.resolve(`resource:${resourceId}`) : Promise.resolve(null)), [resourceId, open], [`resource:${resourceId}`]);
+  const labels = new Map<string, string>();
+  for (const n of page.data?.view ?? []) if (n.type === "form" || n.type === "flow") for (const f of n.fields) if (f.bind && !labels.has(f.bind)) labels.set(f.bind, tx(f.label));
+  const own: Record<string, string> = { name: t("info.name"), description: t("info.description"), tags: t("info.tags"), location: t("info.location"), defaultEnv: t("info.defaultEnv") };
+  return (field) => own[field] ?? labels.get(field) ?? (field.startsWith("body.") || field.startsWith("params.") ? field.slice(field.indexOf(".") + 1) : field);
+}
+
 /** D487 §29.3: one field as one revision left it, against what it is now. */
-function CompareDialog({ resourceId, entry, onClose }: { resourceId: string; entry: HistoryEntry | null; onClose: () => void }) {
+function CompareDialog({ resourceId, entry, fieldName, onClose }: { resourceId: string; entry: HistoryEntry | null; fieldName: (field: string) => string; onClose: () => void }) {
   const { client } = useWorkbench();
   const { t } = useI18n();
   const [then, setThen] = useState<ResourceAt | null>(null);
@@ -37,11 +47,11 @@ function CompareDialog({ resourceId, entry, onClose }: { resourceId: string; ent
   const labels = { before: t("history.thatVersion"), after: t("history.now"), split: t("diff.split"), stacked: t("diff.stacked"), empty: t("diff.empty"), added: t("diff.added"), removed: t("diff.removed"), same: t("diff.same") };
   const kind = entry?.field === "name" || entry?.field === "tags" ? "value" : "text";
   return (
-    <Dialog open={entry !== null} onOpenChange={(o) => !o && onClose()} size="lg" title={t("history.compareTitle", { field: entry?.field ?? "" })} footer={<Button onClick={onClose}>{t("common.close")}</Button>}>
+    <Dialog open={entry !== null} onOpenChange={(o) => !o && onClose()} size="lg" title={t("history.compareTitle", { field: entry ? fieldName(entry.field) : "" })} footer={<Button onClick={onClose}>{t("common.close")}</Button>}>
       {!then || !now.data || !entry ? (
         <LoadingState layout="inline" label={t("common.loading")} />
       ) : (
-        <DiffView label={entry.field} kind={kind} before={fieldOf(then, entry.field)} after={fieldOf(now.data, entry.field)} labels={labels} />
+        <DiffView label={fieldName(entry.field)} kind={kind} before={fieldOf(then, entry.field)} after={fieldOf(now.data, entry.field)} labels={labels} />
       )}
     </Dialog>
   );
@@ -70,6 +80,7 @@ function HistorySection({ resourceId, readOnly, stampLog }: { resourceId: string
   const [open, setOpen] = useState(false);
   const [compare, setCompare] = useState<HistoryEntry | null>(null);
   const history = useQuery((c) => (open ? c.resource.history(resourceId) : Promise.resolve([] as HistoryEntry[])), [resourceId, open], [`resource:${resourceId}`]);
+  const fieldName = useFieldNames(resourceId, open);
   const entries = history.data ?? [];
   // D487 §23: the change each stamp was put on after (what was signed) is marked.
   const stampedAt = new Map<number, string>();
@@ -96,7 +107,7 @@ function HistorySection({ resourceId, readOnly, stampLog }: { resourceId: string
               <Pane key={h.id} gap="xs">
                 <Text size="xs" tone="muted" tabular>{`${dateTime(h.at)} · ${h.actor}`}</Text>
                 <Pane direction="row" gap="xs" align="center" wrap>
-                  <Text size="sm" weight="medium">{h.field}</Text>
+                  <Text size="sm" weight="medium">{fieldName(h.field)}</Text>
                   {h.restoredFrom && <Badge icon="undo-2">{t("history.restored")}</Badge>}
                   {stampedAt.has(h.at) && <Badge icon="stamp">{t("history.stamped", { label: stampedAt.get(h.at) ?? "" })}</Badge>}
                   {h.proposal && <Badge icon="git-pull-request">{t("history.fromProposal", { title: h.proposal.title, by: proposerText(t, h.proposal.proposer) })}</Badge>}
@@ -113,7 +124,7 @@ function HistorySection({ resourceId, readOnly, stampLog }: { resourceId: string
                       size="sm"
                       variant="ghost"
                       icon="undo-2"
-                      onClick={() => client.resource.restore(resourceId, h.id).then(() => toast({ tone: "success", title: t("history.restoredToast", { field: h.field, value: clip(h.before) }) }), actions.fail)}
+                      onClick={() => client.resource.restore(resourceId, h.id).then(() => toast({ tone: "success", title: t("history.restoredToast", { field: fieldName(h.field), value: clip(h.before) }) }), actions.fail)}
                     >
                       {t("history.restore")}
                     </Button>
@@ -123,7 +134,7 @@ function HistorySection({ resourceId, readOnly, stampLog }: { resourceId: string
             ))
           ))}
       </Pane>
-      <CompareDialog resourceId={resourceId} entry={compare} onClose={() => setCompare(null)} />
+      <CompareDialog resourceId={resourceId} entry={compare} fieldName={fieldName} onClose={() => setCompare(null)} />
     </InfoField>
   );
 }
@@ -227,10 +238,16 @@ function RefsSection({ resourceId }: { resourceId: string }) {
 }
 
 /** Round 19: whether AI clients (MCP) may see this resource. Off by default; on a group the switch covers everything below it. */
-function AiVisibleSection({ id, visible, group, disabled }: { id: string; visible: boolean; group: boolean; disabled: boolean }) {
+/**
+ * “Visible to AI”. A group or tree, and any other resource with something below it (a book, a series, a ledger…),
+ * switches everything below with it.
+ */
+function AiVisibleSection({ id, tree, visible, container, disabled }: { id: string; tree: string; visible: boolean; container: boolean; disabled: boolean }) {
   const { client, actions } = useWorkbench();
   const { t } = useI18n();
   const { toast } = useToast();
+  const kids = useQuery((c) => (container ? Promise.resolve(null) : c.tree.children(tree, id)), [id, tree, container], [`tree:${tree}`]);
+  const group = container || (kids.data?.nodes.length ?? 0) > 0;
   return (
     <InfoField label={t("info.ai")}>
       <Switch
@@ -388,7 +405,7 @@ export function InfoPanelPart({ resourceId, side }: { resourceId: string; side?:
       </InfoField>
       {res.kind === "core:tree" && <TreeIconField icon={res.icon} disabled={res.readOnly} onPick={(icon) => void update({ "body.icon": icon })} />}
       {inResourceTree(res.tree) && <DefaultEnvField value={res.defaultEnv} inherited={res.inheritedEnv} disabled={res.readOnly || res.deleted} onChange={(env) => void update({ defaultEnv: env })} />}
-      {res.kind !== "core:env" && res.kind !== "core:config" && res.kind !== "core:proposal" && res.kind !== "core:contact" && <AiVisibleSection id={resourceId} visible={Boolean(res.aiVisible)} group={res.kind === "core:group" || res.kind === "core:tree"} disabled={res.readOnly || res.deleted} />}
+      {res.kind !== "core:env" && res.kind !== "core:config" && res.kind !== "core:proposal" && res.kind !== "core:contact" && <AiVisibleSection id={resourceId} tree={res.tree} visible={Boolean(res.aiVisible)} container={res.kind === "core:group" || res.kind === "core:tree"} disabled={res.readOnly || res.deleted} />}
       {res.origin !== "original" && (
         <InfoField label={t("info.origin")}>
           <Text size="sm">

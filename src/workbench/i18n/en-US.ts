@@ -296,7 +296,7 @@ export const enUS = {
   "info.aiVisible": "Visible to AI",
   "info.aiVisibleGroup": "Visible to AI (including everything below)",
   "info.aiHint": "Lets AI clients connected through MCP find and read this. Off by default.",
-  "info.aiHintGroup": "Applies to every item inside this group, whether you switch it on or off.",
+  "info.aiHintGroup": "Applies to it and everything below it, whether you switch it on or off.",
   "info.aiChanged": "{count} items changed",
   "info.tags": "Tags",
   "info.defaultEnv": "Default environment",
@@ -392,6 +392,9 @@ export const enUS = {
   "status.density": "Switch density",
   "status.comfortable": "Comfortable",
   "status.compact": "Compact",
+  "config.themeSystem": "Follow the system",
+  "config.themeLight": "Light",
+  "config.themeDark": "Dark",
   "status.theme": "Switch light / dark",
   "status.language": "Language",
 

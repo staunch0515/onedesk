@@ -13,7 +13,12 @@ import { InfoPanelPart, NewInfoPanelPart } from "./info-panel";
 
 function setup(history: ProtocolClient["resource"]["history"], restore = vi.fn(async () => undefined)) {
   const mock = createMockClient({ fresh: true, quiet: true });
-  const client: ProtocolClient = { ...mock, resource: { ...mock.resource, history, restore } };
+  // The page binds `body.text` to a field called “Text of it”: history says that, not the internal name.
+  const resolve: ProtocolClient["page"]["resolve"] = async (target, context) => {
+    const d = await mock.page.resolve(target, context);
+    return { ...d, view: [{ type: "form", id: "f", layout: "stack", fields: [{ name: "text", label: "Text of it", kind: "longtext", bind: "body.text" }] }] } as PageDescriptor;
+  };
+  const client: ProtocolClient = { ...mock, page: { ...mock.page, resolve }, resource: { ...mock.resource, history, restore } };
   const store = createStore(null, () => undefined);
   render(
     <ProtocolProvider client={client}>
@@ -41,15 +46,16 @@ describe("info panel history", () => {
     await screen.findByText("Show changes");
     expect(history).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Show changes" }));
-    await screen.findByText("name");
+    await screen.findByText("Text of it");
     expect(history).toHaveBeenCalled();
   });
 
   it("lists newest first, shortens long values and restores an entry", async () => {
     const { restore } = setup(async () => entries);
     fireEvent.click(await screen.findByRole("button", { name: "Show changes" }));
-    const fields = await screen.findAllByText(/^(name|body\.text)$/);
-    expect(fields.map((f) => f.textContent)).toEqual(["name", "body.text"]);
+    await screen.findByText("Text of it");
+    expect(screen.queryByText("body.text")).toBeNull();
+    expect(screen.queryByText("name")).toBeNull();
     expect(screen.getByText(/^x{40}… → y$/)).toBeTruthy();
     fireEvent.click(screen.getAllByRole("button", { name: "Restore" })[1]!);
     await waitFor(() => expect(restore).toHaveBeenCalledWith("q-orders-today", "h1"));

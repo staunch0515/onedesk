@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { startInstall } from "./install-dialogs";
 import { Badge, Banner, ContextMenu, DropdownMenu, EmptyState, IconButton, Input, LoadingState, SidePanel, Tree, useToast, type MenuEntry, type TreeDropPosition, type TreeRow } from "../../design";
-import { useI18n } from "../i18n";
+import { useI18n, type MessageKey } from "../i18n";
 import { isSourceMissing, loadBatch, loadLevel, loadMore, type Level, type MenuCommand, type TreeInfo, type TreeNode } from "../protocol";
 import { useUi, useWorkbench } from "../state/context";
 import { fileOpOf, opCommand, type FileOp } from "./file-ops";
@@ -38,6 +38,14 @@ export function menuEntries(commands: MenuCommand[], tx: (l: MenuCommand["label"
 
 /** The kernel's run-record tree and the group that holds the kept results (D420). */
 export const RUNS_TREE = "runs";
+/** A run's status (the runs tree's badge) → its word. */
+const RUN_STATUS_WORDS: Record<string, MessageKey> = { running: "run.running", success: "run.success", error: "run.error", cancelled: "run.cancelled" };
+
+/** A node's badge as shown: in the runs tree it is the run's status as the kernel keeps it (`success`, `error`…), said in words. */
+export function treeBadge(tree: string, badge: string | undefined, t: (key: MessageKey) => string): string | undefined {
+  const word = tree === RUNS_TREE && badge ? RUN_STATUS_WORDS[badge] : undefined;
+  return word ? t(word) : badge;
+}
 export const SAVED_RUNS = "@runs:saved";
 export const RECENT_RUNS = "@runs:recent";
 /** A saved result's row reads `#<seq> <name>`; renaming edits the whole row, the number is not part of the name. */
@@ -260,7 +268,7 @@ export function TreePanel({ tree }: { tree: TreeInfo }) {
           loading: loading.has(n.key),
           state: isSourceMissing(n.state, n.stateReason) ? "stale" : n.state,
           stateLabel: n.stateReason ? (n.state === "load-failed" && typeof n.stateReason === "string" ? error({ code: n.stateReason, params: {} }) : tx(n.stateReason)) : undefined,
-          badge: n.badge,
+          badge: treeBadge(tree.id, n.badge, t),
           marked: tree.id === "environments" && n.key === activeEnv,
           draggable: (n.draggable || (tree.source !== "stored" && !!opCommand(n, "move"))) && !needle,
         });

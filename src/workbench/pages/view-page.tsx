@@ -45,6 +45,17 @@ function LanguageSelect({ id, size, label, value, disabled, onChange }: { id?: s
   return <Select id={id} size={size} aria-label={label} disabled={disabled} value={value || undefined} placeholder={t("field.choose")} onValueChange={onChange} options={options.map((l) => ({ value: l.locale, label: l.name }))} />;
 }
 
+/** `ui.theme` and `ui.density` are chosen from what the interface knows, not typed (the shell reads them, `app.tsx`). */
+const THEME_PARAM = /^(params?[.:])?ui\.theme$/;
+const DENSITY_PARAM = /^(params?[.:])?ui\.density$/;
+
+function ChoiceSelect({ id, size, label, value, disabled, onChange, choices }: { id?: string; size: "sm" | "md"; label: string; value: string; disabled: boolean; onChange: (value: string) => void; choices: Array<{ value: string; label: string }> }) {
+  const { t } = useI18n();
+  // A value typed before (not one of these) stays visible, as it is.
+  const options = [...choices, ...(value && !choices.some((c) => c.value === value) ? [{ value, label: value }] : [])];
+  return <Select id={id} size={size} aria-label={label} disabled={disabled} value={value || undefined} placeholder={t("field.choose")} onValueChange={onChange} options={options} />;
+}
+
 const RESOURCE_ID = /^[0-9a-f]{32}$/;
 
 /** A configuration parameter that holds a resource (the kernel draws a reference as a text box of its id) says whose id it is. */
@@ -100,6 +111,10 @@ export function FieldControl({ field, value, onChange, size, readOnly, id, secre
   const placeholder = field.envValue || (field.placeholder ? tx(field.placeholder) : undefined);
   const locked = readOnly || Boolean(field.readOnly);
   if (LANGUAGE_PARAM.test(field.bind ?? field.name) && field.kind === "text") return <LanguageSelect id={id} size={size} label={label} value={value} disabled={locked} onChange={onChange} />;
+  if (THEME_PARAM.test(field.bind ?? field.name) && field.kind === "text")
+    return <ChoiceSelect id={id} size={size} label={label} value={value} disabled={locked} onChange={onChange} choices={[{ value: "system", label: t("config.themeSystem") }, { value: "light", label: t("config.themeLight") }, { value: "dark", label: t("config.themeDark") }]} />;
+  if (DENSITY_PARAM.test(field.bind ?? field.name) && field.kind === "text")
+    return <ChoiceSelect id={id} size={size} label={label} value={value} disabled={locked} onChange={onChange} choices={[{ value: "comfortable", label: t("status.comfortable") }, { value: "compact", label: t("status.compact") }]} />;
   // D414: `ref` (a reference to a resource; the page lists the choices as `options`) is drawn like an enum, and `time` like text with presets.
   const kind = field.kind === "ref" ? "enum" : field.kind;
   switch (kind) {

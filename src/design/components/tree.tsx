@@ -351,7 +351,8 @@ export function Tree({
             data-tree-key={row.key}
             data-state={state}
             data-more={row.more ? "" : undefined}
-            title={row.stateLabel ? `${row.label} — ${row.stateLabel}` : undefined}
+            // The whole name on hover: a long one is cut off in the row.
+            title={row.more ? undefined : row.stateLabel ? `${row.label} — ${row.stateLabel}` : row.label}
             className={cx(
               "od-tree__row",
               selectedKey === row.key && "od-tree__row--selected",
