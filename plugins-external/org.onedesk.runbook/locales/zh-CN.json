@@ -27,7 +27,7 @@
   "field.target": "运行",
   "field.target.hint": "HTTP 请求、SQL 查询、命令、脚本或 AI 提示；空：人来做的一步",
   "field.inputs": "给它的值",
-  "field.inputs.placeholder": "host = {{host}}\ntoken = @登录.token",
+  "field.inputs.placeholder": "host = {{host}}\ntoken = @登录.json.token",
   "field.inputs.hint": "一行一个：名字 = 值；@步骤.值名 取前面步骤的值",
   "field.expect": "期望",
   "field.expect.placeholder": "@健康检查.状态码 = 200",

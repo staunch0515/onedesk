@@ -49,7 +49,7 @@ function kernelCheck(dir) {
   return [`清单被内核拒绝：${r.reason}${r.detail ? ` — ${r.detail}` : ""}`];
 }
 
-function check(dir, { tests = true } = {}) {
+function check(dir, { tests = true, notes = true } = {}) {
   const rel = (p) => {
     const r = relative(process.cwd(), p);
     return r.startsWith("..") ? p : r || ".";
@@ -65,6 +65,12 @@ function check(dir, { tests = true } = {}) {
     if (run.status !== 0) fail("插件检查失败：测试没有通过");
   }
   const m = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+  // D491: two keys of `contributes.actions[]` that the kernel accepts and never uses. Said when one plugin is
+  // checked (to its author), not in `check-all`.
+  if (notes) {
+    const inert = (m.contributes?.actions ?? []).filter((a) => "saveFirst" in a || "shortcut" in a).map((a) => a.id);
+    if (inert.length) console.log(`提醒：动作 ${inert.join("、")} 写了 saveFirst 或 shortcut，这两个字段不起作用（docs/plugins/spec.md §4.3）。下次发版时删掉；先保存再运行用页面按钮的 role: "save-run"。`);
+  }
   console.log(`插件检查通过：${m.id} ${m.version}${tests ? `（${testFiles.length} 个测试文件）` : ""}`);
   return m;
 }
@@ -159,7 +165,7 @@ if (isMain) {
   else if (cmd === "pack-all") for (const d of packageDirs(join(root, "plugins-external"))) pack(d, out, opts);
   else if (cmd === "check-all") {
     const dirs = ["plugins", "plugins-external"].flatMap((p) => packageDirs(join(root, p)));
-    for (const d of dirs) check(d, { tests: false });
+    for (const d of dirs) check(d, { tests: false, notes: false });
     console.log(`全部插件检查通过（${dirs.length} 个）`);
   } else fail(`未知命令 ${cmd ?? ""}（check | pack | pack-all | check-all）`);
 }

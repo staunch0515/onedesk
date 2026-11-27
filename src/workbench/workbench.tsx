@@ -68,7 +68,9 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
     store.set({ activity: "config", sideOpen: true });
     try {
       const nodes = await loadChildren(client, "config", null, locale);
-      const preferred = nodes.find((n) => n.key.includes("appearance")) ?? nodes.find((n) => n.target);
+      // The first configuration node that opens a page. (It used to look for a node keyed "appearance", which only
+      // the mock data has: the shell does not know what any node is called.)
+      const preferred = nodes.find((n) => n.target);
       if (preferred?.target) actions.open(preferred.target);
     } catch (error) {
       actions.fail(error);

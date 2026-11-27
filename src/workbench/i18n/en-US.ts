@@ -383,7 +383,6 @@ export const enUS = {
   "status.workspace": "Workspace",
   "status.environment": "Environment of this tab — open it",
   "status.noEnvironment": "No environment",
-  "status.dataSource": "Data source, from {name} — open it",
   "status.showResult": "Show the result area",
   "status.mock": "Demo data",
   "status.mockHint": "Prototype: every value is fake (protocol {version})",

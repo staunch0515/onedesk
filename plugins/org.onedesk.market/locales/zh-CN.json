@@ -6,7 +6,7 @@
   "action.install": "安装",
   "action.refresh": "重新扫描",
   "empty.title": "还没有授权文件夹。",
-  "empty.hint": "用工具栏里的“添加文件夹”授权一个放着插件包的文件夹。",
+  "empty.hint": "用工具栏里的“授权文件夹…”授权一个放着插件包的文件夹。",
   "none.found": "授权的文件夹里没有找到插件包。",
   "capped": "只显示前 {max} 个包。",
   "col.name": "名称",

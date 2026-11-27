@@ -86,7 +86,7 @@
   "build.install.expired": "没有安装：确认等待超时。",
   "build.install.failed": "没能安装：{reason}",
   "build.sameVersion": "版本 {version} 已经构建过：先在清单里改版本号。",
-  "build.noIdentity": "构建要用工作区的身份签名：先在“身份”里建一个。",
+  "build.noIdentity": "构建要用工作区的身份签名：先在设置菜单的“我的身份”里建一个。",
   "build.failed": "没能构建：{reason}",
   "build.done": "已写出 {path}（{bytes} 字节，已签名）。",
   "conv.plugin": "插件 {id}，版本 {version}。",

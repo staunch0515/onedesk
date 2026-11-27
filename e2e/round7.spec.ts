@@ -114,7 +114,7 @@ async function openMarketPage(page: Page) {
 test("market page without an authorized folder explains how to start", async ({ page }) => {
   await openMarketPage(page);
   await expect(page.getByText("No folder authorized yet.")).toBeVisible();
-  await expect(page.getByText("Use “Add folder” in the toolbar")).toBeVisible();
+  await expect(page.getByText("Use “Grant a folder…” in the toolbar")).toBeVisible();
   await shot(page, "market-empty");
 });
 

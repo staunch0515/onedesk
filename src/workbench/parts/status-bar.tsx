@@ -22,7 +22,6 @@ export function StatusBarPart({ settings, languages, onSetting, resolvedTheme }:
   const tasks = useQuery((c) => c.run.tasks(), [], ["runs"]);
   const envId = tab?.usesEnv ? tab.envId : null;
   const envs = useQuery((c) => c.params.envOptions(), [], ["env", "tree:environments"]);
-  const source = useQuery((c) => (envId ? c.params.resolve(envId, "datasource") : Promise.resolve(null)), [envId], ["env", "tree:datasources"]);
   const runId = tab?.runId ?? (tab?.target.startsWith("run:") ? tab.target.slice(4) : null);
   const run = useQuery((c) => (runId ? c.run.get(runId) : Promise.resolve(null)), [runId], runId ? [`run:${runId}`] : []);
 
@@ -44,11 +43,6 @@ export function StatusBarPart({ settings, languages, onSetting, resolvedTheme }:
           {tab?.usesEnv && (
             <StatusItem icon="layers" tone={env ? "default" : "warning"} title={t("status.environment")} onClick={env ? () => actions.open(`resource:${env.id}`) : undefined}>
               {env?.name ?? t("status.noEnvironment")}
-            </StatusItem>
-          )}
-          {tab?.usesEnv && source.data?.found && (
-            <StatusItem icon="database" title={t("status.dataSource", { name: source.data.sourceName })} onClick={() => actions.open(`resource:${source.data!.value}`)}>
-              {source.data.display}
             </StatusItem>
           )}
         </>

@@ -1,6 +1,6 @@
 {
   "plugin.name": "AI workbench",
-  "plugin.description": "Analyze a result with an AI model after looking at exactly what will be sent; propose SQL for other plugins. Sensitive data is masked first.",
+  "plugin.description": "AI chat: ask about a page or the result of a run, have the AI draft or change it. You see exactly what will be sent, sensitive data is masked first, and an answer enters the page only when you apply it.",
   "kind.analysis": "AI chat",
   "kind.doc": "Reference document",
   "analysis.new": "AI chat",

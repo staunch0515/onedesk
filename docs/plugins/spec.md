@@ -257,7 +257,7 @@
 
 ```jsonc
 { "id": "count", "label": "action.count", "icon": "hash", "kinds": ["memo"], "output": "text",
-  "shortcut": ["Mod", "Enter"], "saveFirst": false, "confirm": null, "ai": null }
+  "confirm": null, "ai": null }
 ```
 
 | 字段 | 说明 |
@@ -265,8 +265,8 @@
 | `id`、`label`（必填） | 短名、语言键 |
 | `output`（必填） | `table`、`text`、`link`、`none`；动作返回的 `output.type` 必须与之相同（否则运行失败 `badOutput`） |
 | `kinds` | 适用的资源类型（自己的短名，或依赖插件导出的 kind 全名）。不写 = 不绑定资源（可在命令面板运行）。未知 `unknownKind` |
-| `icon`、`shortcut` | 可选 |
-| `saveFirst` | 运行前先保存 |
+| `icon` | 可选 |
+| `shortcut`、`saveFirst` | **不起作用，不要再写**（D491）。内核仍然接受这两个键，只是为了不让已有的清单被拒；下一个清单版本会去掉。快捷键写在页面按钮上（§4.2 的 `shortcut`）；“先保存再运行”用页面按钮的 `role: "save-run"` |
 | `confirm` | 可选，语言键：外壳运行前先请用户确认。带 `confirm` 的动作不能导出、不能给 AI 用 |
 | `ai` | 可选：允许外部 AI 客户端（MCP）运行，见 §4.9 |
 
@@ -814,7 +814,7 @@ AI 辅助由**外壳和 AI 工作台统一提供**（`docs/redesign/ai-chat.md`�
       }
     ],
     "actions": [
-      { "id": "count", "label": "action.count", "icon": "hash", "kinds": ["memo"], "output": "text", "saveFirst": false }
+      { "id": "count", "label": "action.count", "icon": "hash", "kinds": ["memo"], "output": "text" }
     ],
     "pages": [
       {

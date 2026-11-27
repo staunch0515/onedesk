@@ -27,7 +27,7 @@
   "field.target": "実行するもの",
   "field.target.hint": "HTTP リクエスト、SQL、コマンド、スクリプト、プロンプト。空：人が行う手順",
   "field.inputs": "渡す値",
-  "field.inputs.placeholder": "host = {{host}}\ntoken = @ログイン.token",
+  "field.inputs.placeholder": "host = {{host}}\ntoken = @ログイン.json.token",
   "field.inputs.hint": "1 行に 1 つ：名前 = 値。@手順.値名 で前の手順の値",
   "field.expect": "期待",
   "field.expect.placeholder": "@ヘルスチェック.ステータス = 200",

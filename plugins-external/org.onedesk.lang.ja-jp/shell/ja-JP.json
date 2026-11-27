@@ -262,7 +262,6 @@
   "status.workspace": "ワークスペース",
   "status.environment": "このタブの環境 — 開く",
   "status.noEnvironment": "環境なし",
-  "status.dataSource": "データソース（{name} から） — 開く",
   "status.showResult": "結果エリアを表示",
   "status.mock": "デモデータ",
   "status.mockHint": "プロトタイプ：すべての値は偽物です（プロトコル {version}）",

@@ -1,6 +1,6 @@
 {
   "plugin.name": "AI 工作台",
-  "plugin.description": "先看清要发送的全部内容，再用 AI 模型分析结果；为其他插件提议 SQL。敏感数据会先打码。",
+  "plugin.description": "AI 对话：围绕一页内容或一次运行的结果提问，让 AI 起草或修改；发送前能看清要发的全部内容，敏感数据会先打码。回答要你“应用”后才进页面。",
   "kind.analysis": "AI 对话",
   "kind.doc": "参考文档",
   "analysis.new": "AI 对话",

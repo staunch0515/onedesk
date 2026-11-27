@@ -27,7 +27,7 @@
   "field.target": "Run",
   "field.target.hint": "An HTTP request, SQL query, command, script or prompt; empty for a step done by hand",
   "field.inputs": "Values given to it",
-  "field.inputs.placeholder": "host = {{host}}\ntoken = @Login.token",
+  "field.inputs.placeholder": "host = {{host}}\ntoken = @Login.json.token",
   "field.inputs.hint": "One per line: name = value; @step.value takes a value from an earlier step",
   "field.expect": "Expected",
   "field.expect.placeholder": "@Health check.status = 200",

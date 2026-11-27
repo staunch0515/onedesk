@@ -6,7 +6,7 @@
   "action.install": "Install",
   "action.refresh": "Rescan",
   "empty.title": "No folder authorized yet.",
-  "empty.hint": "Use “Add folder” in the toolbar to authorize a folder that contains plugin packages.",
+  "empty.hint": "Use “Grant a folder…” in the toolbar to authorize a folder that contains plugin packages.",
   "none.found": "No plugin packages found in the authorized folders.",
   "capped": "Only the first {max} packages are shown.",
   "col.name": "Name",
