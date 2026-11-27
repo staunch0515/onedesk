@@ -1,6 +1,7 @@
 {
   "id": "org.onedesk.sql",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "upgradesFrom": ">=0.1.0, <0.1.1",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -81,28 +82,6 @@
         "confirm": null
       },
       {
-        "id": "aiWrite",
-        "label": "action.aiWrite",
-        "icon": "sparkles",
-        "kinds": [
-          "query"
-        ],
-        "output": "text",
-        "saveFirst": false,
-        "confirm": null
-      },
-      {
-        "id": "aiFetch",
-        "label": "action.aiFetch",
-        "icon": "send",
-        "kinds": [
-          "query"
-        ],
-        "output": "text",
-        "saveFirst": false,
-        "confirm": null
-      },
-      {
         "id": "aiParams",
         "label": "action.aiParams",
         "icon": "list",
@@ -151,32 +130,6 @@
             "role": "event",
             "label": "action.copy",
             "icon": "copy"
-          },
-          {
-            "id": "aiWrite",
-            "role": "run",
-            "action": "aiWrite",
-            "label": "action.aiWrite",
-            "icon": "sparkles"
-          },
-          {
-            "id": "aiFetch",
-            "role": "run",
-            "action": "aiFetch",
-            "label": "action.aiFetch",
-            "icon": "send"
-          },
-          {
-            "id": "aiAccept",
-            "role": "event",
-            "label": "action.aiAccept",
-            "icon": "check"
-          },
-          {
-            "id": "aiDiscard",
-            "role": "event",
-            "label": "action.aiDiscard",
-            "icon": "x"
           }
         ],
         "resultTabs": [
@@ -211,8 +164,5 @@
       "zh-CN": "locales/zh-CN.json",
       "ja-JP": "locales/ja-JP.json"
     }
-  },
-  "uses": [
-    "onedesk.ai.generate/1"
-  ]
+  }
 }

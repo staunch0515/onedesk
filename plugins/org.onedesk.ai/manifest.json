@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.ai",
-  "version": "0.2.1",
-  "upgradesFrom": ">=0.2.0, <0.2.1",
+  "version": "0.2.2",
+  "upgradesFrom": ">=0.2.0, <0.2.2",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -19,8 +19,7 @@
   ],
   "exports": {
     "actions": [
-      "analyze",
-      "generate"
+      "analyze"
     ]
   },
   "contributes": {
@@ -95,14 +94,6 @@
         "output": "text",
         "saveFirst": false,
         "confirm": "confirm.clear"
-      },
-      {
-        "id": "generate",
-        "label": "action.generate",
-        "icon": "wand-sparkles",
-        "output": "text",
-        "saveFirst": false,
-        "confirm": null
       },
       {
         "id": "syncDocs",
@@ -215,13 +206,6 @@
         "type": "text",
         "default": "",
         "hint": "setting.docFolder.hint"
-      },
-      {
-        "name": "docBudget",
-        "label": "setting.docBudget",
-        "type": "number",
-        "default": "3000",
-        "hint": "setting.docBudget.hint"
       }
     ],
     "locales": {
@@ -244,11 +228,6 @@
     ]
   },
   "implements": {
-    "onedesk.ai.generate/1": {
-      "actions": [
-        "generate"
-      ]
-    },
     "onedesk.assist/2": {
       "actions": [
         "analyze"

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 // @ts-ignore plain JS module, no types
-import plugin, { checkValue, pickSource, declarations, paramNames, proposalView, renderSql, sqlLiteral, tablesOf, timePresets, tokenize, toSqlValue } from "./main.js";
+import plugin, { checkValue, pickSource, declarations, paramNames, renderSql, sqlLiteral, timePresets, tokenize, toSqlValue } from "./main.js";
 import { RENDER_KEYS, checkActionResult, checkView, hostError, onlyKeys, registry } from "../../plugins/_testing/view-check";
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(`./locales/${f}.json`, import.meta.url), "utf8")) as Record<string, string>;
@@ -127,7 +127,7 @@ describe("sql: page", () => {
   it("registers what the manifest declares", () => {
     const r = registry(plugin);
     expect(Object.keys(r.pages)).toEqual(["editor"]);
-    expect(Object.keys(r.actions).sort()).toEqual(["aiFetch", "aiParams", "aiWrite", "create", "newHere", "run"]);
+    expect(Object.keys(r.actions).sort()).toEqual(["aiParams", "create", "newHere", "run"]);
   });
 
   it("render: data source picker (empty = environment/default), then the code editor; no strip without parameters", async () => {
@@ -135,7 +135,7 @@ describe("sql: page", () => {
     const out = await pages.editor.render(ctxOf(fakeHost(), resourceOf({ sql: "SELECT 1", source: "s2" })));
     expect(checkView(out.view)).toEqual([]);
     expect(onlyKeys(out, RENDER_KEYS)).toEqual([]);
-    expect(out.view.map((n: any) => n.id)).toEqual(["source", "editor", "aiOff"]); // no AI workbench in this fake host: the feature says so
+    expect(out.view.map((n: any) => n.id)).toEqual(["source", "editor"]);
     const pick = out.view[0].fields[0];
     expect(pick).toMatchObject({ kind: "ref", kinds: ["org.onedesk.datasource:source"], bind: "body.source" });
     expect(pick.options.map((o: any) => o.value)).toEqual(["", "s1", "s2"]);
@@ -330,127 +330,26 @@ describe("sql: manifest", () => {
   it("depends on the data source plugin and asks for no capability of its own", () => {
     expect(m.depends).toEqual([{ id: "org.onedesk.datasource", version: ">=0.1.0, <1.0.0" }]);
     expect(m.requires).toEqual({ files: false }); // no reach into other plugins' resources (D445)
-    expect(m.uses).toEqual(["onedesk.ai.generate/1"]);
+    expect(m.uses).toBeUndefined();
   });
   it("every action it handles is declared, and the run page ends with the sent SQL tab", () => {
-    expect(m.contributes.actions.map((a: any) => a.id).sort()).toEqual(["aiFetch", "aiParams", "aiWrite", "create", "newHere", "run"]);
+    expect(m.contributes.actions.map((a: any) => a.id).sort()).toEqual(["aiParams", "create", "newHere", "run"]);
     expect(m.contributes.pages[0].resultTabs.map((x: any) => x.id)).toEqual(["result", "sent", "history"]);
   });
 });
 
-describe("sql: write with AI (K7–K9)", () => {
-  const okCheck = { ok: true };
-  const withAi = (res: any, store = new Map<string, string>()) =>
-    fakeHost({
-      storage: { get: vi.fn(async (k: string) => store.get(k) ?? null), set: vi.fn(async (k: string, v: string) => void store.set(k, v)), remove: vi.fn(async (k: string) => void store.delete(k)) },
-      interfaces: { list: vi.fn(async () => [{ plugin: "org.onedesk.ai", kind: "", label: "AI" }]), call: vi.fn(async () => (res && res.__throw ? Promise.reject(res.__throw) : { output: { type: "text", text: "" }, data: res })) },
-    });
-  const aiCtx = (host: Host, extra: Record<string, unknown> = {}) => ctxOf(host, { ...resourceOf({ sql: "SELECT * FROM orders o JOIN public.users u ON 1=1", source: "s1" }), params: { aiInstruction: "orders per user" }, ...extra });
-  const input = { "body.sql": "SELECT * FROM orders o JOIN public.users u ON 1=1", "body.source": "s1" };
-
-  it("tablesOf reads FROM/JOIN names without schema or quotes", () => {
-    expect(tablesOf("select 1 from a, b join public.\"Users\" u on 1 left join c on 1")).toEqual(["a", "Users", "c"]);
-    expect(tablesOf("")).toEqual([]);
-  });
-
-  it("aiWrite asks generate with the words and table names only — no data — and stores the proposal; the editor text is not touched", async () => {
-    const host = withAi({ text: "SELECT 1", model: "m", usage: null, check: okCheck });
-    const res = await registry(plugin).actions.aiWrite(aiCtx(host), input);
-    // no rows, no data source, no resource: the words and the table names
-    expect(host.interfaces.call).toHaveBeenCalledWith("onedesk.ai.generate/1", "generate", { kind: "sql", instruction: "orders per user", context: { tables: ["orders", "users"] } }, {});
-    expect(checkActionResult(res)).toEqual([]);
-    expect(res.output).toEqual({ type: "text", text: "SELECT 1" });
-    expect(host.resources.create).not.toHaveBeenCalled();
-    const view = proposalView(aiCtx(host), JSON.parse(await host.storage.get("aiProposal:r1")));
-    expect(view.map((n: any) => n.id)).toEqual(["aiNote", "aiProposal"]);
-    expect(view[1]).toMatchObject({ mono: true, language: "sql", text: "SELECT 1" });
-  });
-
-  it("render shows the instruction field and the stored proposal beside the untouched editor", async () => {
-    const host = withAi({ text: "SELECT 1", model: "m", check: okCheck });
-    await registry(plugin).actions.aiWrite(aiCtx(host), input);
-    const out = await registry(plugin).pages.editor.render(aiCtx(host));
-    expect(checkView(out.view)).toEqual([]);
-    expect(out.view.map((n: any) => n.id)).toEqual(["source", "editor", "ai", "aiNote", "aiProposal"]);
-    expect(out.view[2].fields[0]).toMatchObject({ name: "aiInstruction", kind: "text", param: true });
-    const run = await registry(plugin).pages.editor.render(aiCtx(host, { run: { id: "x", resourceId: "r1", input: {}, params: {} } }));
-    expect(run.view.map((n: any) => n.id)).not.toContain("ai");
-  });
-
-  it("accept puts the text in the editor as an unsaved change (changes), clears the proposal; nothing is written", async () => {
-    const host = withAi({ text: "SELECT 1", model: "m", check: okCheck });
-    const { actions, pages } = registry(plugin);
-    await actions.aiWrite(aiCtx(host), input);
-    const res = await pages.editor.onEvent(aiCtx(host), "aiAccept");
-    expect(res.changes).toEqual({ "body.sql": "SELECT 1" });
-    expect(onlyKeys(res, ["changes", "params", "message"])).toEqual([]);
-    expect(await host.storage.get("aiProposal:r1")).toBeNull();
-    expect(host.resources.create).not.toHaveBeenCalled();
-    expect((await pages.editor.onEvent(aiCtx(host), "aiAccept")).changes).toBeUndefined();
-  });
-
-  it("a proposal that fails the check shows why and cannot be accepted; discard clears it", async () => {
-    const host = withAi({ text: "DROP TABLE t", model: "m", check: { ok: false, reason: "notSelect" } });
-    const { actions, pages } = registry(plugin);
-    await actions.aiWrite(aiCtx(host), input);
-    const out = await pages.editor.render(aiCtx(host));
-    expect(out.view.find((n: any) => n.id === "aiNote")).toMatchObject({ tone: "danger" });
-    expect((await pages.editor.onEvent(aiCtx(host), "aiAccept")).changes).toBeUndefined();
-    expect(await host.storage.get("aiProposal:r1")).not.toBeNull();
-    await pages.editor.onEvent(aiCtx(host), "aiDiscard");
-    expect(await host.storage.get("aiProposal:r1")).toBeNull();
-  });
-
-  it("policy preview: the workbench's own draft shows the request and system; SQL only links to it and later fetches the answer — it cannot send", async () => {
-    const calls: any[] = [];
-    const host = withAi(null);
-    host.interfaces.call = vi.fn(async (_i: string, _a: string, i: any) => {
-      calls.push(i);
-      return { data: i.fetch ? (calls.length > 2 ? { text: "SELECT 2", model: "m", check: okCheck } : { pending: true }) : { needsPreview: true, draft: "d1", request: "# Write", system: "Only SQL.", connection: "Local AI", model: "m", tokens: 12 } };
-    });
-    const { actions, pages } = registry(plugin);
-    await actions.aiWrite(aiCtx(host), input);
-    const view = (await pages.editor.render(aiCtx(host))).view;
-    expect(view.map((n: any) => n.id)).toEqual(["source", "editor", "ai", "aiPreview", "aiSystem", "aiRequest", "aiOpen"]);
+describe("sql: AI writes through the page's AI chat (D479)", () => {
+  const manifest = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
+  it("no buttons of its own; the editor tells the chat what belongs in it", async () => {
+    const page = manifest.contributes.pages.find((p: any) => p.id === "editor");
+    expect(page.actions.map((a: any) => a.id)).toEqual(["run", "save", "save-run", "copy"]);
+    expect(manifest.contributes.actions.map((a: any) => a.id)).not.toContain("aiWrite");
+    expect(manifest.uses ?? []).not.toContain("onedesk.ai.generate/1");
+    const { pages } = registry(plugin);
+    const view = (await pages.editor.render(ctxOf(fakeHost(), resourceOf({ sql: "SELECT 1", source: "s1" })))).view;
+    expect(view.map((n: any) => n.id)).toEqual(["source", "editor"]);
+    expect(view.find((n: any) => n.id === "editor").fields[0].assist).toMatchObject({ format: "code:sql" });
     expect(checkView(view)).toEqual([]);
-    expect(view.find((n: any) => n.id === "aiPreview").text).toContain("Local AI");
-    expect(view.find((n: any) => n.id === "aiSystem").text).toContain("Only SQL.");
-    expect(view.find((n: any) => n.id === "aiOpen")).toMatchObject({ type: "link", target: "resource:d1" });
-    expect(calls[0].confirm).toBeUndefined();
-    // the answer is not there yet: nothing changes
-    const wait = await actions.aiFetch(aiCtx(host, { params: {} }), input);
-    expect(calls[1]).toEqual({ fetch: "d1" });
-    expect(wait.output.text).toContain("Not sent yet");
-    expect(JSON.parse((await host.storage.get("aiProposal:r1"))!).stage).toBe("preview");
-    const res = await actions.aiFetch(aiCtx(host, { params: {} }), input);
-    expect(res.output.text).toBe("SELECT 2");
-    expect(JSON.parse((await host.storage.get("aiProposal:r1"))!).stage).toBe("proposal");
-    await expect(actions.aiFetch(aiCtx(withAi(null), { params: {} }), input)).rejects.toThrow("no request waiting");
-  });
-
-  it("errors: no instruction, the AI refuses (policy off), no implementation, a wrong interface", async () => {
-    const { actions } = registry(plugin);
-    await expect(actions.aiWrite(aiCtx(withAi(null), { params: {} }), input)).rejects.toThrow("Describe the query");
-    const off = withAi({ error: { code: "policyOff", message: "AI is turned off in this environment." } });
-    await expect(actions.aiWrite(aiCtx(off), input)).rejects.toThrow("turned off");
-    expect(JSON.parse((await off.storage.get("aiProposal:r1"))!)).toMatchObject({ stage: "error" });
-    const none = withAi({});
-    none.interfaces.list = vi.fn(async () => []);
-    await expect(actions.aiWrite(aiCtx(none), input)).rejects.toThrow("no AI workbench");
-    const out = await registry(plugin).pages.editor.render(aiCtx(none));
-    expect(out.view.map((n: any) => n.id)).toEqual(["source", "editor", "aiOff"]);
-    expect(out.view[2].text).toContain("not available");
-    const wrong = withAi({ __throw: hostError("invalid", { reason: "wrongInterface" }) });
-    await expect(actions.aiWrite(aiCtx(wrong), input)).rejects.toThrow("not available");
-  });
-
-  it("a proposal that calls a function with side effects shows why and cannot be accepted", async () => {
-    const host = withAi({ text: "SELECT pg_sleep(9)", model: "m", check: { ok: false, reason: "sideEffects" } });
-    const { actions, pages } = registry(plugin);
-    await actions.aiWrite(aiCtx(host), input);
-    const out = await pages.editor.render(aiCtx(host));
-    expect(out.view.find((n: any) => n.id === "aiNote").text).toContain("side effects");
-    expect((await pages.editor.onEvent(aiCtx(host), "aiAccept")).changes).toBeUndefined();
   });
 });
 

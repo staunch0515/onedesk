@@ -1,7 +1,7 @@
 // AI workbench: AI chats (D479, chat.js) — the one place to talk with AI, opened by the shell's "AI chat" button
 // (interface onedesk.assist/2) or by "Analyze" on a result (K1); masking before anything leaves (K4), reference
-// documents from an authorized folder (K2), and an exported `generate` for other plugins (K7–K9, a proposal,
-// never data; its preview is a chat page in "sql" mode).
+// documents from an authorized folder (K2), material for a chat like any resource. Other pages have no AI of their
+// own: they are written through their "AI chat" (D479).
 // It never talks to a provider directly: the chat goes through the plugin interface `onedesk.ai.chat/1` to the
 // connection resource the user picked (ctx.host.interfaces.call). Sandbox rules: no console, timers or fetch.
 import { chatEvent, clearChat, dropOnChat, openChat, renderChat, sendChat } from "./chat.js";
@@ -10,7 +10,6 @@ export const PLUGIN = "org.onedesk.ai";
 export const IFACE = "onedesk.ai.chat/1";
 export const KIND_ANALYSIS = "analysis";
 export const KIND_DOC = "doc";
-export const MAX_DOCS = 8;
 export const POLICIES = ["off", "preview", "allow"];
 const AUDIT_KEY = "audit";
 const AUDIT_MAX = 200;
@@ -181,62 +180,7 @@ export function markdownTable(t) {
   return [head, sep, ...t.rows.map((r) => `| ${r.map(cell).join(" | ")} |`)].join("\n");
 }
 
-/* ---------------------------------------------------------------- K2 reference documents */
-
-export function searchTerms(tables, columns) {
-  const out = [];
-  for (const t of [...tables, ...columns]) {
-    const s = String(t || "").trim();
-    if (s.length >= 2 && !out.includes(s) && !/\s/.test(s)) out.push(s);
-    if (out.length >= 20) break;
-  }
-  return out;
-}
-
-// Documents for these terms: any word counts, best first, only documents of the folder kind, and no more than
-// `budget` tokens in all (the last one is cut to what is left when that is worth keeping).
-export async function pickDocs(ctx, terms, budget) {
-  if (terms.length === 0 || budget <= 0) return [];
-  let hits = [];
-  try {
-    hits = (await ctx.host.resources.search({ query: terms.join(" "), mode: "any", rank: "relevance", kinds: [`${PLUGIN}:${KIND_DOC}`], limit: MAX_DOCS })) || [];
-    if (!Array.isArray(hits)) hits = hits.items || [];
-  } catch (e) {
-    return [];
-  }
-  const docs = [];
-  let left = budget;
-  for (const h of hits) {
-    if (docs.length >= MAX_DOCS || left < 50) break;
-    let text = "";
-    try {
-      const r = await ctx.host.resources.get(h.id);
-      text = r && r.body && typeof r.body.text === "string" ? r.body.text : String(h.snippet || "");
-    } catch (e) {
-      text = String(h.snippet || "");
-    }
-    let tokens = estimateTokens(text);
-    if (tokens > left) {
-      if (left < 200) continue;
-      text = text.slice(0, left * 3);
-      tokens = estimateTokens(text);
-    }
-    docs.push({ id: h.id, name: h.name || h.id, text, tokens, score: typeof h.score === "number" ? h.score : 0 });
-    left -= tokens;
-  }
-  return docs;
-}
-
 /* ---------------------------------------------------------------- request text */
-
-export function docsMarkdown(ctx, docs) {
-  if (docs.length === 0) return "";
-  return `\n\n## ${tr(ctx, "request.docs")}\n\n` + docs.map((d) => `### ${d.name}\n\n${d.text}`).join("\n\n");
-}
-
-export function composeRequest(ctx, request, docs) {
-  return `${String(request || "").trimEnd()}${docsMarkdown(ctx, docs)}`;
-}
 
 function describeSource(ctx, meta) {
   const m = meta || {};
@@ -264,83 +208,6 @@ export function buildRequest(ctx, read, opts) {
   return lines.join("\n");
 }
 
-/* ---------------------------------------------------------------- K8 check of a proposed statement */
-
-// Removes comments and the inside of strings and quoted names, so words inside them are not read as SQL.
-export function skeleton(sql) {
-  const s = String(sql || "");
-  let out = "";
-  let i = 0;
-  while (i < s.length) {
-    const c = s[i];
-    const next = s[i + 1];
-    if (c === "-" && next === "-") {
-      while (i < s.length && s[i] !== "\n") i++;
-      out += " ";
-    } else if (c === "/" && next === "*") {
-      let depth = 1;
-      i += 2;
-      while (i < s.length && depth > 0) {
-        if (s[i] === "/" && s[i + 1] === "*") (depth++, (i += 2));
-        else if (s[i] === "*" && s[i + 1] === "/") (depth--, (i += 2));
-        else i++;
-      }
-      out += " ";
-    } else if (c === "'" || c === '"' || c === "`") {
-      i++;
-      while (i < s.length) {
-        if (s[i] === c) {
-          if (s[i + 1] === c) i += 2;
-          else break;
-        } else i++;
-      }
-      i++;
-      out += `${c}${c}`;
-    } else if (c === "$") {
-      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(s.slice(i, i + 140));
-      if (m) {
-        const end = s.indexOf(m[0], i + m[0].length);
-        i = end < 0 ? s.length : end + m[0].length;
-        out += "''";
-      } else {
-        out += c;
-        i++;
-      }
-    } else {
-      out += c;
-      i++;
-    }
-  }
-  return out;
-}
-
-const SQL_WRITES = ["insert", "update", "delete", "drop", "alter", "create", "truncate", "grant", "revoke", "merge", "call", "copy", "execute", "vacuum", "into", "comment", "reindex", "refresh"];
-
-// Functions with side effects (sequences, sessions, files, large objects, other databases, locks, settings).
-// PostgreSQL semantics only: other databases are not checked and not supported.
-const SQL_EFFECT_NAMES = ["pg_terminate_backend", "pg_cancel_backend", "nextval", "setval", "pg_sleep", "pg_sleep_for", "pg_sleep_until", "set_config", "pg_notify", "pg_reload_conf", "pg_rotate_logfile", "pg_logical_emit_message", "txid_current", "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file", "pg_import_system_collations"];
-const SQL_EFFECT_PREFIXES = ["lo_", "dblink", "pg_advisory", "pg_create_", "pg_drop_", "pg_replication_", "pg_switch_", "pg_file_", "pg_promote", "pg_wal_replay_"];
-
-// Only one SELECT or WITH statement passes. `reason`: empty | multiple | notSelect | writes | sideEffects.
-export function checkSql(sql) {
-  const flat = skeleton(sql).trim().replace(/[;\s]+$/, "");
-  if (!flat) return { ok: false, reason: "empty" };
-  if (flat.includes(";")) return { ok: false, reason: "multiple" };
-  const first = (/^\(*\s*([A-Za-z]+)/.exec(flat) || [])[1];
-  if (!first || !["select", "with"].includes(first.toLowerCase())) return { ok: false, reason: "notSelect" };
-  const words = flat.toLowerCase().match(/[a-z_]+/g) || [];
-  if (words.some((w) => SQL_WRITES.includes(w))) return { ok: false, reason: "writes" };
-  if (words.some((w) => SQL_EFFECT_NAMES.includes(w) || SQL_EFFECT_PREFIXES.some((p) => w.startsWith(p)))) return { ok: false, reason: "sideEffects" };
-  return { ok: true };
-}
-
-// The statement of an answer: the first fenced block, else the whole text.
-export function extractSql(text) {
-  const t = String(text || "");
-  const m = /```[A-Za-z]*\s*\n([\s\S]*?)```/.exec(t);
-  return (m ? m[1] : t).trim();
-}
-
 /* ---------------------------------------------------------------- the provider call */
 
 // Calls the chat of the connection's plugin. Returns the answer, or throws the words for the user.
@@ -363,16 +230,6 @@ const CHAT_ERRORS = ["auth", "rateLimit", "overloaded", "timeout", "tooLong", "r
 const usageText = (u) => (u && typeof u === "object" ? `${u.input || 0} / ${u.output || 0}` : "");
 
 /* ---------------------------------------------------------------- the analysis page */
-
-const bodyOf = (ctx) => {
-  const b = (ctx.resource && ctx.resource.body) || {};
-  const pick = (key, dflt) => {
-    if (ctx.run && ctx.run.input && typeof ctx.run.input[`body.${key}`] === "string") return ctx.run.input[`body.${key}`];
-    if (ctx.draft && typeof ctx.draft[`body.${key}`] === "string") return ctx.draft[`body.${key}`];
-    return typeof b[key] === "string" ? b[key] : dflt;
-  };
-  return pick;
-};
 
 export async function connectionLine(ctx, given) {
   try {
@@ -428,76 +285,6 @@ export async function syncDocs(ctx) {
   return batch.length;
 }
 
-/* ---------------------------------------------------------------- generate (K7–K9) */
-
-const IDENT = /^[\w$.\u0080-\uffff"-]{1,100}$/;
-const INSTRUCTION_MAX = 1000;
-
-// Only names go out: tables and columns that look like names, and the user's sentence with emails and long digit
-// strings masked and cut. A caller cannot carry rows through here.
-export function cleanContext(input) {
-  const instruction = maskText(String(input.instruction || "").trim(), INSTRUCTION_MAX);
-  const raw = (input.context && Array.isArray(input.context.tables) ? input.context.tables : []).slice(0, 50);
-  const tables = raw
-    .map((t) => (typeof t === "string" ? { name: t, columns: [] } : { name: String(t.name || ""), columns: Array.isArray(t.columns) ? t.columns.map(String).slice(0, 100) : [] }))
-    .filter((t) => IDENT.test(t.name))
-    .map((t) => ({ name: t.name, columns: t.columns.filter((c) => IDENT.test(c)) }));
-  return { instruction, tables };
-}
-
-// The statement is checked here, once, for whoever asks.
-function proposalOf(answer) {
-  const text = extractSql(answer.text);
-  return { text, model: answer.model || "", usage: answer.usage || null, check: checkSql(text) };
-}
-
-async function generate(ctx, input) {
-  const i = input || {};
-  // the answer to an earlier preview: only what the workbench itself sent and stored
-  if (typeof i.fetch === "string" && i.fetch) {
-    const raw = await ctx.host.storage.get(`proposal:${i.fetch}`);
-    if (!raw) return { pending: true };
-    await ctx.host.storage.remove(`proposal:${i.fetch}`);
-    try {
-      await ctx.host.resources.remove(i.fetch);
-    } catch (e) {
-      /* the draft may be gone already */
-    }
-    return JSON.parse(raw);
-  }
-  if (i.kind !== "sql") return { error: { code: "badKind", message: tr(ctx, "error.badKind") } };
-  const { instruction, tables } = cleanContext(i);
-  if (!instruction) return { error: { code: "empty", message: tr(ctx, "error.empty") } };
-  const policy = await policyOf(ctx);
-  if (policy === "off") return { error: { code: "policyOff", message: tr(ctx, "error.policyOff") } };
-  let connection;
-  try {
-    connection = await pickConnection(ctx);
-  } catch (e) {
-    return { error: { code: "noConnection", message: String(e.message || e) } };
-  }
-  const budget = await settingNumber(ctx, "docBudget", 3000);
-  const docs = await pickDocs(ctx, searchTerms(tables.map((t) => t.name), tables.flatMap((t) => t.columns)), Math.floor(budget / 2));
-  const lines = [`# ${tr(ctx, "generate.title")}`, "", instruction];
-  if (tables.length > 0) lines.push("", `## ${tr(ctx, "generate.tables")}`, "", ...tables.map((t) => (t.columns.length > 0 ? `- ${t.name}(${t.columns.join(", ")})` : `- ${t.name}`)));
-  const request = composeRequest(ctx, lines.join("\n"), docs);
-  const system = tr(ctx, "system.sql");
-  if (policy === "preview") {
-    // The preview is the workbench's own page: the user reads it there and presses Send there. The caller gets
-    // the same text to show, and asks for the answer later with `fetch`; it cannot send for the user.
-    const created = await ctx.host.resources.create({ kind: KIND_ANALYSIS, name: tr(ctx, "generate.title"), body: { mode: "sql", request, system, docs: "[]", runId: "", connectionId: "" } });
-    return { needsPreview: true, draft: created.id, request, system, connection: connection.name, model: connection.model, tokens: estimateTokens(`${system}\n${request}`) };
-  }
-  let answer;
-  try {
-    answer = await chat(ctx, connection, { system, messages: [{ role: "user", text: request }], format: "text" });
-  } catch (e) {
-    return { error: { code: "chat", message: String(e.message || e) } };
-  }
-  await audit(ctx, { kind: "generate", connection: connection.id, model: answer.model || "", chars: request.length, usage: answer.usage || null });
-  return proposalOf(answer);
-}
-
 /* ---------------------------------------------------------------- plugin */
 
 // What chat.js uses of this plugin's helpers.
@@ -517,19 +304,7 @@ export default {
 
     host.pages.handle("analysis", {
       async render(ctx) {
-        const pick = bodyOf(ctx);
-        if (pick("mode", "") !== "sql") return renderChat(ctx, deps);
-        // A request another plugin asked for (generate's preview): read only, sent as it is.
-        const view = [];
-        const info = await connectionLine(ctx, pick("connectionId", ""));
-        const request = pick("request", "");
-        const system = pick("system", "");
-        const policy = await policyOf(ctx);
-        const lines = [info.text, tr(ctx, "info.tokens", { tokens: estimateTokens(`${system}\n${request}`) }), tr(ctx, `info.policy.${policy}`)];
-        view.push({ type: "text", id: "info", text: lines.join("\n"), tone: info.danger || policy === "off" ? "danger" : "muted" });
-        view.push({ type: "text", id: "system", text: `**${tr(ctx, "field.system")}**\n\n${system}`, format: "markdown" });
-        view.push({ type: "text", id: "full", text: request, format: "markdown" });
-        return { view };
+        return renderChat(ctx, deps);
       },
       onEvent(ctx, event) {
         return chatEvent(ctx, event, deps);
@@ -577,37 +352,16 @@ export default {
       return { output: { type: "link", label: created.name || tr(ctx, "analysis.new"), target: `resource:${created.id}` }, summary: { message: tr(ctx, "summary.draft") } };
     });
 
-    // K3: only now does anything leave. A chat sends its turn (chat.js); a request another plugin asked for (generate's
-    // preview, "sql" mode) is sent exactly as stored with the draft.
+    // K3: only now does anything leave: a chat sends its turn (chat.js).
     host.actions.handle("send", async (ctx, input) => {
       await requireAllowed(ctx);
       const res = ctx.resource;
       if (!res) throw new Error(tr(ctx, "error.noRun"));
-      if (!(res.body && res.body.mode === "sql")) return sendChat(ctx, input, deps);
-      const text = String(res.body.request || "");
-      if (!text.trim()) throw new Error(tr(ctx, "error.empty"));
-      const system = String(res.body.system || "");
-      const connection = await pickConnection(ctx, String(res.body.connectionId || ""));
-      ctx.progress(undefined, tr(ctx, "step.sending", { connection: connection.name }));
-      const answer = await chat(ctx, connection, { system, messages: [{ role: "user", text }], format: "text" });
-      await audit(ctx, { kind: "generate", connection: connection.id, model: answer.model || "", chars: text.length, usage: answer.usage || null });
-      // the proposal waits in the plugin's storage for the plugin that asked (generate with `fetch`)
-      const p = proposalOf(answer);
-      await ctx.host.storage.set(`proposal:${res.id}`, JSON.stringify(p));
-      return { output: { type: "text", text: p.text, format: "markdown" }, summary: { message: tr(ctx, p.check.ok ? "summary.proposed" : "summary.proposedBad") } };
+      return sendChat(ctx, input, deps);
     });
 
     // D479: empties the conversation (its description, material and target stay).
     host.actions.handle("clear", (ctx) => clearChat(ctx, deps));
-
-    // K7–K9: exported for other plugins. A proposal made from the words and the names of tables and columns —
-    // never from data. `data`: { text, model, usage, check } | { error } | { needsPreview, draft, request, system … }
-    // | { pending } (D441: `output` is readable text, `data` what the caller reads).
-    host.actions.handle("generate", async (ctx, input) => {
-      const data = await generate(ctx, input);
-      const text = data.error ? data.error.message : data.needsPreview ? data.request : data.pending ? "" : data.text;
-      return { output: { type: "text", text: String(text || ""), format: "markdown" }, data };
-    });
 
     // K2: folder → document resources.
     host.actions.handle("syncDocs", async (ctx) => {

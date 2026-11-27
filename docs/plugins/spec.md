@@ -629,7 +629,7 @@ export default {
 
 **settings**：`get(name)` → 字符串（未设置时是 `default`）。只能读自己声明的（`denied/undeclaredSetting`）。
 
-**params**：`get(name)` → `{ found, value, sourceName }`，从当前环境链按名字取值；`config(name)` → 同样形状，从工作区配置取。占位符语法由插件自己定义，核心只按名字取值。
+**params**：`get(name)` → `{ found, value, sourceName }`，从当前环境链按名字取值（`sourceName` 是环境的名字；工作区自带的那个环境名字是键 `core:env.default`，D501：放进表单字段的 `envSource` 时外壳会按语言说，自己写进文字时请用插件自己的词）；`config(name)` → 同样形状，从工作区配置取。占位符语法由插件自己定义，核心只按名字取值。
 
 **storage**（插件自己的键值存储，按版本分开）：`get(key)`、`set(key, value)`（JSON 值；`null` = 删除）、`remove(key)`、`keys()`；`readFrom(version, key)` 只能在 `migrate` 里用（读旧版本的值）。键 1–200 字；单个值 ≤ 256 KB；每个版本最多 1000 个键、共 16 MB。
 
@@ -749,7 +749,7 @@ AI 辅助由**外壳和 AI 工作台统一提供**（`docs/redesign/ai-chat.md`�
    `hint` 是给 AI 的说明（用 `ctx.t` 取本地化文字）；`format` 是 `text`、`markdown`、`json` 或 `code:<语言>`，省略时按字段类型推断；`off: true` 时 AI 看得到这个字段（作为背景），但不能修改它。
 3. 用户在信息面板里允许“AI 可见”的资源，才会作为资料发给 AI；点“AI 对话”本身就是允许这个页面。资料是拖到对话上的任意资源（内容和在当前环境下最近一次运行的结果）。AI 回答前还可以自己去查（D480）：用的就是外部 AI 客户端经 MCP 用的工具，所以插件想让 AI 能查到什么，就照 §4.9 在动作上写 `ai: { readOnly: true }` 或贡献 `aiTools`，不需要为对话另做什么。
 4. 插件**不得**：直接调用 AI 服务商插件或 `uses: ["onedesk.ai.chat/1"]`；自己画 AI 按钮、预览、发送或模型选择；把数据行塞进字段供 AI 读取。
-5. 旧接口 `onedesk.ai.generate/1`（只支持 `kind: "sql"`）仍可用，供 SQL 插件这类已有实现；**新插件不要再用**。
+5. 旧接口 `onedesk.ai.generate/1` 已去掉（D500）：AI 工作台不再实现它，SQL 插件也改用“AI 对话”。
 
 **实现 AI 对话的插件**（只有 AI 工作台，规则 10）：实现接口 `onedesk.assist/2`（不带 `kind`），贡献命令 `openChat`（外壳的按钮以页面为上下文运行它：`target`、`tabId`、`args.envId`、`args.name`）。只有它可以：在页面事件结果里返回 `apply: { target, tabId?, label?, values }`（内核只留下目标页面可编辑的文本字段）；调用 `host.tools.list()` / `host.tools.call(name, arguments)`（和 MCP 相同的只读工具，在调用它的标签页的环境里）；调用 `host.pages.fields(target, envId?)`（页面的字段和值，不含密钥；资源须“AI 可见”）和 `host.runs.latest(resourceId, envId?)`（最近一次成功运行的结果）；在 `host.resources.search` 的结果里看到 `aiVisible`。
 

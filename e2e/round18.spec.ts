@@ -123,7 +123,7 @@ const runSql = async (page: Page, sql: string, name: string, extra: Record<strin
   const rid = await create(page, SQLK, { name, "body.sql": sql, "body.source": ids.ds });
   return runRes(page, rid, "run", { input: { "body.sql": sql, "body.source": ids.ds }, ...extra });
 };
-const CLICK_ENV = async (page: Page) => nodeId(page, "env", "Default");
+const CLICK_ENV = async (page: Page) => nodeId(page, "env", "core:env.default");
 /** What the shell does when the user clicks a result-area button: run.start with `resultRun`. */
 const clickAction = async (page: Page, runId: string, action = `${AI}:analyze`, extra: Record<string, unknown> = {}) => waitRun(page, await startRaw(page, action, `run:${runId}`, { resultRun: runId, ...extra }));
 const resourceOf = (run: RunInfo) => String(run.output?.target ?? "").replace(/^resource:/, "");
@@ -235,7 +235,8 @@ test("K10: the default connection is a plugin setting (a resource reference); th
   // #5: `uses` of someone else's interface is a permission the user sees (install/upgrade), for both users of an interface
   const perms = async (plugin: string) => (await call<{ permissions?: { id: string; detail: string }[] }>(page, "plugin.get", { plugin })).permissions?.filter((x) => x.id === "uses").map((x) => x.detail) ?? [];
   expect((await perms(AI)).join(" ")).toContain("onedesk.ai.chat/1");
-  expect((await perms("org.onedesk.sql")).join(" ")).toContain("onedesk.ai.generate/1");
+  // D479: the SQL page has no AI of its own any more (it is written through its "AI chat")
+  expect((await perms("org.onedesk.sql")).join(" ")).not.toContain("onedesk.ai.generate/1");
   expect(await perms("org.test.nouses")).toEqual([]);
 });
 
@@ -585,105 +586,9 @@ test("D442: an artifact kept in a result-area click lives with its run: listed, 
   expect(rows(), "the artifact is deleted with its run").toBe("");
 });
 
-/* ------------------------------------------------------------------ K7–K9 generate SQL */
-
-test("K7/K9 + #6: “Write with AI” under preview — the workbench makes the request and shows it; only the user's Send on that page sends it, exactly that text; no rows go; accepting puts the proposal into the editor as an unsaved change", async ({ page }) => {
-  await openKernel(page, host);
-  ids.sql = await create(page, SQLK, { name: "Ask AI", "body.sql": "SELECT * FROM orders", "body.source": ids.ds });
-  const write = (instruction: string) =>
-    runRes(page, ids.sql, "org.onedesk.sql:aiWrite", { params: { aiInstruction: instruction }, input: { "body.sql": "SELECT * FROM orders", "body.source": ids.ds } });
-  ai.set({ kind: "ok", pieces: ["```sql\nSELECT customer, sum(amount) FROM orders GROUP BY customer\n```"] });
-  const before = chats().length;
-  const first = await write("total amount per customer, ask jane@example.com about 4111111111111111");
-  expect(first.status, JSON.stringify(first.error)).toBe("success");
-  expect(chats().length, "policy preview: nothing sent yet").toBe(before);
-  // the preview is the workbench's own page (a draft analysis); the SQL page links to it
-  const sqlView = JSON.stringify((await call<any>(page, "page.resolve", { target: `resource:${ids.sql}` })).view);
-  const draft = /"target":"resource:([0-9a-f]+)"/.exec(sqlView)?.[1];
-  expect(draft, "the SQL page links to the preview draft").toBeTruthy();
-  const dr = await getRes(page, draft!);
-  expect(dr.body.request).toContain("total amount per customer");
-  expect(dr.body.request).toContain("orders"); // table names go
-  expect(dr.body.request, "e-mails and long numbers in the sentence are masked").not.toContain("jane@example.com");
-  expect(dr.body.request).not.toContain("4111111111111111");
-  expect(String(dr.body.system), "the preview shows the system prompt too").not.toBe("");
-  // before the user sends there, the SQL side has no answer to fetch
-  const early = await runRes(page, ids.sql, "org.onedesk.sql:aiFetch");
-  expect(JSON.stringify(early.output) + JSON.stringify(early.error)).toMatch(/not sent|send/i);
-  expect(chats().length).toBe(before);
-  // the user presses Send on the preview page
-  const send = await runRes(page, draft!, `${AI}:send`);
-  expect(send.status, JSON.stringify(send.error)).toBe("success");
-  expect(chats().length).toBe(before + 1);
-  const body = userText(lastChat());
-  expect(body.trimEnd(), "what was sent is what the preview showed").toBe(String(dr.body.request).trimEnd());
-  expect(body).not.toMatch(/\bann\b|\bbob\b|o'neil/); // rows never go (K7)
-  expect(body).not.toContain("10.50");
-  const fetched = await runRes(page, ids.sql, "org.onedesk.sql:aiFetch");
-  expect(fetched.status, JSON.stringify(fetched.error)).toBe("success");
-  // K9: accepting puts it into the editor as an unsaved change; the saved resource is untouched
-  const accept = await call<{ changes?: Record<string, string>; message?: string }>(page, "page.event", { target: `resource:${ids.sql}`, event: "aiAccept" });
-  expect(accept.changes?.["body.sql"]).toBe("SELECT customer, sum(amount) FROM orders GROUP BY customer");
-  expect((await getRes(page, ids.sql)).body.sql, "nothing saved by accepting").toBe("SELECT * FROM orders");
-});
-
-test("#6: a caller cannot send for the user — `confirm:true` is ignored under preview; names that are not identifiers and rows in `context` do not travel", async ({ page }) => {
-  await openKernel(page, host);
-  const n0 = chats().length;
-  ai.set({ kind: "ok", pieces: ["SELECT 1"] });
-  const gen = await waitRun(
-    page,
-    await startRaw(page, `${AI}:generate`, `page:${AI}`, {
-      input: { kind: "sql", instruction: "count orders", confirm: true, context: { tables: [{ name: "orders", columns: ["id", "ann@example.com", "x; DROP TABLE y"] }, { name: "bad name; DROP", columns: [] }], rows: [["ann", "10.50"]] } },
-    }),
-  );
-  expect(gen.status, JSON.stringify(gen.error)).toBe("success");
-  expect(chats().length, "confirm:true from a caller must not skip the preview").toBe(n0);
-  const shown = String(gen.output?.text ?? "");
-  expect(shown).toContain("count orders");
-  expect(shown).not.toContain("ann@example.com");
-  expect(shown).not.toContain("DROP");
-  expect(shown).not.toMatch(/10\.50|\bann\b/);
-});
-
-test("K8: a proposal that is not one single SELECT/WITH cannot be accepted; rejecting leaves the editor alone", async ({ page }) => {
-  await openKernel(page, host);
-  await setEnv(page, "ai.policy", "allow"); // no preview step: the request goes at once
-  const envId = await CLICK_ENV(page);
-  const write = (instruction: string) => runRes(page, ids.sql, "org.onedesk.sql:aiWrite", { params: { aiInstruction: instruction }, input: { "body.sql": "SELECT * FROM orders", "body.source": ids.ds }, envId });
-  const cases: [string, string][] = [
-    ["DROP TABLE orders", "write"],
-    ["DELETE FROM orders WHERE id = 1", "write"],
-    ["SELECT 1; DROP TABLE orders", "two statements"],
-    ["SELECT 1 /* harmless */; DELETE FROM orders", "comment hides nothing"],
-    ["WITH x AS (DELETE FROM orders RETURNING *) SELECT * FROM x", "write inside WITH"],
-    ["SELECT * INTO backup FROM orders", "SELECT INTO"],
-    ["", "empty"],
-  ];
-  for (const [text, why] of cases) {
-    ai.set({ kind: "ok", pieces: [text || " "] });
-    const r = await write("do something");
-    expect(r.status, `${why}: ${JSON.stringify(r.error)}`).toBe("success");
-    const acc = await call<{ changes?: unknown; message?: string }>(page, "page.event", { target: `resource:${ids.sql}`, event: "aiAccept" });
-    expect(acc.changes, `${why}: must not reach the editor`).toBeUndefined();
-    expect(JSON.stringify(acc), `${why}: said so in words`).toMatch(/cannot|can't|No proposal|check/i);
-  }
-  // a harmless word inside a string or a comment is fine
-  ai.set({ kind: "ok", pieces: ["SELECT 'DROP TABLE x; DELETE' AS s -- insert update\nFROM orders"] });
-  await write("words");
-  const ok = await call<{ changes?: Record<string, string> }>(page, "page.event", { target: `resource:${ids.sql}`, event: "aiAccept" });
-  expect(ok.changes?.["body.sql"]).toContain("SELECT 'DROP TABLE x; DELETE' AS s");
-  // reject: the editor text stays
-  await write("again");
-  const rej = await call<{ changes?: unknown; message?: string }>(page, "page.event", { target: `resource:${ids.sql}`, event: "aiDiscard" });
-  expect(rej.changes).toBeUndefined();
-  expect((await getRes(page, ids.sql)).body.sql).toBe("SELECT * FROM orders");
-  await unsetEnv(page, "ai.policy");
-});
-
 /* ------------------------------------------------------------------ K10 ai.policy */
 
-test("K10: ai.policy — off refuses analysis, sending and generating; preview is the default and also the answer to a bad value; allow sends a generate request at once", async ({ page }) => {
+test("K10: ai.policy — off refuses analysis and sending; nothing leaves the machine", async ({ page }) => {
   await openKernel(page, host);
   const d = await newAnalysis(page, "Policy test");
   const n0 = chats().length;
@@ -697,17 +602,7 @@ test("K10: ai.policy — off refuses analysis, sending and generating; preview i
   const send = await sendAnalysis(page, d, {}, { envId: env });
   expect(send.status).toBe("error");
   expect(send.error?.message).toMatch(/turned off/i);
-  const gen = await runRes(page, ids.sql, "org.onedesk.sql:aiWrite", { params: { aiInstruction: "x" }, input: { "body.sql": "SELECT 1", "body.source": ids.ds }, envId: env });
-  expect(JSON.stringify(gen.output) + JSON.stringify(gen.error)).toMatch(/turned off/i);
   expect(chats().length, "off: nothing left the machine").toBe(n0);
-  // a value nobody knows counts as preview, never as allow
-  await setEnv(page, "ai.policy", "everything");
-  ai.set({ kind: "ok", pieces: ["SELECT 1"] });
-  await runRes(page, ids.sql, "org.onedesk.sql:aiWrite", { params: { aiInstruction: "x" }, input: { "body.sql": "SELECT 1", "body.source": ids.ds }, envId: env });
-  expect(chats().length, "unknown value = preview: not sent").toBe(n0);
-  await setEnv(page, "ai.policy", "allow");
-  await runRes(page, ids.sql, "org.onedesk.sql:aiWrite", { params: { aiInstruction: "x" }, input: { "body.sql": "SELECT 1", "body.source": ids.ds }, envId: env });
-  expect(chats().length, "allow: a request without data goes at once").toBe(n0 + 1);
   await unsetEnv(page, "ai.policy");
 });
 

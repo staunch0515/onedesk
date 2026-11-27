@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 // @ts-ignore plain JS module, no types
-import plugin, { audit, buildRequest, checkSql, composeRequest, cleanContext, estimateTokens, extractSql, isSensitiveColumn, markdownTable, maskText, parseExtra, pickConnection, pickDocs, policyOf, redactTable, searchTerms, syncDocs } from "./main.js";
+import plugin, { audit, buildRequest, estimateTokens, isSensitiveColumn, markdownTable, maskText, parseExtra, pickConnection, policyOf, redactTable, syncDocs } from "./main.js";
 import { checkActionResult, checkView, hostError, registry } from "../_testing/view-check";
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(`./locales/${f}.json`, import.meta.url), "utf8")) as Record<string, string>;
@@ -56,8 +56,6 @@ function fakeHost(over: Host = {}, opts: { env?: Record<string, string>; setting
 }
 const ctxOf = (host: Host, extra: Record<string, unknown> = {}) => ({ target: "core:none", locale: "en-US", host, t, params: {}, progress: vi.fn(), cancelled: () => false, ...extra });
 const A = (host: Host, name: string, input: unknown = {}, extra: Record<string, unknown> = {}) => registry(plugin).actions[name](ctxOf(host, extra), input);
-// A request another plugin asked for (generate's preview): the chat page in "sql" mode.
-const sqlBody = (over: Record<string, string> = {}) => ({ mode: "sql", request: "# Write SQL\n\norders", system: "Only one SELECT", docs: "[]", runId: "", connectionId: "", ...over });
 
 describe("ai: masking (K4)", () => {
   it("masks whole columns by name: a lower-cased substring of the label or the key; Chinese and Japanese words too; the user's own names", () => {
@@ -107,26 +105,6 @@ describe("ai: masking (K4)", () => {
 });
 
 describe("ai: reference documents (K2)", () => {
-  it("terms: names first, then column labels, no blanks or duplicates, at most 20", () => {
-    expect(searchTerms(["orders"], ["id", "a b", "x", "orders"])).toEqual(["orders", "id"]);
-    expect(searchTerms(Array.from({ length: 30 }, (_, i) => `t${i}`), [])).toHaveLength(20);
-  });
-  it("searches with any-word / relevance / this plugin's documents, and stays inside the budget", async () => {
-    const host = fakeHost();
-    const docs = await pickDocs(ctxOf(host), ["orders", "id"], 1000);
-    expect(host.resources.search).toHaveBeenCalledWith({ query: "orders id", mode: "any", rank: "relevance", kinds: ["org.onedesk.ai:doc"], limit: 8 });
-    expect(docs).toEqual([{ id: "d1", name: "orders.md", text: "Orders hold one row per order.", tokens: estimateTokens("Orders hold one row per order."), score: 3 }]);
-    const big = fakeHost({ resources: { ...host.resources, get: vi.fn(async () => ({ id: "d1", body: { text: "word ".repeat(2000) } })) } });
-    const cut = await pickDocs(ctxOf(big), ["orders"], 500);
-    expect(cut).toHaveLength(1);
-    expect(cut[0].tokens).toBeLessThanOrEqual(500);
-    expect(await pickDocs(ctxOf(big), ["orders"], 100)).toEqual([]); // what is left is too little to be worth a cut
-    expect(await pickDocs(ctxOf(host), [], 1000)).toEqual([]);
-  });
-  it("a search that fails means no documents, not a failure", async () => {
-    const host = fakeHost({ resources: { search: vi.fn(async () => { throw hostError("denied"); }) } });
-    expect(await pickDocs(ctxOf(host), ["a"], 1000)).toEqual([]);
-  });
   it("sync: reads the authorized folder's .md/.txt files into document resources, replacing the old set", async () => {
     const lists: Record<string, any> = {
       "/docs": { entries: [{ name: "a.md", path: "/docs/a.md" }, { name: "b.png", path: "/docs/b.png" }, { name: ".hid.md", path: "/docs/.hid.md" }, { name: "sub", path: "/docs/sub", dir: true }] },
@@ -219,32 +197,7 @@ describe("ai: analyze (K1) makes a chat about the result (D479)", () => {
   });
 });
 
-describe("ai: sending a request another plugin asked for (K3, K5, audit)", () => {
-  it("provider errors become words for the user; a refusal too; a missing implementation names the connection", async () => {
-    const send = (res: any, thrown?: Error) => {
-      const host = fakeHost();
-      host.interfaces.call = vi.fn(async () => {
-        if (thrown) throw thrown;
-        return res;
-      });
-      return A(host, "send", {}, { resource: { id: "a1", body: sqlBody() } });
-    };
-    await expect(send({ error: { code: "auth", message: "bad key" } })).rejects.toThrow("refused the key. bad key");
-    await expect(send({ error: { code: "rateLimit", retryAfter: 7 } })).rejects.toThrow("in 7 s");
-    await expect(send({ error: { code: "tooLong" } })).rejects.toThrow("too long");
-    await expect(send({ error: { code: "weird" } })).rejects.toThrow("failed");
-    await expect(send({ text: "", stop: "refusal", model: "m" })).rejects.toThrow("declined");
-    await expect(send(null, hostError("invalid", { reason: "wrongInterface" }))).rejects.toThrow("“Local AI” is not an AI connection");
-    await expect(send(null, hostError("denied", { reason: "cancelled" }))).rejects.toMatchObject({ code: "denied" });
-  });
-  it("policy off sends nothing; an empty stored request sends nothing", async () => {
-    const off = fakeHost({}, { env: { "ai.policy": "off" } });
-    await expect(A(off, "send", {}, { resource: { id: "a1", body: sqlBody() } })).rejects.toThrow("turned off");
-    const host = fakeHost();
-    await expect(A(host, "send", {}, { resource: { id: "a1", body: sqlBody({ request: "  " }) } })).rejects.toThrow("nothing to send");
-    expect(off.interfaces.call).not.toHaveBeenCalled();
-    expect(host.interfaces.call).not.toHaveBeenCalled();
-  });
+describe("ai: the audit", () => {
   it("the audit keeps the last 200 only and never fails the answer", async () => {
     const host = fakeHost();
     for (let i = 0; i < 205; i++) await audit(ctxOf(host), { kind: "analyze", n: i });
@@ -256,159 +209,11 @@ describe("ai: sending a request another plugin asked for (K3, K5, audit)", () =>
   });
 });
 
-describe("ai: generate (K7–K9)", () => {
-  const genRaw = (host: Host, input: any = { kind: "sql", instruction: "orders per user", context: { tables: ["orders", { name: "users", columns: ["id", "name"] }] } }) => A(host, "generate", input);
-  const gen = async (host: Host, input?: any) => (await genRaw(host, input)).data; // D441: the structured result is `data`
-  it("returns readable text in output and the structured result in data (D441); reads a provider's data too", async () => {
-    const host = fakeHost({}, { env: { "ai.policy": "allow" } });
-    host.interfaces.call = vi.fn(async () => ({ output: { type: "text", text: "words" }, data: { text: "SELECT 1", model: "m", stop: "end" } }));
-    const res = await genRaw(host);
-    expect(res).toEqual({ output: { type: "text", text: "SELECT 1", format: "markdown" }, data: { text: "SELECT 1", model: "m", usage: null, check: { ok: true } } });
-    expect(checkActionResult({ output: { type: res.output.type, text: res.output.text } })).toEqual([]);
-    const off = await genRaw(fakeHost({}, { env: { "ai.policy": "off" } }));
-    expect(off.output.text).toContain("turned off");
-  });
-  const allow = { "ai.policy": "allow" };
-  it("allow: one chat call from the words and the table names (and relevant documents), no data; returns text, model, usage and the check", async () => {
-    const host = fakeHost({}, { env: allow });
-    host.interfaces.call = vi.fn(async () => ({ text: "Here:\n```sql\nSELECT o.id FROM orders o;\n```", model: "m", usage: { input: 5, output: 6 }, stop: "end" }));
-    const res = await gen(host);
-    expect(res).toEqual({ text: "SELECT o.id FROM orders o;", model: "m", usage: { input: 5, output: 6 }, check: { ok: true } });
-    const input = host.interfaces.call.mock.calls[0][2];
-    expect(input.format).toBe("text");
-    expect(input.system).toContain("single SELECT or WITH");
-    const text = input.messages[0].text;
-    expect(text).toContain("orders per user");
-    expect(text).toContain("- users(id, name)");
-    expect(text).toContain("- orders");
-    expect(text).toContain("Orders hold one row per order."); // a relevant document
-    expect(host.resources.search.mock.calls[0][0].query).toBe("orders users id name");
-    expect(host.runs.read).not.toHaveBeenCalled();
-    expect(JSON.parse((await host.storage.get("audit"))!)[0]).toMatchObject({ kind: "generate", connection: "c1" });
-  });
-  it("preview (the default): the workbench makes the draft and its own page shows it; nothing is sent; the caller cannot send it (confirm is ignored)", async () => {
-    const host = fakeHost();
-    const first = await gen(host);
-    expect(first).toMatchObject({ needsPreview: true, draft: "a1", connection: "Local AI", model: "llama3" });
-    expect(first.request).toContain("orders per user");
-    expect(first.system).toContain("single SELECT or WITH");
-    expect(first.tokens).toBeGreaterThan(0);
-    expect(host.interfaces.call).not.toHaveBeenCalled();
-    const draft = host.resources.create.mock.calls[0][0];
-    expect(draft).toMatchObject({ kind: "analysis", body: { mode: "sql", request: first.request, system: first.system } });
-    for (const confirm of [true, "yes", first.draft]) {
-      const again = await gen(host, { kind: "sql", instruction: "x", confirm });
-      expect(again.needsPreview).toBe(true);
-    }
-    expect(host.interfaces.call).not.toHaveBeenCalled();
-  });
-  it("the user sends the draft on the workbench page: exactly the stored text and system go out (edits and input are ignored); the proposal waits for fetch", async () => {
-    const host = fakeHost();
-    const first = await gen(host);
-    const body = host.resources.create.mock.calls[0][0].body;
-    host.interfaces.call = vi.fn(async () => ({ data: { text: "```sql\nSELECT 1\n```", model: "m", usage: { input: 1, output: 2 }, stop: "end" } }));
-    const res = await A(host, "send", { "body.request": "SMUGGLED rows: a@b.com" }, { resource: { id: first.draft, body } });
-    const sent = host.interfaces.call.mock.calls[0][2];
-    expect(sent.messages[0].text).toBe(body.request);
-    expect(sent.system).toBe(body.system);
-    expect(sent.format).toBe("text");
-    expect(res.output.text).toBe("SELECT 1");
-    expect(res.output.format).toBe("markdown");
-    expect(host.resources.update).not.toHaveBeenCalled();
-    // not asked for yet → fetch says it is pending for another draft; then gives the proposal once and removes the draft
-    expect(await gen(host, { fetch: "other" })).toEqual({ pending: true });
-    expect(await gen(host, { fetch: first.draft })).toEqual({ text: "SELECT 1", model: "m", usage: { input: 1, output: 2 }, check: { ok: true } });
-    expect(host.resources.remove).toHaveBeenCalledWith(first.draft);
-    expect(await gen(host, { fetch: first.draft })).toEqual({ pending: true });
-    // the draft page only shows what will be sent: nothing on it can be edited
-    const page = await registry(plugin).pages.analysis.render(ctxOf(host, { resource: { id: first.draft, body } }));
-    expect(checkView(page.view)).toEqual([]);
-    expect(page.view.some((n: any) => n.type === "form" || n.type === "conversation")).toBe(false);
-    expect(page.view.find((n: any) => n.id === "full").text).toBe(body.request);
-    expect(page.view.find((n: any) => n.id === "system").text).toContain("single SELECT or WITH");
-  });
-  it("only names go out: a long instruction is cut and masked, tables and columns must look like names", () => {
-    const c = cleanContext({ instruction: `mail a@b.com ${"x".repeat(2000)}`, context: { tables: ["orders", "1; DROP TABLE x", { name: "users", columns: ["id", "a b", "name"] }, { name: "x y" }] } });
-    expect(c.instruction.startsWith("mail [email] ")).toBe(true);
-    expect(c.instruction.length).toBeLessThanOrEqual(1001);
-    expect(c.tables).toEqual([{ name: "orders", columns: [] }, { name: "users", columns: ["id", "name"] }]);
-    expect(cleanContext({ instruction: "x", context: { tables: Array.from({ length: 80 }, (_, i) => `t${i}`) } }).tables).toHaveLength(50);
-    expect(cleanContext({ instruction: " " }).instruction).toBe("");
-  });
-  it("off: refused with an error value; nothing is sent", async () => {
-    const host = fakeHost({}, { env: { "ai.policy": "off" } });
-    expect((await gen(host)).error).toMatchObject({ code: "policyOff", message: expect.stringContaining("turned off") });
-    expect(host.interfaces.call).not.toHaveBeenCalled();
-  });
-  it("bad input and a missing connection come back as error values, provider errors too", async () => {
-    expect((await gen(fakeHost({}, { env: allow }), { kind: "shell", instruction: "x" })).error.code).toBe("badKind");
-    expect((await gen(fakeHost({}, { env: allow }), { kind: "sql", instruction: "  " })).error.code).toBe("empty");
-    expect((await gen(fakeHost({}, { env: { ...allow, "ai.connection": "" } }))).error.code).toBe("noConnection");
-    const host = fakeHost({}, { env: allow });
-    host.interfaces.call = vi.fn(async () => ({ error: { code: "overloaded", message: "" } }));
-    expect(await gen(host)).toEqual({ error: { code: "chat", message: "The AI service is busy. Try again later." } });
-  });
-  it("an answer that is not one SELECT/WITH comes back with check.ok false and a reason — it is still only a proposal", async () => {
-    const host = fakeHost({}, { env: allow });
-    host.interfaces.call = vi.fn(async () => ({ text: "DELETE FROM t", model: "m", stop: "end" }));
-    expect((await gen(host)).check).toEqual({ ok: false, reason: "notSelect" });
-  });
-  it("implements the generate interface without a kind (no anchor resource, D445) and uses the chat interface; reads other resources only through its own permission", () => {
-    expect(manifest.implements).toEqual({ "onedesk.ai.generate/1": { actions: ["generate"] }, "onedesk.assist/2": { actions: ["analyze"] } });
-    expect(manifest.activation).toBeUndefined();
-    expect(manifest.contributes.kinds.map((k: any) => k.id)).toEqual(["analysis", "doc"]);
-    expect(manifest.requires).toEqual({ files: true, resources: true });
-    const g = manifest.contributes.actions.find((a: any) => a.id === "generate");
-    expect(g.kinds).toBeUndefined();
-    expect(g.confirm).toBeNull();
-  });
-  it("the default connection is a resource setting of the plugin that accepts any implementer of the chat interface", () => {
-    const st = manifest.contributes.settings.find((x: any) => x.name === "connection");
-    expect(st).toMatchObject({ type: "resource", kinds: ["@implements:onedesk.ai.chat/1"], default: "" });
-  });
-  it("is exported and declared", () => {
-    expect(manifest.exports.actions).toEqual(["analyze", "generate"]);
-    expect(manifest.contributes.actions.map((a: any) => a.id).sort()).toEqual(["analyze", "clear", "generate", "send", "syncDocs"]);
-    expect(Object.keys(registry(plugin).actions).sort()).toEqual(["analyze", "clear", "generate", "send", "syncDocs"]);
-    // D479: the shell's "AI chat" button is the command openChat; a chat takes drops
-    expect(manifest.contributes.commands.map((c: any) => c.id)).toEqual(["openChat", "syncDocs"]);
-    expect(Object.keys(registry(plugin).commands)).toEqual(["openChat", "syncDocs"]);
-    // “Update reference documents” is reached from the command palette.
-    expect(manifest.contributes.commands.find((c: any) => c.id === "syncDocs")).toMatchObject({ palette: true, label: "action.syncDocs" });
-    expect(Object.keys(registry(plugin).kinds)).toEqual(["analysis"]);
-    expect(manifest.contributes.kinds[0]).toMatchObject({ id: "analysis", drop: true, draggable: true });
-  });
-});
-
-describe("ai: the check of a statement (K8)", () => {
-  it("accepts one SELECT or WITH, with comments, strings that look like SQL, a trailing semicolon", () => {
-    for (const s of ["SELECT 1", "select * from t;", "-- c\nWITH a AS (SELECT 1) SELECT * FROM a", "SELECT 'drop table x; delete' AS s", "SELECT \"update\" FROM t /* insert; */", "SELECT $$a;b$$", "(SELECT 1) UNION (SELECT 2)", "SELECT 1;;  "]) expect(checkSql(s), s).toEqual({ ok: true });
-  });
-  it("refuses empty, several statements, other statements and anything that writes", () => {
-    expect(checkSql("   ")).toEqual({ ok: false, reason: "empty" });
-    expect(checkSql("-- only a comment")).toEqual({ ok: false, reason: "empty" });
-    expect(checkSql("SELECT 1; SELECT 2")).toEqual({ ok: false, reason: "multiple" });
-    expect(checkSql("SELECT 1; DROP TABLE t")).toEqual({ ok: false, reason: "multiple" });
-    for (const s of ["DELETE FROM t", "UPDATE t SET a = 1", "EXPLAIN SELECT 1", "SHOW ALL", "DROP TABLE t"]) expect(checkSql(s), s).toEqual({ ok: false, reason: "notSelect" });
-    for (const s of ["WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d", "SELECT * INTO new_t FROM t", "WITH x AS (INSERT INTO t VALUES (1) RETURNING 1) SELECT 1"]) expect(checkSql(s), s).toEqual({ ok: false, reason: "writes" });
-  });
-  it("refuses functions with side effects (PostgreSQL semantics), also when written in capitals or with a schema", () => {
-    for (const s of ["SELECT pg_terminate_backend(1)", "select nextval('s')", "SELECT setval('s', 1)", "SELECT pg_sleep(100)", "SELECT lo_unlink(1)", "SELECT * FROM dblink('x','y') AS t(a int)", "SELECT pg_catalog.set_config('a','b',false)", "SELECT pg_read_file('x')", "SELECT pg_advisory_lock(1)"]) expect(checkSql(s), s).toEqual({ ok: false, reason: "sideEffects" });
-    expect(checkSql("SELECT 'pg_sleep(1)' AS s, count(*) FROM t")).toEqual({ ok: true }); // inside a string it is only text
-    expect(checkSql("SELECT lower(a), now() FROM t")).toEqual({ ok: true });
-  });
-  it("extracts the statement from a fenced block, else takes the text", () => {
-    expect(extractSql("x\n```sql\nSELECT 1\n```\ny")).toBe("SELECT 1");
-    expect(extractSql("```\nSELECT 2\n```")).toBe("SELECT 2");
-    expect(extractSql("  SELECT 3  ")).toBe("SELECT 3");
-  });
-});
-
 describe("ai: manifest and text", () => {
   it("asks for the chat interface, adds the Analyze result action for tables and text, and keeps settings for K10", () => {
     expect(manifest.uses).toEqual(["onedesk.ai.chat/1"]);
     expect(manifest.contributes.resultActions).toEqual([{ id: "analyze", label: "action.analyze", icon: "sparkles", outputTypes: ["table", "text"], action: "analyze" }]);
-    expect(manifest.contributes.settings.map((s: any) => s.name)).toEqual(["connection", "sensitiveColumns", "maxRows", "maxCell", "docFolder", "docBudget"]);
+    expect(manifest.contributes.settings.map((s: any) => s.name)).toEqual(["connection", "sensitiveColumns", "maxRows", "maxCell", "docFolder"]);
     expect(manifest.requires).toEqual({ files: true, resources: true });
   });
   it("names no provider; the plugin has no CSS or TSX; every key the code and manifest use exists in all languages", () => {
@@ -420,10 +225,6 @@ describe("ai: manifest and text", () => {
     for (const k of keys) for (const L of [EN, ZH, JA]) expect(L[k], k).toBeTruthy();
     // dynamic keys
     for (const k of ["info.policy.off", "info.policy.preview", "info.policy.allow", "error.chat.auth", "error.chat.rateLimit", "error.chat.overloaded", "error.chat.timeout", "error.chat.tooLong", "error.chat.refusal", "error.chat.network", "error.chat.other", "error.connectionMissingEnv", "error.connectionMissingDefault"]) expect(EN[k], k).toBeTruthy();
-  });
-  it("composes the request: the edit, then the documents under their own heading", () => {
-    expect(composeRequest(ctxOf(fakeHost()), "A  \n", [])).toBe("A");
-    expect(composeRequest(ctxOf(fakeHost()), "A", [{ name: "n", text: "T" }])).toBe("A\n\n## Reference documents\n\n### n\n\nT");
   });
 });
 
