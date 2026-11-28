@@ -162,7 +162,7 @@ pnpm plugin:pack plugins-external/org.example.wordcount
 5. 在插件目录的 `CHANGELOG.md`（可选，但官方插件必须有）里写这个版本改了什么。
 6. `pnpm plugin:check`，然后 `pnpm plugin:pack`。
 7. 分发 `dist/plugins/<id>-<version>.odplugin`：官方插件按协调会话的安排放到发布位置；用户把文件放进市场授权的文件夹，或直接“安装插件…”。
-8. 验证升级：在临时数据目录里先装旧版本、建几个资源，再装新版本，确认自动切换成功、资源被接管、`migrate` 结果正确、插件页没有“切换失败”。
+8. 验证升级：在临时数据目录里先装旧版本、建几个资源，再装新版本（没签名的新版本要在确认框里点“安装”确认，阶段 1），确认切换成功、资源被接管、`migrate` 结果正确、插件页没有“切换失败”。
 
 ## 10. 回退
 

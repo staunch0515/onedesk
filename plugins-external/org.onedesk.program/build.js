@@ -78,7 +78,11 @@ export async function checkAction(ctx) {
   return { output: { type: "text", text: say(ctx, "check.ok") }, summary: { message: say(ctx, "check.ok") } };
 }
 
-/** “Try it out”: the files written to a folder (`<id>-<version>-dev.<n>`), then the install request the user confirms. */
+/**
+ * “Try it out”: a signed package of a dev version (`<id>-<version>-dev.<n>.odplugin`, signed with the workspace's
+ * identity like “Build…”), then the install request the user confirms. Stage 1 (D-5): a package another plugin asks to
+ * install must be signed; the confirmation says the publisher is the user.
+ */
 export async function tryAction(ctx) {
   const r = await ready(ctx);
   if (r.fail) return r.fail;
@@ -88,27 +92,16 @@ export async function tryAction(ctx) {
   if (!out) return failed(ctx, "build.noFolder");
   const n = (Number.isInteger(b.devCount) ? b.devCount : 0) + 1;
   const version = str(r.m.version).includes("-") ? `${r.m.version}.dev.${n}` : `${r.m.version}-dev.${n}`;
-  const folder = `${out}/${r.m.id}-${version}`;
   const files = Object.assign({}, r.a.files, { "manifest.json": JSON.stringify(Object.assign({}, r.m, { version }), null, 2) + "\n" });
-  // Each folder once; one left by an attempt that did not finish is used as it is.
-  const made = new Set();
-  const dir = async (d) => {
-    if (made.has(d)) return;
-    made.add(d);
-    try {
-      await ctx.host.files.mkdir(d, { recursive: true });
-    } catch (e) {
-      if (!(e && e.code === "conflict")) throw e;
-    }
-  };
-  await dir(folder);
-  for (const [p, text] of Object.entries(files)) {
-    const i = p.lastIndexOf("/");
-    if (i > 0) await dir(`${folder}/${p.slice(0, i)}`);
-    await ctx.host.files.writeText(`${folder}/${p}`, text);
+  let built;
+  try {
+    built = await ctx.host.plugins.build(files, { path: `${out}/${r.m.id}-${version}.odplugin` });
+  } catch (e) {
+    if (e && e.params && e.params.reason === "noIdentity") return failed(ctx, "build.noIdentity");
+    return failed(ctx, "build.failed", { reason: str(e && ((e.params && e.params.reason) || e.message)) });
   }
   await ctx.host.resources.update(res.id, { "body.devCount": n });
-  const answer = await ctx.host.plugins.requestInstall({ folder, source: say(ctx, "build.source", { book: r.book.name }) });
+  const answer = await ctx.host.plugins.requestInstall({ folder: built.path, source: say(ctx, "build.source", { book: r.book.name }) });
   const outcome = str(answer && answer.outcome);
   if (outcome === "installed") {
     const text = say(ctx, "build.installed", { id: str(r.m.id), version });

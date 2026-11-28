@@ -160,12 +160,19 @@ test("a plugin written as a book: the check, the tests, trying it out, building 
   await expect(page.getByRole("row", { name: /the page shows centimetres Passed/ })).toBeVisible();
   await shot(page, "tests-passed");
 
-  // Try it out: the install request names the book; confirmed, the new kind is there and works.
+  // Try it out: signed with the workspace's identity (stage 1: a package another plugin asks to install must be signed),
+  // so not without one; the install request names the book and says the publisher is the user.
+  await open(page, "Build");
+  await action(page, "Try it out").click();
+  await expect(page.getByText("Building signs with the workspace's identity").first()).toBeVisible({ timeout: 30_000 });
+  await call(page, "identity.create", { name: "Zhang" });
+  await page.reload();
   await open(page, "Build");
   await action(page, "Try it out").click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("From: the program book “Unit conversion”", { timeout: 30_000 });
   await expect(dialog).toContainText("org.example.convert@0.1.0-dev.1");
+  await expect(dialog).toContainText("Publisher: you (");
   await shot(page, "try");
   await dialog.getByRole("button", { name: "Install", exact: true }).click();
   await expect(page.getByText("Installed org.example.convert 0.1.0-dev.1.").first()).toBeVisible({ timeout: 30_000 });
@@ -179,8 +186,7 @@ test("a plugin written as a book: the check, the tests, trying it out, building 
   await shot(page, "tried");
   await page.keyboard.press("Escape");
 
-  // Build: needs an identity; writes the signed package, which installing accepts; the history has it.
-  await call(page, "identity.create", { name: "Zhang" });
+  // Build: writes the signed package, which installing accepts; the history has it.
   await page.reload();
   await open(page, "Build");
   await action(page, "Build…").click();

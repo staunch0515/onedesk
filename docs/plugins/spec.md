@@ -537,14 +537,14 @@ export default {
 
 ### 7.1 权限一览
 
-不声明就不允许。安装或升级时用户看到权限列表；列表变了要重新确认（指纹按权限原子计算）。
+不声明就不允许。安装或升级时用户看到权限列表；列表变了要重新确认（指纹按权限原子计算）。阶段 1（D-6）起，系统程序的每个搜索目录也算一项权限（`programs:<名字> in <目录>`）：新版本多加一个 `searchPaths` 目录，就要用户重新确认。
 
 | 声明 | 允许 | 权限原子 |
 |---|---|---|
 | `"files": true` | `host.files.*`，且**只在用户为本插件授权的文件夹里**（路径规范化、解析符号链接，`..` 和相似前缀被拒；数据目录内一律拒绝） | `files` |
 | `"network": { "hosts": ["api.example.com"], "fromResources": true }` | `host.network.request` 和 `transfer.download/upload` 访问这些主机，和/或本插件资源里 `grants: "network"` 字段写的主机。主机写法：`host`、`host:port`、`*.domain`、IPv4；只能小写字母数字 `-` `.`（否则 `badHost`）。本机/链路本地地址默认拒绝，除非资源明确写出该主机和端口（D308）。工作区和环境可以用 `network.allow` 再收窄 | `network:<主机>`、`network:@resources` |
 | `"secrets": { "names": ["token"], "plaintext": false }` | 可用的密钥**名字**，以 `{{secret:名字}}` 占位符写在网址、请求头、请求体和程序环境变量里，由宿主代入，插件拿不到原值。名字 `[A-Za-z0-9._-]{1,128}`（否则 `badSecretName`）。`plaintext: true` 是另一项更强的权限：可以 `host.secrets.get` 读原值（官方插件不应申请） | `secrets:<名字>`、`secrets.plaintext` |
-| `"programs": [{ "name": "psql", "source": "system", "searchPaths": ["/opt/homebrew/bin"] }]` | `host.process.run` / `transfer.capture` 运行这些程序（按名字）。`name` `[A-Za-z0-9._-]{1,64}` 不重复；`source: "system"` 在固定系统目录（`/usr/bin`、`/bin`、`/usr/sbin`、`/sbin`、`/usr/local/bin`、`/opt/homebrew/bin`）加 `searchPaths`（绝对路径或 `~/…`，≤ 8 个，无 `.`/`..`，最多一个 `*`）里找，不能写 `path`；`source: "plugin"` 必须写 `path`（包内相对路径）。违反 `badPrograms`。`process.allow` 可按工作区/环境收窄 | `programs:<名字>` |
+| `"programs": [{ "name": "psql", "source": "system", "searchPaths": ["/opt/homebrew/bin"] }]` | `host.process.run` / `transfer.capture` 运行这些程序（按名字）。`name` `[A-Za-z0-9._-]{1,64}` 不重复；`source: "system"` 在固定系统目录（`/usr/bin`、`/bin`、`/usr/sbin`、`/sbin`、`/usr/local/bin`、`/opt/homebrew/bin`）加 `searchPaths`（绝对路径或 `~/…`，≤ 8 个，无 `.`/`..`，最多一个 `*`）里找，不能写 `path`；`source: "plugin"` 必须写 `path`（包内相对路径）。违反 `badPrograms`。`process.allow` 可按工作区/环境收窄 | `programs:<名字>`；每个搜索目录一项 `programs:<名字> in <目录>`（阶段 1） |
 | `"resources": true` | `host.resources.search` 读**所有**资源的基本信息（名字、类型、位置，不含 body）；`host.resources.tree` 读一个资源下面的整棵子树（D487） | `resourcesAll` |
 | `"contents": true` | `host.resources.embed` 读别的资源被嵌入时显示的内容（D487）；`files.writeBlob` 可以写任何资源用到的图片 | `contents` |
 | `"runs": true` | `host.runs.call` 运行别的资源（D487 §25，K14） | `runs` |
@@ -596,7 +596,7 @@ export default {
 |---|---|
 | `roots()` | 已授权的文件夹 |
 | `list(path, opts?)`、`stat(path)`、`readText(path)`、`find(path, query, opts?)` | 读 |
-| `writeText(path, text, { basis?, executable?, conflict? })` | 写；返回 `{ basis, path, skipped }` |
+| `writeText(path, text, { basis?, executable?, conflict? })` | 写；返回 `{ basis, path, skipped }`。`basis` 是文件内容的 SHA-256（64 位小写十六进制，阶段 1 起；以前是“16 位十六进制-长度”）：升级前拿到、升级后才交回的旧写法会被当作“文件变了”拒绝一次（`conflict`），重新读一遍即可。插件只把它当作不透明的文字 |
 | `mkdir(path, { recursive? })`、`copy(from, to, opts)`、`move(from, to, opts)`、`trash(path)`、`remove(path)` | 改；事件处理函数里不能用 |
 | `open(path)`、`reveal(path)` | 用系统打开/在访达中显示；只限授权文件夹 |
 | `writeBlob(blob, path)` | D487：把工作区里存着的一个文件（图片）写到授权文件夹 → `{ path }`。文件号必须被本插件自己的资源用到（有 `requires.contents` 时任何资源都可以）；不覆盖已有文件（`conflict/exists`）；`path` 没有扩展名时按图片类型补上（`.png`、`.jpg`、`.gif`、`.webp`）；事件处理函数里不能用 |
@@ -655,9 +655,9 @@ export default {
 
 **events**：`on(name, handler)`，只在 `activate` 里注册（§5.8）。
 
-**plugins**（需 `requires.plugins.install`）：`list()`；`requestInstall({ folder, source? })` 只在页面事件或运行中（`notInteractive`），文件夹必须在本插件可读的范围内；被拒后 30 秒内再请求 `conflict/cooldown`；`source`（≤ 200 字）是文件从哪里来，原样显示在确认对话框上（如“程序书《单位换算》”，D487 §37）。
+**plugins**（需 `requires.plugins.install`）：`list()`；`requestInstall({ folder, source? })` 只在页面事件或运行中（`notInteractive`），文件夹必须在本插件可读的范围内；阶段 1（D-5）：代为请求安装的包**必须签名**（没签名的由用户在确认框里看到拒绝原因 `unsignedRequest`；随应用安装的插件市场除外），签名规则同安装（下面 §9）；被拒后 30 秒内再请求 `conflict/cooldown`；`source`（≤ 200 字）是文件从哪里来，原样显示在确认对话框上（如“程序书《单位换算》”，D487 §37）。
 
-**plugins.check / plugins.build**（D487 §37，K20）：`check(files)`（不需要权限，只计算）——`files` 是 `{ 路径: 文字 }`（最多 200 个、共 4 MB；路径相对、只用字母数字和 `. _ -`）→ `{ ok, id?, version?, problems: [{ file, field, code }] }`：清单用安装时同一套检查（原因码相同，如 `badVersion`），再查 `main` 在不在（`mainMissing`）、语言文件是不是“键 → 文字”（`localeMissing`、`badLocale`）、键齐不齐（`missingKey`），还有 `noManifest`、`badJson`、`badPath`、`tooLarge`。`build(files, { path })`（要 `requires.files`，写到授权的文件夹；不能在事件处理函数里）→ `{ path, id, version, bytes }`：检查通过（否则 `invalid/badPlugin`）后写出 `.odplugin`（条目排序、没有时间，同样的文件得到同样的字节），用工作区身份签名，包里多一个 `signature.json`（写法见书的规范 §13.6）；没有身份 `invalid/noIdentity`；审计 `plugin.build`。参考 `org.onedesk.program`。
+**plugins.check / plugins.build**（D487 §37，K20）：`check(files)`（不需要权限，只计算）——`files` 是 `{ 路径: 文字 }`（最多 200 个、共 4 MB；路径相对、只用字母数字和 `. _ -`）→ `{ ok, id?, version?, problems: [{ file, field, code }] }`：清单用安装时同一套检查（原因码相同，如 `badVersion`），再查 `main` 在不在（`mainMissing`）、语言文件是不是“键 → 文字”（`localeMissing`、`badLocale`）、键齐不齐（`missingKey`），还有 `noManifest`、`badJson`、`badPath`、`tooLarge`。`build(files, { path })`（要 `requires.files`，写到授权的文件夹；不能在事件处理函数里）→ `{ path, id, version, bytes }`：检查通过（否则 `invalid/badPlugin`）后写出 `.odplugin`（条目排序、没有时间，同样的文件得到同样的字节），用工作区身份签名，包里多一个 `signature.json`（写法见书的规范 §15.4）；没有身份 `invalid/noIdentity`；审计 `plugin.build`。参考 `org.onedesk.program`。
 
 **code**（需 `requires.code`）：`run({ files, entry, call, input })`——新开一个一次性的沙箱（和插件同一个引擎、同样的语言内置对象，**没有** `host`、`console`、定时器、`fetch`），只装 `files`（只能是 `.js`，最多 200 个、共 4 MB），文件之间 `import "./路径"`（从根算起）；调用 `entry` 导出的 `call` 函数（可以是 async），参数是 `input`（JSON）→ `{ ok: true, value }`（返回值按 JSON）或 `{ ok: false, error: { message, file?, line? } }`；内存 32 MB、10 秒，超了中断。可以在 AI 的运行和纯计算里用。程序书的测试就是这样跑的（D487 §37，K21）。
 
@@ -710,7 +710,9 @@ export function tr(ctx, key, vars) {
 
 - `version` 用 semver。改了行为就升版本：修复升 patch，加功能升 minor，不兼容（字段改名、body 结构变化）升 major 或在 0.x 里升 minor。
 - 同一 id 的多个版本可以同时安装。每个资源绑定创建它的版本，由那个版本的代码处理。
-- **激活版本**：新安装的、已确认权限的更高版本会自动成为激活版本（除非用户把插件固定在某个版本）。权限比已确认的多时要用户重新确认，确认前不会切换。
+- **激活版本**：用户确认过的更高版本会自动成为激活版本（除非用户把插件固定在某个版本）。阶段 1（D-6）起，没有经过用户确认的新版本，只有下面**四条都成立**才自动接过去：签名有效；签名的公钥是这个插件记录里的出版者；权限不超出已确认的版本（或者什么权限都不要）；不运行本机程序（`requires.programs` 为空）。少一条就等用户确认，插件详情里写明原因（没签名 / 会运行本机程序 / 要了新的权限）。
+- **安装时验签**（阶段 1，D-5，书的规范 §15.5）：带 `signature.json` 的包，安装前验签；验不过的装不上（`badSignature`）。一个插件第一次装上签了名的版本，它的公钥就记成这个插件的出版者（`plugins/.publishers.json`）；以后的版本必须是同一个出版者签的（`otherPublisher`），也不能变回没签名（`signedBefore`）。没签名的包只能由用户自己从本机文件安装，确认框里醒目地写“未签名”。随应用安装的插件的编号不接受外来的包（`builtinPlugin`），只能随 OneDesk 更新。手工复制进插件文件夹的版本按同样的规矩决定加载不加载。
+- **签名的办法**：程序书的“构建”会用工作区的身份签名；命令行 `pnpm plugin:pack` 打的包没有签名（`onedesk-plugin check` 的结果里多一项 `signing` 报告签名状态）。
 - **接管数据**：切换激活版本时，新版本接管旧版本资源的条件是旧版本号满足新版本的 `upgradesFrom` 范围**且**低于新版本（`Plugin::upgrades_from`）。不写 `upgradesFrom` = 不接管任何旧资源，旧资源留在旧版本上。
 - 接管时对每个资源调用新版本的 `host.kinds.handle(kind, { migrate(body, fromVersion, ctx) })`：返回新 body，或 `null`/不注册 = body 不变。`migrate` 是纯计算（只读）；可以用 `storage.readFrom(旧版本, key)` 读旧版本的存储。**任何一个资源迁移失败（抛错、返回非对象），整批都不接管**（`pluginError/migrateFailed`）。迁移不能改受保护字段（`denied/grantField`）；`secrets` 文字字段可以改，但其中的密钥名字集合不能变。
 - 接管是一批，可以撤销（插件页“撤销升级”）。手动切回旧版本会把插件固定在那个版本。

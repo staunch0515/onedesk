@@ -319,17 +319,23 @@ describe("the build page", () => {
     expect(v.view.find((n: any) => n.id === "check").text).toBe(ZH["check.ok"]);
     expect(v.view.find((n: any) => n.id === "history").rows).toEqual([["0.0.9", "2026-11-01", "试", "/out/a.odplugin"]]);
   });
-  it("try it out: the files in a dev version's folder, then the install request naming the book", async () => {
+  it("try it out: a signed package of a dev version, then the install request naming the book (stage 1: it must be signed)", async () => {
     const w = world();
     const r = await registry(plugin).actions.try(w.ctx("build"), {});
     expect(r.output.text).toBe(fill(ZH["build.installed"], { id: "org.example.convert", version: "0.1.0-dev.1" }));
-    const folder = "/out/org.example.convert-0.1.0-dev.1";
-    expect([...w.written.keys()].sort()).toEqual(["lib/convert.js", "locales/en-US.json", "locales/zh-CN.json", "main.js", "manifest.json"].map((p) => `${folder}/${p}`));
-    expect(JSON.parse(w.written.get(`${folder}/manifest.json`)!).version).toBe("0.1.0-dev.1");
-    expect(w.installs).toEqual([{ folder, source: fill(ZH["build.source"], { book: "单位换算" }) }]);
+    const file = "/out/org.example.convert-0.1.0-dev.1.odplugin";
+    expect(w.builds[0].path).toBe(file);
+    expect(Object.keys(w.builds[0].files).sort()).toEqual(["lib/convert.js", "locales/en-US.json", "locales/zh-CN.json", "main.js", "manifest.json"]);
+    expect(JSON.parse(w.builds[0].files["manifest.json"]!).version).toBe("0.1.0-dev.1");
+    expect(w.installs).toEqual([{ folder: file, source: fill(ZH["build.source"], { book: "单位换算" }) }]);
     expect(w.res.get("build")!.body.devCount).toBe(1);
     await registry(plugin).actions.try(w.ctx("build"), {});
-    expect(w.installs[1].folder).toBe("/out/org.example.convert-0.1.0-dev.2");
+    expect(w.installs[1].folder).toBe("/out/org.example.convert-0.1.0-dev.2.odplugin");
+    // Without an identity nothing is signed, so nothing is asked.
+    const n = world();
+    n.noIdentity();
+    expect((await registry(plugin).actions.try(n.ctx("build"), {})).failed.message).toBe(ZH["build.noIdentity"]);
+    expect(n.installs).toEqual([]);
   });
   it("build: the signed package, recorded; one build per version; not without an identity; not with problems", async () => {
     const w = world();
