@@ -31,16 +31,16 @@
 
 仓库在 exFAT 盘上，macOS 会给文件配 `._` 开头的伴生文件。两件事要注意：
 
-1. **Rust 的编译目录不能放在这块盘上**（tauri 的构建脚本会读到 `._` 文件而失败）。跑任何 cargo 命令之前：
+1. **Rust 的编译目录不能直接放在这块盘上**（tauri 的构建脚本会读到 `._` 文件而失败），也不要放在内置盘上（两天能涨到几十 G，把内置盘占满）。它放在一个 APFS 磁盘映像里：映像文件是 `/Volumes/XDisk/CargoTarget.sparseimage`，挂载后是 `/Volumes/CargoTarget`。`~/.zshenv` 会在新开终端时自动挂载它并设好 `CARGO_TARGET_DIR`；没挂上时手动挂载：`hdiutil attach /Volumes/XDisk/CargoTarget.sparseimage`。跑任何 cargo 命令之前：
 
 ```bash
-export CARGO_TARGET_DIR="$HOME/Library/Caches/onedesk-target"
+export CARGO_TARGET_DIR="/Volumes/CargoTarget/target"
 export ONEDESK_DEVHOST_BIN="$CARGO_TARGET_DIR/debug/onedesk-devhost"
 export ONEDESK_MCP_BIN="$CARGO_TARGET_DIR/debug/onedesk-mcp"
 export ONEDESK_WORKER_BIN="$CARGO_TARGET_DIR/debug/onedesk-worker"
 ```
 
-   （目录可以换成任何不在 exFAT 盘上的位置；后三行是告诉界面测试去哪里找编译出来的程序。）
+   （第一行在新开的终端里已经由 `~/.zshenv` 设好；不要把它改到临时目录或 `~/Library/Caches` 下。后三行是告诉界面测试去哪里找编译出来的程序。）
 
 2. **不要提交 `._*` 文件**；自己写的“读目录”的代码和测试要忽略它们。
 
