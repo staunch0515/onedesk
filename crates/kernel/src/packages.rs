@@ -205,7 +205,7 @@ impl Inner {
         }
         // The edition kept as it is now (once).
         let archive = self.archive_path(&root.id, edition);
-        if op == "publish" {
+        let kept = if op == "publish" {
             if archive.exists() {
                 return Err(err_p(ErrorCode::Conflict, &[("reason", "exists")]));
             }
@@ -226,12 +226,15 @@ impl Inner {
                 signature: None,
                 letter: None,
             };
-            let data = write_package(&pkg, &blobs, None)?;
-            std::fs::create_dir_all(archive.parent().unwrap_or(&self.ws.dir)).map_err(internal)?;
-            std::fs::write(&archive, data).map_err(internal)?;
-        }
-        let bytes = std::fs::read(&archive)
-            .map_err(|_| err_p(ErrorCode::NotFound, &[("what", "edition")]))?;
+            Some(write_package(&pkg, &blobs, None)?)
+        } else {
+            None
+        };
+        // Kept only once the printing is written (a failed one leaves nothing, and can be tried again).
+        let bytes = match &kept {
+            Some(data) => data.clone(),
+            None => std::fs::read(&archive).map_err(|_| err_p(ErrorCode::NotFound, &[("what", "edition")]))?,
+        };
         // An archive of either format (format 1 ones are kept as they were); what is printed is the newest format.
         let ReadPackage { mut pkg, blobs, .. } = read_package(&bytes)?;
         pkg.printing = printing;
@@ -278,6 +281,10 @@ impl Inner {
         })
         .await
         .map_err(internal)??;
+        if let Some(data) = kept {
+            std::fs::create_dir_all(archive.parent().unwrap_or(&self.ws.dir)).map_err(internal)?;
+            std::fs::write(&archive, data).map_err(internal)?;
+        }
         me.execute(actor, Command::Audit { op: "package.publish".into(), object: path.clone(), summary: json!({ "root": root.id, "edition": edition, "printing": printing, "variant": variant, "bytes": len }) })
             .await?;
         Ok(json!({ "path": path, "resources": count }))

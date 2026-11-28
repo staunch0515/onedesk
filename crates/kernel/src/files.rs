@@ -388,15 +388,15 @@ impl PartFile {
         use std::os::fd::AsRawFd;
         let d = self.dir.as_raw_fd();
         // SAFETY: both names are relative to the same pinned folder.
-        let r = unsafe {
-            if overwrite {
-                libc::renameat(d, self.tmp.as_ptr(), d, self.name.as_ptr())
-            } else {
-                libc::renameatx_np(d, self.tmp.as_ptr(), d, self.name.as_ptr(), libc::RENAME_EXCL)
+        let r = if overwrite {
+            match unsafe { libc::renameat(d, self.tmp.as_ptr(), d, self.name.as_ptr()) } {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
             }
+        } else {
+            rename_excl(d, &self.tmp, d, &self.name)
         };
-        if r != 0 {
-            let e = std::io::Error::last_os_error();
+        if let Err(e) = r {
             return Err(if e.raw_os_error() == Some(libc::EEXIST) { err_p(ErrorCode::Conflict, &[("reason", "exists")]) } else { internal(e) });
         }
         self.done = true;
@@ -578,14 +578,45 @@ impl Pinned {
     /// Renames onto `to`; `excl`: fails with `EEXIST` if something is there (review #10).
     fn rename(&self, to: &Pinned, excl: bool) -> std::io::Result<()> {
         use std::os::fd::AsRawFd;
-        let flags = if excl { libc::RENAME_EXCL } else { 0 };
+        if excl {
+            return rename_excl(self.dir.as_raw_fd(), &self.name, to.dir.as_raw_fd(), &to.name);
+        }
         // SAFETY: valid descriptors and C strings.
-        let r = unsafe { libc::renameatx_np(self.dir.as_raw_fd(), self.name.as_ptr(), to.dir.as_raw_fd(), to.name.as_ptr(), flags) };
+        let r = unsafe { libc::renameat(self.dir.as_raw_fd(), self.name.as_ptr(), to.dir.as_raw_fd(), to.name.as_ptr()) };
         if r == 0 {
             Ok(())
         } else {
             Err(std::io::Error::last_os_error())
         }
+    }
+}
+
+/// Renames `from` (in folder `fd`) to `to` (in folder `td`), failing with `EEXIST` if something is there. Some volumes
+/// (exFAT, FAT, some network shares) cannot do that in one step (`ENOTSUP`): there it looks first, then renames.
+fn rename_excl(fd: libc::c_int, from: &std::ffi::CStr, td: libc::c_int, to: &std::ffi::CStr) -> std::io::Result<()> {
+    // SAFETY: valid descriptors and C strings.
+    if unsafe { libc::renameatx_np(fd, from.as_ptr(), td, to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::ENOTSUP) | Some(libc::EINVAL) => rename_checked(fd, from, td, to),
+        _ => Err(e),
+    }
+}
+
+/// `rename_excl` where the volume cannot refuse an existing target itself: look, then rename.
+fn rename_checked(fd: libc::c_int, from: &std::ffi::CStr, td: libc::c_int, to: &std::ffi::CStr) -> std::io::Result<()> {
+    // SAFETY: zeroed `stat` is a valid out-parameter; descriptors and names are valid.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(td, to.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } == 0 {
+        return Err(std::io::Error::from_raw_os_error(libc::EEXIST));
+    }
+    // SAFETY: valid descriptors and C strings.
+    if unsafe { libc::renameat(fd, from.as_ptr(), td, to.as_ptr()) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
 }
 
@@ -1313,5 +1344,23 @@ mod tests {
         let next = first["next"].as_u64().unwrap();
         let rest = list(&g, &s.grant.display().to_string(), &json!({ "offset": next, "limit": 100 })).unwrap();
         assert!(rest["next"].is_null());
+    }
+
+    /// exFAT cannot rename “only if the target is free” in one step: the fallback looks first and still refuses.
+    #[test]
+    fn the_fallback_for_volumes_without_exclusive_rename_refuses_an_existing_target() {
+        use std::os::fd::AsRawFd;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a"), "a").unwrap();
+        std::fs::write(tmp.path().join("taken"), "t").unwrap();
+        let dir = open_dir_nofollow(&tmp.path().canonicalize().unwrap()).unwrap();
+        let d = dir.as_raw_fd();
+        let (a, b, taken) = (cstr("a").unwrap(), cstr("b").unwrap(), cstr("taken").unwrap());
+        let e = rename_checked(d, &a, d, &taken).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EEXIST));
+        assert_eq!(std::fs::read_to_string(tmp.path().join("taken")).unwrap(), "t");
+        rename_checked(d, &a, d, &b).unwrap();
+        assert_eq!(std::fs::read_to_string(tmp.path().join("b")).unwrap(), "a");
+        assert!(!tmp.path().join("a").exists());
     }
 }

@@ -817,3 +817,19 @@ async fn the_official_publisher_counts_as_checked() {
     let i = c.ok("package.inspect", json!({ "path": file(&t, "o1.odpack") })).await;
     assert_eq!(i["publisherIdentity"]["known"], "checked", "{i}");
 }
+
+/// A publishing whose file cannot be written keeps nothing: the same edition can be published again (it used to keep
+/// the edition first, so trying again said “already there”).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_publishing_keeps_no_edition() {
+    let (t, _s, _p) = two().await;
+    let (root, _q1, _q2, x, _blob) = book(&t).await;
+    let outside = tempfile::tempdir().unwrap();
+    let bad = outside.path().join("x.odpack").display().to_string();
+    let e = publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "student", "exclude": [x], "path": bad })).await;
+    assert!(e["error"].is_string(), "{e}");
+    let ok = publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "student", "exclude": [x], "path": file(&t, "again.odpack") })).await;
+    assert!(ok["error"].is_null(), "{ok}");
+    let e = publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "student", "exclude": [x], "path": file(&t, "twice.odpack") })).await;
+    assert_eq!(e["error"], "conflict", "{e}");
+}

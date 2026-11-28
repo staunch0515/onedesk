@@ -968,4 +968,5 @@ pub struct WorkspaceIdentity { pub person: Option<PersonInfo>, pub owner: Option
 - 单位的名片放进主进程（`crates/host/src/official.odid`，`official.rs` 读它）；测试里要“没有官方出版者”时配 `official::NONE`。
 - 官方出版者签的东西显示“已核对”，不用先存进通讯录：名片是随 OneDesk 来的（`crates/kernel/src/identity.rs` `signed_by`）。
 - 16 个官方插件用单位的名义签好，放在试用文件夹的 `官方插件/`；`说明.txt` 写第 6 件怎么装。
+- 试用中发现（和身份无关，但挡住了第 7 件）：往 exFAT 盘（比如 XDisk）上写文件全都失败——那种盘不会“目标已存在就不改名”，现在先看再改名（`crates/kernel/src/files.rs` `rename_excl`）；发布失败时不再留下那一版的底稿，否则再点会说“那里已经有同名的内容”（`packages.rs`）。
 - 界面测试找程序的地方跟着 `CARGO_TARGET_DIR` 走（`e2e/kernel-host.ts` 的 `BIN`）。以前写死 `./target`，编译目录搬到 APFS 磁盘映像以后，界面测试跑的是旧程序。
