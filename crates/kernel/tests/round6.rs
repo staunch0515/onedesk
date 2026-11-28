@@ -840,8 +840,9 @@ async fn a_failed_automatic_switch_is_recorded_until_resolved() {
         format!("{PROBE}{}", CMD_MAIN.replace("host.actions.handle(\"run\"", "host.kinds.handle(\"cmd\", { migrate() { throw new Error(\"no\"); } });\n  host.actions.handle(\"run\"")),
     )
     .unwrap();
-    // Same permissions as 0.1.0: confirmed already, so it tries to take over at once.
-    c.ok("plugin.rescan", Value::Null).await;
+    // Comes with an update of OneDesk (stage 1: a version that runs programs is never taken on by itself): confirmed,
+    // so it tries to take over at once.
+    c.ok("plugin.rescan", json!({ "builtin": ["test.cmd@0.2.0"] })).await;
     let d = c.ok("plugin.get", json!({ "plugin": "test.cmd" })).await;
     let f = &d["switchFailure"];
     assert_eq!((f["version"].as_str(), f["reason"].as_str()), (Some("0.2.0"), Some("migrateFailed")), "{d}");
@@ -1132,7 +1133,8 @@ async fn review7_migrate_gets_not_in_run_and_it_is_audited() {
         "host.kinds.handle(\"cmd\", { async migrate(body, from, ctx) { let err = 'ran'; try { await ctx.host.process.run({ program: 'echo' }); } catch (e) { err = e.code + '/' + e.params.reason; } return Object.assign({}, body, { err }); } });\n  host.actions.handle(\"run\"",
     );
     std::fs::write(dir.join("main.js"), format!("{PROBE}{main}")).unwrap();
-    c.ok("plugin.rescan", Value::Null).await;
+    // Comes with an update of OneDesk (stage 1: a version that runs programs is never taken on by itself).
+    c.ok("plugin.rescan", json!({ "builtin": ["test.cmd@0.2.0"] })).await;
     let r = c.ok("resource.get", json!({ "id": a })).await;
     assert_eq!(r["body"]["err"], "denied/notInRun", "{r}");
     let result: String = db(&w.env).query_row("SELECT result FROM audit WHERE op = 'process.run'", [], |r| r.get(0)).unwrap();

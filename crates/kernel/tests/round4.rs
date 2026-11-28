@@ -268,8 +268,8 @@ async fn failed_migrate_changes_nothing_subset_needs_no_confirmation_and_old_ran
     assert_eq!(n, 1);
     c.ok("resource.delete", json!({ "id": bad })).await;
     c.ok("plugin.activateVersion", json!({ "plugin": "test.vers", "version": "0.2.0" })).await;
-    // 0.3.0 asks for the same as 0.2.0 (subset): active without another confirmation, but it only
-    // takes over 0.2.0 data — a 0.1.0 resource stays where it is.
+    // 0.3.0 asks for the same as 0.2.0 (subset). Stage 1 (D-6): it is not signed, so it still waits for the user;
+    // once confirmed it only takes over 0.2.0 data — a 0.1.0 resource stays where it is.
     package(&w.plugins, "test.vers", "0.3.0", vers_manifest(Some(">=0.2.0"), true), &vers_main("v3", ""));
     let old = {
         // Going back by hand pins 0.1.0 (D314), so the scan below does not switch yet.
@@ -278,9 +278,10 @@ async fn failed_migrate_changes_nothing_subset_needs_no_confirmation_and_old_ran
     };
     c.ok("plugin.rescan", Value::Null).await;
     assert_eq!(c.ok("resource.get", json!({ "id": a })).await["pluginVersion"], "0.2.0", "pinned: no automatic switch");
-    c.ok("plugin.setPinned", json!({ "plugin": "test.vers", "version": "0.1.0", "pinned": false })).await;
     let d = c.ok("plugin.get", json!({ "plugin": "test.vers" })).await;
-    assert_eq!(d["unconfirmed"], json!([]));
+    assert_eq!(d["unconfirmed"], json!(["0.3.0"]), "unsigned: not taken on without the user");
+    confirm(c, "test.vers", "0.3.0").await.unwrap();
+    c.ok("plugin.setPinned", json!({ "plugin": "test.vers", "version": "0.1.0", "pinned": false })).await;
     assert_eq!(c.ok("resource.get", json!({ "id": a })).await["pluginVersion"], "0.3.0");
     assert_eq!(c.ok("resource.get", json!({ "id": old })).await["pluginVersion"], "0.1.0", "0.3.0 cannot take 0.1.0 over");
     assert_eq!(view_text(c, &old).await, "v1");
@@ -631,6 +632,8 @@ async fn review1_plugins_cannot_grant_themselves_hosts_or_secrets() {
     // Nor can a takeover: the whole batch fails and nothing changes.
     grant_plugin(&w.plugins, "0.2.0", Some(">=0.1.0"));
     c.ok("plugin.rescan", Value::Null).await;
+    // Stage 1: unsigned, so the user confirms it (its takeover is what fails).
+    let _ = confirm(c, "test.grant", "0.2.0").await;
     let r = c.ok("resource.get", json!({ "id": id })).await;
     assert_eq!((r["pluginVersion"].as_str(), r["body"]["url"].as_str()), (Some("0.1.0"), Some("http://good.example/")));
     let e = c.call("plugin.activateVersion", json!({ "plugin": "test.grant", "version": "0.2.0" })).await.unwrap_err();

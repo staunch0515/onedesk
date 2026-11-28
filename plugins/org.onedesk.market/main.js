@@ -214,10 +214,14 @@ async function entryOf(ctx, pkg) {
   if (pkg.unavailable) return { folder: pkg.folder, name: pkg.label, description: "", unavailable: pkg.unavailable };
   if (pkg.file) return { folder: pkg.folder, id: clean(pkg.id, MAX_NAME), version: clean(pkg.version, MAX_NAME), name: clean(pkg.id, MAX_NAME), description: tr(ctx, "file.description", { file: pkg.label }) };
   const info = await describe(ctx, pkg);
-  return { folder: pkg.folder, id: clean(pkg.id, MAX_NAME), version: clean(pkg.version, MAX_NAME), name: info.name, description: info.description };
+  // Stage 1 (D-6): a package that runs programs on this computer is marked in the list (the manifest says so).
+  const req = pkg.manifest.requires;
+  const programs = !!(req && Array.isArray(req.programs) && req.programs.length > 0);
+  return { folder: pkg.folder, id: clean(pkg.id, MAX_NAME), version: clean(pkg.version, MAX_NAME), name: info.name, description: info.description, programs };
 }
 
-const cacheKey = (ctx, root) => `scan:${ctx.locale}:${root.path}`;
+// `scan2`: entries carry `programs` (0.1.1); older caches are scanned again.
+const cacheKey = (ctx, root) => `scan2:${ctx.locale}:${root.path}`;
 
 // The scan of each authorized folder is cached in storage; `rescan` forces a new one. The probe limit is shared by
 // all folders, so a rescan always goes over all of them together.
@@ -272,7 +276,8 @@ async function load(ctx, rescan) {
   const rows = found.entries.map((e) => {
     if (e.unavailable) return { folder: e.folder, name: e.name, description: tr(ctx, e.unavailable), version: "", status: tr(ctx, "status.unavailable"), installable: false };
     const st = statusOf(e, installed);
-    return { folder: e.folder, name: e.name, description: e.description, version: e.version, status: statusText(ctx, st), installable: st.kind !== "installed" };
+    const status = e.programs ? `${statusText(ctx, st)} · ${tr(ctx, "badge.programs")}` : statusText(ctx, st);
+    return { folder: e.folder, name: e.name, description: e.description, version: e.version, status, installable: st.kind !== "installed" };
   });
   return { roots, truncated: found.truncated, rows, capped: found.capped };
 }

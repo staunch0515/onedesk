@@ -110,6 +110,22 @@ describe("market: no authorized folder", () => {
 });
 
 describe("market: scanning", () => {
+  it("marks a package that runs programs on this computer (stage 1, D-6)", async () => {
+    const { pages } = registry(plugin);
+    const withPrograms = JSON.parse(pkgManifest("com.example.run", "1.0.0"));
+    withPrograms.requires = { programs: [{ name: "psql", source: "system" }] };
+    const files = fakeFiles({
+      ...pkgFiles(`${ROOT}/plain`, "com.example.plain", "1.0.0", "Plain", "Plain pack"),
+      ...pkgFiles(`${ROOT}/run`, "com.example.run", "1.0.0", "Run", "Runs psql"),
+      [`${ROOT}/run/manifest.json`]: JSON.stringify(withPrograms),
+    });
+    const out = await pages.browse.render(ctxOf({ files, plugins: { list: async () => [] } }));
+    expect(rowsOf(out)).toEqual([
+      ["Plain", "1.0.0", "Plain pack", "Not installed"],
+      ["Run", "1.0.0", "Runs psql", "Not installed · Runs programs on this computer"],
+    ]);
+  });
+
   it("reads both layouts: <dir>/manifest.json and <dir>/<version>/manifest.json", async () => {
     const { pages } = registry(plugin);
     const files = fakeFiles({

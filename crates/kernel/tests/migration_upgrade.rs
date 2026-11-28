@@ -120,6 +120,13 @@ fn assert_rows_kept(conn: &Connection, want: &BTreeMap<String, Table>, except: &
             if except.iter().any(|id| row.iter().any(|v| matches!(v, Sql::Text(x) if x.contains(id.as_str())))) {
                 continue;
             }
+            // Stage 1 (§5.4, D-6): at the first start each plugin's state records `confirmRule` once (and the version in
+            // use its confirmation when it had none): those rows change on purpose (tests/signing.rs checks how); here
+            // they only have to be there.
+            if name == "resources" && row.iter().any(|v| matches!(v, Sql::Text(x) if x == "core:plugin-state")) {
+                assert!(now.iter().any(|r| r[0] == row[0]), "{what}: a plugin state row is gone: {:?}", row[0]);
+                continue;
+            }
             assert!(now.contains(row), "{what}: a row of {name} was lost or changed:\n  {:?}\n  columns {:?}", row, t.cols);
         }
     }

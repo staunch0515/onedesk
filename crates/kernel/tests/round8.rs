@@ -1095,7 +1095,8 @@ async fn transfer_in_migrate_is_not_in_a_run() {
     );
     assert_ne!(main, MOVE_MAIN);
     pkg(&t.w.root, "t.move", "0.2.0", m, &main);
-    c.ok("plugin.rescan", Value::Null).await;
+    // Comes with an update of OneDesk (stage 1: an unsigned version is not taken on by itself).
+    c.ok("plugin.rescan", json!({ "builtin": ["t.move@0.2.0"] })).await;
     let r = c.ok("resource.get", json!({ "id": id })).await;
     assert_eq!((r["pluginVersion"].as_str(), r["body"]["err"].as_str()), (Some("0.2.0"), Some("denied/notInRun")), "{r}");
     let a = audit(&t.w.env, "transfer.capture");

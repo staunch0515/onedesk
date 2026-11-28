@@ -663,12 +663,16 @@ pub fn permission_atoms(m: &Manifest) -> BTreeSet<String> {
             a.insert("secrets.plaintext".to_string());
         }
     }
-    // D331: the program list is part of the fingerprint; the plugin's own are marked.
+    // D331: the program list is part of the fingerprint; the plugin's own are marked. Stage 1 (D-6): so is every
+    // folder a system program is also looked for in (`programs:<name> in <folder>`): a new folder is a new permission.
     for p in &r.programs {
         if p.source == PROGRAM_PLUGIN {
             a.insert(format!("programs:{} (plugin)", p.name));
         } else {
             a.insert(format!("programs:{}", p.name));
+            for dir in p.search_paths.iter().flatten() {
+                a.insert(format!("programs:{} in {dir}", p.name));
+            }
         }
     }
     // D389: the basic information of every resource (`resources.search`); no detail.
@@ -1707,6 +1711,8 @@ struct RegState {
     /// they are tiny, live for the process, and let callers hold `&'static Plugin` across awaits.
     all: BTreeMap<String, Vec<&'static Plugin>>,
     rejected: Vec<Rejection>,
+    /// Stage 1 (D-5): `.publishers.json` as read with the folder.
+    publishers: crate::publishers::Publishers,
 }
 
 /// Every valid plugin version under the plugins folder, the active version of each, and what was refused.
@@ -1803,14 +1809,15 @@ fn in_parallel<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Ve
     })
 }
 
-fn read_root(root: &Path, old: &BTreeMap<String, Vec<&'static Plugin>>) -> (BTreeMap<String, Vec<&'static Plugin>>, Vec<Rejection>) {
+fn read_root(root: &Path, old: &BTreeMap<String, Vec<&'static Plugin>>) -> (BTreeMap<String, Vec<&'static Plugin>>, Vec<Rejection>, crate::publishers::Publishers) {
     let mut all: BTreeMap<String, Vec<&'static Plugin>> = BTreeMap::new();
     let mut rejected = Vec::new();
     // Stage 1 (D-5, design §4.5): a version copied in by hand is loaded only if its signature meets rules 2–5.
     let publishers = crate::publishers::read(root).unwrap_or_default();
+    let records = publishers.plugins.clone();
     let mut add = |res: Result<Plugin, Rejection>| match res {
         Ok(p) => {
-            if let Some(r) = crate::publishers::load_refusal(&p.version, &p.signing, publishers.plugins.get(&p.id)) {
+            if let Some(r) = crate::publishers::load_refusal(&p.version, &p.signing, records.get(&p.id)) {
                 let detail = r.params.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
                 rejected.push(reject(&p.dir, r.reason, detail));
                 return;
@@ -1885,24 +1892,24 @@ fn read_root(root: &Path, old: &BTreeMap<String, Vec<&'static Plugin>>) -> (BTre
     for vs in all.values_mut() {
         vs.sort_by_key(|p| p.semver());
     }
-    (all, rejected)
+    (all, rejected, publishers)
 }
 
 impl Registry {
     pub fn scan(root: &Path) -> Registry {
-        let (all, rejected) = read_root(root, &BTreeMap::new());
-        Registry { root: root.to_path_buf(), state: std::sync::RwLock::new(RegState { all, rejected }), active: Default::default() }
+        let (all, rejected, publishers) = read_root(root, &BTreeMap::new());
+        Registry { root: root.to_path_buf(), state: std::sync::RwLock::new(RegState { all, rejected, publishers }), active: Default::default() }
     }
 
     /// Reads the folder again (plugin.rescan); returns which versions appeared and went.
     pub fn rescan(&self) -> RescanDiff {
         let old = self.state.read().unwrap().all.clone();
-        let (all, rejected) = read_root(&self.root, &old);
+        let (all, rejected, publishers) = read_root(&self.root, &old);
         let key = |m: &BTreeMap<String, Vec<&'static Plugin>>| -> BTreeSet<(String, String)> {
             m.values().flatten().map(|p| (p.id.clone(), p.version.clone())).collect()
         };
         let (before, after) = (key(&old), key(&all));
-        *self.state.write().unwrap() = RegState { all, rejected };
+        *self.state.write().unwrap() = RegState { all, rejected, publishers };
         RescanDiff {
             added: after.difference(&before).cloned().collect(),
             removed: before.difference(&after).cloned().collect(),
@@ -1911,6 +1918,11 @@ impl Registry {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Stage 1 (D-5): the publisher recorded for plugin `id`, as read with the folder.
+    pub fn publisher(&self, id: &str) -> Option<crate::publishers::Record> {
+        self.state.read().unwrap().publishers.plugins.get(id).cloned()
     }
 
     pub fn ids(&self) -> Vec<String> {

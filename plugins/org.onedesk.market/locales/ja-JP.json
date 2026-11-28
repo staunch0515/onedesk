@@ -33,5 +33,6 @@
   "reason.incomplete": "マニフェストに必須項目がありません。",
   "reason.mismatch": "マニフェストがフォルダーと一致しません（id または version が異なります）。",
   "file.description": "パッケージファイル {file}：インストール前に名前・説明・権限が表示されます。",
-  "message.notInstallable": "{name}：{status}。インストールするものはありません。"
+  "message.notInstallable": "{name}：{status}。インストールするものはありません。",
+  "badge.programs": "このコンピュータのプログラムを実行"
 }

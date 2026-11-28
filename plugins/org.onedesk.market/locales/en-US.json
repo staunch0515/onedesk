@@ -33,5 +33,6 @@
   "reason.incomplete": "The manifest is missing required fields.",
   "reason.mismatch": "The manifest does not match its folder (id or version differs).",
   "file.description": "Package file {file}: the name, description and permissions are shown before installing.",
-  "message.notInstallable": "{name}: {status}. Nothing to install."
+  "message.notInstallable": "{name}: {status}. Nothing to install.",
+  "badge.programs": "Runs programs on this computer"
 }

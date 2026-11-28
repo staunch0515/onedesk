@@ -17,6 +17,9 @@ use crate::util::*;
 
 /// Plugin state parameter holding the last failed automatic switch (JSON of `SwitchFailure`, D337).
 pub const SWITCH_FAILURE: &str = "switchFailure";
+/// Stage 1 (D-6, design §5.4): plugin state parameter saying the confirmations were brought to the rules of stage 1
+/// (`2`): the version in use when they changed was recorded as confirmed, once.
+pub const CONFIRM_RULE: &str = "confirmRule";
 
 pub const METHODS: &[&str] = &[
     M::PLUGIN_INSPECT,
@@ -88,9 +91,34 @@ impl Inner {
             .collect()
     }
 
-    /// Confirmed: asks for nothing, or for a subset of what a confirmed version asked for.
-    pub fn version_confirmed(&self, p: &Plugin) -> bool {
+    /// Stage 1 (D-6, design §5.3): this workspace confirmed this very version, for all it asks now.
+    pub fn explicitly_confirmed(&self, p: &Plugin) -> bool {
+        let Some(set) = self.plugin_param(&p.id, &format!("confirmed.{}", p.version)) else { return false };
+        let set: BTreeSet<String> = set.lines().filter(|l| !l.is_empty()).map(String::from).collect();
+        p.permissions().is_subset(&set)
+    }
+
+    /// Stage 1 (D-6, design §5.3): a new version may be taken on without asking: validly signed, by the publisher on
+    /// record, asking for no more than a confirmed version did (or nothing), and running no program on this computer.
+    pub fn auto_acceptable(&self, p: &Plugin) -> bool {
+        let onedesk_formats::Signing::Valid { public_key, .. } = &p.signing else { return false };
+        if self.registry.publisher(&p.id).is_none_or(|r| r.public_key != *public_key) || p.runs_programs() {
+            return false;
+        }
         let atoms = p.permissions();
+        atoms.is_empty() || self.confirmed_sets(&p.id).iter().any(|set| atoms.is_subset(set))
+    }
+
+    /// Usable (D299, stage 1 §5.3): confirmed for this version, or acceptable without asking. (A plugin seen for the
+    /// first time gets its usable version recorded as confirmed then: `first_sight_blocking`.)
+    pub fn version_confirmed(&self, p: &Plugin) -> bool {
+        self.explicitly_confirmed(p) || self.auto_acceptable(p)
+    }
+
+    /// Before stage 1, a version asking for nothing, or for a subset of what a confirmed version asked for (without the
+    /// search folders, which were not permissions then), was usable (D303).
+    fn confirmed_by_old_rule(&self, p: &Plugin) -> bool {
+        let atoms: BTreeSet<String> = p.permissions().into_iter().filter(|a| !(a.starts_with("programs:") && a.contains(" in "))).collect();
         atoms.is_empty() || self.confirmed_sets(&p.id).iter().any(|set| atoms.is_subset(set))
     }
 
@@ -98,7 +126,9 @@ impl Inner {
     pub fn refresh_active(&self) {
         for id in self.registry.ids() {
             let versions = self.registry.versions(&id);
-            let stored = self.plugin_param(&id, "active");
+            // A pinned version first (stage 1 §5.3: pinned plugins never switch; a pin made while no `active` was stored
+            // used to be passed over here), then the stored one.
+            let stored = self.plugin_param(&id, "pinned").or_else(|| self.plugin_param(&id, "active"));
             let pick = stored
                 .and_then(|s| versions.iter().copied().find(|p| p.version == s && self.version_confirmed(p)))
                 .or_else(|| versions.iter().rev().copied().find(|p| self.version_confirmed(p)));
@@ -115,14 +145,32 @@ impl Inner {
         let mut batch = Vec::new();
         for id in self.registry.ids() {
             let mut set = self.builtin_confirmations(&id, &builtin);
-            if self.plugin_param(&id, "seen").is_none() {
+            let first = self.plugin_param(&id, "seen").is_none();
+            if first {
                 set.push(("seen".to_string(), Some("1".to_string())));
                 let usable = self.registry.versions(&id).into_iter().rev().find(|p| {
                     p.permissions().is_empty() || builtin.contains(&format!("{}@{}", p.id, p.version)) || self.version_confirmed(p)
                 });
                 if let Some(v) = usable {
                     set.push(("active".to_string(), Some(v.version.clone())));
+                    // Taken on at first sight (it asks for nothing): that is its confirmation (stage 1 §5.3).
+                    if v.permissions().is_empty() && !self.explicitly_confirmed(v) && !set.iter().any(|(k, _)| *k == format!("confirmed.{}", v.version)) {
+                        set.push((format!("confirmed.{}", v.version), Some(String::new())));
+                    }
                 }
+            }
+            // Stage 1 (D-6, design §5.4), once per plugin: the version in use, usable by the rules before stage 1, is
+            // recorded as confirmed, so that what works today works tomorrow; the stricter rules apply to new versions.
+            if self.plugin_param(&id, CONFIRM_RULE).as_deref() != Some("2") {
+                if !first {
+                    let in_use = self.plugin_param(&id, "active").and_then(|v| self.registry.version(&id, &v));
+                    if let Some(p) = in_use.filter(|p| self.confirmed_by_old_rule(p) && !self.explicitly_confirmed(p)) {
+                        let key = format!("confirmed.{}", p.version);
+                        set.retain(|(k, _)| *k != key);
+                        set.push((key, Some(atoms_fingerprint(&p.permissions()))));
+                    }
+                }
+                set.push((CONFIRM_RULE.to_string(), Some("2".to_string())));
             }
             if !set.is_empty() {
                 batch.push((id, set));
@@ -317,7 +365,8 @@ impl Inner {
 
     /* ---------------------------------------------------------------- versions (§7.6) */
 
-    /// D303: a newer, confirmed version takes over unless the plugin is pinned.
+    /// D303, stage 1 §5.3: a newer version takes over unless the plugin is pinned — one this workspace confirmed, or
+    /// one that meets the four conditions of `auto_acceptable`.
     pub async fn auto_switch(&self, plugin: &str) -> KResult<Option<UpgradeResult>> {
         if self.plugin_param(plugin, "pinned").is_some() {
             return Ok(None);
