@@ -1,68 +1,43 @@
-//! D487 §33 (docs/redesign/book.md, K18): a workspace's identity and its contacts. The identity is an Ed25519 key pair:
-//! the private key is only in the keychain (rule 7), the public half and the name are in the `identity` table. Stamps
-//! (K6) and published packages (K9) are signed with it; others verify them with the public key from an identity card
-//! (`.odid`) kept in the contacts (`core:contact`, the kernel's tree `contacts`), checked by comparing fingerprints the
-//! way one compares a signature with the specimen kept at the bank. The kernel knows no book, no document.
+//! D487 §33 (K18), stage 2 (第六章): who signs, and the contacts.
+//!
+//! Since stage 2 a workspace has no key of its own (身-8). The person is kept outside every workspace, in the identity
+//! folder the main process writes ([`crate::person`]); this module reads it, signs with this device's key
+//! ([`Inner::sealer`]), records the workspace's owner, and says who a signature is (`signed_by`: by root fingerprint).
+//! The `identity` table keeps the workspace's identity from before stage 2, only to know that what it signed is ours.
+//!
+//! Contacts (`core:contact`, the kernel's tree `contacts`): one per root fingerprint, checked by comparing fingerprints
+//! the way one compares a signature with the specimen kept at the bank. A contact keeps the person's merged card (stage 2:
+//! revocations and new devices come in with every card and every signed thing). The kernel knows no book, no document.
 
-use ed25519_dalek::{Signer as _, SigningKey};
+use onedesk_formats::card2::{self, AnyCard, Person, Relation};
 use onedesk_protocol::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::kernel::Inner;
+use crate::person::{DeviceSealer, IdError, Store, Stored};
 use crate::pipeline::{Actor, Changes, Command, NewResource};
 use crate::store::{self, Row};
 use crate::util::*;
 
 /// Longest name and organisation (characters).
 pub use onedesk_formats::card::MAX_NAME;
-use onedesk_formats::card::MAX_CARD_BYTES;
-/// An identity card (`.odid`, the format library's).
+/// An identity card of format 1 (the format library's).
 pub use onedesk_formats::card::Card;
 /// Keys, fingerprints and signatures are the format library's (stage 1 §3.3).
 pub use onedesk_formats::keys::{fingerprint, hex, sha256_hex, unhex, verify};
 
-pub const METHODS: &[&str] = &[
-    method5::IDENTITY_GET,
-    method5::IDENTITY_CREATE,
-    method5::IDENTITY_UPDATE,
-    method5::IDENTITY_DELETE,
-    method5::IDENTITY_EXPORT_CARD,
-    method5::CONTACT_IMPORT_CARD,
-    method5::CONTACT_SET_CHECKED,
-    method5::CONTACT_EXPORT_CARD,
-];
+pub const METHODS: &[&str] = &[method5::IDENTITY_GET, method5::CONTACT_IMPORT_CARD, method5::CONTACT_SET_CHECKED, method5::CONTACT_EXPORT_CARD, method5::CONTACT_CONFIRM_ROTATION, method5::CONTACT_ADD_CARD];
 
-/* ------------------------------------------------------------------ keys */
-
-/// This workspace's identity as the format library's signer: the private key stays here (from the keychain).
-pub struct KernelSigner {
-    pub info: IdentityInfo,
-    key: SigningKey,
-}
-
-impl onedesk_formats::keys::Signer for KernelSigner {
-    fn public_key(&self) -> String {
-        self.info.public_key.clone()
+/// The reason an identity error is shown with.
+pub fn id_error(e: IdError) -> ProtocolError {
+    match e {
+        IdError::Keychain(d) | IdError::Io(d) => err_d(ErrorCode::Internal, d),
+        IdError::Format(f) => format_error(f),
+        IdError::BadRecovery(Some(n)) => err_p(ErrorCode::Invalid, &[("reason", "badRecovery"), ("group", &n.to_string())]),
+        other => invalid(other.reason()),
     }
-    fn name(&self) -> String {
-        self.info.name.clone()
-    }
-    fn sign(&self, message: &[u8]) -> Result<String, onedesk_formats::FormatError> {
-        Ok(hex(&self.key.sign(message).to_bytes()))
-    }
-}
-
-fn clean(s: &str, what: &str, required: bool) -> KResult<String> {
-    let t = s.trim().to_string();
-    if required && t.is_empty() {
-        return Err(invalid_params(what));
-    }
-    if t.chars().count() > MAX_NAME {
-        return Err(invalid_params(format!("{what} is too long")));
-    }
-    Ok(t)
 }
 
 /* ------------------------------------------------------------------ the pipeline's checks */
@@ -103,19 +78,7 @@ pub fn guard(conn: &Connection, cmd: &crate::pipeline::Command) -> KResult<()> {
     }
 }
 
-/// The identity row (`None`: removes it).
-pub fn write_identity(conn: &Connection, id: Option<&IdentityInfo>) -> rusqlite::Result<()> {
-    match id {
-        Some(i) => conn.execute(
-            "INSERT INTO identity (id, name, org, public_key, created_at) VALUES (1, ?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, org = excluded.org, public_key = excluded.public_key, created_at = excluded.created_at",
-            params![i.name, i.org, i.public_key, i.created_at],
-        )?,
-        None => conn.execute("DELETE FROM identity", [])?,
-    };
-    Ok(())
-}
-
+/// The workspace's identity from before stage 2 (never written again).
 pub fn read_identity(conn: &Connection) -> rusqlite::Result<Option<IdentityInfo>> {
     conn.query_row("SELECT name, org, public_key, created_at FROM identity WHERE id = 1", [], |r| {
         let pk: String = r.get(2)?;
@@ -124,42 +87,143 @@ pub fn read_identity(conn: &Connection) -> rusqlite::Result<Option<IdentityInfo>
     .optional()
 }
 
+/// The workspace's owner (身-8): `(root fingerprint, root key)`.
+pub fn read_owner(conn: &Connection) -> rusqlite::Result<Option<(String, String)>> {
+    conn.query_row("SELECT root, root_key FROM owner WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).optional()
+}
+
+pub fn write_owner(conn: &Connection, root: &str, root_key: &str, at: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO owner (id, root, root_key, since) VALUES (1, ?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET root = excluded.root, root_key = excluded.root_key",
+        params![root, root_key, at],
+    )?;
+    Ok(())
+}
+
+/// A person for the protocol.
+pub fn person_info(p: &Person, store: Option<&Store>, this_device: Option<&str>) -> PersonInfo {
+    let reg = store.map(|s| s.registry()).unwrap_or_default();
+    let device = store.and_then(|s| s.device_file());
+    PersonInfo {
+        name: p.name.clone(),
+        org: p.org.clone(),
+        fingerprint: p.root.clone(),
+        public_key: p.root_key.clone(),
+        number: reg.number.clone(),
+        pending_upload: reg.pending_upload || (store.is_some() && reg.number.is_none()),
+        custodian: store.is_some_and(|s| s.custodian()),
+        recovery_confirmed: device.is_some_and(|d| d.recovery_confirmed),
+        devices: p
+            .devices
+            .values()
+            .map(|(c, _)| DeviceInfo {
+                id: c.device.clone(),
+                name: c.name.clone(),
+                since: c.since,
+                revoked_at: p.revoked_at("device", &c.device),
+                this_one: this_device.is_some_and(|d| onedesk_formats::identity::compact(d) == onedesk_formats::identity::compact(&c.device)),
+            })
+            .collect(),
+        previous: p.previous.values().map(|(r, _)| PreviousRoot { fingerprint: r.old.clone(), at: r.at, reason: r.reason.clone() }).collect(),
+    }
+}
+
 impl Inner {
-    /// The keychain account of the private key: no secret name can make it (names have no `#`), so no plugin reaches it.
-    fn key_account(&self) -> String {
-        format!("{}/#identity", self.ws.id)
+    /// The identity folder, when this kernel was given one.
+    pub(crate) fn person_store(&self) -> Option<Store> {
+        self.cfg.identity_dir.as_ref().map(|d| Store::new(d.clone(), self.cfg.secrets.clone()))
+    }
+
+    /// The person this device belongs to (none: no person here, or still waiting to be admitted, or revoked).
+    pub(crate) fn person(&self) -> Option<Person> {
+        let cur = self.person_store()?.current()?;
+        cur.joined().ok().cloned()
+    }
+
+    /// The person as an `IdentityInfo` (what letters and packages name themselves with).
+    pub(crate) fn me(&self) -> KResult<Option<IdentityInfo>> {
+        Ok(self.person().map(|p| IdentityInfo { name: p.name, org: p.org, fingerprint: p.root, public_key: p.root_key, created_at: p.updated_at }))
+    }
+
+    /// `<root>/<device>` (compact fingerprints) of the person and this device, for the operator of a write (核-12).
+    pub(crate) fn who(&self) -> Option<String> {
+        let s = self.person_store()?;
+        let cur = s.current()?;
+        let p = cur.joined().ok()?;
+        Some(format!("{}/{}", onedesk_formats::identity::compact(&p.root), onedesk_formats::identity::compact(&cur.device.device)))
     }
 
     pub(crate) fn identity(&self) -> KResult<Option<IdentityInfo>> {
         self.read(read_identity)
     }
 
-    fn signing_key(&self) -> KResult<Option<(IdentityInfo, SigningKey)>> {
-        let Some(id) = self.identity()? else { return Ok(None) };
-        let Some(seed) = self.cfg.secrets.0.get(&self.key_account()).map_err(|e| err_d(ErrorCode::Internal, e))? else { return Ok(None) };
-        let Some(b) = unhex(&seed).and_then(|b| <[u8; 32]>::try_from(b).ok()) else { return Ok(None) };
-        let key = SigningKey::from_bytes(&b);
-        if hex(key.verifying_key().as_bytes()) != id.public_key {
-            return Ok(None);
+    /// This device signing (stage 2: every new signature). No person: `noIdentity`, or `notUpgraded` when this workspace
+    /// has an identity from before that is not upgraded yet.
+    pub(crate) fn sealer(&self, org: Option<&str>, action: &str) -> KResult<DeviceSealer> {
+        let Some(store) = self.person_store() else { return Err(self.no_person()) };
+        match store.sealer(org, action) {
+            Ok(s) => {
+                self.note_owner(&s);
+                Ok(s)
+            }
+            Err(IdError::NoPerson) => Err(self.no_person()),
+            Err(e) => Err(id_error(e)),
         }
-        Ok(Some((id, key)))
     }
 
-    /// Signs `message` with this workspace's identity: `(identity, signature hex)`; `None` without one.
-    pub(crate) fn sign(&self, message: &[u8]) -> KResult<Option<(IdentityInfo, String)>> {
-        Ok(self.signing_key()?.map(|(id, k)| (id, hex(&k.sign(message).to_bytes()))))
+    fn no_person(&self) -> ProtocolError {
+        let legacy = self.identity().ok().flatten().is_some() && self.cfg.secrets.0.get(&format!("{}{}", self.ws.id, crate::person::LEGACY_SUFFIX)).ok().flatten().is_some();
+        invalid(if legacy { "notUpgraded" } else { "noIdentity" })
     }
 
-    /// This workspace's identity as a signer for the format library; `None` without one.
-    pub(crate) fn signer(&self) -> KResult<Option<KernelSigner>> {
-        Ok(self.signing_key()?.map(|(info, key)| KernelSigner { info, key }))
+    /// The workspace's owner, recorded the first time this device signs or the identity is read here (身-8).
+    fn note_owner(&self, s: &DeviceSealer) {
+        let Ok(None) = self.read(read_owner) else { return };
+        let Some(me) = self.me.upgrade() else { return };
+        let (root, key) = match self.person() {
+            Some(p) => (p.root, p.root_key),
+            None => (s.person.clone(), String::new()),
+        };
+        if key.is_empty() {
+            return;
+        }
+        tokio::spawn(async move {
+            let _ = me.execute(Actor::Core, Command::Owner { root, root_key: key }).await;
+        });
     }
 
-    /// Who a public key is, as this workspace knows it.
+    /// Every root that is ours: the person's, the ones it was before, and this workspace's key from before stage 2.
+    pub(crate) fn my_roots(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if let Some(p) = self.person() {
+            v.push(p.root.clone());
+            v.extend(p.previous_roots());
+        }
+        if let Some(i) = self.identity().ok().flatten() {
+            v.push(i.fingerprint);
+        }
+        v
+    }
+
+    /// Whether a public key (a root) is ours.
+    pub(crate) fn is_mine(&self, public_key: &str) -> bool {
+        fingerprint(public_key).is_some_and(|fp| self.my_roots().contains(&fp))
+    }
+
+    /// What is known of a root here: the person (ours), or a contact's merged card.
+    pub(crate) fn known_person(&self, root: &str) -> Option<Person> {
+        if let Some(p) = self.person().filter(|p| p.root == root) {
+            return Some(p);
+        }
+        let id = self.read(|c| contact_with(c, root)).ok().flatten()?;
+        let row = self.read(|c| store::get(c, &id)).ok().flatten()?;
+        stored_person(&row)
+    }
+
+    /// Who a public key (a root) is, as this workspace knows it.
     pub(crate) fn signed_by(&self, public_key: &str, name: &str) -> SignedBy {
         let fp = fingerprint(public_key).unwrap_or_default();
-        let mine = self.identity().ok().flatten().is_some_and(|i| i.public_key == public_key);
-        let known = if mine {
+        let known = if self.my_roots().contains(&fp) {
             "self".to_string()
         } else {
             match self.read(|c| contact_with(c, &fp)).ok().flatten().and_then(|id| self.read(|c| store::get(c, &id)).ok().flatten()) {
@@ -168,7 +232,32 @@ impl Inner {
                 None => "unknown".into(),
             }
         };
-        SignedBy { name: name.to_string(), fingerprint: fp, known }
+        SignedBy { name: name.to_string(), fingerprint: fp, known, device_name: None, via: None, mark: None }
+    }
+
+    /// `signed_by` with what a signature block says (the device, who did it in an organisation's name, a note).
+    pub(crate) fn signed_by_signing(&self, s: &onedesk_formats::Signing, fallback_name: &str) -> Option<SignedBy> {
+        let onedesk_formats::Signing::Valid { public_key, name, by, .. } = s else { return None };
+        let shown = if by.is_some() && !name.is_empty() { name.as_str() } else { fallback_name };
+        let mut out = self.signed_by(public_key, shown);
+        match by {
+            Some(b) => {
+                out.device_name = Some(b.device_name.clone());
+                if b.org.is_some() {
+                    out.via = Some(b.person_name.clone());
+                }
+                if b.revoked_later {
+                    out.mark = Some("revokedLater".into());
+                }
+            }
+            None => out.mark = Some("direct".into()),
+        }
+        Some(out)
+    }
+
+    /// A signing checked again against the cards kept here (stage 2 §10.2 V6, V7).
+    pub(crate) fn recheck(&self, s: &onedesk_formats::Signing) -> onedesk_formats::Signing {
+        onedesk_formats::seal::recheck(s, &|root: &str| self.known_person(root))
     }
 
     /// Stage 1 (D-5): a plugin package's signature as the confirmation and the plugin page show it: who the key is here
@@ -177,7 +266,7 @@ impl Inner {
         match s {
             onedesk_formats::Signing::Unsigned => PluginSigning { status: "unsigned".into(), ..Default::default() },
             onedesk_formats::Signing::Invalid { why } => PluginSigning { status: "invalid".into(), problem: Some(why.code().into()), ..Default::default() },
-            onedesk_formats::Signing::Valid { public_key, fingerprint, name } => {
+            onedesk_formats::Signing::Valid { public_key, fingerprint, name, by } => {
                 let who = self.signed_by(public_key, name);
                 let contact_name = self.read(|c| contact_with(c, fingerprint)).ok().flatten().and_then(|id| self.read(|c| store::get(c, &id)).ok().flatten()).map(|r| r.name);
                 PluginSigning {
@@ -188,6 +277,9 @@ impl Inner {
                     known: Some(who.known),
                     contact_name,
                     problem: None,
+                    device_name: by.as_ref().map(|b| b.device_name.clone()),
+                    via: by.as_ref().filter(|b| b.org.is_some()).map(|b| b.person_name.clone()),
+                    mark: by.as_ref().filter(|b| b.revoked_later).map(|_| "revokedLater".to_string()),
                 }
             }
         }
@@ -200,28 +292,43 @@ impl Inner {
             serde_json::to_value(v).map_err(internal)
         }
         match m {
-            method5::IDENTITY_GET => to(self.identity()?),
-            method5::IDENTITY_CREATE => {
-                let p: IdentityParams = crate::kernel::parse(params)?;
-                to(Some(self.identity_create(p).await?))
-            }
-            method5::IDENTITY_UPDATE => {
-                let p: IdentityParams = crate::kernel::parse(params)?;
-                to(Some(self.identity_update(p).await?))
-            }
-            method5::IDENTITY_DELETE => {
-                self.identity_delete().await?;
-                Ok(Value::Null)
-            }
-            method5::IDENTITY_EXPORT_CARD => {
-                let p: CardPathParams = crate::kernel::parse(params)?;
-                let card = self.own_card()?.ok_or_else(|| invalid("noIdentity"))?;
-                write_card(&p.path, &card)?;
-                Ok(Value::Null)
+            method5::IDENTITY_GET => {
+                let store = self.person_store();
+                let person = self.person();
+                if let (Some(p), Ok(None)) = (&person, self.read(read_owner)) {
+                    self.execute(Actor::Core, Command::Owner { root: p.root.clone(), root_key: p.root_key.clone() }).await?;
+                }
+                let owner = self.read(read_owner)?.map(|(r, _)| r);
+                let this = store.as_ref().and_then(|s| s.device_file()).map(|d| d.device);
+                let owner_is_me = owner.as_ref().is_some_and(|o| self.my_roots().contains(o));
+                to(WorkspaceIdentity { person: person.as_ref().map(|p| person_info(p, store.as_ref(), this.as_deref())), owner, legacy: self.identity()?, owner_is_me })
             }
             method5::CONTACT_IMPORT_CARD => {
                 let p: CardPathParams = crate::kernel::parse(params)?;
-                to(self.contact_import(&p.path).await?)
+                let meta = std::fs::metadata(&p.path).map_err(|_| not_found("file"))?;
+                if !meta.is_file() || meta.len() > card2::MAX_CARD2_BYTES {
+                    return Err(invalid("badCard"));
+                }
+                let bytes = std::fs::read(&p.path).map_err(|_| not_found("file"))?;
+                to(self.contact_import(&bytes, None).await?)
+            }
+            method5::CONTACT_ADD_CARD => {
+                let p: CardJsonParams = crate::kernel::parse(params)?;
+                to(self.contact_import(p.card.as_bytes(), p.number.as_deref()).await?)
+            }
+            method5::CONTACT_CONFIRM_ROTATION => {
+                let p: ContactRotationParams = crate::kernel::parse(params)?;
+                let old = self.contact_row(&p.old)?;
+                let new = self.contact_row(&p.new)?;
+                let checked = old.body.get("checked").cloned().unwrap_or(json!(false));
+                let mut nb = JsonMap::new();
+                nb.insert("checked".into(), checked);
+                nb.insert("replaces".into(), old.body.get("fingerprint").cloned().unwrap_or(Value::Null));
+                self.execute(Actor::User, Command::Update { id: new.id.clone(), changes: Changes { body: nb, ..Default::default() }, basis: None, overwrite: vec![] }).await?;
+                let mut ob = JsonMap::new();
+                ob.insert("replacedBy".into(), new.body.get("fingerprint").cloned().unwrap_or(Value::Null));
+                self.execute(Actor::User, Command::Update { id: old.id, changes: Changes { body: ob, ..Default::default() }, basis: None, overwrite: vec![] }).await?;
+                to(ContactImportResult { id: new.id, created: false, rotated: None })
             }
             method5::CONTACT_SET_CHECKED => {
                 let p: ContactCheckedParams = crate::kernel::parse(params)?;
@@ -233,90 +340,95 @@ impl Inner {
             method5::CONTACT_EXPORT_CARD => {
                 let p: ContactCardParams = crate::kernel::parse(params)?;
                 let row = self.contact_row(&p.id)?;
-                let card = row.body.get("card").cloned().and_then(|c| serde_json::from_value::<Card>(c).ok()).ok_or_else(|| invalid("noCard"))?;
-                write_card(&p.path, &card)?;
+                let card = row.body.get("card").cloned().ok_or_else(|| invalid("noCard"))?;
+                let bytes = if card.get("format").and_then(Value::as_u64) == Some(1) {
+                    let c: Card = serde_json::from_value(card).map_err(|_| invalid("noCard"))?;
+                    onedesk_formats::card::to_bytes(&c)
+                } else {
+                    let s: Stored = serde_json::from_value(card).map_err(|_| invalid("noCard"))?;
+                    card2::to_bytes(&s.card())
+                };
+                write_file(&p.path, &bytes)?;
                 Ok(Value::Null)
             }
             _ => Err(err_p(ErrorCode::UnknownMethod, &[("method", m)])),
         }
     }
 
-    async fn identity_create(&self, p: IdentityParams) -> KResult<IdentityInfo> {
-        if self.identity()?.is_some() {
-            return Err(err_p(ErrorCode::Conflict, &[("reason", "exists")]));
-        }
-        let name = clean(p.name.as_deref().unwrap_or(""), "name", true)?;
-        let org = clean(p.org.as_deref().unwrap_or(""), "org", false)?;
-        let mut seed = [0u8; 32];
-        getrandom::fill(&mut seed).map_err(|e| err_d(ErrorCode::Internal, e.to_string()))?;
-        let key = SigningKey::from_bytes(&seed);
-        let public_key = hex(key.verifying_key().as_bytes());
-        // The private key first: a row without its key would sign nothing.
-        self.cfg.secrets.0.set(&self.key_account(), &hex(&seed)).map_err(|e| err_d(ErrorCode::Internal, e))?;
-        let info = IdentityInfo { name, org, fingerprint: fingerprint(&public_key).unwrap_or_default(), public_key, created_at: now_ms() };
-        self.execute(Actor::User, Command::Identity { info: Some(info.clone()), op: "identity.create".into() }).await?;
-        Ok(info)
-    }
-
-    async fn identity_update(&self, p: IdentityParams) -> KResult<IdentityInfo> {
-        let mut info = self.identity()?.ok_or_else(|| invalid("noIdentity"))?;
-        if let Some(n) = &p.name {
-            info.name = clean(n, "name", true)?;
-        }
-        if let Some(o) = &p.org {
-            info.org = clean(o, "org", false)?;
-        }
-        self.execute(Actor::User, Command::Identity { info: Some(info.clone()), op: "identity.update".into() }).await?;
-        Ok(info)
-    }
-
-    async fn identity_delete(&self) -> KResult<()> {
-        if self.identity()?.is_none() {
-            return Ok(());
-        }
-        self.execute(Actor::User, Command::Identity { info: None, op: "identity.delete".into() }).await?;
-        self.cfg.secrets.0.delete(&self.key_account()).map_err(|e| err_d(ErrorCode::Internal, e))?;
-        Ok(())
-    }
-
-    /// This workspace's card, signed by itself.
-    fn own_card(&self) -> KResult<Option<Card>> {
-        let Some(s) = self.signer()? else { return Ok(None) };
-        let (name, org, at) = (s.info.name.clone(), s.info.org.clone(), s.info.created_at);
-        onedesk_formats::card::make(&s, &name, &org, at).map(Some).map_err(format_error)
-    }
-
     fn contact_row(&self, id: &str) -> KResult<Row> {
         self.read(|c| store::get(c, id))?.filter(|r| r.kind == store::KIND_CONTACT).ok_or_else(|| not_found("contact"))
     }
 
-    /// An identity card into the contacts: checked against its own signature; one contact per fingerprint (a newer card
-    /// of the same key brings its name; whether it was checked stays).
-    async fn contact_import(&self, path: &str) -> KResult<ContactImportResult> {
-        let meta = std::fs::metadata(path).map_err(|_| not_found("file"))?;
-        if !meta.is_file() || meta.len() > MAX_CARD_BYTES {
-            return Err(invalid("badCard"));
-        }
-        let card = onedesk_formats::card::read(&std::fs::read(path).map_err(|_| not_found("file"))?).map_err(format_error)?;
-        if self.identity()?.is_some_and(|i| i.public_key == card.public_key) {
+    /// An identity card into the contacts (stage 2: format 1 or 2). One contact per root; a newer card of the same root
+    /// is merged in (its devices, revocations; the name by serial); a card of someone who changed keys is a new contact
+    /// the user is asked about (身-14).
+    async fn contact_import(&self, bytes: &[u8], number: Option<&str>) -> KResult<ContactImportResult> {
+        let card = card2::read_any(bytes).map_err(format_error)?;
+        let root_key = card.root_key().to_string();
+        if self.is_mine(&root_key) {
             return Err(invalid("ownCard"));
         }
-        self.contact_put(&card.public_key, &card.name, &card.org, "card", Some(&card)).await
+        match card {
+            AnyCard::V1(c) => self.contact_put(&c.public_key, &c.name.clone(), &c.org.clone(), "card", Some(serde_json::to_value(&c).map_err(internal)?), None, number).await,
+            AnyCard::V2(p) => self.contact_person(&p, "card", number).await,
+        }
     }
 
-    /// Adds (or updates) the contact of a public key; `source`: `card`, `package`.
-    pub(crate) async fn contact_put(&self, public_key: &str, name: &str, org: &str, source: &str, card: Option<&Card>) -> KResult<ContactImportResult> {
+    /// A person's card into the contacts (`source`: `card`, `package`, `registry`).
+    pub(crate) async fn contact_person(&self, p: &Person, source: &str, number: Option<&str>) -> KResult<ContactImportResult> {
+        let existing = self.read(|c| contact_with(c, &p.root))?;
+        let merged = match existing.as_ref().and_then(|id| self.read(|c| store::get(c, id)).ok().flatten()).and_then(|r| stored_person(&r)) {
+            Some(mut old) => {
+                old.merge(p).map_err(format_error)?;
+                old
+            }
+            None => p.clone(),
+        };
+        let card = serde_json::to_value(Stored::of(&merged)).map_err(internal)?;
+        let mut out = self.contact_put(&merged.root_key, &merged.name, &merged.org, source, Some(card), Some(merged.serial), number).await?;
+        if out.created {
+            // Someone already here who changed keys to this one (身-14 second row): ask once.
+            for old_root in merged.previous_roots() {
+                if merged.relation(&old_root) != Relation::Rotated {
+                    continue;
+                }
+                if let Some(old_id) = self.read(|c| contact_with(c, &old_root))? {
+                    let old = self.contact_row(&old_id)?;
+                    if !old.body.contains_key("replacedBy") {
+                        out.rotated = Some(RotationAsk { old: old_id, name: merged.name.clone(), old_fingerprint: old_root, new_fingerprint: merged.root.clone() });
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Adds (or updates) the contact of a public key; `source`: `card`, `package`, `registry`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn contact_put(&self, public_key: &str, name: &str, org: &str, source: &str, card: Option<Value>, serial: Option<u64>, number: Option<&str>) -> KResult<ContactImportResult> {
         let fp = fingerprint(public_key).ok_or_else(|| invalid("badCard"))?;
         if let Some(id) = self.read(|c| contact_with(c, &fp))? {
-            // Only a card brings a new name (a package says only who published it).
+            // Only a card brings a new name (a package says only who published it), and only one not older.
             if let Some(card) = card {
+                let row = self.contact_row(&id)?;
+                let seen = row.body.get("serial").and_then(Value::as_u64).unwrap_or(0);
                 let mut body: JsonMap = Default::default();
-                body.insert("org".into(), json!(card.org));
-                body.insert("card".into(), serde_json::to_value(card).map_err(internal)?);
-                let changes = Changes { name: Some(card.name.clone()), body, ..Default::default() };
+                body.insert("card".into(), card);
+                let newer = serial.is_none_or(|s| s >= seen);
+                if newer {
+                    body.insert("org".into(), json!(org));
+                }
+                if let Some(s) = serial {
+                    body.insert("serial".into(), json!(s.max(seen)));
+                }
+                if let Some(n) = number {
+                    body.insert("number".into(), json!(n));
+                }
+                let changes = Changes { name: newer.then(|| name.trim().chars().take(MAX_NAME).collect()), body, ..Default::default() };
                 self.execute(Actor::User, Command::Update { id: id.clone(), changes, basis: None, overwrite: vec![] }).await?;
             }
-            return Ok(ContactImportResult { id, created: false });
+            return Ok(ContactImportResult { id, created: false, rotated: None });
         }
         let mut body = JsonMap::new();
         body.insert("publicKey".into(), json!(public_key));
@@ -325,18 +437,47 @@ impl Inner {
         body.insert("checked".into(), json!(false));
         body.insert("source".into(), json!(source));
         if let Some(c) = card {
-            body.insert("card".into(), serde_json::to_value(c).map_err(internal)?);
+            body.insert("card".into(), c);
+        }
+        if let Some(s) = serial {
+            body.insert("serial".into(), json!(s));
+        }
+        if let Some(n) = number {
+            body.insert("number".into(), json!(n));
         }
         let n = NewResource { kind: store::KIND_CONTACT.into(), tree: None, parent: None, name: name.trim().chars().take(MAX_NAME).collect(), description: String::new(), tags: vec![], body, plugin_version: None };
         let out = self.execute(Actor::User, Command::Create(n)).await?;
-        Ok(ContactImportResult { id: out.id.ok_or_else(|| internal("no id"))?, created: true })
+        Ok(ContactImportResult { id: out.id.ok_or_else(|| internal("no id"))?, created: true, rotated: None })
+    }
+
+    /// What a signed thing that came in tells about its signer: their carried card merged into the contact (身-14
+    /// first row: new devices and revocations are taken without asking). Nothing for our own, or format 1.
+    pub(crate) async fn learn_from(&self, s: &onedesk_formats::Signing) {
+        let onedesk_formats::Signing::Valid { by: Some(b), .. } = s else { return };
+        for c in [b.card.as_ref(), b.org_card.as_ref()].into_iter().flatten() {
+            let Ok(p) = Person::open(c) else { continue };
+            if self.my_roots().contains(&p.root) {
+                continue;
+            }
+            let _ = self.contact_person(&p, "package", None).await;
+        }
     }
 }
 
-fn write_card(path: &str, card: &Card) -> KResult<()> {
+/// A contact's kept card, as a person (format 2 only).
+pub fn stored_person(row: &Row) -> Option<Person> {
+    let card = row.body.get("card")?;
+    if card.get("format").and_then(Value::as_u64) != Some(card2::CARD_FORMAT_2) {
+        return None;
+    }
+    let s: Stored = serde_json::from_value(card.clone()).ok()?;
+    Person::from_stored(&s.card(), &s.extra).ok()
+}
+
+fn write_file(path: &str, bytes: &[u8]) -> KResult<()> {
     let p = std::path::Path::new(path);
     if !p.is_absolute() {
         return Err(invalid_params("path"));
     }
-    std::fs::write(p, onedesk_formats::card::to_bytes(card)).map_err(|e| err_d(ErrorCode::Internal, e.to_string()))
+    std::fs::write(p, bytes).map_err(|e| err_d(ErrorCode::Internal, e.to_string()))
 }

@@ -1887,8 +1887,12 @@ pub struct PluginSigning {
     pub known: Option<String>,
     /// valid: the name in the contacts when the key is there (checked or not).
     pub contact_name: Option<String>,
-    /// invalid: why (`badSignature`, `tooNew`).
+    /// invalid: why (`badSignature`, `tooNew`, stage 2: `revokedDevice`, `notMember`, `memberExpired`).
     pub problem: Option<String>,
+    /// Stage 2, valid: the device that signed; who did it when signed in an organisation's name; `revokedLater`.
+    pub device_name: Option<String>,
+    pub via: Option<String>,
+    pub mark: Option<String>,
 }
 
 #[skip_serializing_none]
@@ -2178,6 +2182,8 @@ pub struct AppInstallParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub request: Option<String>,
+    /// Stage 2 (身-14): the root the user agreed to (a publisher's confirmed key change, or one checked by hand).
+    pub accept_root: Option<String>,
 }
 
 /// `plugin.confirmPermissions` (D312): the fingerprint the user confirmed.
@@ -2330,18 +2336,17 @@ pub mod method5 {
     /// D487 §35 (K19): `{ path, parent? }` → `{ resource }`: a letter put under `parent` (a kind that takes letters), or
     /// a reply taken by the letter it answers. The user's only.
     pub const LETTER_RECEIVE: &str = "letter.receive";
-    /// D487 §33 (K18): `{}` → `IdentityInfo | null`: this workspace's identity.
+    /// Stage 2: `{}` → `WorkspaceIdentity`: the person this device belongs to (as the worker reads the identity folder),
+    /// this workspace's owner and its identity from before stage 2. Making and changing the person is the main
+    /// process's (`method_id::*`).
     pub const IDENTITY_GET: &str = "identity.get";
-    /// D487 §33 (K18): `IdentityParams` (name required) → `IdentityInfo`: makes the identity (a new key pair).
-    pub const IDENTITY_CREATE: &str = "identity.create";
-    /// D487 §33 (K18): `IdentityParams` → `IdentityInfo`: a new name or organisation (the key stays).
-    pub const IDENTITY_UPDATE: &str = "identity.update";
-    /// D487 §33 (K18): `{}` → `null`: the identity and its private key are deleted.
-    pub const IDENTITY_DELETE: &str = "identity.delete";
-    /// D487 §33 (K18): `CardPathParams` → `null`: writes this workspace's identity card (`.odid`).
-    pub const IDENTITY_EXPORT_CARD: &str = "identity.exportCard";
-    /// D487 §33 (K18): `CardPathParams` → `ContactImportResult`: an identity card into the contacts.
+    /// D487 §33 (K18), stage 2: `CardPathParams` → `ContactImportResult`: an identity card (format 1 or 2) into the
+    /// contacts.
     pub const CONTACT_IMPORT_CARD: &str = "contact.importCard";
+    /// Stage 2 (身-14): `ContactRotationParams` → `ContactImportResult`: the user confirms that a contact changed keys.
+    pub const CONTACT_CONFIRM_ROTATION: &str = "contact.confirmRotation";
+    /// Stage 2: `CardJsonParams` → `ContactImportResult`: a card looked up by identity number into the contacts.
+    pub const CONTACT_ADD_CARD: &str = "contact.addCard";
     /// D487 §33 (K18): `ContactCheckedParams` → `null`: the user checked (or no longer vouches for) a fingerprint.
     pub const CONTACT_SET_CHECKED: &str = "contact.setChecked";
     /// D487 §33 (K18): `ContactCardParams` → `null`: writes a contact's identity card.
@@ -2562,6 +2567,7 @@ pub struct StampInfo {
 
 /// D487 §33 (K18): who signed: the name the identity had then, its fingerprint, and whether it is this workspace's own
 /// (`self`), a contact whose fingerprint was checked (`checked`), one not checked (`unchecked`), or not known (`unknown`).
+#[skip_serializing_none]
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -2569,6 +2575,14 @@ pub struct SignedBy {
     pub name: String,
     pub fingerprint: String,
     pub known: String,
+    /// Stage 2: the device that signed (its name), and in an organisation's name, who did it (`via`).
+    #[ts(optional)]
+    pub device_name: Option<String>,
+    #[ts(optional)]
+    pub via: Option<String>,
+    /// Stage 2 (`mark`): `revokedLater` (the device was revoked after it signed), `direct` (an old signature by the root).
+    #[ts(optional)]
+    pub mark: Option<String>,
 }
 
 /// D487 §33 (K18): this workspace's identity (the private key is only in the keychain).
@@ -2615,13 +2629,210 @@ pub struct ContactCheckedParams {
     pub checked: bool,
 }
 
-/// What importing an identity card did: the contact, whether it is new.
+/// What importing an identity card did: the contact, whether it is new; stage 2: `rotated` when the card is of a
+/// contact who changed keys (with a proof signed by the old key) — the user confirms with `contact.confirmRotation`.
+#[skip_serializing_none]
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct ContactImportResult {
     pub id: String,
     pub created: bool,
+    #[ts(optional)]
+    pub rotated: Option<RotationAsk>,
+}
+
+/// Stage 2 (身-14): a contact (`old`, the contact's id) changed keys; the new card is the contact `id` of the result.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RotationAsk {
+    pub old: String,
+    pub name: String,
+    pub old_fingerprint: String,
+    pub new_fingerprint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ContactRotationParams {
+    /// The contact with the old key.
+    pub old: String,
+    /// The contact with the new key.
+    pub new: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CardJsonParams {
+    /// A card file's content (JSON text), e.g. from `app.identityLookup`.
+    pub card: String,
+    #[serde(default)]
+    pub number: Option<String>,
+}
+
+/* ------------------------------------------------------------------ stage 2: the person's identity */
+
+/// Stage 2 (身-28): the person's identity on this device, as the main process keeps it.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AppIdentity {
+    #[ts(optional)]
+    pub person: Option<PersonInfo>,
+    #[ts(optional)]
+    pub this_device: Option<DeviceInfo>,
+    /// A login request is out; waiting for another device to agree.
+    pub waiting: bool,
+    /// Keys from before stage 2 wait to be upgraded.
+    pub upgrade: bool,
+    /// This device was revoked.
+    pub revoked: bool,
+    pub orgs: Vec<OrgInfo>,
+    /// The registry's address.
+    pub registry: String,
+}
+
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PersonInfo {
+    pub name: String,
+    pub org: String,
+    pub fingerprint: String,
+    pub public_key: String,
+    /// The identity number (none until registered).
+    #[ts(optional)]
+    pub number: Option<String>,
+    /// The card is waiting to be sent to the registry.
+    pub pending_upload: bool,
+    /// This device can agree (holds the root).
+    pub custodian: bool,
+    pub recovery_confirmed: bool,
+    pub devices: Vec<DeviceInfo>,
+    pub previous: Vec<PreviousRoot>,
+}
+
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub since: i64,
+    #[ts(optional)]
+    pub revoked_at: Option<i64>,
+    pub this_one: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PreviousRoot {
+    pub fingerprint: String,
+    pub at: i64,
+    pub reason: String,
+}
+
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OrgInfo {
+    pub name: String,
+    pub fingerprint: String,
+    #[ts(optional)]
+    pub number: Option<String>,
+    /// Its root is on this device.
+    pub custodian: bool,
+    /// What this person may do in its name.
+    pub may: Vec<String>,
+}
+
+/// Stage 2 (身-10): the keys from before stage 2 and the workspaces they are in.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct UpgradePlan {
+    pub keys: Vec<LegacyKey>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LegacyKey {
+    pub fingerprint: String,
+    /// Names of the workspaces it is in.
+    pub workspaces: Vec<String>,
+}
+
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RecoveryCard {
+    pub name: String,
+    #[ts(optional)]
+    pub number: Option<String>,
+    pub fingerprint: String,
+    pub groups: Vec<String>,
+    pub made_at: i64,
+}
+
+/// A device asking to log in with this identity (shown on a device that can agree).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LoginRequest {
+    pub device: String,
+    pub name: String,
+    pub check: String,
+    pub at: i64,
+}
+
+/// Stage 2: what the worker knows of the person, and this workspace's owner.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WorkspaceIdentity {
+    #[ts(optional)]
+    pub person: Option<PersonInfo>,
+    /// This workspace's owner (a root fingerprint).
+    #[ts(optional)]
+    pub owner: Option<String>,
+    /// This workspace's identity from before stage 2.
+    #[ts(optional)]
+    pub legacy: Option<IdentityInfo>,
+    pub owner_is_me: bool,
+}
+
+/// Stage 2: parameters of the main process's identity methods (`method_id`). Each method takes the fields it needs.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct IdentityOpParams {
+    pub name: Option<String>,
+    pub org: Option<String>,
+    pub device_name: Option<String>,
+    /// A root fingerprint (upgrade: the key chosen; recovery: an organisation's).
+    pub root: Option<String>,
+    pub number: Option<String>,
+    pub device: Option<String>,
+    pub check: Option<String>,
+    pub code: Option<String>,
+    pub custodian: Option<bool>,
+    pub at: Option<i64>,
+    pub reason: Option<String>,
+    pub path: Option<String>,
+    /// Recovery confirmation: `[group (1-based), text]`.
+    pub answers: Option<Vec<(u32, String)>>,
 }
 
 /// D487 §23 (K6): a stamp put on (`stamp`) or all taken off (`unstamp`, with the reason); `rev` is the resource's
@@ -3571,4 +3782,67 @@ mod tests {
         let r: Request = serde_json::from_str(r#"{"id":1,"method":"tree.list"}"#).unwrap();
         assert!(r.params.is_null() && r.client.is_none());
     }
+}
+
+/// Stage 2 (第六章, design §13.1): the main process's identity methods (the shell calls them; never a plugin).
+pub mod method_id {
+    /// `{}` → `AppIdentity`.
+    pub const IDENTITY: &str = "app.identity";
+    /// `{ name, org?, deviceName? }` → `AppIdentity`: a new person on this device (身-1).
+    pub const CREATE: &str = "app.identityCreate";
+    /// `{}` → `UpgradePlan`: keys from before stage 2 (身-10).
+    pub const UPGRADE_PLAN: &str = "app.identityUpgradePlan";
+    /// `{ root, name, org?, deviceName? }` → `AppIdentity`: the key `root` becomes the person's root; the others sign a
+    /// key change to it.
+    pub const UPGRADE: &str = "app.identityUpgrade";
+    /// `{ root? }` → `RecoveryCard`: the recovery code of the person (or of an organisation `root`), where it is held.
+    pub const RECOVERY_CODE: &str = "app.recoveryCode";
+    /// `{ answers }` → `{ ok }`: two groups typed back.
+    pub const RECOVERY_CONFIRM: &str = "app.recoveryConfirm";
+    /// `{ root?, path }` → `null`: the recovery card as a text file.
+    pub const RECOVERY_EXPORT: &str = "app.recoveryExport";
+    /// `{ name?, org? }` → `AppIdentity` (on a device that can agree).
+    pub const RENAME: &str = "app.identityRename";
+    /// `{ root?, path }` → `null`: the person's (or an organisation's) card.
+    pub const EXPORT_CARD: &str = "app.identityExportCard";
+    /// `{ number }` → `{ card }` (a card file's JSON text): looked up at the registry.
+    pub const LOOKUP: &str = "app.identityLookup";
+    /// `{ number, deviceName }` → `{ check }`: this device asks to log in (身-6).
+    pub const LOGIN_START: &str = "app.loginStart";
+    /// `{}` → `AppIdentity`: looks whether a device that can agree has agreed.
+    pub const LOGIN_POLL: &str = "app.loginPoll";
+    /// `{}` → `null`.
+    pub const LOGIN_CANCEL: &str = "app.loginCancel";
+    /// `{}` → `LoginRequest[]` (on a device that can agree).
+    pub const LOGIN_REQUESTS: &str = "app.loginRequests";
+    /// `{ device, check }` → `AppIdentity`.
+    pub const LOGIN_APPROVE: &str = "app.loginApprove";
+    /// `{ device }` → `null`.
+    pub const LOGIN_REJECT: &str = "app.loginReject";
+    /// `{ code, custodian, deviceName, number? }` → `AppIdentity`: joins with the recovery code.
+    pub const RECOVERY_JOIN: &str = "app.recoveryJoin";
+    /// `{ device, at, reason, code? }` → `AppIdentity` (身-12).
+    pub const DEVICE_REVOKE: &str = "app.deviceRevoke";
+    /// `{ device, name }` → `AppIdentity`.
+    pub const DEVICE_RENAME: &str = "app.deviceRename";
+    /// `{ code }` → `AppIdentity`: this device can agree from now on.
+    pub const CUSTODIAN_JOIN: &str = "app.custodianJoin";
+    /// `{}` → `AppIdentity`.
+    pub const CUSTODIAN_LEAVE: &str = "app.custodianLeave";
+    /// `{}` → `RecoveryCard`: a new root made (not used yet) and its recovery code, for `ROTATE` (身-13).
+    pub const ROTATE_PREPARE: &str = "app.identityRotatePrepare";
+    /// `{ reason, code?, answers }` → `AppIdentity`.
+    pub const ROTATE: &str = "app.identityRotate";
+    /// `{}` → `null`.
+    pub const DELETE: &str = "app.identityDelete";
+    /// `{ name }` → `AppIdentity` (身-20).
+    pub const ORG_CREATE: &str = "app.orgCreate";
+    /// `{ code, number }` → `AppIdentity`.
+    pub const ORG_JOIN: &str = "app.orgJoin";
+    /// `{}` → `null`: sends what is waiting to the registry now.
+    pub const SYNC: &str = "app.identitySync";
+    /// Event: the identity changed (`AppIdentity`).
+    pub const CHANGED: &str = "app.identityChanged";
+    /// Event: a device asks to log in (`LoginRequest`), on a device that can agree.
+    pub const LOGIN_REQUESTED: &str = "app.loginRequested";
 }

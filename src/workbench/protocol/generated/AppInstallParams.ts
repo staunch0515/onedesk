@@ -11,4 +11,8 @@ publicKey?: string,
 /**
  * Stage 1 (D-5): the install request this is for, when another plugin asked.
  */
-request?: string, };
+request?: string, 
+/**
+ * Stage 2 (身-14): the root the user agreed to (a publisher's confirmed key change, or one checked by hand).
+ */
+acceptRoot: string | null, };

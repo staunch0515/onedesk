@@ -165,7 +165,7 @@ test("a plugin written as a book: the check, the tests, trying it out, building 
   await open(page, "Build");
   await action(page, "Try it out").click();
   await expect(page.getByText("Building signs with the workspace's identity").first()).toBeVisible({ timeout: 30_000 });
-  await call(page, "identity.create", { name: "Zhang" });
+  await call(page, "app.identityCreate", { name: "Zhang" });
   await page.reload();
   await open(page, "Build");
   await action(page, "Try it out").click();

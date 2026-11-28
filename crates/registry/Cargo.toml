@@ -1,0 +1,23 @@
+[package]
+name = "onedesk-registry"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The identity registry (stage 2, design §8): hands out identity numbers, finds cards, passes login requests on, announces revocations. Keeps no private key."
+
+# Stage 2 (design §17.3): all already in Cargo.lock; no new package.
+[dependencies]
+onedesk-formats.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+tokio.workspace = true
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+getrandom = "0.3"
+
+[dev-dependencies]
+tempfile.workspace = true
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }

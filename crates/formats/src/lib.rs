@@ -10,11 +10,18 @@
 //! a format only optional keys are added and unknown ones are ignored; signatures cover the bytes as they are; a format
 //! sent out never changes its meaning; older formats are read, never written, their code frozen and guarded by samples.
 
+pub mod b32;
 pub mod card;
+pub mod card2;
+pub mod doc;
+pub mod envelope;
 pub mod error;
+pub mod identity;
 pub mod keys;
 pub mod package;
 pub mod plugin;
+pub mod recovery;
+pub mod seal;
 pub mod sigfile;
 pub mod zip;
 // Kept for later stages: `releases` (stage 3, the release list), `sync` (stage 4, the parts of a sync box).

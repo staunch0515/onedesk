@@ -11,7 +11,8 @@ use crate::keys::{self, Signer};
 pub const SIGFILE: &str = "signature.json";
 pub const SIGFILE_FORMAT: u64 = 1;
 
-/// The content of `signature.json`. Unknown keys are ignored (R3); stage 2 adds the device certificate here.
+/// The content of `signature.json` format 1 (read only since stage 2, R7: a key signs directly). Format 2 is
+/// [`crate::seal::SealFile`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SigFile {
@@ -28,7 +29,9 @@ pub struct SigFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signing {
     Unsigned,
-    Valid { public_key: String, fingerprint: String, name: String },
+    /// `public_key`, `fingerprint`, `name`: whose it is (format 2: the person or organisation signed in the name of —
+    /// their root). `by`: format 2's device, person and organisation; `None` for format 1 (the root signed directly).
+    Valid { public_key: String, fingerprint: String, name: String, by: Option<Box<crate::seal::By>> },
     /// `BadSignature`, `TooNew`, `BadJson`, `Schema`.
     Invalid { why: Reason },
 }
@@ -71,12 +74,19 @@ pub fn entries_message(domain: &str, header: &[&str], files: &[(&str, &[u8])]) -
     s
 }
 
-/// Reads a `signature.json` and checks it against `message`.
+/// Reads a `signature.json` and checks it against `message`, for publishing (`action` of [`check_for`]).
 pub fn check(sigfile: &[u8], message: &[u8]) -> Signing {
+    check_for(sigfile, message, "publish")
+}
+
+/// Reads a `signature.json` of either format and checks it against `message`; `action` is what an organisation's
+/// membership must allow (format 2: `publish`, `stamp`, `letters`).
+pub fn check_for(sigfile: &[u8], message: &[u8], action: &str) -> Signing {
     let invalid = |why| Signing::Invalid { why };
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(sigfile) else { return invalid(Reason::BadJson) };
     match v.get("format").and_then(serde_json::Value::as_u64) {
-        Some(f) if f > SIGFILE_FORMAT => return invalid(Reason::TooNew { what: "signature", format: f, known: SIGFILE_FORMAT }),
+        Some(f) if f > crate::seal::SEAL_FORMAT => return invalid(Reason::TooNew { what: "signature", format: f, known: crate::seal::SEAL_FORMAT }),
+        Some(crate::seal::SEAL_FORMAT) => return crate::seal::verify(&v, message, action),
         Some(SIGFILE_FORMAT) => {}
         _ => return invalid(Reason::Schema("format")),
     }
@@ -84,10 +94,11 @@ pub fn check(sigfile: &[u8], message: &[u8]) -> Signing {
     if keys::fingerprint(&s.public_key).as_deref() != Some(s.fingerprint.as_str()) || !keys::verify(&s.public_key, message, &s.signature) {
         return invalid(Reason::BadSignature);
     }
-    Signing::Valid { public_key: s.public_key, fingerprint: s.fingerprint, name: s.publisher }
+    Signing::Valid { public_key: s.public_key, fingerprint: s.fingerprint, name: s.publisher, by: None }
 }
 
-/// A `signature.json` for `message`, signed by `signer` (indented JSON, as the program book has always written it).
+/// A `signature.json` of format 1 for `message`, signed by `signer` directly. Since stage 2 OneDesk writes format 2
+/// ([`crate::seal::make`]); this stays for tests and for making samples of the old format.
 pub fn make(signer: &dyn Signer, message: &[u8]) -> Result<Vec<u8>, FormatError> {
     let public_key = signer.public_key();
     let fingerprint = keys::fingerprint(&public_key).ok_or_else(|| FormatError::with(Reason::Schema("publicKey"), "not a public key"))?;
@@ -118,8 +129,8 @@ mod tests {
         assert_eq!(check(&serde_json::to_vec(&w).unwrap(), msg.as_bytes()), Signing::Invalid { why: Reason::BadSignature });
         // A newer format.
         let mut w = v.clone();
-        w["format"] = serde_json::json!(2);
-        assert_eq!(check(&serde_json::to_vec(&w).unwrap(), msg.as_bytes()), Signing::Invalid { why: Reason::TooNew { what: "signature", format: 2, known: 1 } });
+        w["format"] = serde_json::json!(3);
+        assert_eq!(check(&serde_json::to_vec(&w).unwrap(), msg.as_bytes()), Signing::Invalid { why: Reason::TooNew { what: "signature", format: 3, known: 2 } });
         assert_eq!(check(b"{", msg.as_bytes()), Signing::Invalid { why: Reason::BadJson });
         assert!(matches!(check(br#"{"format":1}"#, msg.as_bytes()), Signing::Invalid { why: Reason::Schema(_) }));
         // The name is not covered: changing it keeps the signature valid.

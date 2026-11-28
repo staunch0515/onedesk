@@ -54,7 +54,7 @@ test.beforeAll(async () => {
   mkdirSync(pkgs);
   make("com.example.signed", "0.1.0", true);
   make("com.example.changed", "0.1.0", true, (d) => writeFileSync(path.join(d, "main.js"), readFileSync(path.join(d, "main.js"), "utf8") + "\n// changed\n"));
-  make("com.example.plain", "0.1.0", false);
+  make("net.example.plain", "0.1.0", false);
   host = await startHost(path.join(base, "data"));
 });
 test.afterAll(async () => {
@@ -105,7 +105,7 @@ test("the confirmation names the signer, refuses a changed package, and marks an
   // Never signed (the market comes with OneDesk, so it may still ask): a warning of its own. (After a request that
   // ended without an install, the same plugin waits 30 s before asking again, D349.)
   await page.waitForTimeout(31_000);
-  dialog = await openDialogFor(page, "com.example.plain");
+  dialog = await openDialogFor(page, "net.example.plain");
   await expect(dialog).toContainText("Not signed.");
   await expect(dialog).toContainText("Every later version of this plugin will need your confirmation.");
   await shot(page, "unsigned");

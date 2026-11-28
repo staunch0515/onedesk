@@ -1,0 +1,1006 @@
+//! Stage 2 (第六章, design `docs/blueprint/stages/2-identity.md` §7, §9): the person's identity. It belongs to no
+//! workspace, so it is kept beside them in `<data dir>/identity/` (身-28); the private keys are in the keychain under
+//! accounts that start with `#` (no plugin's secret name and no workspace's account can be one).
+//!
+//! Who does what: the main process writes this folder and holds the root key (the functions under “main process”);
+//! the worker only reads it and signs with this device's key ([`Store::sealer`]). Nothing here knows a plugin, and
+//! nothing here talks to the identity registry (the main process does).
+//!
+//! Words shown to people (stage 2 §1) are not here: the shell words every reason code.
+
+use std::path::{Path, PathBuf};
+
+use ed25519_dalek::{Signer as _, SigningKey};
+use onedesk_formats::card2::{self, Card2, CardBody, Person};
+use onedesk_formats::doc::Doc;
+use onedesk_formats::identity::{self as notes, DeviceCert, Membership, PairRequest, Revocation, Rotation};
+use onedesk_formats::keys::{self, hex, unhex};
+use onedesk_formats::{envelope, recovery, seal, FormatError};
+use serde::{Deserialize, Serialize};
+
+use crate::secrets::SecretStoreHandle;
+
+pub const ROOT_ACCOUNT: &str = "#person/root";
+pub const SIGN_ACCOUNT: &str = "#device/sign";
+pub const BOX_ACCOUNT: &str = "#device/box";
+/// The keychain account of a workspace's identity from before stage 2.
+pub const LEGACY_SUFFIX: &str = "/#identity";
+
+pub fn org_account(fingerprint: &str) -> String {
+    format!("#org/{}/root", notes::compact(fingerprint))
+}
+
+/// The identity folder's name in the data directory.
+pub const FOLDER: &str = "identity";
+pub const ME: &str = "me.odid";
+pub const DEVICE_FILE: &str = "device.json";
+pub const REGISTRY_FILE: &str = "registry.json";
+pub const UPGRADE_FILE: &str = "upgrade.json";
+pub const ORGS: &str = "orgs";
+pub const MEMBERSHIPS: &str = "memberships";
+
+/// Why something about the identity cannot be done (the reason codes the shell words).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdError {
+    /// No person on this device.
+    NoPerson,
+    /// Waiting for another device to admit this one.
+    NotJoined,
+    /// This device was revoked.
+    DeviceRevoked,
+    /// The root key is not on this device.
+    NotCustodian,
+    /// A person is here already.
+    Exists,
+    /// A card that is not this person's (or does not hold this device).
+    NotMine,
+    BadRecovery(Option<usize>),
+    RecoveryNotConfirmed,
+    /// The check code the user saw is not the request's.
+    ChangedSinceInspect,
+    NotFound,
+    Invalid(&'static str),
+    Format(FormatError),
+    Keychain(String),
+    Io(String),
+}
+
+impl IdError {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            IdError::NoPerson => "noIdentity",
+            IdError::NotJoined => "notJoined",
+            IdError::DeviceRevoked => "deviceRevoked",
+            IdError::NotCustodian => "notCustodian",
+            IdError::Exists => "exists",
+            IdError::NotMine => "notMine",
+            IdError::BadRecovery(_) => "badRecovery",
+            IdError::RecoveryNotConfirmed => "recoveryNotConfirmed",
+            IdError::ChangedSinceInspect => "changedSinceInspect",
+            IdError::NotFound => "notFound",
+            IdError::Invalid(r) => r,
+            IdError::Format(e) => e.reason.code(),
+            IdError::Keychain(_) | IdError::Io(_) => "internal",
+        }
+    }
+}
+
+impl From<FormatError> for IdError {
+    fn from(e: FormatError) -> Self {
+        IdError::Format(e)
+    }
+}
+
+pub type IdResult<T> = Result<T, IdError>;
+
+/// `device.json`: this device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceFile {
+    pub format: u64,
+    pub device: String,
+    pub name: String,
+    pub sign_key: String,
+    pub box_key: String,
+    pub created_at: i64,
+    /// The person this device belongs to; `None` while waiting to be admitted.
+    pub root: Option<String>,
+    #[serde(default)]
+    pub recovery_confirmed: bool,
+}
+
+/// `registry.json`: where the identity is registered.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryFile {
+    pub format: u64,
+    #[serde(default)]
+    pub server: String,
+    #[serde(default)]
+    pub number: Option<String>,
+    #[serde(default)]
+    pub registered_at: Option<i64>,
+    /// A card not sent yet (sent when the registry can be reached).
+    #[serde(default)]
+    pub pending_upload: bool,
+}
+
+/// `upgrade.json`: what stage 2's upgrade did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeFile {
+    pub at: i64,
+    pub root: String,
+    /// `(workspace id, fingerprint)` of every key from before.
+    pub from: Vec<(String, String)>,
+}
+
+/// A private Ed25519 key in memory (a root, or this device's signing key).
+pub struct SeedSigner {
+    key: SigningKey,
+    name: String,
+}
+
+impl SeedSigner {
+    pub fn new(seed: [u8; 32], name: impl Into<String>) -> Self {
+        SeedSigner { key: SigningKey::from_bytes(&seed), name: name.into() }
+    }
+    pub fn generate(name: impl Into<String>) -> IdResult<(Self, [u8; 32])> {
+        let seed = random_seed()?;
+        Ok((Self::new(seed, name), seed))
+    }
+    pub fn fingerprint(&self) -> String {
+        keys::fingerprint(&hex(self.key.verifying_key().as_bytes())).unwrap_or_default()
+    }
+}
+
+impl keys::Signer for SeedSigner {
+    fn public_key(&self) -> String {
+        hex(self.key.verifying_key().as_bytes())
+    }
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+    fn sign(&self, message: &[u8]) -> Result<String, FormatError> {
+        Ok(hex(&self.key.sign(message).to_bytes()))
+    }
+}
+
+/// This device signing: its key, certificate, the person's card and, in an organisation's name, the membership.
+pub struct DeviceSealer {
+    key: SigningKey,
+    device: Doc,
+    card: Card2,
+    member: Option<(Doc, Card2)>,
+    name: String,
+    /// The person's root key and fingerprint (or the organisation's, when signing in its name).
+    pub root_key: String,
+    pub root: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub person: String,
+}
+
+impl std::fmt::Debug for DeviceSealer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DeviceSealer({} as {})", self.device_id, self.root)
+    }
+}
+
+impl seal::Sealer for DeviceSealer {
+    fn device(&self) -> &Doc {
+        &self.device
+    }
+    fn card(&self) -> &Card2 {
+        &self.card
+    }
+    fn member(&self) -> Option<(&Doc, &Card2)> {
+        self.member.as_ref().map(|(a, b)| (a, b))
+    }
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+    fn now(&self) -> i64 {
+        crate::util::now_ms()
+    }
+    fn sign(&self, message: &[u8]) -> Result<String, FormatError> {
+        Ok(hex(&self.key.sign(message).to_bytes()))
+    }
+}
+
+/// This device's receiving key, opening envelopes (身-25; nothing uses it before stage 5).
+pub struct DeviceBox {
+    device: String,
+    private: [u8; 32],
+}
+
+impl envelope::BoxOpener for DeviceBox {
+    fn device(&self) -> String {
+        self.device.clone()
+    }
+    fn open(&self, enc: &[u8], ciphertext: &[u8], info: &[u8], aad: &[u8]) -> Result<Vec<u8>, FormatError> {
+        envelope::open_with(&self.private, enc, ciphertext, info, aad)
+    }
+}
+
+pub fn random_seed() -> IdResult<[u8; 32]> {
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).map_err(|e| IdError::Keychain(e.to_string()))?;
+    Ok(seed)
+}
+
+fn now() -> i64 {
+    crate::util::now_ms()
+}
+
+fn clean_name(s: &str, required: bool) -> IdResult<String> {
+    let t = s.trim().to_string();
+    if required && t.is_empty() {
+        return Err(IdError::Invalid("name"));
+    }
+    if t.chars().count() > notes::MAX_NAME {
+        return Err(IdError::Invalid("name"));
+    }
+    Ok(t)
+}
+
+/// The identity folder and the keychain, together.
+#[derive(Clone)]
+pub struct Store {
+    pub dir: PathBuf,
+    pub secrets: SecretStoreHandle,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "person::Store({})", self.dir.display())
+    }
+}
+
+/// What this device knows about its person, read from the folder.
+#[derive(Debug, Clone)]
+pub struct Current {
+    pub device: DeviceFile,
+    /// `None` while waiting to be admitted.
+    pub person: Option<Person>,
+    pub registry: RegistryFile,
+}
+
+impl Current {
+    /// The person, when this device belongs to one and is not revoked.
+    pub fn joined(&self) -> IdResult<&Person> {
+        let p = self.person.as_ref().ok_or(IdError::NotJoined)?;
+        if self.device.root.as_deref() != Some(p.root.as_str()) || !p.devices.contains_key(&self.device.device) {
+            return Err(IdError::NotJoined);
+        }
+        if p.revoked_at("device", &self.device.device).is_some() {
+            return Err(IdError::DeviceRevoked);
+        }
+        Ok(p)
+    }
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+impl Store {
+    pub fn new(dir: impl Into<PathBuf>, secrets: SecretStoreHandle) -> Self {
+        Store { dir: dir.into(), secrets }
+    }
+
+    fn secret(&self, account: &str) -> IdResult<Option<String>> {
+        self.secrets.0.get(account).map_err(IdError::Keychain)
+    }
+
+    fn seed(&self, account: &str) -> IdResult<Option<[u8; 32]>> {
+        Ok(self.secret(account)?.and_then(|h| unhex(&h)).and_then(|b| <[u8; 32]>::try_from(b).ok()))
+    }
+
+    /* ---------------------------------------------------------------- reading (both processes) */
+
+    pub fn device_file(&self) -> Option<DeviceFile> {
+        read_json(&self.dir.join(DEVICE_FILE))
+    }
+
+    pub fn registry(&self) -> RegistryFile {
+        read_json(&self.dir.join(REGISTRY_FILE)).unwrap_or(RegistryFile { format: 1, ..Default::default() })
+    }
+
+    /// The person's card as kept here (with the notes not in it, see [`Person::extra`]).
+    pub fn me(&self) -> Option<Person> {
+        let bytes = std::fs::read(self.dir.join(ME)).ok()?;
+        let stored: Stored = serde_json::from_slice(&bytes).ok()?;
+        Person::from_stored(&stored.card(), &stored.extra).ok()
+    }
+
+    pub fn current(&self) -> Option<Current> {
+        let device = self.device_file()?;
+        Some(Current { person: self.me(), registry: self.registry(), device })
+    }
+
+    /// The modification time of the files that matter (the worker reads again when it changes).
+    pub fn stamp(&self) -> Option<std::time::SystemTime> {
+        [ME, DEVICE_FILE].iter().filter_map(|f| std::fs::metadata(self.dir.join(f)).ok()?.modified().ok()).max()
+    }
+
+    /// Whether this device holds the root key.
+    pub fn custodian(&self) -> bool {
+        let (Ok(Some(seed)), Some(p)) = (self.seed(ROOT_ACCOUNT), self.me()) else { return false };
+        keys::fingerprint(&hex(SigningKey::from_bytes(&seed).verifying_key().as_bytes())).as_deref() == Some(p.root.as_str())
+    }
+
+    /// Organisations whose root is here.
+    pub fn orgs(&self) -> Vec<(Person, bool)> {
+        let Ok(rd) = std::fs::read_dir(self.dir.join(ORGS)) else { return vec![] };
+        let mut out = Vec::new();
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with('.') || !n.ends_with(".odid") {
+                continue;
+            }
+            if let Some(c) = read_json::<Card2>(&e.path()) {
+                if let Ok(p) = Person::open(&c) {
+                    let holds = self.seed(&org_account(&p.root)).ok().flatten().is_some();
+                    out.push((p, holds));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        out
+    }
+
+    /// Memberships held by this person.
+    pub fn memberships(&self) -> Vec<(Membership, Doc)> {
+        let Ok(rd) = std::fs::read_dir(self.dir.join(MEMBERSHIPS)) else { return vec![] };
+        let mut out: Vec<(Membership, Doc)> = rd
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|e| read_json::<Doc>(&e.path()))
+            .filter_map(|d| notes::open_membership(&d).ok().map(|m| (m, d)))
+            .collect();
+        out.sort_by(|a, b| a.0.org_name.cmp(&b.0.org_name));
+        out
+    }
+
+    fn org_card(&self, fingerprint: &str) -> Option<Card2> {
+        read_json(&self.dir.join(ORGS).join(format!("{}.odid", notes::compact(fingerprint))))
+    }
+
+    /// This device, signing for its person — or, with `org`, in that organisation's name (a membership held here
+    /// must allow `action`).
+    pub fn sealer(&self, org: Option<&str>, action: &str) -> IdResult<DeviceSealer> {
+        let cur = self.current().ok_or(IdError::NoPerson)?;
+        let p = cur.joined()?.clone();
+        let (cert, doc) = p.devices.get(&cur.device.device).cloned().ok_or(IdError::NotJoined)?;
+        let seed = self.seed(SIGN_ACCOUNT)?.ok_or(IdError::NotJoined)?;
+        let key = SigningKey::from_bytes(&seed);
+        if hex(key.verifying_key().as_bytes()) != cert.sign_key {
+            return Err(IdError::NotJoined);
+        }
+        let member = match org {
+            None => None,
+            Some(o) => {
+                let (m, d) = self.memberships().into_iter().find(|(m, _)| m.org == o && m.member == p.root).ok_or(IdError::Invalid("notMember"))?;
+                m.allows(action, now()).map_err(|r| IdError::Invalid(r.code()))?;
+                let card = self.org_card(o).ok_or(IdError::Invalid("notMember"))?;
+                Some((d, card, m))
+            }
+        };
+        let (root, root_key, name) = match &member {
+            Some((_, _, m)) => (m.org.clone(), m.org_key.clone(), m.org_name.clone()),
+            None => (p.root.clone(), p.root_key.clone(), p.name.clone()),
+        };
+        Ok(DeviceSealer {
+            key,
+            device: doc,
+            card: p.card.clone(),
+            member: member.map(|(d, c, _)| (d, c)),
+            name,
+            root_key,
+            root,
+            device_id: cert.device.clone(),
+            device_name: cert.name.clone(),
+            person: p.root.clone(),
+        })
+    }
+
+    /// This device's signing key (for the registry's requests; nothing else signs with it this way).
+    pub fn device_signer(&self) -> IdResult<SeedSigner> {
+        let d = self.device_file().ok_or(IdError::NoPerson)?;
+        let seed = self.seed(SIGN_ACCOUNT)?.ok_or(IdError::NotJoined)?;
+        let s = SeedSigner::new(seed, d.name.clone());
+        if keys::Signer::public_key(&s) != d.sign_key {
+            return Err(IdError::NotJoined);
+        }
+        Ok(s)
+    }
+
+    /// This device's receiving key.
+    pub fn device_box(&self) -> IdResult<DeviceBox> {
+        let d = self.device_file().ok_or(IdError::NoPerson)?;
+        let private = self.seed(BOX_ACCOUNT)?.ok_or(IdError::NotJoined)?;
+        Ok(DeviceBox { device: d.device, private })
+    }
+
+    /* ---------------------------------------------------------------- writing (main process only) */
+
+    fn write_atomic(&self, name: &Path, bytes: &[u8]) -> IdResult<()> {
+        let path = self.dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| IdError::Io(e.to_string()))?;
+        }
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            IdError::Io(e.to_string())
+        })
+    }
+
+    fn write_json<T: Serialize>(&self, name: &str, v: &T) -> IdResult<()> {
+        self.write_atomic(Path::new(name), &serde_json::to_vec_pretty(v).map_err(|e| IdError::Io(e.to_string()))?)
+    }
+
+    fn set_seed(&self, account: &str, seed: &[u8; 32]) -> IdResult<()> {
+        self.secrets.0.set(account, &hex(seed)).map_err(IdError::Keychain)?;
+        // Read back: a key that did not stick would sign nothing (and an upgrade must not delete the old ones).
+        if self.seed(account)? != Some(*seed) {
+            return Err(IdError::Keychain(format!("{account} did not stick")));
+        }
+        Ok(())
+    }
+
+    /// Stores the person's merged view.
+    pub fn save_me(&self, p: &Person) -> IdResult<()> {
+        self.write_json(ME, &Stored::of(p))
+    }
+
+    pub fn save_device(&self, d: &DeviceFile) -> IdResult<()> {
+        self.write_json(DEVICE_FILE, d)
+    }
+
+    pub fn save_registry(&self, r: &RegistryFile) -> IdResult<()> {
+        self.write_json(REGISTRY_FILE, r)
+    }
+
+    /// The root key, when it is here.
+    pub fn root(&self) -> IdResult<SeedSigner> {
+        let p = self.me().ok_or(IdError::NoPerson)?;
+        let seed = self.seed(ROOT_ACCOUNT)?.ok_or(IdError::NotCustodian)?;
+        let s = SeedSigner::new(seed, p.name.clone());
+        if s.fingerprint() != p.root {
+            return Err(IdError::NotCustodian);
+        }
+        Ok(s)
+    }
+
+    /// New keys for this device (kept for good: a device's keys never change), and its `device.json` with no person.
+    fn new_device(&self, name: &str) -> IdResult<DeviceFile> {
+        let name = clean_name(name, true)?;
+        let sign = random_seed()?;
+        let (box_private, box_public) = envelope::new_box_key();
+        self.set_seed(SIGN_ACCOUNT, &sign)?;
+        self.set_seed(BOX_ACCOUNT, &box_private)?;
+        let pk = hex(SigningKey::from_bytes(&sign).verifying_key().as_bytes());
+        let d = DeviceFile { format: 1, device: keys::fingerprint(&pk).unwrap_or_default(), name, sign_key: pk, box_key: hex(&box_public), created_at: now(), root: None, recovery_confirmed: false };
+        self.save_device(&d)?;
+        Ok(d)
+    }
+
+    /// This device's keys, made now if it has none (a device keeps its keys across joining and leaving).
+    fn device_or_new(&self, name: &str) -> IdResult<DeviceFile> {
+        if let (Some(d), Ok(Some(_)), Ok(Some(_))) = (self.device_file(), self.seed(SIGN_ACCOUNT), self.seed(BOX_ACCOUNT)) {
+            return Ok(d);
+        }
+        self.new_device(name)
+    }
+
+    fn cert_for(&self, root: &SeedSigner, root_fp: &str, name: &str, sign_key: &str, box_key: &str, since: i64) -> IdResult<Doc> {
+        let c = DeviceCert {
+            root: root_fp.to_string(),
+            root_key: keys::Signer::public_key(root),
+            device: keys::fingerprint(sign_key).ok_or(IdError::Invalid("signKey"))?,
+            name: clean_name(name, true)?,
+            sign_key: sign_key.to_string(),
+            box_key: box_key.to_string(),
+            since,
+            issued: now(),
+            former_ids: vec![],
+        };
+        Ok(Doc::make(&c, notes::DEVICE, root)?)
+    }
+
+    /// Signs the merged view again (serial one more) and stores it.
+    fn resign(&self, root: &SeedSigner, p: &Person) -> IdResult<Person> {
+        let card = card2::make(root, &p.body(now()))?;
+        let fresh = Person::open(&card)?;
+        self.save_me(&fresh)?;
+        Ok(fresh)
+    }
+
+    /// 身-1: a new person on this device (it becomes a custodian). `seed`: an existing key to make the root (the
+    /// upgrade, 身-10); `merged`: keys from before that sign a key change to it.
+    pub fn create(&self, name: &str, org: &str, device_name: &str, seed: Option<[u8; 32]>, merged: &[[u8; 32]]) -> IdResult<Person> {
+        if self.me().is_some() {
+            return Err(IdError::Exists);
+        }
+        let name = clean_name(name, true)?;
+        let org = clean_name(org, false)?;
+        let seed = match seed {
+            Some(s) => s,
+            None => random_seed()?,
+        };
+        let root = SeedSigner::new(seed, name.clone());
+        let fp = root.fingerprint();
+        let mut previous = Vec::new();
+        for old in merged {
+            let o = SeedSigner::new(*old, name.clone());
+            if o.fingerprint() == fp {
+                continue;
+            }
+            let r = Rotation { old: o.fingerprint(), old_key: keys::Signer::public_key(&o), new: fp.clone(), new_key: keys::Signer::public_key(&root), at: now(), reason: "merged".into() };
+            previous.push(Doc::make(&r, notes::ROTATE, &o)?);
+        }
+        let mut d = self.device_or_new(device_name)?;
+        let cert = self.cert_for(&root, &fp, &d.name, &d.sign_key, &d.box_key, now())?;
+        self.set_seed(ROOT_ACCOUNT, &seed)?;
+        let body = CardBody { kind: "person".into(), name, org, root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices: vec![cert], revoked: vec![], previous, member_of: vec![] };
+        let p = Person::open(&card2::make(&root, &body)?)?;
+        self.save_me(&p)?;
+        d.root = Some(fp);
+        d.recovery_confirmed = false;
+        self.save_device(&d)?;
+        Ok(p)
+    }
+
+    /// The recovery code of the person's root (or an organisation's) — only where that root is.
+    pub fn recovery_code(&self, org: Option<&str>) -> IdResult<Vec<String>> {
+        let seed = match org {
+            None => {
+                self.root()?;
+                self.seed(ROOT_ACCOUNT)?.ok_or(IdError::NotCustodian)?
+            }
+            Some(o) => self.seed(&org_account(o))?.ok_or(IdError::NotCustodian)?,
+        };
+        Ok(recovery::encode(&seed))
+    }
+
+    /// The user typed groups `answers` (1-based) of the person's recovery code back.
+    pub fn confirm_recovery(&self, answers: &[(usize, String)]) -> IdResult<bool> {
+        let groups = self.recovery_code(None)?;
+        let ok = answers.len() >= 2 && answers.iter().all(|(i, a)| recovery::group_matches(&groups, *i, a));
+        if ok {
+            let mut d = self.device_file().ok_or(IdError::NoPerson)?;
+            d.recovery_confirmed = true;
+            self.save_device(&d)?;
+        }
+        Ok(ok)
+    }
+
+    /// 身-6, the new device's side: its keys and a login request for `number` (signed by its own key).
+    pub fn pair_request(&self, number: &str, device_name: &str) -> IdResult<(Doc, String)> {
+        if self.current().is_some_and(|c| c.joined().is_ok()) {
+            return Err(IdError::Exists);
+        }
+        let d = self.device_or_new(device_name)?;
+        let seed = self.seed(SIGN_ACCOUNT)?.ok_or(IdError::NotJoined)?;
+        let req = PairRequest { number: number.to_string(), name: d.name.clone(), sign_key: d.sign_key.clone(), box_key: d.box_key.clone(), at: now() };
+        let doc = Doc::make(&req, notes::PAIR, &SeedSigner::new(seed, d.name.clone()))?;
+        Ok((doc, notes::check_code(&d.device)))
+    }
+
+    /// 身-6, the custodian's side: admits the device of a login request whose check code the user compared.
+    pub fn admit(&self, request: &Doc, check: &str) -> IdResult<Person> {
+        let req = notes::open_pair(request)?;
+        if onedesk_formats::b32::normalize(check) != onedesk_formats::b32::normalize(&notes::check_code(&req.device())) {
+            return Err(IdError::ChangedSinceInspect);
+        }
+        let root = self.root()?;
+        let mut p = self.me().ok_or(IdError::NoPerson)?;
+        let cert = self.cert_for(&root, &p.root, &req.name, &req.sign_key, &req.box_key, now())?;
+        let c = notes::open_device(&cert)?;
+        p.devices.insert(c.device.clone(), (c, cert));
+        self.resign(&root, &p)
+    }
+
+    /// The new device's side, once admitted: a card of its person that holds this device.
+    pub fn join_with_card(&self, card: &Person) -> IdResult<Person> {
+        let mut d = self.device_file().ok_or(IdError::NoPerson)?;
+        if !card.devices.contains_key(&d.device) {
+            return Err(IdError::NotMine);
+        }
+        let merged = match self.me().filter(|m| m.root == card.root) {
+            Some(mut m) => {
+                m.merge(card)?;
+                m
+            }
+            None => card.clone(),
+        };
+        self.save_me(&merged)?;
+        d.root = Some(merged.root.clone());
+        self.save_device(&d)?;
+        Ok(merged)
+    }
+
+    /// Another card of this person (from another device, or the registry): merged in; signed again here when this
+    /// device holds the root and the merge brought something new.
+    pub fn merge_own(&self, card: &Person) -> IdResult<Person> {
+        let mut me = self.me().ok_or(IdError::NoPerson)?;
+        if card.root != me.root {
+            // A key change to a new root (stage 2 §9.7 step 5): taken when the new card says it was ours.
+            if card.is_or_was(&me.root) {
+                if self.root().is_ok() {
+                    let _ = self.secrets.0.delete(ROOT_ACCOUNT);
+                }
+                self.save_me(card)?;
+                if let Some(mut d) = self.device_file() {
+                    d.root = Some(card.root.clone());
+                    self.save_device(&d)?;
+                }
+                return Ok(card.clone());
+            }
+            return Err(IdError::NotMine);
+        }
+        me.merge(card)?;
+        if !me.is_whole() {
+            if let Ok(root) = self.root() {
+                return self.resign(&root, &me);
+            }
+        }
+        self.save_me(&me)?;
+        Ok(me)
+    }
+
+    /// 身-6 step 4 / 身-11: joins (or restores) with the recovery code. `card`: the person's latest card if known;
+    /// `keep`: this device holds the root from now on.
+    pub fn recovery_join(&self, code: &str, card: Option<&Person>, keep: bool, device_name: &str) -> IdResult<Person> {
+        let seed = recovery::decode(code).map_err(|e| IdError::BadRecovery(match e {
+            recovery::RecoveryError::Group(n) => Some(n),
+            recovery::RecoveryError::Length => None,
+        }))?;
+        let root = SeedSigner::new(seed, "");
+        let fp = root.fingerprint();
+        let mut base = match (card, self.me()) {
+            (Some(c), _) if c.root == fp => c.clone(),
+            (_, Some(m)) if m.root == fp => m,
+            (Some(_), _) => return Err(IdError::NotMine),
+            _ => {
+                // No card: a fresh one (merged with the old ones when they are seen).
+                let body = CardBody { kind: "person".into(), name: device_name.into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial: 0, updated_at: now(), devices: vec![], revoked: vec![], previous: vec![], member_of: vec![] };
+                Person::open(&card2::make(&root, &body)?)?
+            }
+        };
+        let root = SeedSigner::new(seed, base.name.clone());
+        let mut d = self.device_or_new(device_name)?;
+        if !base.devices.contains_key(&d.device) {
+            let cert = self.cert_for(&root, &fp, &d.name, &d.sign_key, &d.box_key, now())?;
+            let c = notes::open_device(&cert)?;
+            base.devices.insert(c.device.clone(), (c, cert));
+        }
+        let p = self.resign(&root, &base)?;
+        if keep {
+            self.set_seed(ROOT_ACCOUNT, &seed)?;
+        } else {
+            let _ = self.secrets.0.delete(ROOT_ACCOUNT);
+        }
+        d.root = Some(fp);
+        d.recovery_confirmed = true;
+        self.save_device(&d)?;
+        Ok(p)
+    }
+
+    /// The root from here, or from a recovery code typed for this one action (not kept).
+    fn root_or_code(&self, code: Option<&str>) -> IdResult<SeedSigner> {
+        if let Ok(r) = self.root() {
+            return Ok(r);
+        }
+        let code = code.ok_or(IdError::NotCustodian)?;
+        let seed = recovery::decode(code).map_err(|_| IdError::BadRecovery(None))?;
+        let p = self.me().ok_or(IdError::NoPerson)?;
+        let s = SeedSigner::new(seed, p.name.clone());
+        if s.fingerprint() != p.root {
+            return Err(IdError::NotMine);
+        }
+        Ok(s)
+    }
+
+    /// 身-12: revokes a device (not this one).
+    pub fn revoke(&self, device: &str, at: i64, reason: &str, code: Option<&str>) -> IdResult<Person> {
+        let d = self.device_file().ok_or(IdError::NoPerson)?;
+        if notes::compact(device) == notes::compact(&d.device) {
+            return Err(IdError::Invalid("thisDevice"));
+        }
+        let root = self.root_or_code(code)?;
+        let mut p = self.me().ok_or(IdError::NoPerson)?;
+        let (cert, _) = p.devices.values().find(|(c, _)| notes::compact(&c.device) == notes::compact(device)).cloned().ok_or(IdError::NotFound)?;
+        let r = Revocation { root: p.root.clone(), root_key: p.root_key.clone(), target: "device".into(), id: cert.device.clone(), at, reason: reason.to_string(), issued: now() };
+        let doc = Doc::make(&r, notes::REVOKE, &root)?;
+        p.revoked.insert(doc.signature.clone(), (r, doc));
+        self.resign(&root, &p)
+    }
+
+    /// Renames a device (its certificate signed again).
+    pub fn rename_device(&self, device: &str, name: &str) -> IdResult<Person> {
+        let root = self.root()?;
+        let mut p = self.me().ok_or(IdError::NoPerson)?;
+        let (cert, _) = p.devices.values().find(|(c, _)| notes::compact(&c.device) == notes::compact(device)).cloned().ok_or(IdError::NotFound)?;
+        let doc = self.cert_for(&root, &p.root, name, &cert.sign_key, &cert.box_key, cert.since)?;
+        let c = notes::open_device(&doc)?;
+        p.devices.insert(c.device.clone(), (c, doc));
+        let out = self.resign(&root, &p)?;
+        if let Some(mut d) = self.device_file().filter(|d| notes::compact(&d.device) == notes::compact(device)) {
+            d.name = clean_name(name, true)?;
+            self.save_device(&d)?;
+        }
+        Ok(out)
+    }
+
+    /// Name and organisation (on a custodian).
+    pub fn rename(&self, name: Option<&str>, org: Option<&str>) -> IdResult<Person> {
+        let root = self.root()?;
+        let mut p = self.me().ok_or(IdError::NoPerson)?;
+        if let Some(n) = name {
+            p.name = clean_name(n, true)?;
+        }
+        if let Some(o) = org {
+            p.org = clean_name(o, false)?;
+        }
+        self.resign(&root, &p)
+    }
+
+    /// This device stops holding the root (only when the recovery code was copied).
+    pub fn leave_custodian(&self) -> IdResult<()> {
+        let d = self.device_file().ok_or(IdError::NoPerson)?;
+        if !d.recovery_confirmed {
+            return Err(IdError::RecoveryNotConfirmed);
+        }
+        self.secrets.0.delete(ROOT_ACCOUNT).map_err(IdError::Keychain)
+    }
+
+    /// This device holds the root from now on (the recovery code typed).
+    pub fn join_custodian(&self, code: &str) -> IdResult<()> {
+        let s = self.root_or_code(Some(code))?;
+        let seed = recovery::decode(code).map_err(|_| IdError::BadRecovery(None))?;
+        let _ = s;
+        self.set_seed(ROOT_ACCOUNT, &seed)
+    }
+
+    /// 身-13: a new root. The old one signs the key change; the new one signs every device not revoked again. Returns
+    /// the new person and the new root's seed (its recovery code is shown before this is called for good: `seed`).
+    pub fn rotate(&self, reason: &str, code: Option<&str>, new_seed: [u8; 32]) -> IdResult<Person> {
+        let old = self.root_or_code(code)?;
+        let p = self.me().ok_or(IdError::NoPerson)?;
+        let new = SeedSigner::new(new_seed, p.name.clone());
+        let nfp = new.fingerprint();
+        let r = Rotation { old: p.root.clone(), old_key: p.root_key.clone(), new: nfp.clone(), new_key: keys::Signer::public_key(&new), at: now(), reason: reason.to_string() };
+        let mut previous: Vec<Doc> = p.previous.values().map(|(_, d)| d.clone()).collect();
+        previous.push(Doc::make(&r, notes::ROTATE, &old)?);
+        let mut devices = Vec::new();
+        for (c, _) in p.devices.values() {
+            if p.revoked_at("device", &c.device).is_some() {
+                continue;
+            }
+            devices.push(self.cert_for(&new, &nfp, &c.name, &c.sign_key, &c.box_key, c.since)?);
+        }
+        let body = CardBody { kind: p.kind.clone(), name: p.name.clone(), org: p.org.clone(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices, revoked: vec![], previous, member_of: vec![] };
+        let fresh = Person::open(&card2::make(&new, &body)?)?;
+        self.set_seed(ROOT_ACCOUNT, &new_seed)?;
+        self.save_me(&fresh)?;
+        if let Some(mut d) = self.device_file() {
+            d.root = Some(nfp);
+            d.recovery_confirmed = true;
+            self.save_device(&d)?;
+        }
+        Ok(fresh)
+    }
+
+    /// 身-20, 身-21: a new organisation held here, with a membership for this person.
+    pub fn create_org(&self, name: &str) -> IdResult<Person> {
+        let me = self.current().ok_or(IdError::NoPerson)?;
+        let p = me.joined()?.clone();
+        let name = clean_name(name, true)?;
+        let seed = random_seed()?;
+        let root = SeedSigner::new(seed, name.clone());
+        let body = CardBody { kind: "org".into(), name: name.clone(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices: vec![], revoked: vec![], previous: vec![], member_of: vec![] };
+        let org = Person::open(&card2::make(&root, &body)?)?;
+        self.set_seed(&org_account(&org.root), &seed)?;
+        self.write_atomic(&Path::new(ORGS).join(format!("{}.odid", notes::compact(&org.root))), &card2::to_bytes(&org.card))?;
+        let mut id = [0u8; 16];
+        getrandom::fill(&mut id).map_err(|e| IdError::Keychain(e.to_string()))?;
+        let m = Membership {
+            id: hex(&id),
+            org: org.root.clone(),
+            org_key: org.root_key.clone(),
+            org_name: name,
+            member: p.root.clone(),
+            member_key: p.root_key.clone(),
+            member_name: p.name.clone(),
+            title: String::new(),
+            may: notes::MAY.iter().map(|s| s.to_string()).collect(),
+            since: now() - 1,
+            until: None,
+            issued: now(),
+        };
+        let doc = Doc::make(&m, notes::MEMBER, &root)?;
+        self.write_atomic(&Path::new(MEMBERSHIPS).join(format!("{}.json", m.id)), &serde_json::to_vec_pretty(&doc).map_err(|e| IdError::Io(e.to_string()))?)?;
+        Ok(org)
+    }
+
+    /// An organisation's root brought here with its recovery code (its card must be known: `card`).
+    pub fn join_org(&self, code: &str, card: &Person) -> IdResult<()> {
+        let seed = recovery::decode(code).map_err(|e| IdError::BadRecovery(if let recovery::RecoveryError::Group(n) = e { Some(n) } else { None }))?;
+        if SeedSigner::new(seed, "").fingerprint() != card.root || card.kind != "org" {
+            return Err(IdError::NotMine);
+        }
+        self.set_seed(&org_account(&card.root), &seed)?;
+        self.write_atomic(&Path::new(ORGS).join(format!("{}.odid", notes::compact(&card.root))), &card2::to_bytes(&card.card))
+    }
+
+    /// 身-15 / §9.8: the person removed from this device (folder and keys); the device's own keys too.
+    pub fn delete(&self) -> IdResult<()> {
+        for a in [ROOT_ACCOUNT, SIGN_ACCOUNT, BOX_ACCOUNT] {
+            self.secrets.0.delete(a).map_err(IdError::Keychain)?;
+        }
+        for (o, _) in self.orgs() {
+            let _ = self.secrets.0.delete(&org_account(&o.root));
+        }
+        if self.dir.exists() {
+            std::fs::remove_dir_all(&self.dir).map_err(|e| IdError::Io(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// 身-10: the workspaces' keys from before (`<workspace id>/#identity`): (workspace id, seed, fingerprint).
+    pub fn legacy_keys(&self) -> IdResult<Vec<(String, [u8; 32], String)>> {
+        let mut out = Vec::new();
+        for account in self.secrets.0.list("").map_err(IdError::Keychain)? {
+            let Some(ws) = account.strip_suffix(LEGACY_SUFFIX) else { continue };
+            if ws.contains('/') || ws.starts_with('#') {
+                continue;
+            }
+            if let Some(seed) = self.seed(&account)? {
+                out.push((ws.to_string(), seed, SeedSigner::new(seed, "").fingerprint()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// After a successful upgrade: the keys from before go (the root's is in `#person/root` now, read back).
+    pub fn forget_legacy(&self, workspaces: &[String]) -> IdResult<()> {
+        let p = self.me().ok_or(IdError::NoPerson)?;
+        if !self.custodian() || self.root()?.fingerprint() != p.root {
+            return Err(IdError::NotCustodian);
+        }
+        for ws in workspaces {
+            self.secrets.0.delete(&format!("{ws}{LEGACY_SUFFIX}")).map_err(IdError::Keychain)?;
+        }
+        Ok(())
+    }
+
+    pub fn save_upgrade(&self, u: &UpgradeFile) -> IdResult<()> {
+        self.write_json(UPGRADE_FILE, u)
+    }
+}
+
+/// `me.odid` as kept here: the best card, and the notes of other cards of the same person not in it. It is a valid
+/// card file: `format`, `signed`, `signature` are the card's; `extra` is ignored by any other reader (R3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Stored {
+    pub format: u64,
+    pub signed: String,
+    pub signature: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<Doc>,
+}
+
+impl Stored {
+    pub fn of(p: &Person) -> Stored {
+        Stored { format: p.card.format, signed: p.card.signed.clone(), signature: p.card.signature.clone(), extra: p.extra() }
+    }
+    pub fn card(&self) -> Card2 {
+        Card2 { format: self.format, signed: self.signed.clone(), signature: self.signature.clone() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().join("identity"), SecretStoreHandle::memory().0);
+        (t, s)
+    }
+
+    #[test]
+    fn create_sign_admit_revoke_rotate() {
+        let (_t, a) = store();
+        let p = a.create("Zhang", "", "Mac A", None, &[]).unwrap();
+        assert!(a.custodian());
+        assert_eq!(p.devices.len(), 1);
+        let s = a.sealer(None, "publish").unwrap();
+        let block = seal::make(&s, b"x").unwrap();
+        assert!(matches!(onedesk_formats::sigfile::check(&block, b"x"), onedesk_formats::Signing::Valid { .. }));
+
+        // A second device asks to join; the custodian admits it after comparing the code.
+        let (_t2, b) = store();
+        let (req, check) = b.pair_request("K7Q2M4XH", "Mac B").unwrap();
+        assert_eq!(a.admit(&req, "WRONG-CODE-0000").unwrap_err(), IdError::ChangedSinceInspect);
+        let after = a.admit(&req, &check.to_lowercase()).unwrap();
+        assert_eq!((after.devices.len(), after.serial), (2, 2));
+        b.join_with_card(&after).unwrap();
+        assert!(!b.custodian());
+        assert!(b.sealer(None, "publish").is_ok());
+        // Not this device's card.
+        let (_t3, c) = store();
+        c.pair_request("X", "Mac C").unwrap();
+        assert_eq!(c.join_with_card(&after).unwrap_err(), IdError::NotMine);
+
+        // B is revoked; B learns it from the new card.
+        let bdev = b.device_file().unwrap().device;
+        let revoked = a.revoke(&bdev, now(), "lost", None).unwrap();
+        b.merge_own(&revoked).unwrap();
+        assert_eq!(b.sealer(None, "publish").unwrap_err(), IdError::DeviceRevoked);
+        assert!(b.revoke(&a.device_file().unwrap().device, now(), "lost", None).is_err(), "not a custodian");
+
+        // A new root: devices keep their keys, the key change is on the card, the old root is in `previous`.
+        let old_root = revoked.root.clone();
+        let fresh = a.rotate("suspected", None, random_seed().unwrap()).unwrap();
+        assert_ne!(fresh.root, old_root);
+        assert!(fresh.is_or_was(&old_root));
+        assert_eq!(fresh.devices.len(), 1, "the revoked device is not signed again");
+        assert!(a.custodian());
+        assert!(a.sealer(None, "publish").is_ok());
+    }
+
+    #[test]
+    fn recovery_and_upgrade() {
+        let (_t, a) = store();
+        let legacy: [u8; 32] = [7; 32];
+        let other: [u8; 32] = [8; 32];
+        a.secrets.0.set("ws1/#identity", &hex(&legacy)).unwrap();
+        a.secrets.0.set("ws2/#identity", &hex(&other)).unwrap();
+        a.secrets.0.set("ws1/apiKey", "x").unwrap();
+        let keys = a.legacy_keys().unwrap();
+        assert_eq!(keys.len(), 2);
+        let p = a.create("Zhang", "", "Mac", Some(legacy), &[other]).unwrap();
+        assert_eq!(p.root, SeedSigner::new(legacy, "").fingerprint(), "the key from before is the root");
+        assert!(p.is_or_was(&SeedSigner::new(other, "").fingerprint()));
+        a.forget_legacy(&["ws1".into(), "ws2".into()]).unwrap();
+        assert!(a.legacy_keys().unwrap().is_empty());
+        assert_eq!(a.secrets.0.get("ws1/apiKey").unwrap().as_deref(), Some("x"));
+
+        let code = a.recovery_code(None).unwrap();
+        assert!(!a.confirm_recovery(&[(1, code[1].clone()), (2, code[1].clone())]).unwrap());
+        assert!(a.confirm_recovery(&[(3, code[2].clone()), (9, code[8].clone())]).unwrap());
+        a.leave_custodian().unwrap();
+        assert!(!a.custodian());
+        assert_eq!(a.revoke("AAAA", now(), "lost", None).unwrap_err(), IdError::NotCustodian);
+
+        // Another device joins with the code, without keeping the root.
+        let (_t2, b) = store();
+        assert_eq!(b.recovery_join("ABCD", None, false, "Mac B").unwrap_err(), IdError::BadRecovery(None));
+        let joined = b.recovery_join(&code.join(" "), Some(&p), false, "Mac B").unwrap();
+        assert_eq!((joined.root.clone(), joined.devices.len()), (p.root.clone(), 2));
+        assert!(!b.custodian());
+        // A's view learns of B by merging B's card.
+        a.merge_own(&joined).unwrap();
+        assert_eq!(a.me().unwrap().devices.len(), 2);
+    }
+
+    #[test]
+    fn an_organisation_and_signing_in_its_name() {
+        let (_t, a) = store();
+        a.create("Zhang", "", "Mac", None, &[]).unwrap();
+        let org = a.create_org("OneDesk").unwrap();
+        assert_eq!(a.orgs().len(), 1);
+        let s = a.sealer(Some(&org.root), "publish").unwrap();
+        assert_eq!(s.root, org.root);
+        let block = seal::make(&s, b"x").unwrap();
+        let onedesk_formats::Signing::Valid { fingerprint, name, by: Some(by), .. } = onedesk_formats::sigfile::check(&block, b"x") else { panic!() };
+        assert_eq!((fingerprint, name, by.person_name), (org.root.clone(), "OneDesk".to_string(), "Zhang".to_string()));
+        assert!(a.sealer(Some("NOT AN ORG"), "publish").is_err());
+        assert_eq!(a.recovery_code(Some(&org.root)).unwrap().len(), 13);
+    }
+}

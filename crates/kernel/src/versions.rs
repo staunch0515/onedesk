@@ -101,8 +101,10 @@ impl Inner {
     /// Stage 1 (D-6, design §5.3): a new version may be taken on without asking: validly signed, by the publisher on
     /// record, asking for no more than a confirmed version did (or nothing), and running no program on this computer.
     pub fn auto_acceptable(&self, p: &Plugin) -> bool {
-        let onedesk_formats::Signing::Valid { public_key, .. } = &p.signing else { return false };
-        if self.registry.publisher(&p.id).is_none_or(|r| r.public_key != *public_key) || p.runs_programs() {
+        let onedesk_formats::Signing::Valid { fingerprint, by, .. } = &p.signing else { return false };
+        // Stage 2: the same root (a key change is confirmed in the install dialog, never taken on by itself), and not
+        // signed by a device revoked since (design §0.5).
+        if self.registry.publisher(&p.id).is_none_or(|r| r.fingerprint != *fingerprint) || p.runs_programs() || by.as_ref().is_some_and(|b| b.revoked_later) {
             return false;
         }
         let atoms = p.permissions();
@@ -307,8 +309,12 @@ impl Inner {
         pv.signing = Some(self.plugin_signing(&p.signing));
         let record = crate::publishers::read(self.registry.root()).and_then(|r| r.plugins.get(&p.id).cloned());
         let unsigned_installed = self.registry.versions(&p.id).iter().any(|v| v.signing == onedesk_formats::Signing::Unsigned);
-        match crate::publishers::decide(self.builtin_id(&p.id), &p.signing, record.as_ref(), self.install_source(request), unsigned_installed) {
+        let mine = self.my_roots();
+        let checks = crate::publishers::Checks { builtin_id: self.builtin_id(&p.id), record: record.as_ref(), prefix_owner: self.prefix_owner(&p.id), unsigned_installed, accept_root: None, mine: &mine };
+        match crate::publishers::decide(&p.signing, self.install_source(request), &checks, &p.id) {
             Ok(relation) => pv.publisher = Some(relation.to_string()),
+            // Stage 2 (身-14): a key change with a proof is installed once the user ticks that they know.
+            Err(r) if r.reason == "rotated" => pv.publisher = Some("rotated".into()),
             Err(r) if pv.valid => {
                 pv.valid = false;
                 pv.problem = Some(r.to_error());

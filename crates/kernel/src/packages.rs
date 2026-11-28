@@ -64,7 +64,7 @@ pub fn read_package(bytes: &[u8]) -> KResult<ReadPackage> {
 }
 
 /// A package file of the newest format, signed by `signer` (none: the publisher's own archive).
-pub fn write_package(pkg: &PackageFile, blobs: &[(String, Vec<u8>)], signer: Option<&dyn onedesk_formats::keys::Signer>) -> KResult<Vec<u8>> {
+pub fn write_package(pkg: &PackageFile, blobs: &[(String, Vec<u8>)], signer: Option<&dyn onedesk_formats::seal::Sealer>) -> KResult<Vec<u8>> {
     onedesk_formats::package::write(pkg, blobs, signer).map_err(format_error)
 }
 
@@ -158,10 +158,8 @@ impl Inner {
         if !plugin.manifest.requires.files {
             return Err(denied("notRequested"));
         }
-        // D487 §33 (K18): what is published says who published it.
-        if self.identity()?.is_none() {
-            return Err(invalid("noIdentity"));
-        }
+        // D487 §33 (K18), stage 2: what is published says who published it (this device, for its person).
+        self.sealer(None, "publish")?;
         let root_id = args
             .get(0)
             .and_then(Value::as_str)
@@ -258,8 +256,8 @@ impl Inner {
         })?;
         let blobs: Vec<(String, Vec<u8>)> = blobs.into_iter().filter(|(h, _)| used.contains(h) || variant == "teacher").collect();
         // D487 §33 (K18): signed by the publisher's identity (stage 1: `signature.json`, over the bytes as they are).
-        let who = self.signer()?.ok_or_else(|| invalid("noIdentity"))?;
-        pkg.publisher_name = who.info.name.clone();
+        let who = self.sealer(None, "publish")?;
+        pkg.publisher_name = onedesk_formats::seal::Sealer::name(&who);
         let data = write_package(&pkg, &blobs, Some(&who))?;
         let (grants, raw) = self.files_scope_pub(plugin, &raw_path)?;
         let me = self
@@ -395,10 +393,10 @@ impl Inner {
         // Format 2: the key of `signature.json`; format 1: `publisherKey` (the same column of `copies` either way, so a
         // copy imported from format 1 is brought up to date by the same publisher's format 2).
         let signature = !matches!(read.signing, onedesk_formats::Signing::Invalid { .. });
-        let mine = self.identity()?.map(|i| i.public_key);
+
         let refused = if !signature {
             Some("badSignature")
-        } else if pkg.publisher == self.ws.id || (pkg.publisher_key.is_some() && pkg.publisher_key == mine) {
+        } else if pkg.publisher == self.ws.id || pkg.publisher_key.as_deref().is_some_and(|k| self.is_mine(k)) {
             Some("ownPackage")
         } else if match (&known_key, &pkg.publisher_key) {
             (Some(k), Some(p)) => k != p,
@@ -432,7 +430,7 @@ impl Inner {
             current,
             refused: refused.map(String::from),
             signature: Some(read.signing.status().into()),
-            publisher_identity: pkg.publisher_key.as_ref().filter(|_| signature).map(|k| self.signed_by(k, &pkg.publisher_name)),
+            publisher_identity: if signature { self.signed_by_signing(&read.signing, &pkg.publisher_name) } else { None },
         })
     }
 
@@ -440,7 +438,7 @@ impl Inner {
         let p: PackagePathParams =
             serde_json::from_value(params).map_err(|e| invalid_params(e.to_string()))?;
         let path = p.path.clone();
-        let read = tokio::task::spawn_blocking({
+        let mut read = tokio::task::spawn_blocking({
             let me = self
                 .me
                 .upgrade()
@@ -449,6 +447,8 @@ impl Inner {
         })
         .await
         .map_err(internal)??;
+        // Stage 2 (§10.2 V6, V7): revocations known here count too, not only those the package carries.
+        read.signing = self.recheck(&read.signing);
         if read.pkg.variant == "archive" {
             return Err(invalid("badPackage"));
         }
@@ -494,8 +494,10 @@ impl Inner {
         }
         // D487 §33 (K18): the publisher goes into the contacts (not checked yet).
         if let (Some(key), name) = &publisher {
-            self.contact_put(key, name, "", "package", None).await?;
+            self.contact_put(key, name, "", "package", None, None, None).await?;
         }
+        // Stage 2 (身-14): what the signature carries of its signer (new devices, revocations) is kept.
+        self.learn_from(&read.signing).await;
         let r = &out.report;
         serde_json::to_value(PackageImportResult {
             root,

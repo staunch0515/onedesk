@@ -34,10 +34,14 @@ pub fn frozen_key(target: &str, section: Option<&str>, params: Option<&str>, inl
 #[derive(Debug, Clone)]
 pub struct StampSig {
     pub at: i64,
+    /// The root of whoever signed (stage 2: the person's, or an organisation's).
     pub key: String,
     pub name: String,
     pub hash: String,
+    /// Format 1 (before stage 2): the root's signature. Empty for a signature block.
     pub signature: String,
+    /// Stage 2 (身-27): the signature block (a device signed), JSON.
+    pub seal: Option<String>,
 }
 
 /// What a stamp's signature covers of the resource: its kind, name, description, tags and content (body keys in order;
@@ -82,10 +86,10 @@ impl Inner {
     }
 
     pub(crate) fn stamps_of(&self, id: &str) -> KResult<Option<Vec<StampInfo>>> {
-        type Raw = (String, String, i64, Option<String>, Option<String>, Option<String>, Option<String>);
+        type Raw = (String, String, i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
         let raw: Vec<Raw> = self.read(|c| {
-            let mut st = c.prepare_cached("SELECT label, signer, at, signer_key, signer_name, content_hash, signature FROM stamps WHERE resource_id = ?1 ORDER BY seq")?;
-            let v = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?;
+            let mut st = c.prepare_cached("SELECT label, signer, at, signer_key, signer_name, content_hash, signature, seal FROM stamps WHERE resource_id = ?1 ORDER BY seq")?;
+            let v = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?;
             v.collect()
         })?;
         if raw.is_empty() {
@@ -98,8 +102,21 @@ impl Inner {
         };
         let v = raw
             .into_iter()
-            .map(|(label, signer, at, key, name, hash, sig)| {
+            .map(|(label, signer, at, key, name, hash, sig, seal)| {
                 let (verified, signed_by) = match (key, hash, sig) {
+                    // Stage 2: a device's signature block, checked against the cards kept here.
+                    (Some(key), Some(hash), _) if seal.is_some() => {
+                        let block: Option<onedesk_formats::seal::SealFile> = seal.as_deref().and_then(|s| serde_json::from_str(s).ok());
+                        let msg = stamp_message(id, &hash, &label, &signer, at);
+                        let signing = match block {
+                            Some(b) if now.as_deref() == Some(hash.as_str()) => onedesk_formats::seal::verify_block(&b, msg.as_bytes(), "stamp", &|root: &str| self.known_person(root)),
+                            Some(_) => onedesk_formats::Signing::Invalid { why: onedesk_formats::Reason::BadSignature },
+                            None => onedesk_formats::Signing::Invalid { why: onedesk_formats::Reason::BadSignature },
+                        };
+                        let ok = matches!(signing, onedesk_formats::Signing::Valid { .. }) && signing.public_key() == Some(key.as_str());
+                        let by = self.signed_by_signing(&signing, name.as_deref().unwrap_or("")).unwrap_or_else(|| self.signed_by(&key, name.as_deref().unwrap_or("")));
+                        (if ok { "valid" } else { "invalid" }, Some(by))
+                    }
                     (Some(key), Some(hash), Some(sig)) => {
                         let ok = now.as_deref() == Some(hash.as_str()) && crate::identity::verify(&key, stamp_message(id, &hash, &label, &signer, at).as_bytes(), &sig);
                         (if ok { "valid" } else { "invalid" }, Some(self.signed_by(&key, name.as_deref().unwrap_or(""))))
@@ -201,7 +218,18 @@ impl Inner {
                 let kept = if first { frozen.clone() } else { self.read(|c| frozen_of(c, id))? };
                 let hash = content_hash(&row, &kept);
                 let at = now_ms();
-                let sig = self.sign(stamp_message(id, &hash, &label, &signer, at).as_bytes())?.map(|(who, signature)| StampSig { at, key: who.public_key, name: who.name, hash, signature });
+                // Stage 2: signed by this device when it belongs to a person (no person: an unsigned stamp, as before).
+                let sig = match self.sealer(None, "stamp") {
+                    Ok(sealer) => {
+                        let msg = stamp_message(id, &hash, &label, &signer, at);
+                        let mut block = onedesk_formats::seal::make_block(&sealer, msg.as_bytes(), false).map_err(format_error)?;
+                        // The stamp's time is the one in its own message.
+                        block.at = at;
+                        block.signature = onedesk_formats::seal::Sealer::sign(&sealer, &onedesk_formats::seal::message(&block.as_root, at, &sealer.device_id, None, msg.as_bytes())).map_err(format_error)?;
+                        Some(StampSig { at, key: sealer.root_key.clone(), name: onedesk_formats::seal::Sealer::name(&sealer), hash, signature: String::new(), seal: Some(serde_json::to_string(&block).map_err(internal)?) })
+                    }
+                    Err(_) => None,
+                };
                 me.execute(actor, Command::Stamp { id: id.to_string(), label, signer, frozen, sig }).await?;
             }
             "unstamp" => {
@@ -241,8 +269,8 @@ impl Tx<'_> {
         let at = sig.map(|s| s.at).unwrap_or(self.at);
         self.tx
             .execute(
-                "INSERT INTO stamps (resource_id, seq, label, signer, at, actor, signer_key, signer_name, content_hash, signature) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![id, count + 1, label, signer, at, actor, sig.map(|s| &s.key), sig.map(|s| &s.name), sig.map(|s| &s.hash), sig.map(|s| &s.signature)],
+                "INSERT INTO stamps (resource_id, seq, label, signer, at, actor, signer_key, signer_name, content_hash, signature, seal) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![id, count + 1, label, signer, at, actor, sig.map(|s| &s.key), sig.map(|s| &s.name), sig.map(|s| &s.hash), sig.map(|s| s.signature.as_str()).filter(|s| !s.is_empty()), sig.and_then(|s| s.seal.as_ref())],
             )
             .map_err(crate::pipeline::db_err)?;
         self.tx

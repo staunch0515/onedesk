@@ -74,8 +74,15 @@ pub fn verify_files(files: &[(String, Vec<u8>)]) -> Signing {
     sigfile::check(&sig.1, plugin_message(&id, &version, &list).as_bytes())
 }
 
-/// `signature.json` for these files (what the program book's build writes); a `signature.json` among them is left out.
-pub fn sign_files(id: &str, version: &str, files: &[(String, Vec<u8>)], signer: &dyn Signer) -> Result<Vec<u8>, FormatError> {
+/// `signature.json` (a signature block, stage 2) for these files: what the program book's build and `onedesk-plugin
+/// sign` write; a `signature.json` among them is left out.
+pub fn sign_files(id: &str, version: &str, files: &[(String, Vec<u8>)], signer: &dyn crate::seal::Sealer) -> Result<Vec<u8>, FormatError> {
+    let list: Vec<(&str, &[u8])> = files.iter().map(|(p, d)| (p.as_str(), d.as_slice())).collect();
+    crate::seal::make(signer, plugin_message(id, version, &list).as_bytes())
+}
+
+/// `signature.json` of format 1 (a key signing directly): only for tests and old samples (R7).
+pub fn sign_files_v1(id: &str, version: &str, files: &[(String, Vec<u8>)], signer: &dyn Signer) -> Result<Vec<u8>, FormatError> {
     let list: Vec<(&str, &[u8])> = files.iter().map(|(p, d)| (p.as_str(), d.as_slice())).collect();
     sigfile::make(signer, plugin_message(id, version, &list).as_bytes())
 }
@@ -111,8 +118,13 @@ mod tests {
         let k = TestSigner::new(6);
         let mut f = files();
         assert_eq!(verify_files(&f), Signing::Unsigned);
-        f.push((SIGFILE.into(), sign_files("org.example.convert", "0.1.0", &f, &k).unwrap()));
-        assert!(matches!(verify_files(&f), Signing::Valid { ref public_key, .. } if *public_key == k.public_key()));
+        // Format 1 (old packages) still checks.
+        let mut old = f.clone();
+        old.push((SIGFILE.into(), sign_files_v1("org.example.convert", "0.1.0", &old, &k).unwrap()));
+        assert!(matches!(verify_files(&old), Signing::Valid { ref public_key, by: None, .. } if *public_key == k.public_key()));
+        // Format 2: a device of person 6 signs; the publisher is the person's root.
+        f.push((SIGFILE.into(), sign_files("org.example.convert", "0.1.0", &f, &crate::seal::tests::sealer(6, 7, 100)).unwrap()));
+        assert!(matches!(verify_files(&f), Signing::Valid { ref public_key, by: Some(_), .. } if *public_key == k.public_key()));
         let bad = Signing::Invalid { why: Reason::BadSignature };
         let mut more = f.clone();
         more.push(("extra.js".into(), b"x".to_vec()));

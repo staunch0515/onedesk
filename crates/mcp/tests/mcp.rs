@@ -158,7 +158,7 @@ async fn locked_workspace_is_waited_for() {
 async fn start_app(tmp: &Path) -> (Arc<Host>, PathBuf) {
     let data = tmp.join("data");
     make_workspace(&data, "default", "ws-1", "Default", 1);
-    let host = Host::start(HostConfig { data_dir: data.clone(), worker_bin: fake_worker(), builtin_plugins: None, secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0) }).await.unwrap();
+    let host = Host::start(HostConfig { data_dir: data.clone(), worker_bin: fake_worker(), builtin_plugins: None, secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0), official: None, registry: None }).await.unwrap();
     let (listener, path) = mcp_socket::bind(&data).unwrap();
     tokio::spawn(mcp_socket::serve(host.clone(), listener));
     (host, path)
@@ -223,7 +223,7 @@ async fn app_waits_for_a_headless_worker_to_let_go() {
         tokio::time::sleep(Duration::from_millis(1000)).await;
         std::fs::remove_file(lock).unwrap();
     });
-    let host = tokio::time::timeout(Duration::from_secs(20), Host::start(HostConfig { data_dir: data, worker_bin: fake_worker(), builtin_plugins: None, secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0) })).await.expect("in time").expect("the app starts once the lock is free");
+    let host = tokio::time::timeout(Duration::from_secs(20), Host::start(HostConfig { data_dir: data, worker_bin: fake_worker(), builtin_plugins: None, secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0), official: None, registry: None })).await.expect("in time").expect("the app starts once the lock is free");
     freed.await.unwrap();
     host.shutdown().await;
 }
@@ -278,7 +278,7 @@ async fn real_kernel_through_the_app_socket_is_the_ai_operator() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
     make_workspace(&data, "default", "ws-1", "Default", 1);
-    let host = Host::start(HostConfig { data_dir: data.clone(), worker_bin: worker.clone(), builtin_plugins: None, secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0) }).await.unwrap();
+    let host = Host::start(HostConfig { data_dir: data.clone(), worker_bin: worker.clone(), builtin_plugins: None, secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0), official: None, registry: None }).await.unwrap();
     let (listener, _) = mcp_socket::bind(&data).unwrap();
     tokio::spawn(mcp_socket::serve(host.clone(), listener));
     let mut c = start_server(auto_real(&data, worker));
@@ -362,7 +362,7 @@ async fn a_client_arriving_while_the_app_is_still_starting_queues_on_the_socket(
     let mut c = start_server(auto(&data, None, 5000, 1000));
     c.send(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "search", "arguments": {} } })).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let host = Host::start(HostConfig { data_dir: data.clone(), worker_bin: fake_worker(), builtin_plugins: None, secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0) }).await.unwrap();
+    let host = Host::start(HostConfig { data_dir: data.clone(), worker_bin: fake_worker(), builtin_plugins: None, secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0), official: None, registry: None }).await.unwrap();
     tokio::spawn(mcp_socket::serve(host.clone(), listener));
     let r = c.recv().await;
     assert_eq!(r["result"]["isError"], false, "{r}");

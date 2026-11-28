@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{FormatError, Reason};
-use crate::keys::{self, Signer};
+use crate::keys;
 use crate::sigfile::{self, Signing, SIGFILE};
 use crate::zip::{self, Entry, Limits};
 
@@ -184,9 +184,11 @@ pub fn read(bytes: &[u8]) -> Result<ReadPackage, FormatError> {
             Some(s) => {
                 let files: Vec<(&str, &[u8])> = entries.iter().map(|e| (e.name.as_str(), e.data.as_slice())).collect();
                 let msg = sigfile::entries_message(DOMAIN, &[], &files);
-                match sigfile::check(&s.data, msg.as_bytes()) {
-                    // The name inside the signature is `package.json`'s.
-                    Signing::Valid { public_key, fingerprint, .. } => Signing::Valid { public_key, fingerprint, name: p.publisher_name.clone() },
+                // A letter or a reply is signed for `letters`, the rest for `publish` (stage 2: what a membership allows).
+                let action = if matches!(p.variant.as_str(), "letter" | "reply") { "letters" } else { "publish" };
+                match sigfile::check_for(&s.data, msg.as_bytes(), action) {
+                    // Format 1: the name inside the signature is `package.json`'s (format 2 names the signer from their card).
+                    Signing::Valid { public_key, fingerprint, by: None, .. } => Signing::Valid { public_key, fingerprint, name: p.publisher_name.clone(), by: None },
                     other => other,
                 }
             }
@@ -203,8 +205,9 @@ pub fn read(bytes: &[u8]) -> Result<ReadPackage, FormatError> {
     Ok(ReadPackage { format, pkg, blobs, signing })
 }
 
-/// A package file of the newest format (2). `signer: None` only for the publisher's own archive (and tests).
-pub fn write(pkg: &PackageFile, blobs: &[(String, Vec<u8>)], signer: Option<&dyn Signer>) -> Result<Vec<u8>, FormatError> {
+/// A package file of the newest format (2), signed with a signature block (stage 2). `signer: None` only for the
+/// publisher's own archive (and tests).
+pub fn write(pkg: &PackageFile, blobs: &[(String, Vec<u8>)], signer: Option<&dyn crate::seal::Sealer>) -> Result<Vec<u8>, FormatError> {
     let mut p = pkg.clone();
     p.format = WRITE_FORMAT;
     p.publisher_key = None;
@@ -219,7 +222,7 @@ pub fn write(pkg: &PackageFile, blobs: &[(String, Vec<u8>)], signer: Option<&dyn
     if let Some(s) = signer {
         let files: Vec<(&str, &[u8])> = entries.iter().map(|e| (e.name.as_str(), e.data.as_slice())).collect();
         let msg = sigfile::entries_message(DOMAIN, &[], &files);
-        entries.push(Entry::new(SIGFILE, sigfile::make(s, msg.as_bytes())?));
+        entries.push(Entry::new(SIGFILE, crate::seal::make(s, msg.as_bytes())?));
     }
     Ok(zip::write_stored(&entries))
 }
@@ -348,6 +351,7 @@ pub mod v1 {
                 public_key: k.clone(),
                 fingerprint: keys::fingerprint(k).unwrap_or_default(),
                 name: pkg.publisher_name.clone(),
+                by: None,
             },
             (None, None) => Signing::Unsigned,
             _ => Signing::Invalid { why: Reason::BadSignature },
@@ -359,6 +363,7 @@ pub mod v1 {
 mod tests {
     use super::*;
     use crate::keys::test_key::TestSigner;
+    use crate::keys::Signer;
 
     fn pkg() -> PackageFile {
         let mut body = JsonMap::new();
@@ -397,10 +402,12 @@ mod tests {
     #[test]
     fn format_2_written_reads_back_signed_and_a_change_anywhere_breaks_it() {
         let k = TestSigner::new(1);
-        let bytes = write(&pkg(), &[blob()], Some(&k)).unwrap();
+        let s = crate::seal::tests::sealer(1, 2, 100);
+        let bytes = write(&pkg(), &[blob()], Some(&s)).unwrap();
         let r = read(&bytes).unwrap();
         assert_eq!(r.format, 2);
-        assert!(matches!(r.signing, Signing::Valid { ref name, ref public_key, .. } if name == "Zhang 张" && *public_key == k.public_key()));
+        // Format 2: whose it is comes from the signature block (the root of the device that signed, named by its card).
+        assert!(matches!(r.signing, Signing::Valid { ref name, ref public_key, by: Some(_), .. } if name == "Zhang" && *public_key == k.public_key()));
         assert_eq!(r.pkg.publisher_key.as_deref(), Some(k.public_key().as_str()));
         assert_eq!(r.blobs, vec![blob()]);
         let names: Vec<String> = entries(&bytes).into_iter().map(|e| e.name).collect();
@@ -516,8 +523,8 @@ mod tests {
     /// R4: in format 2, every byte of every signed entry is under the signature.
     #[test]
     fn any_byte_changed_in_format_2_breaks_the_signature() {
-        let k = TestSigner::new(8);
-        let base = entries(&write(&pkg(), &[blob()], Some(&k)).unwrap());
+        let s = crate::seal::tests::sealer(8, 9, 100);
+        let base = entries(&write(&pkg(), &[blob()], Some(&s)).unwrap());
         for (i, e) in base.iter().enumerate().filter(|(_, e)| e.name != SIGFILE) {
             for at in 0..e.data.len() {
                 let mut changed = base.clone();

@@ -69,12 +69,12 @@ let doc = "";
 test("the teacher sends a test as homework; the student takes it, answers and replies", async ({ page }) => {
   // Both have identities and know each other (cards exchanged, fingerprints checked).
   await openKernel(page, a);
-  await rpc(page, a, "identity.create", { name: "Teacher Zhang" });
-  await rpc(page, a, "identity.exportCard", { path: path.join(base, "zhang.odid") });
+  await rpc(page, a, "app.identityCreate", { name: "Teacher Zhang" });
+  await rpc(page, a, "app.identityExportCard", { path: path.join(base, "zhang.odid") });
   await rpc(page, a, "plugin.grantFolder", { plugin: I, path: outA });
   await openKernel(page, b);
-  await rpc(page, b, "identity.create", { name: "Li Ming" });
-  await rpc(page, b, "identity.exportCard", { path: path.join(base, "li.odid") });
+  await rpc(page, b, "app.identityCreate", { name: "Li Ming" });
+  await rpc(page, b, "app.identityExportCard", { path: path.join(base, "li.odid") });
   await rpc(page, b, "plugin.grantFolder", { plugin: I, path: outB });
   const zhang = (await rpc<{ id: string }>(page, b, "contact.importCard", { path: path.join(base, "zhang.odid") })).id;
   await rpc(page, b, "contact.setChecked", { id: zhang, checked: true });

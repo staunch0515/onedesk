@@ -40,6 +40,8 @@ pub fn test_config() -> KernelConfig {
         opener: onedesk_kernel::Opener::none(),
         mcp_wait: Duration::from_secs(5),
         ai_only: None,
+        identity_dir: None,
+        official: None,
     }
 }
 
@@ -90,7 +92,12 @@ pub fn open_with(tmp: tempfile::TempDir, plugins: &Path, mut cfg: KernelConfig) 
 }
 
 /// Opens with exactly the given configuration (no built-in list unless `cfg` has one).
-pub fn open_exact(tmp: tempfile::TempDir, plugins: &Path, cfg: KernelConfig) -> Env {
+pub fn open_exact(tmp: tempfile::TempDir, plugins: &Path, mut cfg: KernelConfig) -> Env {
+    // Stage 2: each test workspace is a device of its own, with its own identity folder (empty until a test makes a
+    // person with `app.identityCreate`).
+    if cfg.identity_dir.is_none() {
+        cfg.identity_dir = Some(tmp.path().join("identity"));
+    }
     let kernel = Arc::new(Kernel::open(&tmp.path().join("ws"), plugins, cfg).unwrap());
     Env { tmp, kernel }
 }
@@ -264,7 +271,7 @@ pub fn open_keeping_keys(tmp: tempfile::TempDir, plugins: &Path) -> (Env, Arc<on
 /// The identity's private key (its seed) in a memory keychain.
 pub fn identity_seed(store: &onedesk_kernel::secrets::MemoryStore) -> [u8; 32] {
     use onedesk_kernel::secrets::SecretStore;
-    let account = store.accounts().into_iter().find(|a| a.ends_with("/#identity")).expect("an identity");
+    let account = store.accounts().into_iter().find(|a| a == onedesk_kernel::person::ROOT_ACCOUNT || a.ends_with("/#identity")).expect("an identity");
     let hex = store.get(&account).unwrap().unwrap();
     onedesk_formats::keys::unhex(&hex).unwrap().try_into().unwrap()
 }

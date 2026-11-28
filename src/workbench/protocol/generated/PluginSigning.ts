@@ -18,6 +18,10 @@ publicKey?: string, fingerprint?: string, name?: string, known?: string,
  */
 contactName?: string, 
 /**
- * invalid: why (`badSignature`, `tooNew`).
+ * invalid: why (`badSignature`, `tooNew`, stage 2: `revokedDevice`, `notMember`, `memberExpired`).
  */
-problem?: string, };
+problem?: string, 
+/**
+ * Stage 2, valid: the device that signed; who did it when signed in an organisation's name; `revokedLater`.
+ */
+deviceName?: string, via?: string, mark?: string, };

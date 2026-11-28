@@ -473,7 +473,7 @@ impl Inner {
         let mut body = row.body.clone();
         body.insert("status".into(), json!(status_of(&items)));
         body.insert("items".into(), Value::Array(items));
-        body.insert("reviewedBy".into(), json!(Actor::User.as_text()));
+        body.insert("reviewedBy".into(), json!(self.who().map(|w| Actor::Person { who: w }).unwrap_or(Actor::User).as_text()));
         if let Some(n) = p.comment.as_ref().map(|n| n.trim()).filter(|n| !n.is_empty()) {
             let (n, _) = crate::ai_tools::cut_chars(n, MAX_COMMENT);
             body.insert("reviewComment".into(), json!(n));

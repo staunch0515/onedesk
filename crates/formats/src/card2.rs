@@ -1,0 +1,412 @@
+//! Identity cards, format 2 (stage 2 §6.6): a person's or an organisation's card, signed by its root key, in rule R4's
+//! single-file form. A card is a bag of notes the root signed — device certificates, revocations, key changes — so two
+//! cards of the same person merge by putting both bags together ([`Person`]). Revocations only ever grow, so an older
+//! card can never bring a revoked device back (身-16); the serial only decides the name.
+//!
+//! Format 1 (`card`) is read only and frozen (R7).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::card::{self, Card};
+use crate::doc::Doc;
+use crate::error::{FormatError, Reason};
+use crate::identity::{self, DeviceCert, Revocation, Rotation};
+use crate::keys::{self, Signer};
+
+pub const CARD_FORMAT_2: u64 = 2;
+pub const DOMAIN: &str = "onedesk-card/2";
+/// Largest card read (format 2).
+pub const MAX_CARD2_BYTES: u64 = 256 * 1024;
+/// Most devices on one card.
+pub const MAX_DEVICES: usize = 50;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card2 {
+    pub format: u64,
+    pub signed: String,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardBody {
+    /// `person` or `org`.
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub org: String,
+    pub root_key: String,
+    pub fingerprint: String,
+    pub serial: u64,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub devices: Vec<Doc>,
+    #[serde(default)]
+    pub revoked: Vec<Doc>,
+    #[serde(default)]
+    pub previous: Vec<Doc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_of: Vec<Doc>,
+}
+
+impl Card2 {
+    fn doc(&self) -> Doc {
+        Doc { signed: self.signed.clone(), signature: self.signature.clone() }
+    }
+}
+
+/// A card, signed by `root` (its `root_key` and `fingerprint` are set from the signer).
+pub fn make(root: &dyn Signer, body: &CardBody) -> Result<Card2, FormatError> {
+    let mut b = body.clone();
+    b.root_key = root.public_key();
+    b.fingerprint = keys::fingerprint(&b.root_key).ok_or(Reason::BadCard)?;
+    let d = Doc::make(&b, DOMAIN, root)?;
+    Ok(Card2 { format: CARD_FORMAT_2, signed: d.signed, signature: d.signature })
+}
+
+pub fn to_bytes(c: &Card2) -> Vec<u8> {
+    serde_json::to_vec_pretty(c).unwrap_or_default()
+}
+
+/// A card as it was read: format 1, or format 2 opened.
+#[derive(Debug, Clone)]
+pub enum AnyCard {
+    V1(Card),
+    V2(Person),
+}
+
+impl AnyCard {
+    pub fn root_key(&self) -> &str {
+        match self {
+            AnyCard::V1(c) => &c.public_key,
+            AnyCard::V2(p) => &p.root_key,
+        }
+    }
+    pub fn name(&self) -> &str {
+        match self {
+            AnyCard::V1(c) => &c.name,
+            AnyCard::V2(p) => &p.name,
+        }
+    }
+    pub fn org(&self) -> &str {
+        match self {
+            AnyCard::V1(c) => &c.org,
+            AnyCard::V2(p) => &p.org,
+        }
+    }
+}
+
+/// A card file of either format, checked.
+pub fn read_any(bytes: &[u8]) -> Result<AnyCard, FormatError> {
+    if bytes.len() as u64 > MAX_CARD2_BYTES {
+        return Err(Reason::BadCard.into());
+    }
+    let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Reason::BadCard)?;
+    match v.get("format").and_then(serde_json::Value::as_u64) {
+        Some(1) => card::read(bytes).map(AnyCard::V1),
+        Some(CARD_FORMAT_2) => {
+            let c: Card2 = serde_json::from_value(v).map_err(|_| Reason::BadCard)?;
+            Person::open(&c).map(AnyCard::V2)
+        }
+        Some(f) if f > CARD_FORMAT_2 => Err(Reason::TooNew { what: "card", format: f, known: CARD_FORMAT_2 }.into()),
+        _ => Err(Reason::BadCard.into()),
+    }
+}
+
+/// What a person (or an organisation) is known to be: the notes of every card of theirs seen, merged. Every note in it
+/// was checked against the root (or, for key changes, against the old root of a chain ending at this root).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub kind: String,
+    pub name: String,
+    pub org: String,
+    pub root: String,
+    pub root_key: String,
+    pub serial: u64,
+    pub updated_at: i64,
+    /// The card with the highest serial seen (what is exported and passed on).
+    pub card: Card2,
+    /// By device id.
+    pub devices: BTreeMap<String, (DeviceCert, Doc)>,
+    /// By signature (a note seen twice is one).
+    pub revoked: BTreeMap<String, (Revocation, Doc)>,
+    pub previous: BTreeMap<String, (Rotation, Doc)>,
+}
+
+/// How a card relates to a root one knew before (身-14).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Relation {
+    /// The same root.
+    Same,
+    /// Another root, with a chain of key changes from the old one to it.
+    Rotated,
+    /// Another root, no chain.
+    Other,
+}
+
+impl Person {
+    /// A card of format 2, checked: its own signature, then every note in it. One bad note and the card is refused.
+    pub fn open(c: &Card2) -> Result<Person, FormatError> {
+        if c.format != CARD_FORMAT_2 {
+            return Err(Reason::BadCard.into());
+        }
+        let body: CardBody = c.doc().body().map_err(|_| Reason::BadCard)?;
+        let bad = |_| FormatError::new(Reason::BadCard);
+        if keys::fingerprint(&body.root_key).as_deref() != Some(body.fingerprint.as_str()) || !c.doc().verify(DOMAIN, &body.root_key) {
+            return Err(Reason::BadCard.into());
+        }
+        if !matches!(body.kind.as_str(), "person" | "org") || body.name.trim().is_empty() || body.name.chars().count() > card::MAX_NAME || body.org.chars().count() > card::MAX_NAME {
+            return Err(Reason::BadCard.into());
+        }
+        if body.devices.len() > MAX_DEVICES {
+            return Err(Reason::BadCard.into());
+        }
+        let mut devices = BTreeMap::new();
+        for d in &body.devices {
+            let cert = identity::open_device(d).map_err(bad)?;
+            if cert.root != body.fingerprint {
+                return Err(Reason::BadCard.into());
+            }
+            devices.insert(cert.device.clone(), (cert, d.clone()));
+        }
+        let mut revoked = BTreeMap::new();
+        for d in &body.revoked {
+            let r = identity::open_revocation(d).map_err(bad)?;
+            if r.root != body.fingerprint {
+                return Err(Reason::BadCard.into());
+            }
+            revoked.insert(d.signature.clone(), (r, d.clone()));
+        }
+        let mut previous = BTreeMap::new();
+        for d in &body.previous {
+            let r = identity::open_rotation(d).map_err(bad)?;
+            previous.insert(d.signature.clone(), (r, d.clone()));
+        }
+        // Every key change leads, through the others, to this root.
+        let olds: std::collections::HashSet<&str> = previous.values().map(|(r, _)| r.old.as_str()).collect();
+        if previous.values().any(|(r, _)| r.new != body.fingerprint && !olds.contains(r.new.as_str())) {
+            return Err(Reason::BadCard.into());
+        }
+        Ok(Person {
+            kind: body.kind,
+            name: body.name,
+            org: body.org,
+            root: body.fingerprint,
+            root_key: body.root_key,
+            serial: body.serial,
+            updated_at: body.updated_at,
+            card: c.clone(),
+            devices,
+            revoked,
+            previous,
+        })
+    }
+
+    /// Every root this one was before (from its key changes).
+    pub fn previous_roots(&self) -> Vec<String> {
+        self.previous.values().map(|(r, _)| r.old.clone()).collect()
+    }
+
+    /// Whether `root` is this root or one it was before.
+    pub fn is_or_was(&self, root: &str) -> bool {
+        self.root == root || self.previous.values().any(|(r, _)| r.old == root)
+    }
+
+    /// How this card relates to a root known before.
+    pub fn relation(&self, old_root: &str) -> Relation {
+        if self.root == old_root {
+            Relation::Same
+        } else if self.previous.values().any(|(r, _)| r.old == old_root) {
+            Relation::Rotated
+        } else {
+            Relation::Other
+        }
+    }
+
+    /// Puts another card of the same root in: notes are put together; name and organisation follow the higher serial.
+    /// Another root: refused (`BadCard`) — that is a key change, decided by whoever holds this view.
+    pub fn merge(&mut self, other: &Person) -> Result<(), FormatError> {
+        if other.root != self.root {
+            return Err(Reason::BadCard.into());
+        }
+        for (k, v) in &other.devices {
+            self.devices.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &other.revoked {
+            self.revoked.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &other.previous {
+            self.previous.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        if other.serial > self.serial {
+            self.serial = other.serial;
+            self.name = other.name.clone();
+            self.org = other.org.clone();
+            self.updated_at = other.updated_at;
+            self.card = other.card.clone();
+        }
+        Ok(())
+    }
+
+    /// When a device (`target: device`) or a membership (`member`) was revoked from; the earliest if several.
+    pub fn revoked_at(&self, target: &str, id: &str) -> Option<i64> {
+        self.revoked.values().filter(|(r, _)| r.target == target && identity::compact(&r.id) == identity::compact(id)).map(|(r, _)| r.at).min()
+    }
+
+    /// Whether the merged notes are all in `card` (nothing to sign again).
+    pub fn is_whole(&self) -> bool {
+        match Person::open(&self.card) {
+            Ok(p) => p.devices.len() == self.devices.len() && p.revoked.len() == self.revoked.len() && p.previous.len() == self.previous.len(),
+            Err(_) => false,
+        }
+    }
+
+    /// The body of a new card holding every merged note (serial: one more than any seen).
+    pub fn body(&self, now: i64) -> CardBody {
+        CardBody {
+            kind: self.kind.clone(),
+            name: self.name.clone(),
+            org: self.org.clone(),
+            root_key: self.root_key.clone(),
+            fingerprint: self.root.clone(),
+            serial: self.serial + 1,
+            updated_at: now,
+            devices: self.devices.values().map(|(_, d)| d.clone()).collect(),
+            revoked: self.revoked.values().map(|(_, d)| d.clone()).collect(),
+            previous: self.previous.values().map(|(_, d)| d.clone()).collect(),
+            member_of: vec![],
+        }
+    }
+
+    /// The notes not in `card` (kept beside it so the merged view survives being stored: `{card, extra}`).
+    pub fn extra(&self) -> Vec<Doc> {
+        let Ok(p) = Person::open(&self.card) else { return vec![] };
+        let mut out = Vec::new();
+        out.extend(self.devices.iter().filter(|(k, _)| !p.devices.contains_key(*k)).map(|(_, (_, d))| d.clone()));
+        out.extend(self.revoked.iter().filter(|(k, _)| !p.revoked.contains_key(*k)).map(|(_, (_, d))| d.clone()));
+        out.extend(self.previous.iter().filter(|(k, _)| !p.previous.contains_key(*k)).map(|(_, (_, d))| d.clone()));
+        out
+    }
+
+    /// A stored view back: the card, then each extra note checked and put in (notes of another root are dropped).
+    pub fn from_stored(card: &Card2, extra: &[Doc]) -> Result<Person, FormatError> {
+        let mut p = Person::open(card)?;
+        for d in extra {
+            if let Ok(c) = identity::open_device(d) {
+                if c.root == p.root {
+                    p.devices.entry(c.device.clone()).or_insert((c, d.clone()));
+                }
+            } else if let Ok(r) = identity::open_revocation(d) {
+                if r.root == p.root {
+                    p.revoked.entry(d.signature.clone()).or_insert((r, d.clone()));
+                }
+            } else if let Ok(r) = identity::open_rotation(d) {
+                if r.new == p.root || p.previous.values().any(|(x, _)| x.old == r.new) {
+                    p.previous.entry(d.signature.clone()).or_insert((r, d.clone()));
+                }
+            }
+        }
+        Ok(p)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::identity::{DEVICE, REVOKE, ROTATE};
+    use crate::keys::test_key::TestSigner;
+
+    pub fn fp(k: &TestSigner) -> String {
+        keys::fingerprint(&k.public_key()).unwrap()
+    }
+
+    pub fn cert(root: &TestSigner, dev: &TestSigner, since: i64) -> Doc {
+        let c = DeviceCert {
+            root: fp(root),
+            root_key: root.public_key(),
+            device: fp(dev),
+            name: "Mac".into(),
+            sign_key: dev.public_key(),
+            box_key: "11".repeat(32),
+            since,
+            issued: since,
+            former_ids: vec![],
+        };
+        Doc::make(&c, DEVICE, root).unwrap()
+    }
+
+    pub fn revoke(root: &TestSigner, dev: &TestSigner, at: i64) -> Doc {
+        let r = Revocation { root: fp(root), root_key: root.public_key(), target: "device".into(), id: fp(dev), at, reason: "lost".into(), issued: at };
+        Doc::make(&r, REVOKE, root).unwrap()
+    }
+
+    pub fn body(name: &str, serial: u64, devices: Vec<Doc>, revoked: Vec<Doc>, previous: Vec<Doc>) -> CardBody {
+        CardBody { kind: "person".into(), name: name.into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1, devices, revoked, previous, member_of: vec![] }
+    }
+
+    #[test]
+    fn a_card_is_checked_note_by_note() {
+        let (root, d1, other) = (TestSigner::new(1), TestSigner::new(2), TestSigner::new(3));
+        let c = make(&root, &body("Zhang", 1, vec![cert(&root, &d1, 5)], vec![], vec![])).unwrap();
+        let AnyCard::V2(p) = read_any(&to_bytes(&c)).unwrap() else { panic!() };
+        assert_eq!((p.name.as_str(), p.devices.len()), ("Zhang", 1));
+        // A device certificate of another root inside.
+        let bad = make(&root, &body("Zhang", 1, vec![cert(&other, &d1, 5)], vec![], vec![])).unwrap();
+        assert_eq!(read_any(&to_bytes(&bad)).unwrap_err().reason, Reason::BadCard);
+        // The card's own signature broken.
+        let mut broken = c.clone();
+        broken.signed = broken.signed.replace("Zhang", "Li");
+        assert_eq!(read_any(&to_bytes(&broken)).unwrap_err().reason, Reason::BadCard);
+        // Too new; format 1 still read.
+        let mut v: serde_json::Value = serde_json::from_slice(&to_bytes(&c)).unwrap();
+        v["format"] = serde_json::json!(3);
+        assert_eq!(read_any(&serde_json::to_vec(&v).unwrap()).unwrap_err().reason, Reason::TooNew { what: "card", format: 3, known: 2 });
+        let v1 = card::write(&root, "Zhang", "", 1).unwrap();
+        assert!(matches!(read_any(&v1).unwrap(), AnyCard::V1(_)));
+    }
+
+    #[test]
+    fn key_changes_must_lead_to_the_root() {
+        let (old, new, stray, d) = (TestSigner::new(1), TestSigner::new(2), TestSigner::new(3), TestSigner::new(4));
+        let rot = |a: &TestSigner, b: &TestSigner| Doc::make(&Rotation { old: fp(a), old_key: a.public_key(), new: fp(b), new_key: b.public_key(), at: 1, reason: "routine".into() }, ROTATE, a).unwrap();
+        let ok = make(&new, &body("Z", 1, vec![cert(&new, &d, 1)], vec![], vec![rot(&old, &new), rot(&stray, &old)])).unwrap();
+        let p = Person::open(&ok).unwrap();
+        assert_eq!(p.relation(&fp(&old)), Relation::Rotated);
+        assert_eq!(p.relation(&fp(&stray)), Relation::Rotated);
+        assert_eq!(p.relation(&fp(&new)), Relation::Same);
+        assert_eq!(p.relation(&fp(&d)), Relation::Other);
+        // A key change to some other root.
+        let bad = make(&new, &body("Z", 1, vec![], vec![], vec![rot(&old, &stray)])).unwrap();
+        assert!(Person::open(&bad).is_err());
+    }
+
+    #[test]
+    fn cards_merge_and_revocations_never_go_away() {
+        let (root, a, b) = (TestSigner::new(1), TestSigner::new(2), TestSigner::new(3));
+        // Two machines each added a device (both serial 2).
+        let ca = make(&root, &body("Zhang", 2, vec![cert(&root, &a, 1)], vec![], vec![])).unwrap();
+        let cb = make(&root, &body("Zhang B", 2, vec![cert(&root, &b, 1)], vec![revoke(&root, &a, 9)], vec![])).unwrap();
+        let mut p = Person::open(&ca).unwrap();
+        p.merge(&Person::open(&cb).unwrap()).unwrap();
+        assert_eq!(p.devices.len(), 2);
+        assert_eq!(p.revoked_at("device", &fp(&a)), Some(9));
+        assert_eq!(p.name, "Zhang", "same serial: the name stays");
+        assert!(!p.is_whole());
+        // An older card brings nothing back and does not take the name.
+        let older = make(&root, &body("Old name", 1, vec![cert(&root, &a, 1)], vec![], vec![])).unwrap();
+        p.merge(&Person::open(&older).unwrap()).unwrap();
+        assert_eq!((p.revoked_at("device", &fp(&a)), p.name.as_str()), (Some(9), "Zhang"));
+        // Stored as card + extra and read back: the same view.
+        let back = Person::from_stored(&p.card, &p.extra()).unwrap();
+        assert_eq!((back.devices.len(), back.revoked.len()), (2, 1));
+        // Signed again: one card holds it all, serial one more.
+        let whole = make(&root, &p.body(5)).unwrap();
+        let w = Person::open(&whole).unwrap();
+        assert_eq!((w.serial, w.devices.len(), w.revoked.len()), (3, 2, 1));
+        // Another root does not merge.
+        let stranger = make(&a, &body("X", 1, vec![], vec![], vec![])).unwrap();
+        assert!(p.merge(&Person::open(&stranger).unwrap()).is_err());
+    }
+}

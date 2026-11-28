@@ -45,7 +45,7 @@ fn package(dir: &Path, id: &str, version: &str, key: Option<&Key>) {
     std::fs::write(dir.join("main.js"), "export default { activate() {} };").unwrap();
     if let Some(k) = key {
         let files = onedesk_formats::plugin::read_folder(dir, 1 << 20).unwrap();
-        std::fs::write(dir.join("signature.json"), onedesk_formats::plugin::sign_files(id, version, &files, k).unwrap()).unwrap();
+        std::fs::write(dir.join("signature.json"), onedesk_formats::plugin::sign_files_v1(id, version, &files, k).unwrap()).unwrap();
     }
 }
 
@@ -177,7 +177,7 @@ fn package_with(root: &Path, id: &str, version: &str, requires: Value, key: Opti
     std::fs::write(dir.join("main.js"), "export default { activate() {} };").unwrap();
     if let Some(k) = key {
         let files = onedesk_formats::plugin::read_folder(&dir, 1 << 20).unwrap();
-        std::fs::write(dir.join("signature.json"), onedesk_formats::plugin::sign_files(id, version, &files, k).unwrap()).unwrap();
+        std::fs::write(dir.join("signature.json"), onedesk_formats::plugin::sign_files_v1(id, version, &files, k).unwrap()).unwrap();
     }
 }
 

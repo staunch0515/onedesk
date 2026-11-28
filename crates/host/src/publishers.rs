@@ -46,12 +46,13 @@ pub fn record(plugin_root: &Path, id: &str) -> Option<Record> {
 /// `installed`: every version of `id` there now, with its signing (to keep the unsigned ones from before usable).
 pub fn record_install(plugin_root: &Path, id: &str, version: &str, public_key: &str, fingerprint: &str, name: &str, installed: &[(String, StoredSigning)]) {
     let _one = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut p = publishers::read(plugin_root).unwrap_or(Publishers { format: publishers::FORMAT, plugins: BTreeMap::new() });
+    let mut p = publishers::read(plugin_root).unwrap_or(Publishers { format: publishers::FORMAT, ..Default::default() });
     if p.plugins.contains_key(id) {
         return;
     }
-    let r = Record { public_key: public_key.into(), fingerprint: fingerprint.into(), name: name.into(), since: now_ms(), first_version: version.into(), unsigned_up_to: unsigned_up_to(installed) };
+    let r = Record { public_key: public_key.into(), fingerprint: fingerprint.into(), name: name.into(), since: now_ms(), first_version: version.into(), unsigned_up_to: unsigned_up_to(installed), history: vec![] };
     p.plugins.insert(id.to_string(), r);
+    add_prefixes(&mut p);
     if let Err(e) = write(plugin_root, &p) {
         eprintln!("onedesk-host: could not write plugins/{}: {e}", publishers::FILE_NAME);
     }
@@ -63,7 +64,7 @@ pub fn record_install(plugin_root: &Path, id: &str, version: &str, public_key: &
 pub fn record_from_index(plugin_root: &Path, by_id: &BTreeMap<String, Vec<(String, StoredSigning)>>, builtin_ids: &[String]) {
     let _one = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let existing = publishers::read(plugin_root);
-    let mut p = existing.clone().unwrap_or(Publishers { format: publishers::FORMAT, plugins: BTreeMap::new() });
+    let mut p = existing.clone().unwrap_or(Publishers { format: publishers::FORMAT, ..Default::default() });
     for (id, versions) in by_id {
         if p.plugins.contains_key(id) || builtin_ids.contains(id) {
             continue;
@@ -86,12 +87,48 @@ pub fn record_from_index(plugin_root: &Path, by_id: &BTreeMap<String, Vec<(Strin
             since: now_ms(),
             first_version: first.0,
             unsigned_up_to: unsigned_up_to(versions),
+            history: vec![],
         };
         p.plugins.insert(id.clone(), r);
     }
-    if existing.as_ref() != Some(&p) {
+    add_prefixes(&mut p);
+    // A file of format 1 is written again as format 2 (stage 2) even when nothing else changed.
+    let on_disk_v1 = std::fs::read(plugin_root.join(publishers::FILE_NAME)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v.get("format").and_then(serde_json::Value::as_u64)) == Some(1);
+    if existing.as_ref() != Some(&p) || on_disk_v1 {
         if let Err(e) = write(plugin_root, &p) {
             eprintln!("onedesk-host: could not write plugins/{}: {e}", publishers::FILE_NAME);
         }
+    }
+}
+
+/// Stage 2 (插-19): a prefix gets a publisher the first time a signed plugin under it is recorded; one already recorded
+/// stays (a later plugin of another root does not take it).
+fn add_prefixes(p: &mut Publishers) {
+    for (prefix, r) in publishers::prefixes_from(&p.plugins) {
+        p.prefixes.entry(prefix).or_insert(r);
+    }
+}
+
+/// Stage 2 (身-14): the user agreed that `id`'s publisher is now another root (a confirmed key change, or checked by
+/// hand): the record follows it; the root it had goes into its history.
+pub fn record_root_change(plugin_root: &Path, id: &str, public_key: &str, fingerprint: &str, name: &str, how: &str) {
+    let _one = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut p) = publishers::read(plugin_root) else { return };
+    let Some(r) = p.plugins.get_mut(id) else { return };
+    if r.fingerprint == fingerprint {
+        return;
+    }
+    r.history.push(publishers::RootChange { root: r.fingerprint.clone(), root_key: r.public_key.clone(), until: now_ms(), how: how.to_string() });
+    r.public_key = public_key.to_string();
+    r.fingerprint = fingerprint.to_string();
+    r.name = name.to_string();
+    if let Some(prefix) = publishers::prefix_of(id) {
+        if let Some(x) = p.prefixes.get_mut(&prefix).filter(|x| x.root == r.history.last().map(|h| h.root.clone()).unwrap_or_default()) {
+            x.root = fingerprint.to_string();
+            x.root_key = public_key.to_string();
+        }
+    }
+    if let Err(e) = write(plugin_root, &p) {
+        eprintln!("onedesk-host: could not write plugins/{}: {e}", publishers::FILE_NAME);
     }
 }

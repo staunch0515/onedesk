@@ -21,6 +21,9 @@ use crate::util::{denied, err_p, internal, invalid, invalid_params, new_id, not_
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Actor {
     User,
+    /// Stage 2 (核-12): the user, as `<root>/<device>` (compact fingerprints). `execute` turns `User` into this when
+    /// this device belongs to a person; without one it stays `user`.
+    Person { who: String },
     Core,
     Plugin { id: String, version: String },
     /// Round 19 (D448): an AI client (MCP). Writes nothing: the pipeline refuses every command
@@ -32,6 +35,7 @@ impl Actor {
     pub fn as_text(&self) -> String {
         match self {
             Actor::User => "user".into(),
+            Actor::Person { who } => format!("user:{who}"),
             Actor::Core => "core".into(),
             Actor::Plugin { id, version } => format!("plugin:{id}@{version}"),
             Actor::Ai { client } => format!("ai:{client}"),
@@ -305,7 +309,8 @@ pub enum Command {
     /// proposal, and the proposal's new body — all in one transaction.
     Review { proposal: String, steps: Vec<ReviewStep>, body: JsonMap, summary: Value },
     /// D487 §33 (K18): the workspace's identity written (`None`: removed); audited as `op`.
-    Identity { info: Option<onedesk_protocol::IdentityInfo>, op: String },
+    /// Stage 2 (身-8): the workspace's owner, a person's root.
+    Owner { root: String, root_key: String },
     /// D487 §35 (K19): a letter received (its root, its pages as copies, its row), in one transaction.
     ReceiveLetter(Box<crate::letters::LetterPlan>),
     /// D487 §35 (K19): a letter sent (its row); audited as `op` with the file written.
@@ -746,9 +751,9 @@ impl Writer {
                     cx.audit("letter.replied", &letter, &json!({ "from": crate::identity::fingerprint(&from_key) }))?;
                     Outcome { changed: true, ..Default::default() }
                 }
-                Command::Identity { info, op } => {
-                    crate::identity::write_identity(cx.tx, info.as_ref()).map_err(db_err)?;
-                    cx.audit(&op, "identity", &json!({ "fingerprint": info.as_ref().map(|i| i.fingerprint.clone()) }))?;
+                Command::Owner { root, root_key } => {
+                    crate::identity::write_owner(cx.tx, &root, &root_key, cx.at).map_err(db_err)?;
+                    cx.audit("workspace.owner", "owner", &json!({ "root": root }))?;
                     Outcome { changed: true, ..Default::default() }
                 }
                 Command::UiSet { .. } => unreachable!("handled above"),
@@ -813,7 +818,7 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::Unstamp { id, .. } => ("resource.unstamp".into(), id.clone()),
         Command::Propose(_) => ("proposal.create".into(), String::new()),
         Command::Review { proposal, .. } => ("proposal.review".into(), proposal.clone()),
-        Command::Identity { op, .. } => (op.clone(), "identity".into()),
+        Command::Owner { .. } => ("workspace.owner".into(), "owner".into()),
         Command::ReceiveLetter(plan) => ("letter.receive".into(), plan.root.clone()),
         Command::Letter { op, row, .. } => (op.clone(), row.resource_id.clone()),
         Command::Reply { letter, .. } => ("letter.replied".into(), letter.clone()),
@@ -918,7 +923,7 @@ impl Tx<'_> {
             }
             // The protocol layer keeps users away from hidden trees (plugin state is only written
             // through `plugin.grantFolder` / `revokeFolder`).
-            Actor::User | Actor::Core => Ok(()),
+            Actor::User | Actor::Person { .. } | Actor::Core => Ok(()),
             Actor::Ai { .. } => Err(err_p(ErrorCode::Denied, &[("reason", "aiReadOnly")])),
         }
     }

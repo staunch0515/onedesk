@@ -101,7 +101,7 @@ async fn side(tmp: tempfile::TempDir, root: &Path) -> Side {
     )
     .await;
     // D487 §33: what is published is signed.
-    c.ok("identity.create", json!({ "name": "Side" })).await;
+    c.ok("app.identityCreate", json!({ "name": "Side" })).await;
     Side { env, c, out }
 }
 
@@ -542,7 +542,15 @@ fn rewrite(path: &str, out: &str, edit: impl Fn(&mut onedesk_kernel::packages::P
     let mut pkg = r.pkg;
     edit(&mut pkg);
     let bytes = match sign {
-        Sign::With(k) => onedesk_formats::package::write(&pkg, &r.blobs, Some(&TestKey(k))).unwrap(),
+        // A key signing directly (signature.json format 1, still read): what someone else's key would sign.
+        Sign::With(k) => {
+            let mut entries = onedesk_formats::zip::read(&onedesk_formats::package::write(&pkg, &r.blobs, None).unwrap(), &onedesk_formats::package::LIMITS).unwrap();
+            let files: Vec<(&str, &[u8])> = entries.iter().map(|e| (e.name.as_str(), e.data.as_slice())).collect();
+            let msg = onedesk_formats::sigfile::entries_message(onedesk_formats::package::DOMAIN, &[], &files);
+            let sig = onedesk_formats::sigfile::make(&TestKey(k), msg.as_bytes()).unwrap();
+            entries.push(onedesk_formats::zip::Entry::new("signature.json", sig));
+            onedesk_formats::zip::write_stored(&entries)
+        }
         Sign::Drop => onedesk_formats::package::write(&pkg, &r.blobs, None).unwrap(),
         Sign::Keep => {
             let old = onedesk_formats::zip::read(&std::fs::read(path).unwrap(), &onedesk_formats::package::LIMITS).unwrap();
@@ -561,7 +569,7 @@ async fn packages_are_signed_by_their_publisher_and_a_copy_follows_that_key() {
     let (root, _q1, _q2, x, _blob) = book(&t).await;
     publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "student", "exclude": [x], "path": file(&t, "s1.odpack") })).await;
     let path = file(&t, "s1.odpack");
-    let me = t.c.ok("identity.get", json!({})).await;
+    let me = t.c.ok("identity.get", json!({})).await["person"].clone();
     // Signed: who published it.
     let info = s.c.ok("package.inspect", json!({ "path": path })).await;
     assert_eq!(info["signature"], "valid", "{info}");
@@ -609,7 +617,7 @@ async fn packages_are_signed_by_their_publisher_and_a_copy_follows_that_key() {
 async fn publishing_needs_an_identity() {
     let (t, _s, _p) = two().await;
     let (root, _q1, _q2, _x, _blob) = book(&t).await;
-    t.c.ok("identity.delete", json!({})).await;
+    t.c.ok("app.identityDelete", json!({})).await;
     let e = publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "teacher", "path": file(&t, "x.odpack") })).await;
     assert_eq!(e["params"]["reason"], "noIdentity", "{e}");
 }
@@ -660,7 +668,7 @@ async fn side_keeping_keys(root: &Path) -> (Side, std::sync::Arc<onedesk_kernel:
     let out = env.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     c.ok("plugin.grantFolder", json!({ "plugin": "test.pub", "path": out.display().to_string() })).await;
-    c.ok("identity.create", json!({ "name": "Keeper" })).await;
+    c.ok("app.identityCreate", json!({ "name": "Keeper" })).await;
     (Side { env, c, out }, store)
 }
 
@@ -743,7 +751,7 @@ async fn a_changed_image_a_newer_format_and_a_signature_kept_from_before_are_ref
     let mut sig = entries.clone();
     let j = sig.iter_mut().find(|e| e.name == "signature.json").unwrap();
     let mut v: Value = serde_json::from_slice(&j.data).unwrap();
-    v["format"] = json!(2);
+    v["format"] = json!(3);
     j.data = serde_json::to_vec(&v).unwrap();
     std::fs::write(file(&t, "sig.odpack"), onedesk_formats::zip::write_stored(&sig)).unwrap();
     let e = s.c.call("package.inspect", json!({ "path": file(&t, "sig.odpack") })).await.unwrap_err();

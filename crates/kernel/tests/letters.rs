@@ -69,7 +69,7 @@ async fn side(root: &Path, name: &str) -> W {
     let out = env.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     c.ok("plugin.grantFolder", json!({ "plugin": "test.mail", "path": out.display().to_string() })).await;
-    c.ok("identity.create", json!({ "name": name })).await;
+    c.ok("app.identityCreate", json!({ "name": name })).await;
     W { env, c, out }
 }
 
@@ -88,7 +88,7 @@ async fn make(c: &Client, kind: &str, parent: Option<&str>, name: &str, body: Va
 /// B's card into A's contacts: the contact id.
 async fn know(a: &W, b: &W) -> String {
     let card = b.out.join("card.odid");
-    b.c.ok("identity.exportCard", json!({ "path": card.display().to_string() })).await;
+    b.c.ok("app.identityExportCard", json!({ "path": card.display().to_string() })).await;
     a.c.ok("contact.importCard", json!({ "path": card.display().to_string() })).await["id"].as_str().unwrap().to_string()
 }
 
@@ -236,7 +236,7 @@ async fn a_letter_to_anyone_and_what_cannot_be_sent() {
     }
     b.c.ok("letter.receive", json!({ "path": path })).await;
     // Without an identity nothing is sent.
-    a.c.ok("identity.delete", json!({})).await;
+    a.c.ok("app.identityDelete", json!({})).await;
     let e = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "path": path }])).await;
     assert_eq!(reason(&e), "noIdentity", "{e}");
 }
@@ -252,7 +252,7 @@ async fn a_letter_of_format_1_is_received_and_answered_in_format_2() {
     let out = env.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     c.ok("plugin.grantFolder", json!({ "plugin": "test.mail", "path": out.display().to_string() })).await;
-    c.ok("identity.create", json!({ "name": "Teacher" })).await;
+    c.ok("app.identityCreate", json!({ "name": "Teacher" })).await;
     let a = W { env, c, out };
     let b = side(&root, "Student").await;
     let to_b = know(&a, &b).await;

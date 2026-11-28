@@ -59,9 +59,13 @@ test("A makes its identity and gives its card; B imports it and checks the finge
   const mine = page.locator(".od-section", { hasText: "You have no identity yet" });
   await mine.getByRole("textbox", { name: "Name" }).fill("Teacher Zhang");
   await mine.getByRole("textbox", { name: "Organisation" }).fill("No. 1 School");
-  await page.getByRole("button", { name: "Make my identity" }).click();
+  await page.getByRole("button", { name: "Get an identity" }).click();
+  // Stage 2: the recovery card comes first (copied later here).
+  await expect(page.getByRole("dialog", { name: "Your recovery card" })).toBeVisible({ timeout: 15_000 });
+  await shot(page, "recovery-card");
+  await page.getByRole("button", { name: "Copy later" }).click();
   await expect(page.getByText("Your identity")).toBeVisible({ timeout: 15_000 });
-  fingerprint = (await rpc<{ fingerprint: string }>(page, a, "identity.get", {})).fingerprint;
+  fingerprint = (await rpc<{ person: { fingerprint: string } }>(page, a, "app.identity", {})).person.fingerprint;
   await expect(page.getByText(fingerprint)).toBeVisible();
   await shot(page, "mine");
   // The card: written where the user says (here typed: the browser has no save dialog).
@@ -69,10 +73,13 @@ test("A makes its identity and gives its card; B imports it and checks the finge
   await page.getByRole("textbox", { name: "File path" }).fill(card());
   await page.getByRole("button", { name: "Use", exact: true }).click();
   await expect.poll(() => existsSync(card()), { timeout: 15_000 }).toBe(true);
-  expect(JSON.parse(readFileSync(card(), "utf8"))).toMatchObject({ name: "Teacher Zhang", org: "No. 1 School", fingerprint });
+  // Stage 2: a card of format 2 — what it says is the signed text inside.
+  const written = JSON.parse(readFileSync(card(), "utf8"));
+  expect(written.format).toBe(2);
+  expect(JSON.parse(written.signed)).toMatchObject({ name: "Teacher Zhang", org: "No. 1 School", fingerprint });
 
   await openKernel(page, b);
-  await rpc(page, b, "identity.create", { name: "Li Ming" });
+  await rpc(page, b, "app.identityCreate", { name: "Li Ming" });
   await settings(page, "My identity");
   await page.getByRole("button", { name: "Import an identity card" }).click();
   await page.getByRole("textbox", { name: "File path" }).fill(card());

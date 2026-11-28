@@ -116,6 +116,16 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
     return () => offs.forEach((off) => off());
   }, [client, store, actions, resourceTargets, locale]);
 
+  // Stage 2 (design §1.2): a new computer asks to log in with this identity — on a computer that can agree, a notice.
+  useEffect(
+    () =>
+      client.events.subscribe("app.loginRequested", (_topic, payload) => {
+        const name = (payload as { name?: string } | undefined)?.name ?? "";
+        toast({ tone: "info", title: t("approve.toast"), description: name, duration: 60_000, action: { label: t("approve.look"), altText: t("identity.title"), onClick: () => actions.open(IDENTITY_TARGET) } });
+      }),
+    [client, actions, toast, t],
+  );
+
   // Global shortcuts (ui-spec §6).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

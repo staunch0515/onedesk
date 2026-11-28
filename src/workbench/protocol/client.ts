@@ -1,4 +1,4 @@
-import type { ContactImportResult, IdentityInfo, SignedBy, IdentityParams, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalReviewParams, ProposalView, ResourceAt } from "./generated";
+import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalReviewParams, ProposalView, ResourceAt } from "./generated";
 import type {
   AssistProvider,
   EmbedActResult,
@@ -100,7 +100,7 @@ export interface ProtocolClient {
     /** `id`, `version` and `fingerprint` are what the user saw in the confirmation; the main process refuses if the package is no longer that (D312), and records the confirmation itself.
      * Stage 1 (D-5): `publicKey` is the signer the confirmation showed (none: unsigned), checked against the copy; `request` as for `inspectPlugin`.
      * The files are installed when this resolves; `warning` says the automatic switch to the new version failed. */
-    installPlugin(folder: string, id: string, version: string, fingerprint: string, also?: { publicKey?: string; request?: string }): Promise<PluginVersionParams & { warning?: ProtocolError }>;
+    installPlugin(folder: string, id: string, version: string, fingerprint: string, also?: { publicKey?: string; request?: string; acceptRoot?: string }): Promise<PluginVersionParams & { warning?: ProtocolError }>;
     removePlugin(plugin: string, version: string): Promise<void>;
     /** Round 19 (D449): where the `onedesk-mcp` program is and the configuration text to paste into Claude Desktop. Answered by the main process. */
     mcpInfo?(): Promise<McpInfo>;
@@ -306,14 +306,41 @@ export interface ProtocolClient {
     status(): Promise<McpStatus>;
   };
 
-  /** D487 §33 (K18): this workspace's identity (the private key stays in the keychain); absent in the demo. */
+  /** Stage 2 (第六章): the person's identity on this device (the main process and the identity registry); absent in the
+   * demo. Keys are made and kept on this computer; the registry only records the public card. */
   identity?: {
-    get(): Promise<IdentityInfo | null>;
-    create(params: IdentityParams): Promise<IdentityInfo>;
-    update(params: IdentityParams): Promise<IdentityInfo>;
+    get(): Promise<AppIdentity>;
+    /** What the worker reads for this workspace: the person, the owner, the identity from before stage 2. */
+    workspace(): Promise<WorkspaceIdentity>;
+    create(params: { name: string; org?: string; deviceName?: string }): Promise<AppIdentity>;
+    upgradePlan(): Promise<UpgradePlan>;
+    /** The recovery card of the key chosen to become the root (nothing is written yet). */
+    upgradePrepare(root: string): Promise<RecoveryCard>;
+    upgrade(params: { root: string; name: string; org?: string; deviceName?: string; answers: Array<[number, string]> }): Promise<AppIdentity>;
+    recoveryCode(root?: string): Promise<RecoveryCard>;
+    recoveryConfirm(answers: Array<[number, string]>): Promise<{ ok: boolean }>;
+    /** Writes the recovery card as a text file; `head` is its first line (in the interface's language). */
+    recoveryExport(path: string, head: string, root?: string): Promise<void>;
+    rename(params: { name?: string; org?: string }): Promise<AppIdentity>;
+    /** Writes the person's (or an organisation's) card (`.odid`) to `path`. */
+    exportCard(path: string, root?: string): Promise<void>;
+    lookup(number: string): Promise<{ number: string; card: string; name: string; fingerprint: string }>;
+    loginStart(number: string, deviceName: string): Promise<{ check: string; name: string; fingerprint: string }>;
+    loginPoll(): Promise<AppIdentity>;
+    loginCancel(): Promise<void>;
+    loginRequests(): Promise<LoginRequest[]>;
+    loginApprove(device: string, check: string): Promise<AppIdentity>;
+    loginReject(device: string): Promise<void>;
+    recoveryJoin(params: { code: string; custodian: boolean; deviceName: string; number?: string }): Promise<AppIdentity>;
+    revoke(device: string, at: number, reason: string, code?: string): Promise<AppIdentity>;
+    renameDevice(device: string, name: string): Promise<AppIdentity>;
+    custodianJoin(code: string): Promise<AppIdentity>;
+    custodianLeave(): Promise<AppIdentity>;
+    /** A new root's recovery card (the root is used once it is copied: `rotate`). */
+    rotatePrepare(): Promise<RecoveryCard>;
+    rotate(reason: string, answers: Array<[number, string]>, code?: string): Promise<AppIdentity>;
     delete(): Promise<void>;
-    /** Writes the identity card (`.odid`) to `path`. */
-    exportCard(path: string): Promise<void>;
+    orgCreate(name: string): Promise<AppIdentity>;
   };
 
   /** D487 §35 (K19): letter and reply files; absent in the demo. */
@@ -326,6 +353,10 @@ export interface ProtocolClient {
   /** D487 §33 (K18): the contacts — others' identity cards; absent in the demo. */
   contact?: {
     importCard(path: string): Promise<ContactImportResult>;
+    /** Stage 2: a card found by identity number (its text). */
+    addCard(card: string, number?: string): Promise<ContactImportResult>;
+    /** Stage 2 (身-14): the contact `old` changed keys to the contact `new`; the user confirms. */
+    confirmRotation(old: string, next: string): Promise<ContactImportResult>;
     setChecked(id: string, checked: boolean): Promise<void>;
     exportCard(id: string, path: string): Promise<void>;
   };

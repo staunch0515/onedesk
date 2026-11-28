@@ -132,7 +132,10 @@ impl Inner {
         let (Some((id, version)), true) = (idv, problems.is_empty()) else {
             return Err(err_p(ErrorCode::Invalid, &[("reason", "badPlugin")]));
         };
-        let who = self.signer()?.ok_or_else(|| invalid("noIdentity"))?;
+        // Stage 2: this device signs for its person — or in the name of an organisation it is a member of, when the id's
+        // prefix is that organisation's (插-19, design §12.2).
+        let org = self.prefix_org(&id);
+        let who = self.sealer(org.as_deref(), "publish")?;
         let list: Vec<(String, Vec<u8>)> = files.iter().map(|(p, t)| (p.clone(), t.clone().into_bytes())).collect();
         let signature = onedesk_formats::plugin::sign_files(&id, &version, &list, &who).map_err(format_error)?;
         let mut entries: Vec<onedesk_formats::zip::Entry> = list.into_iter().map(|(p, d)| onedesk_formats::zip::Entry::new(p, d)).collect();
@@ -158,6 +161,42 @@ impl Inner {
         Ok(json!({ "path": path, "id": id, "version": version, "bytes": bytes }))
     }
 }
+
+impl Inner {
+    /// The organisation a plugin id's prefix belongs to, when this person may publish in its name (插-19, stage 2
+    /// §12.2): the program book then signs in that organisation's name without being asked.
+    pub(crate) fn prefix_org(&self, id: &str) -> Option<String> {
+        let prefix = crate::publishers::prefix_of(id)?;
+        let owner = crate::publishers::read(self.registry.root()).and_then(|p| p.prefixes.get(&prefix).map(|r| r.root.clone())).or_else(|| self.official_prefix_owner(&prefix))?;
+        let store = self.person_store()?;
+        store.memberships().into_iter().any(|(m, _)| m.org == owner && m.allows("publish", now_ms()).is_ok()).then_some(owner)
+    }
+}
+
+impl Inner {
+    /// The official identity's root, when `prefix` is one of the plugins that come with OneDesk (插-19: their prefixes
+    /// are the official publisher's). The main process gives the official root (`KernelConfig::official`).
+    pub(crate) fn official_prefix_owner(&self, prefix: &str) -> Option<String> {
+        let official = self.cfg.official.clone()?;
+        self.cfg.builtin.iter().filter_map(|b| b.split('@').next()).any(|id| crate::publishers::prefix_of(id).as_deref() == Some(prefix)).then_some(official)
+    }
+}
+
+impl Inner {
+    /// Who a plugin id's prefix belongs to (插-19): the official publisher for the prefixes of the plugins that come
+    /// with OneDesk, else the record of the first signed plugin under it. `(root fingerprint, name)`.
+    pub(crate) fn prefix_owner(&self, id: &str) -> Option<(String, String)> {
+        let prefix = crate::publishers::prefix_of(id)?;
+        if let Some(o) = self.official_prefix_owner(&prefix) {
+            return Some((o, "OneDesk".into()));
+        }
+        let p = crate::publishers::read(self.registry.root())?;
+        let r = p.prefixes.get(&prefix)?;
+        let name = p.plugins.get(&r.first_plugin).map(|x| x.name.clone()).unwrap_or_default();
+        Some((r.root.clone(), name))
+    }
+}
+
 
 #[cfg(test)]
 mod tests {

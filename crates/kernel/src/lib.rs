@@ -50,6 +50,8 @@ pub mod secrets;
 mod versions;
 pub mod pipeline;
 pub mod identity;
+pub mod person;
+mod person_rpc;
 pub mod letters;
 pub mod policy;
 pub mod proposals;

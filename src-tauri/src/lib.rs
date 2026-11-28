@@ -187,7 +187,7 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            let cfg = HostConfig { data_dir: default_data_dir(), worker_bin: resolve_worker_bin(), builtin_plugins: builtin_plugins_dir(), secrets: None };
+            let cfg = HostConfig { data_dir: default_data_dir(), worker_bin: resolve_worker_bin(), builtin_plugins: builtin_plugins_dir(), secrets: None, official: None, registry: None };
             // Round 19 (D450): listen on the MCP socket BEFORE waiting for the workspace lock. An AI client that arrives
             // while this process waits for a headless worker of another client to let go then queues here instead of
             // starting yet another headless worker that would keep the lock from us. Not being able to listen only

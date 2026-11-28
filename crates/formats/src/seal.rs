@@ -1,0 +1,398 @@
+//! The signature block (stage 2 §10.1): `signature.json` format 2, and the signature a stamp keeps. A device signs; the
+//! block carries the device's certificate, the signer's latest card (so news of revoked devices and key changes travels
+//! with everything signed) and, in an organisation's name, the membership and the organisation's card.
+//!
+//! What is signed: `onedesk-sig/2`, then `as`, `at`, `device`, `member` lines, then the content's own message unchanged
+//! (`onedesk-package/2…`, `onedesk-plugin/1…`, `onedesk-stamp/1…`).
+
+use serde::{Deserialize, Serialize};
+
+use crate::card2::{Card2, Person};
+use crate::doc::Doc;
+use crate::error::{FormatError, Reason};
+use crate::identity::{self, DeviceCert, Membership};
+use crate::sigfile::Signing;
+
+pub const SEAL_FORMAT: u64 = 2;
+pub const DOMAIN: &str = "onedesk-sig/2";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealFile {
+    pub format: u64,
+    #[serde(rename = "as")]
+    pub as_root: String,
+    pub at: i64,
+    pub device: Doc,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<Doc>,
+    /// A stamp's block (kept in the workspace) leaves the card out: it is checked against the cards kept there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<Card2>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_card: Option<Card2>,
+    /// Shown only, not covered by the signature.
+    #[serde(default)]
+    pub publisher: String,
+    pub signature: String,
+}
+
+/// Who signed, beyond the publisher (`Signing::Valid`'s key, fingerprint and name are those of `as`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct By {
+    /// The person whose device signed (the root of the device certificate).
+    pub person: String,
+    pub person_key: String,
+    pub person_name: String,
+    pub device: String,
+    pub device_name: String,
+    /// `Some(org root)` when signed in an organisation's name, and the membership's id.
+    pub org: Option<String>,
+    pub member_id: Option<String>,
+    pub at: i64,
+    /// The device (or membership) was revoked after `at` (§10.2 V7): valid, but said so.
+    pub revoked_later: bool,
+    /// The cards carried, to be merged into what the reader keeps.
+    pub card: Option<Card2>,
+    pub org_card: Option<Card2>,
+}
+
+/// What a device needs to sign: its key, its certificate, its person's latest card and, to sign in an organisation's
+/// name, the membership and that organisation's card. The private key stays with whoever implements it.
+pub trait Sealer {
+    fn device(&self) -> &Doc;
+    fn card(&self) -> &Card2;
+    fn member(&self) -> Option<(&Doc, &Card2)>;
+    /// Shown as `publisher`.
+    fn name(&self) -> String;
+    fn now(&self) -> i64;
+    fn sign(&self, message: &[u8]) -> Result<String, FormatError>;
+}
+
+/// The bytes signed.
+pub fn message(as_root: &str, at: i64, device: &str, member: Option<&str>, content: &[u8]) -> Vec<u8> {
+    let mut s = format!("{DOMAIN}\nas {as_root}\nat {at}\ndevice {device}\n");
+    if let Some(m) = member {
+        s.push_str(&format!("member {m}\n"));
+    }
+    let mut out = s.into_bytes();
+    out.extend_from_slice(content);
+    out
+}
+
+/// A signature block over `content`. `with_cards: false` for a stamp (kept where the cards are).
+pub fn make_block(sealer: &dyn Sealer, content: &[u8], with_cards: bool) -> Result<SealFile, FormatError> {
+    let cert = identity::open_device(sealer.device())?;
+    let member = sealer.member();
+    let (as_root, member_id) = match member {
+        Some((m, _)) => {
+            let m = identity::open_membership(m)?;
+            (m.org.clone(), Some(m.id))
+        }
+        None => (cert.root.clone(), None),
+    };
+    let at = sealer.now();
+    let signature = sealer.sign(&message(&as_root, at, &cert.device, member_id.as_deref(), content))?;
+    Ok(SealFile {
+        format: SEAL_FORMAT,
+        as_root,
+        at,
+        device: sealer.device().clone(),
+        member: member.map(|(m, _)| m.clone()),
+        card: with_cards.then(|| sealer.card().clone()),
+        org_card: if with_cards { member.map(|(_, c)| c.clone()) } else { None },
+        publisher: sealer.name(),
+        signature,
+    })
+}
+
+/// `signature.json` (format 2) for `content`.
+pub fn make(sealer: &dyn Sealer, content: &[u8]) -> Result<Vec<u8>, FormatError> {
+    serde_json::to_vec_pretty(&make_block(sealer, content, true)?).map_err(|e| FormatError::with(Reason::BadJson, e.to_string()))
+}
+
+/// The cards a reader already keeps, by root.
+pub type Known<'a> = &'a dyn Fn(&str) -> Option<Person>;
+
+fn no_cards(_: &str) -> Option<Person> {
+    None
+}
+
+/// Checks a block (V1–V7) for `action` (`publish`, `stamp`, `letters`). `known` gives the reader's merged view of a
+/// root, if any; the block's own cards are merged into it for the revocation check.
+pub fn verify_block(s: &SealFile, content: &[u8], action: &str, known: Known) -> Signing {
+    let invalid = |why| Signing::Invalid { why };
+    // V2: the device certificate, and the card of its root.
+    let Ok(cert) = identity::open_device(&s.device) else { return invalid(Reason::BadSignature) };
+    let person = match person_of(&cert.root, s.card.as_ref(), known) {
+        Ok(p) => p,
+        Err(why) => return invalid(why),
+    };
+    // V3: whose name it is signed in.
+    let (as_key, as_name, member, org_view) = match &s.member {
+        None => {
+            if s.as_root != cert.root {
+                return invalid(Reason::BadSignature);
+            }
+            (cert.root_key.clone(), person.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| s.publisher.clone()), None, None)
+        }
+        Some(m) => {
+            let Ok(m) = identity::open_membership(m) else { return invalid(Reason::NotMember) };
+            if m.org != s.as_root || m.member != cert.root {
+                return invalid(Reason::NotMember);
+            }
+            let org = match person_of(&m.org, s.org_card.as_ref(), known) {
+                Ok(p) => p,
+                Err(why) => return invalid(why),
+            };
+            (m.org_key.clone(), org.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| m.org_name.clone()), Some(m), org)
+        }
+    };
+    // V4: the device's signature.
+    let msg = message(&s.as_root, s.at, &cert.device, member.as_ref().map(|m| m.id.as_str()), content);
+    if !crate::keys::verify(&cert.sign_key, &msg, &s.signature) {
+        return invalid(Reason::BadSignature);
+    }
+    // V5: when, and what the membership allows.
+    if s.at < cert.since {
+        return invalid(Reason::BadSignature);
+    }
+    if let Some(m) = &member {
+        if let Err(why) = m.allows(action, s.at) {
+            return invalid(why);
+        }
+    }
+    // V6 / V7: revoked by then, or later.
+    let mut revoked_later = false;
+    let mut revs = vec![];
+    if let Some(p) = &person {
+        revs.extend(p.revoked_at("device", &cert.device));
+    }
+    if let (Some(o), Some(m)) = (&org_view, &member) {
+        revs.extend(o.revoked_at("member", &m.id));
+    }
+    for at in revs {
+        if at <= s.at {
+            return invalid(Reason::RevokedDevice);
+        }
+        revoked_later = true;
+    }
+    Signing::Valid {
+        public_key: as_key,
+        fingerprint: s.as_root.clone(),
+        name: as_name,
+        by: Some(Box::new(By {
+            person: cert.root.clone(),
+            person_key: cert.root_key.clone(),
+            person_name: person.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
+            device: cert.device.clone(),
+            device_name: cert.name.clone(),
+            org: member.as_ref().map(|m| m.org.clone()),
+            member_id: member.as_ref().map(|m| m.id.clone()),
+            at: s.at,
+            revoked_later,
+            card: s.card.clone(),
+            org_card: s.org_card.clone(),
+        })),
+    }
+}
+
+/// A root's merged view: the reader's, with the carried card put in. A carried card that is not whole or of another
+/// root makes the block invalid.
+fn person_of(root: &str, carried: Option<&Card2>, known: Known) -> Result<Option<Person>, Reason> {
+    let mut view = known(root);
+    if let Some(c) = carried {
+        let p = Person::open(c).map_err(|_| Reason::BadSignature)?;
+        if p.root != root {
+            return Err(Reason::BadSignature);
+        }
+        match &mut view {
+            Some(v) => v.merge(&p).map_err(|_| Reason::BadSignature)?,
+            None => view = Some(p),
+        }
+    }
+    Ok(view)
+}
+
+/// `signature.json` of format 2 checked against `content` (no cards known beyond those it carries).
+pub fn verify(sigfile: &serde_json::Value, content: &[u8], action: &str) -> Signing {
+    verify_with(sigfile, content, action, &no_cards)
+}
+
+pub fn verify_with(sigfile: &serde_json::Value, content: &[u8], action: &str, known: Known) -> Signing {
+    match serde_json::from_value::<SealFile>(sigfile.clone()) {
+        Ok(s) => verify_block(&s, content, action, known),
+        Err(_) => Signing::Invalid { why: Reason::Schema("signature") },
+    }
+}
+
+/// Applies the cards a reader keeps to a signing already checked against the cards it carried (V6, V7 again).
+pub fn recheck(signing: &Signing, known: Known) -> Signing {
+    let Signing::Valid { by: Some(b), .. } = signing else { return signing.clone() };
+    let mut out = signing.clone();
+    let mut revs: Vec<i64> = known(&b.person).and_then(|p| p.revoked_at("device", &b.device)).into_iter().collect();
+    if let (Some(org), Some(id)) = (&b.org, &b.member_id) {
+        revs.extend(known(org).and_then(|p| p.revoked_at("member", id)));
+    }
+    for at in revs {
+        if at <= b.at {
+            return Signing::Invalid { why: Reason::RevokedDevice };
+        }
+        if let Signing::Valid { by: Some(bb), .. } = &mut out {
+            bb.revoked_later = true;
+        }
+    }
+    out
+}
+
+/// The device certificate and membership of a block, opened (for whoever needs to show them).
+pub fn parts(s: &SealFile) -> Result<(DeviceCert, Option<Membership>), FormatError> {
+    Ok((identity::open_device(&s.device)?, s.member.as_ref().map(identity::open_membership).transpose()?))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::card2::{self, tests as ct};
+    use crate::identity::MEMBER;
+    use crate::keys::test_key::TestSigner;
+    use crate::keys::Signer;
+
+    pub struct TestSealer {
+        pub key: TestSigner,
+        pub device: Doc,
+        pub card: Card2,
+        pub member: Option<(Doc, Card2)>,
+        pub at: i64,
+    }
+
+    impl Sealer for TestSealer {
+        fn device(&self) -> &Doc {
+            &self.device
+        }
+        fn card(&self) -> &Card2 {
+            &self.card
+        }
+        fn member(&self) -> Option<(&Doc, &Card2)> {
+            self.member.as_ref().map(|(a, b)| (a, b))
+        }
+        fn name(&self) -> String {
+            "Shown".into()
+        }
+        fn now(&self) -> i64 {
+            self.at
+        }
+        fn sign(&self, m: &[u8]) -> Result<String, FormatError> {
+            self.key.sign(m)
+        }
+    }
+
+    /// A person (root seed `r`) with one device (seed `d`), signing at `at`.
+    pub fn sealer(r: u8, d: u8, at: i64) -> TestSealer {
+        let (root, dev) = (TestSigner::new(r), TestSigner::new(d));
+        let device = ct::cert(&root, &dev, 10);
+        let card = card2::make(&root, &ct::body("Zhang", 1, vec![device.clone()], vec![], vec![])).unwrap();
+        TestSealer { key: dev, device, card, member: None, at }
+    }
+
+    fn json(b: &[u8]) -> serde_json::Value {
+        serde_json::from_slice(b).unwrap()
+    }
+
+    #[test]
+    fn a_block_checks_v1_to_v4() {
+        let s = sealer(1, 2, 100);
+        let b = make(&s, b"content").unwrap();
+        let v = verify(&json(&b), b"content", "publish");
+        let Signing::Valid { fingerprint, name, by: Some(by), .. } = &v else { panic!("{v:?}") };
+        assert_eq!((fingerprint.as_str(), name.as_str()), (ct::fp(&TestSigner::new(1)).as_str(), "Zhang"));
+        assert_eq!((by.device_name.as_str(), by.org.clone(), by.revoked_later), ("Mac", None, false));
+        assert_eq!(verify(&json(&b), b"other", "publish"), Signing::Invalid { why: Reason::BadSignature });
+        // `as` changed to someone else.
+        let mut x = json(&b);
+        x["as"] = serde_json::json!(ct::fp(&TestSigner::new(9)));
+        assert_eq!(verify(&x, b"content", "publish"), Signing::Invalid { why: Reason::BadSignature });
+        // A certificate of another root, with that root's card.
+        let mut y = json(&b);
+        let other = sealer(3, 2, 100);
+        y["device"] = serde_json::to_value(&other.device).unwrap();
+        assert_eq!(verify(&y, b"content", "publish"), Signing::Invalid { why: Reason::BadSignature });
+        // Signed before the certificate's `since`.
+        let early = sealer(1, 2, 5);
+        assert_eq!(verify(&json(&make(&early, b"c").unwrap()), b"c", "publish"), Signing::Invalid { why: Reason::BadSignature });
+        // The shown name is not covered.
+        let mut z = json(&b);
+        z["publisher"] = serde_json::json!("Anyone");
+        assert!(matches!(verify(&z, b"content", "publish"), Signing::Valid { .. }));
+    }
+
+    #[test]
+    fn revoked_before_or_after() {
+        let (root, dev) = (TestSigner::new(1), TestSigner::new(2));
+        let s = sealer(1, 2, 100);
+        let b = json(&make(&s, b"c").unwrap());
+        let revoked_at = |at: i64| {
+            let c = card2::make(&root, &ct::body("Zhang", 2, vec![s.device.clone()], vec![ct::revoke(&root, &dev, at)], vec![])).unwrap();
+            Person::open(&c).unwrap()
+        };
+        let before = revoked_at(50);
+        assert_eq!(verify_with(&b, b"c", "publish", &|_| Some(before.clone())), Signing::Invalid { why: Reason::RevokedDevice });
+        let after = revoked_at(200);
+        let Signing::Valid { by: Some(by), .. } = verify_with(&b, b"c", "publish", &|_| Some(after.clone())) else { panic!() };
+        assert!(by.revoked_later);
+        // Checked first with the carried card only, then again with what the reader keeps.
+        let first = verify(&b, b"c", "publish");
+        assert!(matches!(first, Signing::Valid { .. }));
+        assert_eq!(recheck(&first, &|_| Some(before.clone())), Signing::Invalid { why: Reason::RevokedDevice });
+    }
+
+    #[test]
+    fn in_an_organisations_name() {
+        let org = TestSigner::new(7);
+        let mut s = sealer(1, 2, 100);
+        let me = TestSigner::new(1);
+        let m = Membership {
+            id: "b".repeat(32),
+            org: ct::fp(&org),
+            org_key: org.public_key(),
+            org_name: "OneDesk".into(),
+            member: ct::fp(&me),
+            member_key: me.public_key(),
+            member_name: "Zhang".into(),
+            title: String::new(),
+            may: vec!["publish".into()],
+            since: 0,
+            until: Some(1000),
+            issued: 0,
+        };
+        let org_card = card2::make(&org, &CardBodyOrg::body()).unwrap();
+        s.member = Some((Doc::make(&m, MEMBER, &org).unwrap(), org_card.clone()));
+        let b = json(&make(&s, b"c").unwrap());
+        let Signing::Valid { fingerprint, name, by: Some(by), .. } = verify(&b, b"c", "publish") else { panic!() };
+        assert_eq!((fingerprint, name, by.org.is_some(), by.person_name), (ct::fp(&org), "OneDesk".to_string(), true, "Zhang".to_string()));
+        assert_eq!(verify(&b, b"c", "stamp"), Signing::Invalid { why: Reason::NotMember });
+        // The membership taken out, `as` still the organisation.
+        let mut x = b.clone();
+        x.as_object_mut().unwrap().remove("member");
+        assert_eq!(verify(&x, b"c", "publish"), Signing::Invalid { why: Reason::BadSignature });
+        // A personal block given a membership and `as` changed: what was signed changed.
+        let plain = json(&make(&sealer(1, 2, 100), b"c").unwrap());
+        let mut y = plain.clone();
+        y["member"] = b["member"].clone();
+        y["orgCard"] = b["orgCard"].clone();
+        y["as"] = b["as"].clone();
+        assert_eq!(verify(&y, b"c", "publish"), Signing::Invalid { why: Reason::BadSignature });
+        // Expired.
+        s.at = 2000;
+        assert_eq!(verify(&json(&make(&s, b"c").unwrap()), b"c", "publish"), Signing::Invalid { why: Reason::MemberExpired });
+    }
+
+    struct CardBodyOrg;
+    impl CardBodyOrg {
+        fn body() -> crate::card2::CardBody {
+            let mut b = ct::body("OneDesk", 1, vec![], vec![], vec![]);
+            b.kind = "org".into();
+            b
+        }
+    }
+}

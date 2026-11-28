@@ -22,7 +22,7 @@ fn write_plugin(root: &Path, id: &str, version: &str) {
 async fn start(tmp: &Path) -> Arc<Host> {
     let builtin = tmp.join("builtin");
     write_plugin(&builtin, "org.test.alpha", "0.1.0");
-    Host::start(HostConfig { data_dir: tmp.join("data"), worker_bin: fake_worker(), builtin_plugins: Some(builtin), secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0) }).await.unwrap()
+    Host::start(HostConfig { data_dir: tmp.join("data"), worker_bin: fake_worker(), builtin_plugins: Some(builtin), secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0), official: None, registry: None }).await.unwrap()
 }
 
 async fn next_connection(rx: &mut tokio::sync::broadcast::Receiver<onedesk_host::HostEvent>) -> ConnectionState {
@@ -115,7 +115,7 @@ async fn worker_events_are_broadcast() {
 #[tokio::test]
 async fn start_fails_when_the_worker_cannot_run() {
     let tmp = tempfile::tempdir().unwrap();
-    let cfg = HostConfig { data_dir: tmp.path().join("data"), worker_bin: tmp.path().join("missing-worker"), builtin_plugins: None, secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0) };
+    let cfg = HostConfig { data_dir: tmp.path().join("data"), worker_bin: tmp.path().join("missing-worker"), builtin_plugins: None, secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0), official: None, registry: None };
     assert!(Host::start(cfg).await.is_err());
 }
 
@@ -413,7 +413,7 @@ fn memory_store() -> (onedesk_kernel::secrets::SecretStoreHandle, Arc<onedesk_ke
 }
 
 async fn start_with(tmp: &Path, secrets: onedesk_kernel::secrets::SecretStoreHandle) -> Arc<Host> {
-    Host::start(HostConfig { data_dir: tmp.join("data"), worker_bin: fake_worker(), builtin_plugins: None, secrets: Some(secrets) }).await.unwrap()
+    Host::start(HostConfig { data_dir: tmp.join("data"), worker_bin: fake_worker(), builtin_plugins: None, secrets: Some(secrets), official: None, registry: None }).await.unwrap()
 }
 
 async fn list(host: &Host, client: &str) -> Vec<Value> {
@@ -639,7 +639,7 @@ async fn a_worker_that_fails_to_start_explains_itself_with_its_last_words() {
     let script = tmp.path().join("worker.sh");
     std::fs::write(&script, "#!/bin/sh\necho 'worker says why' >&2\nexit 1\n").unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let cfg = HostConfig { data_dir: tmp.path().join("data"), worker_bin: script, builtin_plugins: None, secrets: Some(memory_store().0) };
+    let cfg = HostConfig { data_dir: tmp.path().join("data"), worker_bin: script, builtin_plugins: None, secrets: Some(memory_store().0), official: None, registry: None };
     let e = Host::start(cfg).await.err().expect("start fails");
     assert!(e.0.contains("worker says why"), "{}", e.0);
 }
@@ -1052,7 +1052,7 @@ fn sign(dir: &Path, key: &Key) {
     let _ = std::fs::remove_file(dir.join("signature.json"));
     let files = onedesk_formats::plugin::read_folder(dir, 1 << 20).unwrap();
     let m: Value = serde_json::from_slice(&files.iter().find(|(p, _)| p == "manifest.json").unwrap().1).unwrap();
-    let sig = onedesk_formats::plugin::sign_files(m["id"].as_str().unwrap(), m["version"].as_str().unwrap(), &files, key).unwrap();
+    let sig = onedesk_formats::plugin::sign_files_v1(m["id"].as_str().unwrap(), m["version"].as_str().unwrap(), &files, key).unwrap();
     std::fs::write(dir.join("signature.json"), sig).unwrap();
 }
 

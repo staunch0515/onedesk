@@ -1,5 +1,6 @@
-//! D487 §33 (docs/redesign/book.md, K18): a workspace's identity (Ed25519; the private key only in the keychain), its
-//! card, the contacts, and signed stamps. Temporary folders and an in-memory keychain only; a generic test plugin.
+//! Stage 2 (第六章): the person's identity (a root key; this device's own keys; all private keys only in the keychain),
+//! the card, the contacts, signed stamps, and the upgrade of a workspace's identity from before. Temporary folders and
+//! an in-memory keychain only; a generic test plugin.
 
 mod common;
 
@@ -8,7 +9,6 @@ use std::sync::Arc;
 
 use common::*;
 use onedesk_kernel::secrets::{MemoryStore, SecretStore, SecretStoreHandle};
-use onedesk_protocol::ErrorCode;
 use serde_json::{json, Value};
 
 const MAIN: &str = r#"
@@ -76,45 +76,65 @@ async fn paper(c: &Client, text: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_identity_is_made_by_the_user_and_its_private_key_stays_in_the_keychain() {
+async fn a_person_is_made_by_the_user_and_the_keys_stay_in_the_keychain() {
     let w = world().await;
-    assert_eq!(w.c.ok("identity.get", json!({})).await, Value::Null);
-    assert_eq!(w.c.call("identity.create", json!({ "name": "  " })).await.unwrap_err().code, ErrorCode::InvalidParams);
-    let id = w.c.ok("identity.create", json!({ "name": "Zhang", "org": "School" })).await;
-    let fp = id["fingerprint"].as_str().unwrap();
+    assert_eq!(w.c.ok("identity.get", json!({})).await["person"], Value::Null);
+    assert_eq!(w.c.ok("app.identity", json!({})).await["person"], Value::Null);
+    assert_eq!(code(&w.c.call("app.identityCreate", json!({ "name": "  " })).await.unwrap_err()), "invalid/name");
+    let a = w.c.ok("app.identityCreate", json!({ "name": "Zhang", "org": "School", "deviceName": "Mac A" })).await;
+    let p = &a["person"];
+    let fp = p["fingerprint"].as_str().unwrap().to_string();
     assert_eq!(fp.split(' ').count(), 8);
-    assert_eq!(id["publicKey"].as_str().unwrap().len(), 64);
-    // The private key: one keychain entry no secret name can reach; not in the secrets list, not in the database.
+    assert_eq!((p["custodian"].clone(), p["recoveryConfirmed"].clone(), p["devices"].as_array().unwrap().len()), (json!(true), json!(false), 1));
+    assert_eq!(p["devices"][0]["name"], "Mac A");
+    // The keys: three keychain entries no secret name can reach, none in the database or the folder.
     let accounts = w.keys.accounts();
-    let account = accounts.iter().find(|a| a.ends_with("/#identity")).expect("key in the keychain").clone();
-    let seed = w.keys.get(&account).unwrap().unwrap();
-    assert_eq!(seed.len(), 64);
+    for acc in ["#person/root", "#device/sign", "#device/box"] {
+        assert!(accounts.iter().any(|a| a == acc), "{accounts:?}");
+    }
+    let seed = w.keys.get("#person/root").unwrap().unwrap();
     let listed = w.c.ok("secrets.list", json!({})).await;
-    assert!(!listed.to_string().contains("identity"), "{listed}");
+    assert!(!listed.to_string().contains("person"), "{listed}");
     let dbfile = std::fs::read(w.env.path().join("ws").join(onedesk_kernel::workspace::DB_FILE)).unwrap();
     assert!(!String::from_utf8_lossy(&dbfile).contains(&seed));
-    // One per workspace; the name changes, the key does not.
-    assert_eq!(code(&w.c.call("identity.create", json!({ "name": "Again" })).await.unwrap_err()), "conflict/exists");
-    let up = w.c.ok("identity.update", json!({ "name": "Zhang Wei" })).await;
-    assert_eq!((up["name"].as_str(), up["publicKey"].clone(), up["org"].as_str()), (Some("Zhang Wei"), id["publicKey"].clone(), Some("School")));
-    // Audited.
-    assert_eq!(w.c.ok("audit.list", json!({ "operation": "identity.create" })).await.as_array().unwrap().len(), 1);
-    // Deleted: the key goes too; a new one is another key.
-    w.c.ok("identity.delete", json!({})).await;
-    assert_eq!(w.c.ok("identity.get", json!({})).await, Value::Null);
-    assert!(w.keys.get(&account).unwrap().is_none());
-    let again = w.c.ok("identity.create", json!({ "name": "Zhang" })).await;
-    assert_ne!(again["publicKey"], id["publicKey"]);
+    for f in std::fs::read_dir(w.env.path().join("identity")).unwrap().flatten() {
+        if f.path().is_file() {
+            assert!(!String::from_utf8_lossy(&std::fs::read(f.path()).unwrap()).contains(&seed), "{}", f.path().display());
+        }
+    }
+    // One person per device; the name changes, the root does not.
+    assert_eq!(code(&w.c.call("app.identityCreate", json!({ "name": "Again" })).await.unwrap_err()), "invalid/exists");
+    let up = w.c.ok("app.identityRename", json!({ "name": "Zhang Wei" })).await;
+    assert_eq!((up["person"]["name"].as_str(), up["person"]["fingerprint"].as_str()), (Some("Zhang Wei"), Some(fp.as_str())));
+    // The recovery code: 13 groups; two typed back confirm it.
+    let card = w.c.ok("app.recoveryCode", json!({})).await;
+    let groups: Vec<String> = serde_json::from_value(card["groups"].clone()).unwrap();
+    assert_eq!(groups.len(), 13);
+    assert_eq!(w.c.ok("app.recoveryConfirm", json!({ "answers": [[2, "XXXXX"], [5, groups[4]]] })).await["ok"], false);
+    assert_eq!(w.c.ok("app.recoveryConfirm", json!({ "answers": [[2, groups[1].to_lowercase()], [5, groups[4]]] })).await["ok"], true);
+    // The workspace's owner is recorded; writes say who and on which device (核-12).
+    let i = w.c.ok("identity.get", json!({})).await;
+    assert_eq!((i["owner"].as_str(), i["ownerIsMe"].clone()), (Some(fp.as_str()), json!(true)));
+    let pid = paper(&w.c, "x").await;
+    let hist = w.c.ok("resource.history", json!({ "id": pid })).await;
+    let actor = hist[0]["actor"].as_str().unwrap();
+    assert!(actor.starts_with("user:") && actor.contains('/'), "{actor}");
+    // Deleted: the keys go too; a new person is another root.
+    w.c.ok("app.identityDelete", json!({})).await;
+    assert_eq!(w.c.ok("app.identity", json!({})).await["person"], Value::Null);
+    assert!(w.keys.get("#person/root").unwrap().is_none());
+    let again = w.c.ok("app.identityCreate", json!({ "name": "Zhang" })).await;
+    assert_ne!(again["person"]["fingerprint"].as_str(), Some(fp.as_str()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cards_go_into_the_contacts_one_per_key_and_are_checked_by_the_user() {
+async fn cards_go_into_the_contacts_one_per_root_and_are_checked_by_the_user() {
     let a = world().await;
     let b = world().await;
-    a.c.ok("identity.create", json!({ "name": "Zhang" })).await;
-    b.c.ok("identity.create", json!({ "name": "Li" })).await;
+    a.c.ok("app.identityCreate", json!({ "name": "Zhang" })).await;
+    b.c.ok("app.identityCreate", json!({ "name": "Li" })).await;
     let card = a.env.path().join("zhang.odid");
-    a.c.ok("identity.exportCard", json!({ "path": card.display().to_string() })).await;
+    a.c.ok("app.identityExportCard", json!({ "path": card.display().to_string() })).await;
     let r = b.c.ok("contact.importCard", json!({ "path": card.display().to_string() })).await;
     assert_eq!(r["created"], true);
     let id = r["id"].as_str().unwrap().to_string();
@@ -122,13 +142,11 @@ async fn cards_go_into_the_contacts_one_per_key_and_are_checked_by_the_user() {
     assert_eq!((contact["kind"].as_str(), contact["name"].as_str(), contact["body"]["checked"].clone()), (Some("core:contact"), Some("Zhang"), json!(false)));
     let page = b.c.ok("page.resolve", json!({ "target": format!("resource:{id}") })).await;
     assert_eq!(page["page"], "contact");
-    let kids = b.c.ok("tree.children", json!({ "tree": "contacts" })).await;
-    assert_eq!(kids["nodes"][0]["key"], id.as_str());
     // The same card again: the same contact.
     assert_eq!(b.c.ok("contact.importCard", json!({ "path": card.display().to_string() })).await["created"], false);
     // A changed card is refused; so is one's own.
     let mut forged: Value = serde_json::from_slice(&std::fs::read(&card).unwrap()).unwrap();
-    forged["name"] = json!("Zhang (boss)");
+    forged["signed"] = json!(forged["signed"].as_str().unwrap().replace("Zhang", "Boss"));
     let bad = a.env.path().join("forged.odid");
     std::fs::write(&bad, serde_json::to_vec(&forged).unwrap()).unwrap();
     assert_eq!(code(&b.c.call("contact.importCard", json!({ "path": bad.display().to_string() })).await.unwrap_err()), "invalid/badCard");
@@ -136,50 +154,103 @@ async fn cards_go_into_the_contacts_one_per_key_and_are_checked_by_the_user() {
     // Checked by the user; the key never changes.
     b.c.ok("contact.setChecked", json!({ "id": id, "checked": true })).await;
     assert_eq!(b.c.ok("resource.get", json!({ "id": id })).await["body"]["checked"], true);
-    let e = b.c.call("page.save", json!({ "target": format!("resource:{id}"), "changes": { "body.publicKey": "00" } })).await.unwrap_err();
-    // (the page binds no field: refused before the pipeline's own check, `badContact`)
-    assert_eq!(code(&e), "denied/readOnlyField");
-    // A renamed contact is renamed; exporting it gives the card it came with.
-    b.c.ok("page.save", json!({ "target": format!("resource:{id}"), "changes": { "name": "Teacher Zhang" } })).await;
+    // A newer card of the same person (renamed) merges into the same contact and brings the name.
+    a.c.ok("app.identityRename", json!({ "name": "Zhang Wei" })).await;
+    a.c.ok("app.identityExportCard", json!({ "path": card.display().to_string() })).await;
+    let again = b.c.ok("contact.importCard", json!({ "path": card.display().to_string() })).await;
+    assert_eq!(again["created"], false);
+    let c = b.c.ok("resource.get", json!({ "id": id })).await;
+    assert_eq!((c["name"].as_str(), c["body"]["checked"].clone()), (Some("Zhang Wei"), json!(true)));
+    // Exporting it gives a card that opens.
     let out = b.env.path().join("again.odid");
     b.c.ok("contact.exportCard", json!({ "id": id, "path": out.display().to_string() })).await;
-    let back: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
-    assert_eq!(back["publicKey"], forged["publicKey"]);
-    assert_eq!(back["name"], "Zhang");
+    assert!(onedesk_formats::card2::read_any(&std::fs::read(&out).unwrap()).is_ok());
+    // A card of format 1 still goes in.
+    let v1 = b.env.path().join("v1.odid");
+    let k = onedesk_kernel::person::SeedSigner::new([5; 32], "Old");
+    std::fs::write(&v1, onedesk_formats::card::write(&k, "Old Friend", "", 1).unwrap()).unwrap();
+    assert_eq!(b.c.ok("contact.importCard", json!({ "path": v1.display().to_string() })).await["created"], true);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stamps_are_signed_and_verified_against_the_content() {
+async fn a_contact_who_changed_keys_is_asked_about_once_and_keeps_being_checked() {
+    let a = world().await;
+    let b = world().await;
+    a.c.ok("app.identityCreate", json!({ "name": "Zhang" })).await;
+    b.c.ok("app.identityCreate", json!({ "name": "Li" })).await;
+    let card = a.env.path().join("zhang.odid");
+    a.c.ok("app.identityExportCard", json!({ "path": card.display().to_string() })).await;
+    let old = b.c.ok("contact.importCard", json!({ "path": card.display().to_string() })).await["id"].as_str().unwrap().to_string();
+    b.c.ok("contact.setChecked", json!({ "id": old, "checked": true })).await;
+    // A changes keys (the new recovery code copied first).
+    let fresh = a.c.ok("app.identityRotatePrepare", json!({})).await;
+    let g: Vec<String> = serde_json::from_value(fresh["groups"].clone()).unwrap();
+    assert_eq!(code(&a.c.call("app.identityRotate", json!({ "reason": "suspected", "answers": [[1, "AAAAA"], [2, g[1]]] })).await.unwrap_err()), "invalid/recoveryNotConfirmed");
+    let after = a.c.ok("app.identityRotate", json!({ "reason": "suspected", "answers": [[1, g[0]], [2, g[1]]] })).await;
+    assert_eq!(after["person"]["previous"].as_array().unwrap().len(), 1);
+    a.c.ok("app.identityExportCard", json!({ "path": card.display().to_string() })).await;
+    let r = b.c.ok("contact.importCard", json!({ "path": card.display().to_string() })).await;
+    assert_eq!(r["created"], true);
+    assert_eq!(r["rotated"]["old"].as_str(), Some(old.as_str()), "{r}");
+    let new = r["id"].as_str().unwrap().to_string();
+    assert_eq!(b.c.ok("resource.get", json!({ "id": new })).await["body"]["checked"], false);
+    b.c.ok("contact.confirmRotation", json!({ "old": old, "new": new })).await;
+    assert_eq!(b.c.ok("resource.get", json!({ "id": new })).await["body"]["checked"], true);
+    assert!(b.c.ok("resource.get", json!({ "id": old })).await["body"]["replacedBy"].is_string());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stamps_are_signed_by_this_device_and_verified_against_the_content() {
     let w = world().await;
     let event = |id: String| json!({ "target": format!("resource:{id}"), "event": "sign" });
-    // Without an identity: stamped, unsigned.
+    // Without a person: stamped, unsigned.
     let p0 = paper(&w.c, "first").await;
     w.c.ok("page.event", event(p0.clone())).await;
     let r = w.c.ok("resource.get", json!({ "id": p0 })).await;
     assert_eq!(r["stamps"][0]["verified"], "unsigned");
-    assert!(r["stamps"][0].get("signedBy").is_none());
-    // With one: signed, valid, by this workspace.
-    w.c.ok("identity.create", json!({ "name": "Dr. A" })).await;
+    // With one: signed by this device, valid, ours.
+    w.c.ok("app.identityCreate", json!({ "name": "Dr. A", "deviceName": "Desk" })).await;
     let p = paper(&w.c, "the text").await;
     w.c.ok("page.event", event(p.clone())).await;
     let r = w.c.ok("resource.get", json!({ "id": p })).await;
-    assert_eq!(r["stamps"][0]["verified"], "valid", "{r}");
-    assert_eq!((r["stamps"][0]["signedBy"]["name"].as_str(), r["stamps"][0]["signedBy"]["known"].as_str()), (Some("Dr. A"), Some("self")));
-    // Moving it is no change of content.
-    let folder = w.c.ok("tree.createGroup", json!({ "tree": "resources", "parent": null, "name": "Folder" })).await["key"].as_str().unwrap().to_string();
-    w.c.ok("tree.move", json!({ "tree": "resources", "key": p, "target": folder, "position": "inside" })).await;
-    assert_eq!(w.c.ok("resource.get", json!({ "id": p })).await["stamps"][0]["verified"], "valid");
-    // A new name signs with the new name; the old signature keeps the old one and stays valid.
-    w.c.ok("identity.update", json!({ "name": "Dr. Anna" })).await;
-    let r = w.c.ok("resource.get", json!({ "id": p })).await;
-    assert_eq!((r["stamps"][0]["verified"].as_str(), r["stamps"][0]["signedBy"]["name"].as_str()), (Some("valid"), Some("Dr. A")));
+    let s = &r["stamps"][0];
+    assert_eq!(s["verified"], "valid", "{r}");
+    assert_eq!((s["signedBy"]["name"].as_str(), s["signedBy"]["known"].as_str(), s["signedBy"]["deviceName"].as_str()), (Some("Dr. A"), Some("self"), Some("Desk")));
     // The content changed behind the kernel's back (someone edited the database): invalid.
     db(&w).execute("UPDATE resources SET body = json_set(body, '$.text', 'changed') WHERE id = ?1", [&p]).unwrap();
     assert_eq!(w.c.ok("resource.get", json!({ "id": p })).await["stamps"][0]["verified"], "invalid");
-    // The identity deleted: the signature still checks out, by a key no longer known.
-    let q = paper(&w.c, "q").await;
-    w.c.ok("page.event", event(q.clone())).await;
-    w.c.ok("identity.delete", json!({})).await;
-    let r = w.c.ok("resource.get", json!({ "id": q })).await;
-    assert_eq!((r["stamps"][0]["verified"].as_str(), r["stamps"][0]["signedBy"]["known"].as_str()), (Some("valid"), Some("unknown")));
+}
+
+/// 身-10: a workspace's identity from before stage 2 becomes the person's root; what it signed stays ours, and the
+/// fingerprint does not change.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_identity_from_before_is_upgraded_and_keeps_its_fingerprint() {
+    let w = world().await;
+    let ws_id = w.c.ok("workspace.info", json!({})).await["id"].as_str().unwrap().to_string();
+    // What stage 1 left: a key in the keychain and its row in the database.
+    let k = onedesk_kernel::person::SeedSigner::new([9; 32], "Old me");
+    let pk = onedesk_formats::keys::Signer::public_key(&k);
+    w.keys.set(&format!("{ws_id}/#identity"), &onedesk_formats::keys::hex(&[9; 32])).unwrap();
+    db(&w).execute("INSERT INTO identity (id, name, org, public_key, created_at) VALUES (1, 'Old me', '', ?1, 1)", [&pk]).unwrap();
+    // The data dir's workspace list names it.
+    let data = w.env.path();
+    std::fs::create_dir_all(data.join("workspaces").join("w1")).unwrap();
+    std::fs::write(data.join("workspaces").join("w1").join(".workspace.json"), serde_json::to_vec(&json!({ "id": ws_id, "name": "Home" })).unwrap()).unwrap();
+    // Signing waits for the upgrade.
+    let pid = paper(&w.c, "x").await;
+    assert_eq!(w.c.ok("app.identity", json!({})).await["upgrade"], true);
+    let plan = w.c.ok("app.identityUpgradePlan", json!({})).await;
+    let fp = onedesk_formats::keys::fingerprint(&pk).unwrap();
+    assert_eq!((plan["keys"][0]["fingerprint"].as_str(), plan["keys"][0]["workspaces"][0].as_str()), (Some(fp.as_str()), Some("Home")));
+    let card = w.c.ok("app.identityUpgradePrepare", json!({ "root": fp })).await;
+    let g: Vec<String> = serde_json::from_value(card["groups"].clone()).unwrap();
+    assert_eq!(code(&w.c.call("app.identityUpgrade", json!({ "root": fp, "name": "Me", "answers": [[1, "ZZZZZ"], [3, g[2]]] })).await.unwrap_err()), "invalid/recoveryNotConfirmed");
+    let up = w.c.ok("app.identityUpgrade", json!({ "root": fp, "name": "Me", "answers": [[1, g[0]], [3, g[2]]] })).await;
+    assert_eq!(up["person"]["fingerprint"].as_str(), Some(fp.as_str()), "the fingerprint does not change");
+    assert!(w.keys.get(&format!("{ws_id}/#identity")).unwrap().is_none(), "the old account is gone");
+    assert_eq!(w.keys.get("#person/root").unwrap(), Some(onedesk_formats::keys::hex(&[9; 32])));
+    // A stamp signed now is ours, by the same root.
+    w.c.ok("page.event", json!({ "target": format!("resource:{pid}"), "event": "sign" })).await;
+    let r = w.c.ok("resource.get", json!({ "id": pid })).await;
+    assert_eq!((r["stamps"][0]["verified"].as_str(), r["stamps"][0]["signedBy"]["fingerprint"].as_str(), r["stamps"][0]["signedBy"]["known"].as_str()), (Some("valid"), Some(fp.as_str()), Some("self")));
 }

@@ -37,6 +37,12 @@ pub enum Reason {
     BadSignature,
     /// "badCard"
     BadCard,
+    /// "revokedDevice": signed by a device that was revoked by then (stage 2 §10.2 V6).
+    RevokedDevice,
+    /// "notMember": signed in an organisation's name without a membership that allows it (V3, V5).
+    NotMember,
+    /// "memberExpired": the membership was not valid when it was signed (V5).
+    MemberExpired,
 }
 
 impl Reason {
@@ -56,6 +62,9 @@ impl Reason {
             Reason::TooNew { .. } => "tooNew",
             Reason::BadSignature => "badSignature",
             Reason::BadCard => "badCard",
+            Reason::RevokedDevice => "revokedDevice",
+            Reason::NotMember => "notMember",
+            Reason::MemberExpired => "memberExpired",
         }
     }
 }

@@ -228,9 +228,7 @@ impl Inner {
                 if !plugin.manifest.requires.files {
                     return Err(denied("notRequested"));
                 }
-                if self.identity()?.is_none() {
-                    return Err(invalid("noIdentity"));
-                }
+                self.sealer(None, "letters")?;
                 let root = args.get(0).and_then(Value::as_str).ok_or_else(|| invalid_params("root must be a string"))?.to_string();
                 let o = args.get(1).cloned().unwrap_or(Value::Null);
                 let raw = o.get("path").and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string();
@@ -243,7 +241,7 @@ impl Inner {
                     None => self.letter_package(plugin, &row, &o).await?,
                 };
                 // Signed by this workspace's identity (stage 1: `signature.json`, over the bytes as they are).
-                let who = self.signer()?.ok_or_else(|| invalid("noIdentity"))?;
+                let who = self.sealer(None, "letters")?;
                 let data = write_package(&pkg, &blobs, Some(&who))?;
                 let (grants, rawp) = self.files_scope_pub(plugin, &raw)?;
                 let path = tokio::task::spawn_blocking(move || -> KResult<String> {
@@ -264,7 +262,7 @@ impl Inner {
                     // Sent: kept (sending it again keeps its id and its replies).
                     // A reply names each page as it is here.
                     let pages: HashMap<String, String> = meta.pages.values().map(|o| (o.clone(), o.clone())).collect();
-                    let me = self.identity()?.unwrap_or_else(|| unreachable!());
+                    let me = self.me()?.ok_or_else(|| invalid("noIdentity"))?;
                     self.execute(
                         plugin.actor(),
                         Command::Letter {
@@ -349,7 +347,7 @@ impl Inner {
             .into_iter()
             .map(|r| PackRow { id: map[&r.id].clone(), parent: r.parent.as_ref().map(|p| map.get(p).cloned().unwrap_or_else(|| p.clone())), ..r })
             .collect();
-        let me = self.identity()?.ok_or_else(|| invalid("noIdentity"))?;
+        let me = self.me()?.ok_or_else(|| invalid("noIdentity"))?;
         let pkg = PackageFile {
             format: onedesk_formats::package::WRITE_FORMAT,
             publisher: self.ws.id.clone(),
@@ -382,7 +380,7 @@ impl Inner {
         if reply.to_string().len() > MAX_REPLY_BYTES {
             return Err(err_p(ErrorCode::Invalid, &[("reason", "tooLarge")]));
         }
-        let me = self.identity()?.ok_or_else(|| invalid("noIdentity"))?;
+        let me = self.me()?.ok_or_else(|| invalid("noIdentity"))?;
         let pkg = PackageFile {
             format: onedesk_formats::package::WRITE_FORMAT,
             publisher: self.ws.id.clone(),
@@ -452,7 +450,8 @@ impl Inner {
 
     pub(crate) async fn handle_letters(&self, m: &str, params: Value) -> KResult<Value> {
         let path = params.get("path").and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string();
-        let read = tokio::task::spawn_blocking(move || crate::packages::read_package_path(&path)).await.map_err(internal)??;
+        let mut read = tokio::task::spawn_blocking(move || crate::packages::read_package_path(&path)).await.map_err(internal)??;
+        read.signing = self.recheck(&read.signing);
         // A signature in a newer way: "update OneDesk first" (stage 1 §3.8).
         if let Signing::Invalid { why: onedesk_formats::Reason::TooNew { .. } } = &read.signing {
             return Err(crate::packages::signing_error(&read.signing).unwrap_or_else(|| invalid("badSignature")));
@@ -497,7 +496,8 @@ impl Inner {
         for s in &sealed {
             self.secret_set(&crate::packages::sealed_secret(&s.resource, &s.field), &s.value, false).await?;
         }
-        self.contact_put(&key, &pkg.publisher_name, "", "letter", None).await?;
+        self.contact_put(&key, &pkg.publisher_name, "", "letter", None, None, None).await?;
+        self.learn_from(&read.signing).await;
         if let Some(r) = self.read(|c| store::get(c, &parent))? {
             if let Some((pid, _)) = crate::manifest::Registry::split(&r.kind) {
                 self.deliver(pid, EVENT_RECEIVED, json!({ "letter": root, "parent": parent }));
@@ -538,8 +538,8 @@ impl Inner {
         let meta = pkg.letter.clone().unwrap_or_default();
         // Letters and replies are always signed (spec §13.3): unsigned is refused like a wrong signature.
         let signed = matches!(read.signing, Signing::Valid { .. });
-        let mine = self.identity()?;
-        let from = pkg.publisher_key.as_ref().filter(|_| signed).map(|k| self.signed_by(k, &pkg.publisher_name));
+        let mine = self.me()?;
+        let from = if signed { self.signed_by_signing(&read.signing, &pkg.publisher_name) } else { None };
         let fp = pkg.publisher_key.as_deref().and_then(crate::identity::fingerprint).unwrap_or_default();
         let places: Vec<(String, String)> = self.letter_places()?;
         let mut sent_subject = None;
@@ -549,10 +549,12 @@ impl Inner {
             Some("badSignature")
         } else if mine.is_none() {
             Some("noIdentity")
-        } else if mine.as_ref().is_some_and(|i| Some(&i.public_key) == pkg.publisher_key.as_ref()) {
+        } else if pkg.publisher_key.as_deref().is_some_and(|k| self.is_mine(k)) {
             Some("ownPackage")
         } else if pkg.variant == "letter" {
-            if !meta.to.is_empty() && !mine.as_ref().is_some_and(|i| meta.to.contains(&i.fingerprint)) {
+            // Stage 2: addressed to a root; one we were before counts too.
+            let roots = self.my_roots();
+            if !meta.to.is_empty() && !meta.to.iter().any(|t| roots.contains(t)) {
                 Some("notForYou")
             } else if self.read(|c| letter_by_id(c, &meta.id, "in"))?.is_some() {
                 Some("alreadyReceived")

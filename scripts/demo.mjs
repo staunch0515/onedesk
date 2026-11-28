@@ -312,8 +312,8 @@ async function seedLi(bin, plugins, card) {
   const liDir = path.join(DIR, "李老师的数据");
   const h = await startHost(bin, liDir, await freePort(), randomBytes(16).toString("hex"), plugins);
   try {
-    await rpc(h, "identity.create", { name: "李老师" });
-    await rpc(h, "identity.exportCard", { path: path.join(DIR, "信件", "李老师.odid") });
+    await rpc(h, "app.identityCreate", { name: "李老师" });
+    await rpc(h, "app.identityExportCard", { path: path.join(DIR, "信件", "李老师.odid") });
     const me = await rpc(h, "contact.importCard", { path: path.join(DIR, "信件", "王老师.odid") });
     await rpc(h, "contact.setChecked", { id: me.id, checked: true });
     await rpc(h, "plugin.grantFolder", { plugin: I, path: path.join(DIR, "信件") });
@@ -335,8 +335,8 @@ async function seed(bin, plugins) {
   const h = await startHost(bin, DATA, await freePort(), randomBytes(16).toString("hex"), plugins);
   try {
     say("身份和通讯录…");
-    await rpc(h, "identity.create", { name: "王老师" });
-    await rpc(h, "identity.exportCard", { path: path.join(DIR, "信件", "王老师.odid") });
+    await rpc(h, "app.identityCreate", { name: "王老师" });
+    await rpc(h, "app.identityExportCard", { path: path.join(DIR, "信件", "王老师.odid") });
     const env = await defaultEnv(h);
     if (env) await rpc(h, "params.set", { node: env, name: "签名人", value: "王老师" });
     for (const p of [I, B, P, L]) await rpc(h, "plugin.grantFolder", { plugin: p, path: path.join(DIR, p === I ? "信件" : "输出") });

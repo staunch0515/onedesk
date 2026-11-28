@@ -4,4 +4,12 @@
  * D487 §33 (K18): who signed: the name the identity had then, its fingerprint, and whether it is this workspace's own
  * (`self`), a contact whose fingerprint was checked (`checked`), one not checked (`unchecked`), or not known (`unknown`).
  */
-export type SignedBy = { name: string, fingerprint: string, known: string, };
+export type SignedBy = { name: string, fingerprint: string, known: string, 
+/**
+ * Stage 2: the device that signed (its name), and in an organisation's name, who did it (`via`).
+ */
+deviceName?: string, via?: string, 
+/**
+ * Stage 2 (`mark`): `revokedLater` (the device was revoked after it signed), `direct` (an old signature by the root).
+ */
+mark?: string, };

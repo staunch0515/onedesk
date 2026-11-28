@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useActorLabel } from "./actor-label";
 import { Badge, Button, Dialog, DiffView, IconButton, InfoField, InfoPanel, Input, LoadingState, Pane, Popover, Select, Switch, Text, Textarea, Tooltip, useToast } from "../../design";
 import type { HistoryEntry, InheritedEnv, PageDescriptor, RefInfo } from "../protocol";
 import type { ResourceAt, StampLogEntry } from "../protocol/generated";
@@ -76,6 +77,7 @@ function ProposalsField({ resourceId }: { resourceId: string }) {
 function HistorySection({ resourceId, readOnly, stampLog }: { resourceId: string; readOnly: boolean; stampLog?: StampLogEntry[] }) {
   const { client, actions } = useWorkbench();
   const { t, dateTime } = useI18n();
+  const actorLabel = useActorLabel();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [compare, setCompare] = useState<HistoryEntry | null>(null);
@@ -105,7 +107,7 @@ function HistorySection({ resourceId, readOnly, stampLog }: { resourceId: string
           ) : (
             entries.map((h) => (
               <Pane key={h.id} gap="xs">
-                <Text size="xs" tone="muted" tabular>{`${dateTime(h.at)} · ${h.actor}`}</Text>
+                <Text size="xs" tone="muted" tabular>{`${dateTime(h.at)} · ${actorLabel(h.actor)}`}</Text>
                 <Pane direction="row" gap="xs" align="center" wrap>
                   <Text size="sm" weight="medium">{fieldName(h.field)}</Text>
                   {h.restoredFrom && <Badge icon="undo-2">{t("history.restored")}</Badge>}

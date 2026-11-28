@@ -735,4 +735,9 @@ fn fill_after_1_1_0(conn: &Connection, k: usize, s: &Sample) {
         )
         .unwrap();
     }
+    if k >= 22 {
+        // Stage 2: the workspace's owner, and a stamp signed by a device (its signature block).
+        conn.execute("INSERT INTO owner (id, root, root_key, since) VALUES (1, '38CD CCC6 92DE 4055 3D82 EC04 13A2 A8EE', 'ab12', ?1)", [at(47, 0)]).unwrap();
+        conn.execute("UPDATE stamps SET seal = '{\"format\":2}' WHERE resource_id = ?1", [&s.note_review]).unwrap();
+    }
 }

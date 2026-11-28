@@ -23,6 +23,9 @@ pub trait SecretStore: Send + Sync {
     /// Deletes every entry whose account starts with `prefix` (the main process removes `<workspace id>/` when it
     /// deletes a workspace, without opening its database, D404). Returns how many went.
     fn delete_prefix(&self, prefix: &str) -> Result<usize, String>;
+    /// The accounts that start with `prefix`, values not read (stage 2: the main process finds the workspaces'
+    /// identities from before, `<workspace id>/#identity`, to upgrade them).
+    fn list(&self, prefix: &str) -> Result<Vec<String>, String>;
 }
 
 /// The macOS keychain (generic passwords of one service).
@@ -55,6 +58,9 @@ impl SecretStore for KeychainStore {
             self.delete(a)?;
         }
         Ok(accounts.len())
+    }
+    fn list(&self, prefix: &str) -> Result<Vec<String>, String> {
+        self.accounts_with_prefix(prefix)
     }
 }
 
@@ -104,6 +110,11 @@ impl SecretStore for MemoryStore {
         map.retain(|k, _| !k.starts_with(prefix));
         Ok(before - map.len())
     }
+    fn list(&self, prefix: &str) -> Result<Vec<String>, String> {
+        let mut v: Vec<String> = self.0.lock().unwrap().keys().filter(|k| k.starts_with(prefix)).cloned().collect();
+        v.sort();
+        Ok(v)
+    }
 }
 
 /// A cloneable handle (KernelConfig derives Clone/Debug).
@@ -128,8 +139,13 @@ impl SecretStoreHandle {
         if std::env::var("ONEDESK_SECRET_STORE").is_ok_and(|v| v == "memory") {
             return Self::memory().0;
         }
-        let service = if cfg!(debug_assertions) { "onedesk-dev" } else { "onedesk" };
-        SecretStoreHandle(Arc::new(KeychainStore { service: service.into() }))
+        // Stage 2 (design §19): a second OneDesk on the same Mac, standing for another computer when trying identities
+        // out, keeps its keys under its own service (`ONEDESK_KEYCHAIN_SERVICE`, set together with `ONEDESK_DATA_DIR`).
+        let service = match std::env::var("ONEDESK_KEYCHAIN_SERVICE").ok().filter(|v| !v.is_empty()) {
+            Some(s) => s,
+            None => (if cfg!(debug_assertions) { "onedesk-dev" } else { "onedesk" }).to_string(),
+        };
+        SecretStoreHandle(Arc::new(KeychainStore { service }))
     }
 }
 

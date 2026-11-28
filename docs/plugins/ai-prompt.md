@@ -73,7 +73,7 @@ AI 辅助：           默认所有文本字段都有（外壳提供）；列出
 1. 每个 JSON：`python3 -m json.tool <文件>` 通过。
 2. `pnpm exec vitest run <插件目录>` 全部通过。
 3. `pnpm plugin:check <插件目录>` 通过（失败就改，直到通过；不要改检查脚本）。
-4. `pnpm plugin:pack <插件目录>` 成功，记下产物路径；`unzip -l <产物>` 确认根目录是 manifest.json、没有测试文件和 ._*/.DS_Store。
+4. `pnpm plugin:pack <插件目录>` 成功（它会签名；这台电脑没有身份时用 `pnpm plugin:pack <插件目录> --unsigned`），记下产物路径；`unzip -l <产物>` 确认根目录是 manifest.json、没有测试文件和 ._*/.DS_Store。
 5. 对照 docs/plugins/acceptance.md 逐条自查，[自动] 的看命令结果，[测试] 的指出是哪个测试，[手动] 的说明你怎么确认的或为什么需要人来看（例如界面外观、深色主题、真实安装）。
 
 ## 最终报告格式（不超过 400 字，加清单）

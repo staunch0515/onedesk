@@ -59,6 +59,12 @@ pub struct KernelConfig {
     pub mcp_wait: std::time::Duration,
     /// Round 19: every request of this kernel is an AI client's (`onedesk-worker --ai-client`).
     pub ai_only: Option<String>,
+    /// Stage 2 (身-28): `<data dir>/identity`, the person's identity (the main process writes it, the worker reads it
+    /// and signs with this device's key). `None`: no person (tests that sign set a temporary folder).
+    pub identity_dir: Option<std::path::PathBuf>,
+    /// Stage 2 (身-24, 插-19): the official publisher's root fingerprint (from the card built into the main process);
+    /// the prefixes of the plugins that come with OneDesk are its. `None`: no official identity yet.
+    pub official: Option<String>,
 }
 
 /// Round 17 (X18): what `files.open` (`reveal: false`) and `files.reveal` (`true`) call.
@@ -122,6 +128,8 @@ impl Default for KernelConfig {
             opener: Opener::system(),
             mcp_wait: std::time::Duration::from_secs(30),
             ai_only: None,
+            identity_dir: None,
+            official: None,
         }
     }
 }
@@ -200,6 +208,8 @@ pub(crate) struct Inner {
     pub(crate) blob_pending: Mutex<HashMap<String, std::collections::HashSet<String>>>,
     /// D487 §17 (K3): results of calls (`[[=…]]`, `![[… | …]]`).
     pub(crate) embed_cache: Mutex<crate::embed::EmbedCache>,
+    /// Stage 2: a seed waiting for its recovery code to be copied (an upgrade's key, a new root).
+    pub(crate) pending: Mutex<crate::person_rpc::Pending>,
 }
 
 pub(crate) fn parse<T: DeserializeOwned>(v: Value) -> KResult<T> {
@@ -287,6 +297,7 @@ impl Kernel {
             mcp: Default::default(),
             blob_pending: Default::default(),
             embed_cache: Default::default(),
+            pending: Default::default(),
         });
         // Round 13 (D400): a new workspace copies the settings it was created with, once.
         let init = inner.read(|c| Ok(crate::workspace_settings::take_init_settings(&inner.ws.dir, c))).ok().flatten();
@@ -464,6 +475,14 @@ impl Inner {
     /// `execute`; `quiet`: a plugin whose event handler made this write gets no
     /// `resource.changed` for it (D336).
     pub async fn execute_quiet(&self, actor: Actor, cmd: Command, quiet: Option<&str>) -> KResult<Outcome> {
+        // Stage 2 (核-12): the user's writes say which person on which device.
+        let actor = match actor {
+            Actor::User => match self.who() {
+                Some(who) => Actor::Person { who },
+                None => Actor::User,
+            },
+            other => other,
+        };
         // Round 6 (D335): what the command does to the resources it touches.
         let change: Option<&'static str> = match &cmd {
             Command::Create(_) | Command::Import(_) | Command::Propose(_) | Command::ReceiveLetter(_) => Some("created"),
@@ -694,6 +713,9 @@ impl Inner {
                 }
                 if crate::identity::METHODS.contains(&m) {
                     return self.handle_identity(m, params).await;
+                }
+                if crate::person_rpc::METHODS.contains(&m) {
+                    return self.handle_person(m, params).await;
                 }
                 if crate::dispatch::METHODS5.contains(&m) {
                     return self.handle5(m, params).await.unwrap_or_else(|| Err(err_p(ErrorCode::UnknownMethod, &[("method", m)])));

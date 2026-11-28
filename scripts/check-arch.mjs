@@ -57,7 +57,8 @@ const wordReNoSql = new RegExp(`(?<![A-Za-z0-9_])(${BANNED_WORDS.filter((w) => w
 // banned in crates/kernel is what only a database plugin would write: a "sql" string (a language or kind
 // name), PostgreSQL's words, and read-only transaction / timeout statements.
 const kernelDbRe = /["'`]sql["'`]|postgres|pg_dump|pg_restore|statement_timeout|BEGIN\s+READ\s+ONLY|READ\s+ONLY\s*;/i;
-const kernelSide = ["crates/kernel", "crates/worker", "crates/protocol", "crates/formats", "crates/host", "src-tauri"].map((d) => join(root, d));
+// Stage 2: the identity registry knows no plugin either (服-4).
+const kernelSide = ["crates/kernel", "crates/worker", "crates/protocol", "crates/formats", "crates/host", "crates/registry", "src-tauri"].map((d) => join(root, d));
 const isFixture = (f) => f.includes(`${sep}tests${sep}fixtures${sep}`) || f.includes(`${sep}gen${sep}`);
 // Doc comments and `#[cfg(test)]` modules (last in the file by convention) are not scanned for words.
 const stripRust = (f, code) => {
@@ -106,7 +107,8 @@ for (const f of walk(join(root, "crates/kernel"), /\.rs$/)) {
 // ---- 2b: the format library (stage 1 §3.10): pure reading and writing of bytes, and the only zip code.
 const formatsToml = join(root, "crates/formats/Cargo.toml");
 if (existsSync(formatsToml)) {
-  const ALLOWED = ["serde", "serde_json", "sha2", "ed25519-dalek", "flate2", "crc32fast"];
+  // Stage 2 (D-9): hpke and the content key's cipher for envelopes; getrandom for that key.
+  const ALLOWED = ["serde", "serde_json", "sha2", "ed25519-dalek", "flate2", "crc32fast", "hpke", "chacha20poly1305", "getrandom"];
   const toml = readFileSync(formatsToml, "utf8");
   const section = toml.match(/^\[dependencies\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m);
   for (const line of (section ? section[1] : "").split("\n")) {

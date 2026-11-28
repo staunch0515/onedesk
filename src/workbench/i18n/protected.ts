@@ -24,6 +24,17 @@ const PREFIXES = [
   "transfer.",
   // Why a file or a signature was refused (stage 1 §3.8, §4.7).
   "kernel.error.invalid.tooNew.",
+  // Stage 2: the identity — the recovery card, agreeing to a new computer, revoking one, who signed (插-21).
+  "identity.",
+  "recovery.",
+  "approve.",
+  "revoke.",
+  "join.",
+  "waiting.",
+  "upgrade.",
+  "rotate.",
+  "devices.",
+  "org.",
 ];
 
 /** Single keys. */
@@ -50,6 +61,14 @@ const KEYS = new Set<string>([
   "kernel.error.reason.unsafePath",
   "kernel.error.reason.symlink",
   "kernel.error.reason.notPackage",
+  "contact.rotatedTitle",
+  "contact.rotatedBody",
+  "contact.rotatedYes",
+  "contact.replaced",
+  "kernel.error.invalid.revokedDevice",
+  "kernel.error.invalid.notMember",
+  "kernel.error.invalid.memberExpired",
+  "kernel.error.invalid.notMine",
 ]);
 
 /** Within a protected group, what is not about safety: exporting (the user's own data going to the user's own folder). */

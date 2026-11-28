@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Badge, Banner, Button, Dialog, FormField, Input, Pane, Text, TextBlock, useToast } from "../../design";
+import { Badge, Checkbox, Banner, Button, Dialog, FormField, Input, Pane, Text, TextBlock, useToast } from "../../design";
 import { useI18n } from "../i18n";
 import { kernelErrorCode, type InstallAnswer, type InstallPreview, type InstallRequest, type ProtocolClient } from "../protocol";
 import type { MessageKey } from "../i18n/en-US";
@@ -113,6 +113,11 @@ const REFUSED: Record<string, MessageKey> = {
   unsignedRequest: "install.refused.unsignedRequest",
   builtinPlugin: "install.refused.builtinPlugin",
   tooNew: "install.refused.tooNew",
+  // Stage 2 (design §10.6, §14).
+  prefixOwner: "install.refused.prefixOwner",
+  revokedDevice: "install.refused.revokedDevice",
+  notMember: "install.refused.notMember",
+  memberExpired: "install.refused.memberExpired",
 };
 
 /** Stage 1 (D-5, design §4.7): who signed the package, how it stands to the versions installed, or that nobody did. */
@@ -131,10 +136,14 @@ export function PublisherNotice({ preview }: { preview: InstallPreview }) {
   const who =
     s.known === "self" ? t("signing.publisherSelf", vars) : s.known === "checked" ? t("signing.publisherChecked", vars) : s.known === "unchecked" ? t("signing.publisherUnchecked", vars) : t("signing.publisherUnknown", vars);
   const relation = preview.publisher === "same" ? t("signing.relation.same") : preview.publisher === "firstSigned" ? t("signing.relation.firstSigned") : preview.publisher === "first" ? t("signing.relation.first") : undefined;
+  // Stage 2: which computer signed, who did it in an organisation's name.
+  const how = [s.via ? t("signing.via", { name: s.via }) : "", s.deviceName ?? ""].filter(Boolean).join(" · ");
   return (
     <Pane gap="xs">
       <Text size="sm" weight="medium">{who}</Text>
+      {how && <Text size="sm" tone="muted">{how}</Text>}
       {relation && <Text size="sm" tone="muted">{relation}</Text>}
+      {s.mark === "revokedLater" && <Banner tone="warning">{t("signing.revokedLater")}</Banner>}
     </Pane>
   );
 }
@@ -153,6 +162,9 @@ export function InstallDialogs() {
   const install = useUi((s) => s.install);
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
+  // Stage 2 (身-14): the user knows the publisher changed keys / checked that the other publisher is the right one.
+  const [knowRotated, setKnowRotated] = useState(false);
+  const [askAccept, setAskAccept] = useState(false);
   const answerRequest = useInstallRequests();
 
   /** Closes the dialogs; a plugin's request that is still open is answered as declined (refused packages: failed). */
@@ -179,9 +191,10 @@ export function InstallDialogs() {
     }
   };
 
-  const confirm = async () => {
+  const confirm = async (accept?: boolean) => {
     if (install?.stage !== "preview" || !client.app) return;
     const { folder, preview } = install;
+    const acceptRoot = preview.publisher === "rotated" || accept ? preview.signing?.fingerprint : undefined;
     setBusy(true);
     try {
       // What the user saw (id, version, permission fingerprint) goes back with the request: the main process
@@ -189,7 +202,7 @@ export function InstallDialogs() {
       const request = install.request;
       let done;
       try {
-        done = await client.app.installPlugin(folder, preview.id, preview.version, preview.fingerprint, { publicKey: preview.signing?.publicKey, request: request?.id });
+        done = await client.app.installPlugin(folder, preview.id, preview.version, preview.fingerprint, { publicKey: preview.signing?.publicKey, request: request?.id, acceptRoot });
       } catch (e) {
         if (!request) throw e;
         // A plugin is waiting: tell it, show the error, and let the next request come.
@@ -248,7 +261,10 @@ export function InstallDialogs() {
         footer={
           <>
             <Button onClick={close}>{t("common.cancel")}</Button>
-            <Button variant="primary" loading={busy} disabled={!preview?.valid || (preview?.installed ?? []).includes(preview?.version ?? "")} onClick={() => void confirm()}>
+            {preview && !preview.valid && preview.problem?.params?.canAccept === "true" && (
+              <Button onClick={() => setAskAccept(true)}>{t("signing.acceptOther")}</Button>
+            )}
+            <Button variant="primary" loading={busy} disabled={!preview?.valid || (preview?.installed ?? []).includes(preview?.version ?? "") || (preview?.publisher === "rotated" && !knowRotated)} onClick={() => void confirm()}>
               {t("install.confirm")}
             </Button>
           </>
@@ -274,6 +290,11 @@ export function InstallDialogs() {
               {preview.installed.length > 0 && <Badge>{t("install.installedVersions", { versions: preview.installed.join(", ") })}</Badge>}
             </Pane>
             <PublisherNotice preview={preview} />
+            {preview.publisher === "rotated" && (
+              <Banner tone="warning" title={t("signing.relation.rotated", { name: preview.signing?.contactName ?? preview.signing?.name ?? "" })}>
+                <Checkbox checked={knowRotated} onCheckedChange={setKnowRotated} label={t("signing.rotatedKnow")} />
+              </Banner>
+            )}
             {request?.source && <Text size="sm">{t("install.fromSource", { source: request.source })}</Text>}
             {preview.installed.includes(preview.version) && <Banner tone="warning" title={t("install.already")} />}
             <Text weight="semibold">{t("install.permissions")}</Text>
@@ -299,6 +320,27 @@ export function InstallDialogs() {
           </Pane>
         )}
       </Dialog>
+      <Dialog
+        open={askAccept}
+        onOpenChange={(o) => !o && setAskAccept(false)}
+        size="sm"
+        title={t("signing.acceptOtherTitle")}
+        description={t("signing.acceptOtherBody", { name: preview?.signing?.name ?? "", fingerprint: preview?.signing?.fingerprint ?? "" })}
+        footer={
+          <>
+            <Button onClick={() => setAskAccept(false)}>{t("common.cancel")}</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setAskAccept(false);
+                void confirm(true);
+              }}
+            >
+              {t("signing.acceptOtherOk")}
+            </Button>
+          </>
+        }
+      />
     </>
   );
 }

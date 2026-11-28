@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useActorLabel } from "../parts/actor-label";
 import { Badge, DataGrid, EmptyState, FieldStrip, Input, LoadingState, Pane, Select, StripField, Text, type DataGridColumn, type Tone } from "../../design";
 import { useI18n } from "../i18n";
 import type { AuditResult, AuditRow, PageDescriptor } from "../protocol";
@@ -34,6 +35,7 @@ function aiCall(row: AuditRow): AiCall | null {
 export function AuditPage({ tab, descriptor }: { tab: TabState; descriptor: PageDescriptor }) {
   const { store } = useWorkbench();
   const { t, pageTitle, operation: opName, dateTime, number } = useI18n();
+  const actorLabel = useActorLabel();
   const [range, setRange] = useState("168");
   const [actor, setActor] = useState(ALL);
   const [operation, setOperation] = useState(ALL);
@@ -52,7 +54,7 @@ export function AuditPage({ tab, descriptor }: { tab: TabState; descriptor: Page
 
   const columns: Array<DataGridColumn<AuditRow>> = [
     { key: "at", header: t("audit.time"), width: 152, value: (a) => a.at, render: (a) => dateTime(a.at) },
-    { key: "actor", header: t("audit.actor"), width: 112, value: (a) => a.actor },
+    { key: "actor", header: t("audit.actor"), width: 112, value: (a) => actorLabel(a.actor) },
     { key: "source", header: t("audit.source"), width: 104, muted: true, value: (a) => (sourceNames[a.source] ?? a.source) },
     { key: "operation", header: t("audit.operation"), width: 184, value: (a) => opName(a.operation) },
     { key: "target", header: t("audit.target"), width: 240, value: (a) => a.target },
@@ -94,7 +96,7 @@ export function AuditPage({ tab, descriptor }: { tab: TabState; descriptor: Page
           />
         </StripField>
         <StripField label={t("audit.actor")}>
-          <Select size="sm" aria-label={t("audit.actor")} value={actor} onValueChange={setActor} options={[any, ...(facets.data?.actors ?? []).map((a) => ({ value: a, label: a }))]} />
+          <Select size="sm" aria-label={t("audit.actor")} value={actor} onValueChange={setActor} options={[any, ...(facets.data?.actors ?? []).map((a) => ({ value: a, label: actorLabel(a) }))]} />
         </StripField>
         <StripField label={t("audit.by")}>
           <Select size="sm" aria-label={t("audit.by")} value={onlyAi} onValueChange={setOnlyAi} options={[{ value: ALL, label: t("audit.byAny") }, { value: "ai", label: t("audit.byAi") }]} />

@@ -3,7 +3,7 @@ import "../../design/testing/jsdom-setup";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { PageDescriptor } from "../protocol";
-import type { IdentityInfo } from "../protocol/generated";
+import type { AppIdentity } from "../protocol/generated";
 import { createMockClient } from "../protocol/mock";
 import { kernelLikeClient, renderInShell } from "../testing/harness";
 import type { TabState } from "../state/store";
@@ -12,28 +12,63 @@ import { ContactPage, IDENTITY_TARGET, IdentityPage } from "./identity-page";
 const tab: TabState = { id: "t1", target: IDENTITY_TARGET, title: "", icon: "fingerprint", pinned: false, envId: null, params: {} };
 const FP = "38CD CCC6 92DE 4055 3D82 EC04 13A2 A8EE";
 
-describe("my identity (D487 §33)", () => {
-  it("is made by the user with a name; then shows its fingerprint and exports its card to a path", async () => {
-    let id: IdentityInfo | null = null;
+/** A person as the main process says it (stage 2). */
+function person(name: string, custodian = true): AppIdentity {
+  return {
+    person: { name, org: "", fingerprint: FP, publicKey: "ab".repeat(32), number: "K7Q2M4XH", pendingUpload: false, custodian, recoveryConfirmed: false, devices: [{ id: "D1", name: "This Mac", since: 1_700_000_000_000, thisOne: true }], previous: [] },
+    waiting: false,
+    upgrade: false,
+    revoked: false,
+    orgs: [],
+    registry: "",
+  };
+}
+
+const groups = Array.from({ length: 13 }, (_, i) => `G${String(i).padStart(2, "0")}X${i % 10}`);
+
+describe("my identity (stage 2)", () => {
+  it("is got with a name, shows the recovery card to copy (two groups typed back), then its number and fingerprint", async () => {
+    let id: AppIdentity = { waiting: false, upgrade: false, revoked: false, orgs: [], registry: "" };
     const identity = {
       get: vi.fn(async () => id),
-      create: vi.fn(async (p: { name?: string; org?: string }) => (id = { name: p.name!, org: p.org ?? "", publicKey: "ab".repeat(32), fingerprint: FP, createdAt: 1_700_000_000_000 })),
-      update: vi.fn(),
-      delete: vi.fn(),
+      workspace: vi.fn(async () => ({ ownerIsMe: true })),
+      create: vi.fn(async (p: { name: string }) => (id = person(p.name))),
+      recoveryCode: vi.fn(async () => ({ name: "Teacher Zhang", number: "K7Q2M4XH", fingerprint: FP, groups, madeAt: 1 })),
+      recoveryConfirm: vi.fn(async () => ({ ok: true })),
       exportCard: vi.fn(async () => undefined),
+      loginRequests: vi.fn(async () => []),
     };
-    renderInShell(kernelLikeClient(createMockClient({ fresh: true, quiet: true }), { identity, contact: { importCard: vi.fn(), setChecked: vi.fn(), exportCard: vi.fn() } }), <IdentityPage tab={tab} />);
-    const make = await screen.findByRole("button", { name: "Make my identity" });
+    renderInShell(kernelLikeClient(createMockClient({ fresh: true, quiet: true }), { identity: identity as never, contact: { importCard: vi.fn(), addCard: vi.fn(), confirmRotation: vi.fn(), setChecked: vi.fn(), exportCard: vi.fn() } }), <IdentityPage tab={tab} />);
+    const make = await screen.findByRole("button", { name: "Get an identity" });
     expect((make as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Teacher Zhang" } });
     fireEvent.click(make);
-    await waitFor(() => expect(identity.create).toHaveBeenCalledWith({ name: "Teacher Zhang", org: "" }));
+    await waitFor(() => expect(identity.create).toHaveBeenCalledWith({ name: "Teacher Zhang", org: "", deviceName: "This Mac" }));
+    // The recovery card: 13 groups; “copied” asks for two of them back.
+    const card = await screen.findByRole("dialog");
+    expect(card.textContent).toContain(groups[12]);
+    fireEvent.click(within(card).getByRole("button", { name: "I have copied it" }));
+    const asked = within(await screen.findByRole("dialog")).getAllByText(/^Group \d+$/).map((l) => Number(l.textContent!.slice(6)));
+    const fields = within(screen.getByRole("dialog")).getAllByRole("textbox");
+    expect(asked.every((n) => n >= 1 && n <= 13)).toBe(true);
+    fields.forEach((f, i) => fireEvent.change(f, { target: { value: groups[asked[i]! - 1]!.toLowerCase() } }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(identity.recoveryConfirm).toHaveBeenCalled());
     expect(await screen.findByText(FP)).toBeTruthy();
+    expect(screen.getByText("K7Q2M4XH")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Export identity card" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByRole("textbox", { name: "File path" }), { target: { value: "/tmp/zhang.odid" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Use" }));
     await waitFor(() => expect(identity.exportCard).toHaveBeenCalledWith("/tmp/zhang.odid"));
+  });
+
+  it("never shows the words of the machinery (stage 2 §1)", async () => {
+    const identity = { get: vi.fn(async () => person("Zhang")), workspace: vi.fn(async () => ({ ownerIsMe: true })), loginRequests: vi.fn(async () => []) };
+    renderInShell(kernelLikeClient(createMockClient({ fresh: true, quiet: true }), { identity: identity as never }), <IdentityPage tab={tab} />);
+    expect(await screen.findByText(FP)).toBeTruthy();
+    const text = document.body.textContent ?? "";
+    for (const w of ["root key", "certificate", "revocation note", "key change"]) expect(text.toLowerCase()).not.toContain(w);
   });
 });
 
@@ -43,7 +78,7 @@ describe("a contact (D487 §33)", () => {
     const res = () => ({ id: "c1", kind: "core:contact", kindLabel: "core:contact", icon: "id-card", tree: "contacts", parentId: null, description: "", tags: [], location: [], state: "ok", origin: "original", rev: 1, name: "Teacher Zhang", body: { fingerprint: FP, org: "School", checked, source: "card", card: {} } });
     const setChecked = vi.fn(async (_id: string, on: boolean) => void (checked = on));
     const mock = createMockClient({ fresh: true, quiet: true });
-    const client = kernelLikeClient(mock, { contact: { importCard: vi.fn(), setChecked, exportCard: vi.fn() }, resource: { ...mock.resource, get: async () => res() as never } });
+    const client = kernelLikeClient(mock, { contact: { importCard: vi.fn(), addCard: vi.fn(), confirmRotation: vi.fn(), setChecked, exportCard: vi.fn() }, resource: { ...mock.resource, get: async () => res() as never } });
     const descriptor = { target: "resource:c1", title: "Teacher Zhang", icon: "id-card", found: true, state: "ok", breadcrumb: [], page: "contact", view: [], actions: [], resultTabs: [], usesEnv: false, hasInfo: true, readOnly: true, recompute: false, values: {}, autosave: false, resourceId: "c1" } as unknown as PageDescriptor;
     renderInShell(client, <ContactPage tab={{ ...tab, target: "resource:c1" }} descriptor={descriptor} />);
     expect(await screen.findByText(FP)).toBeTruthy();

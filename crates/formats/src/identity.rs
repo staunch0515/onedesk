@@ -1,0 +1,296 @@
+//! The notes of a person's (or an organisation's) identity (stage 2 §6.2–§6.7): device certificates, revocations, key
+//! changes, memberships and login requests. Each is a [`Doc`] signed by the key the table of §6.1 names; opening one
+//! checks that signature and the note's own consistency (fingerprints that match their keys, and so on).
+//!
+//! Words for people (stage 2 §1, §5) are not here: these names are for the code and the specification only.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::b32;
+use crate::doc::Doc;
+use crate::error::{FormatError, Reason};
+use crate::keys;
+
+pub const DEVICE: &str = "onedesk-device/1";
+pub const REVOKE: &str = "onedesk-revoke/1";
+pub const ROTATE: &str = "onedesk-rotate/1";
+pub const MEMBER: &str = "onedesk-member/1";
+pub const PAIR: &str = "onedesk-pair/1";
+
+/// Longest device name (characters).
+pub const MAX_NAME: usize = 100;
+
+/// What a member may do in an organisation's name.
+pub const MAY: &[&str] = &["publish", "stamp", "letters"];
+
+fn schema(what: &'static str) -> FormatError {
+    Reason::Schema(what).into()
+}
+
+/// A fingerprint with its spaces taken out and in lower case: how actors and file names write it.
+pub fn compact(fingerprint: &str) -> String {
+    fingerprint.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase()
+}
+
+/// Whether `key` (hex) is an X25519 public key: 32 bytes.
+pub fn is_box_key(key: &str) -> bool {
+    keys::unhex(key).is_some_and(|b| b.len() == 32)
+}
+
+fn key_matches(fp: &str, key: &str) -> bool {
+    keys::is_public_key(key) && keys::fingerprint(key).as_deref() == Some(fp)
+}
+
+fn name_ok(n: &str) -> bool {
+    !n.trim().is_empty() && n.chars().count() <= MAX_NAME
+}
+
+/* ------------------------------------------------------------------ device certificate */
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceCert {
+    pub root: String,
+    pub root_key: String,
+    pub device: String,
+    pub name: String,
+    pub sign_key: String,
+    pub box_key: String,
+    pub since: i64,
+    pub issued: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub former_ids: Vec<String>,
+}
+
+impl DeviceCert {
+    fn check(self) -> Result<Self, FormatError> {
+        if !key_matches(&self.root, &self.root_key) || !key_matches(&self.device, &self.sign_key) || !is_box_key(&self.box_key) || !name_ok(&self.name) {
+            return Err(schema("device"));
+        }
+        Ok(self)
+    }
+}
+
+/// A device certificate, checked against the root key it names.
+pub fn open_device(d: &Doc) -> Result<DeviceCert, FormatError> {
+    let c: DeviceCert = d.body()?;
+    let c = c.check()?;
+    d.open::<DeviceCert>(DEVICE, &c.root_key)?;
+    Ok(c)
+}
+
+/* ------------------------------------------------------------------ revocation */
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Revocation {
+    pub root: String,
+    pub root_key: String,
+    /// `device` or `member`.
+    pub target: String,
+    /// A device id, or a membership's id.
+    pub id: String,
+    /// From when (may be before `issued`: “from the day it was lost”).
+    pub at: i64,
+    #[serde(default)]
+    pub reason: String,
+    pub issued: i64,
+}
+
+pub fn open_revocation(d: &Doc) -> Result<Revocation, FormatError> {
+    let r: Revocation = d.body()?;
+    if !key_matches(&r.root, &r.root_key) || !matches!(r.target.as_str(), "device" | "member") || r.id.is_empty() {
+        return Err(schema("revocation"));
+    }
+    d.open::<Revocation>(REVOKE, &r.root_key)?;
+    Ok(r)
+}
+
+/* ------------------------------------------------------------------ key change */
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rotation {
+    pub old: String,
+    pub old_key: String,
+    pub new: String,
+    pub new_key: String,
+    pub at: i64,
+    /// `suspected`, `lostCustodian`, `merged`, `routine`.
+    pub reason: String,
+}
+
+/// A key change, checked against the OLD key (which signs it).
+pub fn open_rotation(d: &Doc) -> Result<Rotation, FormatError> {
+    let r: Rotation = d.body()?;
+    if !key_matches(&r.old, &r.old_key) || !key_matches(&r.new, &r.new_key) || r.old == r.new {
+        return Err(schema("rotation"));
+    }
+    d.open::<Rotation>(ROTATE, &r.old_key)?;
+    Ok(r)
+}
+
+/* ------------------------------------------------------------------ membership */
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Membership {
+    pub id: String,
+    pub org: String,
+    pub org_key: String,
+    pub org_name: String,
+    pub member: String,
+    pub member_key: String,
+    pub member_name: String,
+    #[serde(default)]
+    pub title: String,
+    pub may: Vec<String>,
+    pub since: i64,
+    pub until: Option<i64>,
+    pub issued: i64,
+}
+
+impl Membership {
+    /// Whether it lets its member do `action` at `at`.
+    pub fn allows(&self, action: &str, at: i64) -> Result<(), Reason> {
+        if !self.may.iter().any(|m| m == action) {
+            return Err(Reason::NotMember);
+        }
+        if at < self.since || self.until.is_some_and(|u| at > u) {
+            return Err(Reason::MemberExpired);
+        }
+        Ok(())
+    }
+}
+
+/// A membership, checked against the organisation's key.
+pub fn open_membership(d: &Doc) -> Result<Membership, FormatError> {
+    let m: Membership = d.body()?;
+    if !key_matches(&m.org, &m.org_key) || !key_matches(&m.member, &m.member_key) || m.may.is_empty() || m.may.iter().any(|x| !MAY.contains(&x.as_str())) || m.id.is_empty() {
+        return Err(schema("membership"));
+    }
+    d.open::<Membership>(MEMBER, &m.org_key)?;
+    Ok(m)
+}
+
+/* ------------------------------------------------------------------ login request */
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRequest {
+    /// The identity number to join.
+    pub number: String,
+    /// The new device's name.
+    pub name: String,
+    pub sign_key: String,
+    pub box_key: String,
+    pub at: i64,
+}
+
+impl PairRequest {
+    /// The new device's id.
+    pub fn device(&self) -> String {
+        keys::fingerprint(&self.sign_key).unwrap_or_default()
+    }
+}
+
+/// A login request, checked against the new device's own key (it proves the key is in its hands).
+pub fn open_pair(d: &Doc) -> Result<PairRequest, FormatError> {
+    let p: PairRequest = d.body()?;
+    if !keys::is_public_key(&p.sign_key) || !is_box_key(&p.box_key) || !name_ok(&p.name) || p.number.is_empty() {
+        return Err(schema("pair"));
+    }
+    d.open::<PairRequest>(PAIR, &p.sign_key)?;
+    Ok(p)
+}
+
+/// The check code both screens show (§6.7): the first 60 bits of SHA-256 of the device id, 12 characters in 3 groups.
+pub fn check_code(device_id: &str) -> String {
+    b32::grouped(&b32::encode_bits(&Sha256::digest(compact(device_id).as_bytes()), 12), 4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::test_key::TestSigner;
+    use crate::keys::Signer;
+
+    pub(crate) fn cert(root: &TestSigner, dev: &TestSigner, since: i64) -> Doc {
+        let c = DeviceCert {
+            root: keys::fingerprint(&root.public_key()).unwrap(),
+            root_key: root.public_key(),
+            device: keys::fingerprint(&dev.public_key()).unwrap(),
+            name: "Mac".into(),
+            sign_key: dev.public_key(),
+            box_key: "11".repeat(32),
+            since,
+            issued: since,
+            former_ids: vec![],
+        };
+        Doc::make(&c, DEVICE, root).unwrap()
+    }
+
+    #[test]
+    fn notes_open_only_when_signed_by_their_key() {
+        let (root, dev, other) = (TestSigner::new(1), TestSigner::new(2), TestSigner::new(3));
+        let d = cert(&root, &dev, 5);
+        assert_eq!(open_device(&d).unwrap().since, 5);
+        // Signed by another key than the root it names.
+        let mut c: DeviceCert = d.body().unwrap();
+        c.since = 6;
+        assert_eq!(open_device(&Doc::make(&c, DEVICE, &other).unwrap()).unwrap_err().reason, Reason::BadSignature);
+        // The device id is not its key's fingerprint.
+        c.device = keys::fingerprint(&other.public_key()).unwrap();
+        assert_eq!(open_device(&Doc::make(&c, DEVICE, &root).unwrap()).unwrap_err().reason, Reason::Schema("device"));
+        // A required key missing.
+        let mut v: serde_json::Value = serde_json::from_str(&d.signed).unwrap();
+        v.as_object_mut().unwrap().remove("boxKey");
+        assert!(matches!(open_device(&Doc::make(&v, DEVICE, &root).unwrap()).unwrap_err().reason, Reason::Schema(_)));
+
+        let rot = Rotation {
+            old: keys::fingerprint(&root.public_key()).unwrap(),
+            old_key: root.public_key(),
+            new: keys::fingerprint(&other.public_key()).unwrap(),
+            new_key: other.public_key(),
+            at: 1,
+            reason: "routine".into(),
+        };
+        assert!(open_rotation(&Doc::make(&rot, ROTATE, &root).unwrap()).is_ok());
+        assert_eq!(open_rotation(&Doc::make(&rot, ROTATE, &other).unwrap()).unwrap_err().reason, Reason::BadSignature);
+
+        let p = PairRequest { number: "K7Q2M4XH".into(), name: "New".into(), sign_key: dev.public_key(), box_key: "22".repeat(32), at: 1 };
+        assert!(open_pair(&Doc::make(&p, PAIR, &dev).unwrap()).is_ok());
+        assert!(open_pair(&Doc::make(&p, PAIR, &other).unwrap()).is_err());
+        let code = check_code(&p.device());
+        assert_eq!(code.len(), 14);
+        assert_eq!(code, check_code(&p.device().to_lowercase()));
+    }
+
+    #[test]
+    fn membership_rules() {
+        let (org, me) = (TestSigner::new(4), TestSigner::new(5));
+        let m = Membership {
+            id: "a".repeat(32),
+            org: keys::fingerprint(&org.public_key()).unwrap(),
+            org_key: org.public_key(),
+            org_name: "OneDesk".into(),
+            member: keys::fingerprint(&me.public_key()).unwrap(),
+            member_key: me.public_key(),
+            member_name: "Me".into(),
+            title: String::new(),
+            may: vec!["publish".into()],
+            since: 10,
+            until: Some(20),
+            issued: 10,
+        };
+        let opened = open_membership(&Doc::make(&m, MEMBER, &org).unwrap()).unwrap();
+        assert_eq!(opened.allows("publish", 15), Ok(()));
+        assert_eq!(opened.allows("stamp", 15), Err(Reason::NotMember));
+        assert_eq!(opened.allows("publish", 21), Err(Reason::MemberExpired));
+        assert_eq!(opened.allows("publish", 9), Err(Reason::MemberExpired));
+        let mut bad = m.clone();
+        bad.may = vec!["anything".into()];
+        assert!(open_membership(&Doc::make(&bad, MEMBER, &org).unwrap()).is_err());
+    }
+}

@@ -145,6 +145,27 @@ function pack(dir, out, opts) {
   mkdirSync(out, { recursive: true });
   const file = join(out, `${m.id}-${m.version}.odplugin`);
   writeFileSync(file, zip(entries));
+  // Stage 2 (插-16): signed with this computer's key, in the official organisation's name for the official prefix.
+  // `--unsigned` only for trying a package where there is no identity.
+  if (!opts.unsigned) {
+    const target = process.env.CARGO_TARGET_DIR || join(root, "target");
+    const bin = join(target, "debug", "onedesk-plugin");
+    const build = spawnSync("cargo", ["build", "-q", "-p", "onedesk-host", "--bin", "onedesk-plugin"], { cwd: root, stdio: "inherit" });
+    if (build.status !== 0 && !existsSync(bin)) fail("无法构建 onedesk-plugin（需要 Rust 工具链）");
+    const args = ["sign", file, "--builtin-dir", join(root, "plugins")];
+    if (opts.dev) args.push("--dev");
+    const out = spawnSync(bin, args, { encoding: "utf8" });
+    let r = {};
+    try {
+      r = JSON.parse(out.stdout);
+    } catch {
+      r = { ok: false, reason: out.stderr || out.stdout };
+    }
+    if (out.status !== 0 || !r.ok) {
+      fail(`签名失败：${r.reason}${r.detail ? ` — ${r.detail}` : ""}。先在 OneDesk 的“我的身份”里领一个身份；只想在本机试用，加 --unsigned`);
+    }
+    console.log(r.as ? `已签名（以单位 ${r.as} 的名义）` : "已签名（以你本人的名义）");
+  }
   console.log(`已打包：${relative(process.cwd(), file)}（${entries.length} 个文件）`);
   return file;
 }
@@ -153,7 +174,7 @@ const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(new URL(i
 if (isMain) {
   const [cmd, target] = process.argv.slice(2);
   const out = resolve(arg("--out") ?? join(root, "dist", "plugins"));
-  const opts = { tests: !process.argv.includes("--skip-tests") };
+  const opts = { tests: !process.argv.includes("--skip-tests"), unsigned: process.argv.includes("--unsigned"), dev: process.argv.includes("--dev") };
   const dirOf = (t) => {
     if (!t) fail("用法：pnpm plugin:check <插件文件夹> | pnpm plugin:pack <插件文件夹> [--out <目录>] | pnpm plugin:pack-all");
     const d = resolve(t);

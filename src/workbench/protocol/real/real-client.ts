@@ -1,4 +1,4 @@
-import type { AssistProvider, ContactImportResult, IdentityInfo, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateResult, ProposalView, ResourceAt, BlobInfo, ConnectionState, EmbedActResult, EmbedResult, RefSuggestion, EventMessage, HelloResult, TreePage } from "../generated";
+import type { AppIdentity, AssistProvider, ContactImportResult, LoginRequest, RecoveryCard, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateResult, ProposalView, ResourceAt, BlobInfo, ConnectionState, EmbedActResult, EmbedResult, RefSuggestion, EventMessage, HelloResult, TreePage } from "../generated";
 import type { ProtocolClient } from "../client";
 import type { ExportResult, ImportPreview, ImportResult, KnownParam, RefInfo, RunExportResult, InstallPreview, InstallRequest, PluginVersionParams, SecretInfo, UndoUpgradeResult, UpgradeResult, PageEventResult, PaletteCommand, PluginDetail, Run, ViewNode, TreeMoveResult, AuditFacets, AuditFilter, McpInfo, McpStatus, AuditRow, EnvOption, EnvView, HistoryEntry, ResolvedParam, ResultAction, SearchHit, CommandContext, CommandEffect, NewItem, PageContext, PageDescriptor, PageSaveResult, PluginGrants, Resource, TreeInfo, TreeNode, WorkspaceEntry, WorkspacesResult, WorkspaceInfo, LanguageInfo, ShellTexts } from "../types";
 import { EventBus } from "./event-bus";
@@ -115,7 +115,7 @@ export async function createKernelClient(transport: Transport, locale?: () => st
     app: {
       inspectPlugin: (folder, request) => call<InstallPreview>("app.inspectPlugin", { folder, ...(request ? { request } : {}) }),
       installPlugin: (folder, id, version, fingerprint, also) =>
-        call<PluginVersionParams>("app.installPlugin", { folder, id, version, fingerprint, ...(also?.publicKey ? { publicKey: also.publicKey } : {}), ...(also?.request ? { request: also.request } : {}) }),
+        call<PluginVersionParams>("app.installPlugin", { folder, id, version, fingerprint, ...(also?.publicKey ? { publicKey: also.publicKey } : {}), ...(also?.request ? { request: also.request } : {}), ...(also?.acceptRoot ? { acceptRoot: also.acceptRoot } : {}) }),
       removePlugin: async (plugin, version) => void (await call("app.removePlugin", { plugin, version })),
       mcpInfo: () => call<McpInfo>("app.mcpInfo", {}),
     },
@@ -127,11 +127,33 @@ export async function createKernelClient(transport: Transport, locale?: () => st
     search: { query: (text, limit) => call<SearchHit[]>("search.query", compact({ text, limit })) },
     mcp: { status: () => call<McpStatus>("mcp.status", {}) },
     identity: {
-      get: () => call<IdentityInfo | null>("identity.get", {}),
-      create: (params) => call<IdentityInfo>("identity.create", params),
-      update: (params) => call<IdentityInfo>("identity.update", params),
-      delete: async () => void (await call("identity.delete", {})),
-      exportCard: async (path) => void (await call("identity.exportCard", { path })),
+      get: () => call<AppIdentity>("app.identity", {}),
+      workspace: () => call<WorkspaceIdentity>("identity.get", {}),
+      create: (p) => call<AppIdentity>("app.identityCreate", p),
+      upgradePlan: () => call<UpgradePlan>("app.identityUpgradePlan", {}),
+      upgradePrepare: (root) => call<RecoveryCard>("app.identityUpgradePrepare", { root }),
+      upgrade: (p) => call<AppIdentity>("app.identityUpgrade", p),
+      recoveryCode: (root) => call<RecoveryCard>("app.recoveryCode", root ? { root } : {}),
+      recoveryConfirm: (answers) => call<{ ok: boolean }>("app.recoveryConfirm", { answers }),
+      recoveryExport: async (path, head, root) => void (await call("app.recoveryExport", { path, reason: head, ...(root ? { root } : {}) })),
+      rename: (p) => call<AppIdentity>("app.identityRename", p),
+      exportCard: async (path, root) => void (await call("app.identityExportCard", { path, ...(root ? { root } : {}) })),
+      lookup: (number) => call("app.identityLookup", { number }),
+      loginStart: (number, deviceName) => call("app.loginStart", { number, deviceName }),
+      loginPoll: () => call<AppIdentity>("app.loginPoll", {}),
+      loginCancel: async () => void (await call("app.loginCancel", {})),
+      loginRequests: () => call<LoginRequest[]>("app.loginRequests", {}),
+      loginApprove: (device, check) => call<AppIdentity>("app.loginApprove", { device, check }),
+      loginReject: async (device) => void (await call("app.loginReject", { device })),
+      recoveryJoin: (p) => call<AppIdentity>("app.recoveryJoin", p),
+      revoke: (device, at, reason, code) => call<AppIdentity>("app.deviceRevoke", { device, at, reason, ...(code ? { code } : {}) }),
+      renameDevice: (device, name) => call<AppIdentity>("app.deviceRename", { device, name }),
+      custodianJoin: (code) => call<AppIdentity>("app.custodianJoin", { code }),
+      custodianLeave: () => call<AppIdentity>("app.custodianLeave", {}),
+      rotatePrepare: () => call<RecoveryCard>("app.identityRotatePrepare", {}),
+      rotate: (reason, answers, code) => call<AppIdentity>("app.identityRotate", { reason, answers, ...(code ? { code } : {}) }),
+      delete: async () => void (await call("app.identityDelete", {})),
+      orgCreate: (name) => call<AppIdentity>("app.orgCreate", { name }),
     },
     letter: {
       inspect: (path) => call("letter.inspect", { path }),
@@ -139,6 +161,8 @@ export async function createKernelClient(transport: Transport, locale?: () => st
     },
     contact: {
       importCard: (path) => call<ContactImportResult>("contact.importCard", { path }),
+      addCard: (card, number) => call<ContactImportResult>("contact.addCard", { card, ...(number ? { number } : {}) }),
+      confirmRotation: (old, next) => call<ContactImportResult>("contact.confirmRotation", { old, new: next }),
       setChecked: async (id, checked) => void (await call("contact.setChecked", { id, checked })),
       exportCard: async (id, path) => void (await call("contact.exportCard", { id, path })),
     },

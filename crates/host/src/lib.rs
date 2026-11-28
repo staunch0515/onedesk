@@ -27,10 +27,13 @@ use tokio::sync::{broadcast, oneshot, watch};
 pub mod data_dir;
 pub mod index;
 pub mod install;
+pub mod identity;
 pub mod mcp_socket;
+pub mod official;
 pub mod open_link;
 pub mod plugins;
 pub mod publishers;
+pub mod sign;
 pub mod socket_path;
 pub mod unpack;
 pub mod workspaces;
@@ -56,6 +59,10 @@ pub struct HostConfig {
     /// Where deleting a workspace removes its secrets from (D401). `None`: `SecretStoreHandle::from_env()` — the keychain,
     /// or memory with `ONEDESK_SECRET_STORE=memory`. Tests pass a memory store.
     pub secrets: Option<SecretStoreHandle>,
+    /// Stage 2: the official publisher's root fingerprint. `None`: the card built in (`official::CARD`), if any.
+    pub official: Option<String>,
+    /// Stage 2 (§8.6): the identity registry's address. `None`: the one in the app settings, else the default.
+    pub registry: Option<String>,
 }
 
 /// An event of one worker (or of the main process) with the workspace it belongs to; `workspace: None` goes to everyone.
@@ -225,6 +232,11 @@ async fn spawn_worker_once(cfg: &HostConfig, shared: &Shared) -> Result<Started,
         .arg(&socket);
     for b in shared.builtin.lock().unwrap().iter() {
         command.arg("--builtin").arg(b);
+    }
+    // Stage 2: the person's identity folder (the worker reads it and signs with this device's key) and the official root.
+    command.arg("--identity").arg(cfg.data_dir.join(onedesk_kernel::person::FOLDER));
+    if let Some(o) = official::root(cfg.official.as_deref()) {
+        command.arg("--official").arg(o);
     }
     let mut child = command
         .stdin(Stdio::null())
@@ -426,6 +438,10 @@ pub struct Host {
     /// a switch's worker start and its binding.
     ops: tokio::sync::Mutex<()>,
     secrets: SecretStoreHandle,
+    /// Stage 2: this device's login waiting for another device (identity number, since when).
+    login: Mutex<Option<(String, i64)>>,
+    /// Stage 2: login requests already announced.
+    login_seen: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Host {
@@ -467,9 +483,22 @@ impl Host {
             active: Mutex::new(first.clone()),
             ops: tokio::sync::Mutex::new(()),
             secrets,
+            login: Mutex::new(None),
+            login_seen: Mutex::new(Default::default()),
         });
         host.slot_for(&first).await.map_err(|e| HostError(e.detail.unwrap_or_else(|| format!("{:?}", e.code))))?;
         host.touch_last_opened(&first);
+        // Stage 2: the identity registry, every minute (sends what waits, announces new devices asking to log in).
+        if host.cfg.registry.as_deref() != Some("off") {
+            let weak = Arc::downgrade(&host);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(identity::POLL).await;
+                    let Some(h) = weak.upgrade() else { break };
+                    h.identity_tick().await;
+                }
+            });
+        }
         Ok(host)
     }
 
@@ -583,6 +612,9 @@ impl Host {
             mcp_socket::APP_MCP_INFO => return Ok(mcp_socket::info()),
             _ => {}
         }
+        if let Some(r) = self.identity_request(client, method, params.clone()).await {
+            return r;
+        }
         self.forward(client, method, params).await
     }
 
@@ -690,19 +722,26 @@ impl Host {
         // Stage 1 (D-5, kernel design K19): the main process checks the copy's signature itself, by the rule table,
         // and it must be what the user was shown.
         let signing = onedesk_kernel::publishers::signing_of_folder(&tmp);
-        if let Err(e) = self.signature_rules(client, &plugin_root, &wanted, &signing).await {
-            let _ = std::fs::remove_dir_all(&tmp);
-            return Err(e);
-        }
+        let relation = match self.signature_rules(client, &plugin_root, &wanted, &signing).await {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&tmp);
+                return Err(e);
+            }
+        };
         let placed = std::fs::create_dir_all(dest.parent().expect("has parent")).and_then(|_| std::fs::rename(&tmp, &dest));
         if let Err(e) = placed {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(err(ErrorCode::Internal, format!("install plugin: {e}")));
         }
         // A signed plugin without a publisher: this one's from now on (before the rescan, which loads by it).
-        if let onedesk_formats::Signing::Valid { public_key, fingerprint, name } = &signing {
+        if let onedesk_formats::Signing::Valid { public_key, fingerprint, name, .. } = &signing {
             let installed = index::signings(&plugin_root).remove(&wanted.id).unwrap_or_default();
             publishers::record_install(&plugin_root, &wanted.id, &wanted.version, public_key, fingerprint, name, &installed);
+            // Stage 2 (身-14): the user agreed to the publisher's new root.
+            if matches!(relation, "rotated" | "accepted") {
+                publishers::record_root_change(&plugin_root, &wanted.id, public_key, fingerprint, name, relation);
+            }
         }
         // The files are installed whatever comes next. A rescan or confirmation that fails (for example the
         // automatic switch to this version could not take over a resource) is reported next to the result,
@@ -721,7 +760,7 @@ impl Host {
     /// Stage 1 (D-5, design §4.5): the rule table for a copy about to be installed, from what only the main process
     /// knows (the built-in list, the publisher records, the signature it checked itself); the request's requester comes
     /// from the worker's list of open requests (none found: the user's own install).
-    async fn signature_rules(&self, client: Option<&str>, plugin_root: &Path, wanted: &AppInstallParams, signing: &onedesk_formats::Signing) -> Result<(), ProtocolError> {
+    async fn signature_rules(&self, client: Option<&str>, plugin_root: &Path, wanted: &AppInstallParams, signing: &onedesk_formats::Signing) -> Result<&'static str, ProtocolError> {
         use onedesk_kernel::publishers::{decide, Source};
         let ids = builtin_ids(&self.builtin.lock().unwrap().clone());
         let source = match &wanted.request {
@@ -737,11 +776,41 @@ impl Host {
         };
         let record = publishers::record(plugin_root, &wanted.id);
         let unsigned_installed = index::signings(plugin_root).get(&wanted.id).is_some_and(|v| v.iter().any(|(_, s)| s.status == "unsigned"));
-        decide(ids.contains(&wanted.id), signing, record.as_ref(), source, unsigned_installed).map_err(|r| r.to_error())?;
+        let prefix_owner = self.prefix_owner(plugin_root, &wanted.id, &ids);
+        let mine = self.my_roots(client).await;
+        let checks = onedesk_kernel::publishers::Checks { builtin_id: ids.contains(&wanted.id), record: record.as_ref(), prefix_owner, unsigned_installed, accept_root: wanted.accept_root.as_deref(), mine: &mine };
+        let relation = decide(signing, source, &checks, &wanted.id).map_err(|r| r.to_error())?;
         if signing.public_key() != wanted.public_key.as_deref() {
             return Err(invalid("changedSinceInspect"));
         }
-        Ok(())
+        Ok(relation)
+    }
+
+    /// Stage 2 (插-19): whose a plugin id's prefix is — the official publisher's for the plugins that come with OneDesk.
+    fn prefix_owner(&self, plugin_root: &Path, id: &str, builtin_ids: &[String]) -> Option<(String, String)> {
+        let prefix = onedesk_kernel::publishers::prefix_of(id)?;
+        if let Some(o) = official::root(self.cfg.official.as_deref()) {
+            if builtin_ids.iter().any(|b| onedesk_kernel::publishers::prefix_of(b).as_deref() == Some(prefix.as_str())) {
+                return Some((o, "OneDesk".into()));
+            }
+        }
+        let p = onedesk_kernel::publishers::read(plugin_root)?;
+        let r = p.prefixes.get(&prefix)?;
+        Some((r.root.clone(), p.plugins.get(&r.first_plugin).map(|x| x.name.clone()).unwrap_or_default()))
+    }
+
+    /// The roots of this device's person (now and before), as the worker knows them.
+    async fn my_roots(&self, client: Option<&str>) -> Vec<String> {
+        let Ok(v) = self.forward(client, "identity.get", json!({})).await else { return vec![] };
+        let mut out: Vec<String> = Vec::new();
+        if let Some(f) = v["person"]["fingerprint"].as_str() {
+            out.push(f.to_string());
+        }
+        out.extend(v["person"]["previous"].as_array().into_iter().flatten().filter_map(|p| p["fingerprint"].as_str().map(str::to_string)));
+        if let Some(f) = v["legacy"]["fingerprint"].as_str() {
+            out.push(f.to_string());
+        }
+        out
     }
 
     /// `app.removePlugin`: move the version to `plugins/.removed/<id>/<version>-<time>`, rescan.

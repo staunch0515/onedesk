@@ -11,6 +11,10 @@ autotests = false
 name = "host"
 path = "tests/host.rs"
 
+[[test]]
+name = "identity"
+path = "tests/identity.rs"
+
 [[bin]]
 name = "onedesk-devhost"
 path = "src/bin/onedesk-devhost.rs"
@@ -30,9 +34,13 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 libc = "0.2"
+# Stage 2 (design §8.6): the identity registry, reached by the main process only (already the kernel's, D-9).
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+# Stage 2: the identity tests run a registry in the test.
+onedesk-registry = { path = "../registry" }
 # Stage 1: test packages signed with keys made in memory (already a dependency of the kernel and the format library).
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 
