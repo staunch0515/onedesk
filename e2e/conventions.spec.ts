@@ -11,12 +11,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { connectMcp } from "./_mcp/mcp-client";
-import { DEVHOST, OUT, ROOT, openKernel, rpc, startHost, stopHost, ui, type Host } from "./kernel-host";
+import { BIN, DEVHOST, OUT, openKernel, rpc, startHost, stopHost, ui, type Host } from "./kernel-host";
 
 test.use({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
 test.setTimeout(240_000);
 
-const MCP_BIN = process.env.ONEDESK_MCP_BIN ?? path.join(ROOT, "target/debug/onedesk-mcp");
+const MCP_BIN = process.env.ONEDESK_MCP_BIN ?? path.join(BIN, "onedesk-mcp");
 const B = "org.onedesk.book";
 let base: string;
 let dataDir: string;

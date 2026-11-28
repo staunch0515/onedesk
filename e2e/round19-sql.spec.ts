@@ -10,13 +10,13 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { AiWorker, UserKernel } from "./_mcp/kernel-conn";
 import { connectMcp } from "./_mcp/mcp-client";
-import { DEVHOST, ROOT, linkAllPlugins } from "./kernel-host";
+import { BIN, DEVHOST, linkAllPlugins } from "./kernel-host";
 import { DB1, PG_PASSWORD, PG_SKIP_REASON, PG_TRUST_USER, startPg, type Pg } from "./pg-fixture";
 
 test.describe.configure({ mode: "serial" });
 test.setTimeout(120_000);
 
-const MCP_BIN = process.env.ONEDESK_MCP_BIN ?? path.join(ROOT, "target/debug/onedesk-mcp");
+const MCP_BIN = process.env.ONEDESK_MCP_BIN ?? path.join(BIN, "onedesk-mcp");
 const DS = "org.onedesk.datasource:source";
 const SQLK = "org.onedesk.sql:query";
 let base: string;

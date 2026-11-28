@@ -59,7 +59,8 @@ pub struct HostConfig {
     /// Where deleting a workspace removes its secrets from (D401). `None`: `SecretStoreHandle::from_env()` — the keychain,
     /// or memory with `ONEDESK_SECRET_STORE=memory`. Tests pass a memory store.
     pub secrets: Option<SecretStoreHandle>,
-    /// Stage 2: the official publisher's root fingerprint. `None`: the card built in (`official::CARD`), if any.
+    /// Stage 2: the official publisher's root fingerprint. `None`: the card built in (`official::CARD`);
+    /// `Some(official::NONE)`: none at all.
     pub official: Option<String>,
     /// Stage 2 (§8.6): the identity registry's address. `None`: the one in the app settings, else the default.
     pub registry: Option<String>,

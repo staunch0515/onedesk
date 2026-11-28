@@ -800,3 +800,20 @@ async fn a_publisher_who_changed_keys_updates_a_copy_once_the_reader_knows() {
     let info = s.c.ok("package.inspect", json!({ "path": file(&t, "e3.odpack") })).await;
     assert_eq!((info["rotated"].clone(), info["refused"].clone()), (Value::Null, Value::Null), "{info}");
 }
+
+/// 身-24: the official publisher's card comes with OneDesk, so what it signs shows as checked without a contact.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_official_publisher_counts_as_checked() {
+    let (t, _s, p) = two().await;
+    let (root, _q1, _q2, x, _blob) = book(&t).await;
+    publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "student", "exclude": [x], "path": file(&t, "o1.odpack") })).await;
+    let fp = t.c.ok("identity.get", json!({})).await["person"]["fingerprint"].as_str().unwrap().to_string();
+    let plugins_root = p.path().join("plugins");
+    let mut cfg = config_for(&plugins_root);
+    cfg.official = Some(fp);
+    let env = open_with(tempfile::tempdir().unwrap(), &plugins_root, cfg);
+    let c = Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    let i = c.ok("package.inspect", json!({ "path": file(&t, "o1.odpack") })).await;
+    assert_eq!(i["publisherIdentity"]["known"], "checked", "{i}");
+}

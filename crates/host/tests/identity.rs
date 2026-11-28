@@ -34,7 +34,7 @@ async fn computer(tmp: &Path, name: &str, reg: &str) -> Arc<Host> {
         worker_bin: real_worker(),
         builtin_plugins: None,
         secrets: Some(onedesk_kernel::secrets::SecretStoreHandle::memory().0),
-        official: None,
+        official: Some(onedesk_host::official::NONE.into()),
         // Not "off": the test drives the steps itself, the minute's tick would only repeat them.
         registry: Some(reg.to_string()),
     })

@@ -894,7 +894,7 @@ pub struct WorkspaceIdentity { pub person: Option<PersonInfo>, pub owner: Option
 
 ### 第 6 件：装签了名的官方插件（等第 5 件之后开发会话准备好）
 
-开发会话做好后会在试用文件夹里放一份 `说明.txt`，写明装哪几个、去哪里找。**对的样子：** 确认框写“出版者：OneDesk（经办人：{你的名字}）”。
+照试用文件夹里的 `说明.txt` 做：先换上最新的 `OneDesk.app`，再从插件市场的“本地插件包”装“文书”、升级“查询目录”。**对的样子：** 确认框写“出版者：OneDesk（已核对）· F1BB 35D5 …”和“经办人：{你的名字}”。
 
 ### 试完
 
@@ -964,5 +964,8 @@ pub struct WorkspaceIdentity { pub person: Option<PersonInfo>, pub owner: Option
 - 格式库第 2 版的冻结样本（`crates/formats/tests/data/v2-*`，`tests/samples_v2.rs`）。
 - 公开规范草案 0.4（§12.1、§12.5–§12.11）、用户手册第 11 章、插件作者手册。
 
-还没做：
-- 官方单位的名片要等你建好（§16 第 9 步、§19 第 5 件），之后签全部官方插件。
+第三轮（2026-11-29，用户建好了官方单位 OneDesk，指纹 F1BB 35D5 1D9E 5FA9 F17C 9046 7C43 B7FC）：
+- 单位的名片放进主进程（`crates/host/src/official.odid`，`official.rs` 读它）；测试里要“没有官方出版者”时配 `official::NONE`。
+- 官方出版者签的东西显示“已核对”，不用先存进通讯录：名片是随 OneDesk 来的（`crates/kernel/src/identity.rs` `signed_by`）。
+- 16 个官方插件用单位的名义签好，放在试用文件夹的 `官方插件/`；`说明.txt` 写第 6 件怎么装。
+- 界面测试找程序的地方跟着 `CARGO_TARGET_DIR` 走（`e2e/kernel-host.ts` 的 `BIN`）。以前写死 `./target`，编译目录搬到 APFS 磁盘映像以后，界面测试跑的是旧程序。

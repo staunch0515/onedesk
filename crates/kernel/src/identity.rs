@@ -227,6 +227,9 @@ impl Inner {
         let fp = fingerprint(public_key).unwrap_or_default();
         let known = if self.my_roots().contains(&fp) {
             "self".to_string()
+        } else if self.cfg.official.as_deref() == Some(fp.as_str()) {
+            // The official publisher: its card comes with OneDesk, so it counts as checked (身-24).
+            "checked".to_string()
         } else {
             match self.read(|c| contact_with(c, &fp)).ok().flatten().and_then(|id| self.read(|c| store::get(c, &id)).ok().flatten()) {
                 Some(r) if r.body.get("checked").and_then(Value::as_bool) == Some(true) => "checked".into(),

@@ -8,7 +8,9 @@ import { expect, type Page } from "@playwright/test";
 
 export const ROOT = path.resolve(import.meta.dirname, "..");
 export const OUT = path.join(ROOT, "test-results/screenshots");
-export const DEVHOST = process.env.ONEDESK_DEVHOST_BIN ?? path.join(ROOT, "target/debug/onedesk-devhost");
+/** Where cargo puts the debug binaries: `CARGO_TARGET_DIR` (a shared target folder) wins over ./target. */
+export const BIN = path.join(process.env.CARGO_TARGET_DIR ? path.resolve(ROOT, process.env.CARGO_TARGET_DIR) : path.join(ROOT, "target"), "debug");
+export const DEVHOST = process.env.ONEDESK_DEVHOST_BIN ?? path.join(BIN, "onedesk-devhost");
 
 /** Official plugins: bundled (plugins/) and external (plugins-external/, D456). The kernel specs load both. */
 export const PLUGIN_ROOTS = [path.join(ROOT, "plugins"), path.join(ROOT, "plugins-external")];

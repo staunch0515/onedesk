@@ -1,0 +1,5 @@
+{
+  "format": 2,
+  "signed": "{\"kind\":\"org\",\"name\":\"OneDesk\",\"org\":\"\",\"rootKey\":\"ae47448df7b58b26bbb85fa06387f4426ccf2e58c6addd86b8cdedfbac09451d\",\"fingerprint\":\"F1BB 35D5 1D9E 5FA9 F17C 9046 7C43 B7FC\",\"serial\":1,\"updatedAt\":1795885407469,\"devices\":[],\"revoked\":[],\"previous\":[]}",
+  "signature": "0115b7e8130baca92d9905bfe59ab5cb420a2620b15ecd38f502d3234883dab1727a384f8102fd0746fff71182a2b0d98f3b5cd8f3043c1011240ffe65694c0d"
+}

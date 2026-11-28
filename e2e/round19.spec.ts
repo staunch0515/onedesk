@@ -19,7 +19,7 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { connectMcp, type SpawnSpec, type StdioMcpClient } from "./_mcp/mcp-client";
 import { AiWorker, RpcError, UserKernel } from "./_mcp/kernel-conn";
-import { DEVHOST, openKernel, OUT, ROOT, ui, linkAllPlugins } from "./kernel-host";
+import { BIN, DEVHOST, openKernel, OUT, ROOT, ui, linkAllPlugins } from "./kernel-host";
 
 test.describe.configure({ mode: "serial" });
 test.setTimeout(180_000);
@@ -29,7 +29,7 @@ let dataDir: string;
 let pluginsDir: string;
 let user: UserKernel;
 
-const MCP_BIN = process.env.ONEDESK_MCP_BIN ?? path.join(ROOT, "target/debug/onedesk-mcp");
+const MCP_BIN = process.env.ONEDESK_MCP_BIN ?? path.join(BIN, "onedesk-mcp");
 const KIND = "org.test.mcp:item";
 const PFX = "org_test_mcp";
 const SECRET = "sk-r19-SECRET-VALUE-4417-never-leaks";

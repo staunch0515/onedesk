@@ -1,15 +1,18 @@
 //! Stage 2 (身-24, 插-16, 插-19; design §12.3): the official publisher's identity card — an organisation's card, only
 //! its public part — built into the main process. The plugins that come with OneDesk are shown as its, and their id
-//! prefixes are its. `None` until the user has made the official organisation (design §16 step 9): then its exported
-//! card's text goes here.
+//! prefixes are its. The organisation “OneDesk” (root F1BB 35D5 1D9E 5FA9 F17C 9046 7C43 B7FC), made by the user on
+//! 2026-11-29 (design §19 step 5); its exported card is `official.odid` next to this file.
 
 /// The official organisation's card file (`.odid`, format 2), as text.
-pub const CARD: Option<&str> = None;
+pub const CARD: Option<&str> = Some(include_str!("official.odid"));
 
-/// The official root fingerprint: the configured one (tests), else the built-in card's.
+/// Configured as this: no official publisher at all (tests whose plugins use the official prefix).
+pub const NONE: &str = "";
+
+/// The official root fingerprint: the configured one (tests; [`NONE`]: none), else the built-in card's.
 pub fn root(configured: Option<&str>) -> Option<String> {
     if let Some(c) = configured {
-        return Some(c.to_string());
+        return (c != NONE).then(|| c.to_string());
     }
     let text = CARD?;
     match onedesk_formats::card2::read_any(text.as_bytes()) {
@@ -18,5 +21,15 @@ pub fn root(configured: Option<&str>) -> Option<String> {
             eprintln!("onedesk-host: the built-in official card cannot be read; no official identity");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_built_in_card_is_the_official_organisation() {
+        assert_eq!(super::root(None).as_deref(), Some("F1BB 35D5 1D9E 5FA9 F17C 9046 7C43 B7FC"));
+        assert_eq!(super::root(Some("X")).as_deref(), Some("X"));
+        assert_eq!(super::root(Some(super::NONE)), None);
     }
 }
