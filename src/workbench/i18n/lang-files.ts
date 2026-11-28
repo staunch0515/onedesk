@@ -11,10 +11,11 @@ const files = import.meta.glob<{ default: Record<string, string> }>(
 
 const NAMES: Record<string, string> = { "zh-CN": "简体中文", "ja-JP": "日本語" };
 
-export const DEMO_LANGUAGES: Array<{ locale: string; name: string; texts: Record<string, string> }> = Object.entries(files)
+/** `builtin`: the language plugin comes with OneDesk (it is under `plugins/`, stage 1 D-7). */
+export const DEMO_LANGUAGES: Array<{ locale: string; name: string; texts: Record<string, string>; builtin: boolean }> = Object.entries(files)
   .map(([path, module]) => {
     const locale = /\/([A-Za-z-]+)\.json$/.exec(path)?.[1] ?? "";
-    return { locale, name: NAMES[locale] ?? locale, texts: module.default };
+    return { locale, name: NAMES[locale] ?? locale, texts: module.default, builtin: !path.includes("/plugins-external/") };
   })
   .filter((l) => l.locale !== "")
   .sort((a, b) => a.locale.localeCompare(b.locale));

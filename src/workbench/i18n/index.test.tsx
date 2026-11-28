@@ -69,7 +69,7 @@ describe("kernel words come from the language's overlay like any other text (D38
       return null;
     }
     render(
-      <I18nProvider locale="ja-JP" texts={texts}>
+      <I18nProvider locale="ja-JP" texts={texts} builtin>
         <Grab />
       </I18nProvider>,
     );

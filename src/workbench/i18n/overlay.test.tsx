@@ -27,6 +27,17 @@ describe("shell text = built-in English + the chosen language's overlay (D379)",
     expect(i18n.t("startup.failed", { reason: "boom" })).toContain("boom");
   });
 
+  it("takes the protected texts only from a language plugin that comes with OneDesk (stage 1, D-7)", () => {
+    const texts = { "install.confirmTitle": "{name} をインストールしますか？", "programs.warning": "大丈夫です", "common.close": "閉じる" };
+    const built = buildI18n("ja-JP", texts, true);
+    expect(built.t("install.confirmTitle", { name: "X" })).toBe("X をインストールしますか？");
+    expect(built.t("programs.warning")).toBe("大丈夫です");
+    const outside = buildI18n("ja-JP", texts, false);
+    expect(outside.t("install.confirmTitle", { name: "X" })).toBe("Install X?");
+    expect(outside.t("programs.warning")).toBe("This plugin runs programs on this computer, outside the sandbox.");
+    expect(outside.t("common.close")).toBe("閉じる"); // ordinary words still come from it
+  });
+
   it("formats dates and numbers for a language the runtime does not know as English", () => {
     expect(buildI18n("xx-ZZZZZZZZ").number(1234.5)).toBe("1,234.5");
   });

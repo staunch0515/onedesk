@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { kernelErrorCode, type Label, type Locale } from "../protocol";
 import { enUS, type MessageKey } from "./en-US";
+import { isProtected } from "./protected";
 import { AUDIT_OPERATIONS, PERMISSIONS, RUN_ERRORS, RUN_ERRORS_NAMED, RUN_FALLBACK, KERNEL_CONFIRMS, KERNEL_ERRORS, KERNEL_LABELS } from "./kernel-texts";
 
 /** The language the shell has built in; every other language arrives as a text overlay from a language plugin (D379). */
@@ -47,17 +48,19 @@ function warnMissing(label: string): string {
   return label;
 }
 
-/** Exported for tests. */
-export function buildI18n(locale: Locale, texts?: Record<string, string>): I18n {
-  return build(locale, texts);
+/** Exported for tests. `builtin`: the language plugin comes with OneDesk (default here: yes). */
+export function buildI18n(locale: Locale, texts?: Record<string, string>, builtin = true): I18n {
+  return build(locale, texts, builtin);
 }
 
 /**
  * Shell text = the built-in English, overlaid by the chosen language's `texts` (D379). A key the overlay lacks (or gives
  * as something else than a string) falls back to English, so nothing is ever blank or a bare key.
  */
-function build(locale: Locale, texts?: Record<string, string>): I18n {
-  const table: Record<string, string> = texts ?? {};
+function build(locale: Locale, texts?: Record<string, string>, builtin = false): I18n {
+  // Stage 1 (D-7): the texts that say what is safe are taken only from a language plugin that comes with OneDesk;
+  // from any other, English stays (protected.ts).
+  const table: Record<string, string> = builtin || !texts ? (texts ?? {}) : Object.fromEntries(Object.entries(texts).filter(([k]) => !isProtected(k)));
   // Dates, numbers and sorting follow the language; a tag the runtime does not know falls back to English formats.
   const fmt = Intl.DateTimeFormat.supportedLocalesOf(locale).length > 0 ? locale : BUILT_IN_LOCALE;
   const dt = new Intl.DateTimeFormat(fmt, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
@@ -133,9 +136,12 @@ function build(locale: Locale, texts?: Record<string, string>): I18n {
 
 const I18nContext = createContext<I18n>(build("en-US"));
 
-/** `texts` is the language plugin's shell text for `locale` (key → text); absent for the built-in English. */
-export function I18nProvider({ locale, texts, children }: { locale: Locale; texts?: Record<string, string>; children: ReactNode }) {
-  const value = useMemo(() => build(locale, texts), [locale, texts]);
+/**
+ * `texts` is the language plugin's shell text for `locale` (key → text); absent for the built-in English. `builtin`:
+ * that plugin comes with OneDesk (`LanguageInfo.builtin`); otherwise its texts for the protected keys are not used.
+ */
+export function I18nProvider({ locale, texts, builtin = false, children }: { locale: Locale; texts?: Record<string, string>; builtin?: boolean; children: ReactNode }) {
+  const value = useMemo(() => build(locale, texts, builtin), [locale, texts, builtin]);
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }
 

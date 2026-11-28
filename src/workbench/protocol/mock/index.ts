@@ -1594,7 +1594,7 @@ export function createMockClient(options: MockOptions = {}): ProtocolClient {
       async languages() {
         return [
           { locale: "en-US", name: "English" },
-          ...DEMO_LANGUAGES.map((l) => ({ locale: l.locale, name: l.name })),
+          ...DEMO_LANGUAGES.map((l) => ({ locale: l.locale, name: l.name, builtin: l.builtin })),
         ];
       },
       async shell(locale) {

@@ -3240,6 +3240,9 @@ pub struct LanguageInfo {
     pub name: String,
     /// The plugin that provides it; absent for the shell's own English.
     pub plugin: Option<String>,
+    /// Stage 1 (D-7): the plugin comes with OneDesk (its version is in the built-in list). Only then are the protected
+    /// texts (installing, permissions, signatures, importing) taken from it.
+    pub builtin: Option<bool>,
 }
 
 /// `i18n.shell`.
@@ -3539,7 +3542,7 @@ mod tests {
         assert!(serde_json::from_value::<ViewNode>(json!({ "type": "text", "id": "t", "text": "x", "format": "html" })).is_err());
         let plain: ViewNode = serde_json::from_value(json!({ "type": "text", "id": "t", "text": "x" })).unwrap();
         assert!(serde_json::to_value(&plain).unwrap().get("format").is_none());
-        let l = LanguageInfo { locale: SHELL_LOCALE.into(), name: "English".into(), plugin: None };
+        let l = LanguageInfo { locale: SHELL_LOCALE.into(), name: "English".into(), plugin: None, builtin: None };
         assert_eq!(serde_json::to_value(l).unwrap(), json!({ "locale": "en-US", "name": "English" }));
         let w: WorkspaceInfo = serde_json::from_value(json!({ "id": "w", "name": "n" })).unwrap();
         assert!(w.startup_pages.is_none());

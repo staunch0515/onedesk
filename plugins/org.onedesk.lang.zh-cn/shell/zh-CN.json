@@ -857,7 +857,7 @@
   "kernel.error.reason.badDropAnswer": "插件对放置的回答内核看不懂；没有移动任何东西。",
   "kernel.audit.tree.drop": "放置到节点上",
   "kernel.audit.resources.search": "搜索资源",
-  "kernel.permission.resourcesAll": "读取本工作区所有内容的名称、类型和位置（不含正文）",
+  "kernel.permission.resourcesAll": "读取工作区里所有资源的名称、类型和位置；能按文字查出哪些资源里有这段文字（看不到内容本身）",
   "topbar.manageWorkspaces": "管理工作区…",
   "workspace.name": "名称",
   "workspace.nameEmpty": "请输入名称。",

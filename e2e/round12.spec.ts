@@ -405,11 +405,11 @@ test("permission: inspecting a package that declares requires.resources lists re
   await page.getByRole("button", { name: "Install a plugin…" }).click();
   await page.getByRole("textbox", { name: "Folder path" }).fill(path.join(FIX, "com.example.peek/0.1.0"));
   await page.getByRole("button", { name: "Look inside" }).click();
-  await expect(page.getByRole("dialog")).toContainText("Read the name, type and location (not the content) of everything in this workspace", { timeout: 15_000 });
+  await expect(page.getByRole("dialog")).toContainText("Read the name, type and location of everything in this workspace; find out which resources contain a piece of text (without seeing the content itself)", { timeout: 15_000 });
   await shot(page, "permission-dialog");
   await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
   const zh = await call<{ texts: Record<string, string> }>(page, "i18n.shell", { locale: "zh-CN" });
-  expect(zh.texts["kernel.permission.resourcesAll"]).toBe("读取本工作区所有内容的名称、类型和位置（不含正文）");
+  expect(zh.texts["kernel.permission.resourcesAll"]).toBe("读取工作区里所有资源的名称、类型和位置；能按文字查出哪些资源里有这段文字（看不到内容本身）");
   const ja = await call<{ texts: Record<string, string> }>(page, "i18n.shell", { locale: "ja-JP" });
   expect(ja.texts["kernel.permission.resourcesAll"]).toMatch(/[\u3040-\u30ff]/);
   await install(page, path.join(FIX, "com.example.peek/0.1.0"));

@@ -133,8 +133,8 @@ test("protocol: i18n.languages is English, Japanese, Chinese; i18n.shell has tex
   const langs = await call<{ locale: string; name: string; plugin?: string }[]>(page, "i18n.languages");
   expect(langs).toEqual([
     { locale: "en-US", name: "English" },
-    { locale: "ja-JP", name: "日本語", plugin: JA },
-    { locale: "zh-CN", name: "简体中文", plugin: ZH },
+    { locale: "ja-JP", name: "日本語", plugin: JA, builtin: true },
+    { locale: "zh-CN", name: "简体中文", plugin: ZH, builtin: true },
   ]);
   const zh = await call<{ locale: string; texts: Record<string, string> }>(page, "i18n.shell", { locale: "zh-CN" });
   expect(zh.locale).toBe("zh-CN");

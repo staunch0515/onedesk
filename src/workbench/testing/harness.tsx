@@ -19,7 +19,7 @@ export function renderInShell(client: ProtocolClient, ui: ReactNode, locale: str
   let current = locale;
   const wrap = (content: ReactNode) => (
     <ProtocolProvider client={client}>
-      <I18nProvider locale={current} texts={DEMO_LANGUAGES.find((l) => l.locale === current)?.texts}>
+      <I18nProvider locale={current} texts={DEMO_LANGUAGES.find((l) => l.locale === current)?.texts} builtin={DEMO_LANGUAGES.find((l) => l.locale === current)?.builtin}>
         <ToastProvider closeLabel="Close" viewportLabel="Notifications" duration={1000} onToast={noticeKeeper(store)}>
           <WorkbenchProvider store={store}>{content}</WorkbenchProvider>
         </ToastProvider>

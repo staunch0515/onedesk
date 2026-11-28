@@ -16,7 +16,7 @@ pub const METHODS: &[&str] = &[method11::I18N_LANGUAGES, method11::I18N_SHELL];
 
 /// The shell's own language entry.
 fn shell_language() -> LanguageInfo {
-    LanguageInfo { locale: SHELL_LOCALE.into(), name: "English".into(), plugin: None }
+    LanguageInfo { locale: SHELL_LOCALE.into(), name: "English".into(), plugin: None, builtin: None }
 }
 
 impl Inner {
@@ -31,20 +31,25 @@ impl Inner {
     /// Plugin-provided languages (locale-sorted) with the plugin version that provides each.
     fn language_sources(&self) -> Vec<(LanguageInfo, &'static Plugin)> {
         let mut by_locale: BTreeMap<String, (LanguageInfo, &'static Plugin)> = BTreeMap::new();
-        // `ids()` is sorted: the first plugin to give a locale keeps it.
+        // Stage 1 (D-7): a plugin that comes with OneDesk gives its locale before any other; among the rest (or among
+        // built-in ones), `ids()` is sorted and the first keeps it.
         for id in self.registry.ids() {
             let Some(p) = self.registry.plugin(&id) else { continue };
             if p.manifest.languages.is_empty() || !self.plugin_enabled(&id) {
                 continue;
             }
+            let builtin = self.cfg.builtin.contains(&format!("{}@{}", p.id, p.version));
             for l in &p.manifest.languages {
                 // The shell's own language is never replaced by a plugin.
                 if l.locale.eq_ignore_ascii_case(SHELL_LOCALE) {
                     continue;
                 }
-                by_locale
-                    .entry(l.locale.to_ascii_lowercase())
-                    .or_insert_with(|| (LanguageInfo { locale: l.locale.clone(), name: l.name.clone(), plugin: Some(id.clone()) }, p));
+                let info = LanguageInfo { locale: l.locale.clone(), name: l.name.clone(), plugin: Some(id.clone()), builtin: Some(builtin) };
+                let key = l.locale.to_ascii_lowercase();
+                let replace = by_locale.get(&key).is_none_or(|(had, _)| builtin && had.builtin != Some(true));
+                if replace {
+                    by_locale.insert(key, (info, p));
+                }
             }
         }
         let mut out: Vec<_> = by_locale.into_values().collect();

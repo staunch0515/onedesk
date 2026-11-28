@@ -15,4 +15,9 @@ name: string,
 /**
  * The plugin that provides it; absent for the shell's own English.
  */
-plugin?: string, };
+plugin?: string, 
+/**
+ * Stage 1 (D-7): the plugin comes with OneDesk (its version is in the built-in list). Only then are the protected
+ * texts (installing, permissions, signatures, importing) taken from it.
+ */
+builtin?: boolean, };

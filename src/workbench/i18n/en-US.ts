@@ -1034,7 +1034,7 @@ export const enUS = {
   "kernel.permission.secrets.plaintext": "Read secret values in plain text",
   "kernel.permission.programs": "Run programs",
   "kernel.permission.plugins": "Request other plugins",
-  "kernel.permission.resourcesAll": "Read the name, type and location (not the content) of everything in this workspace",
+  "kernel.permission.resourcesAll": "Read the name, type and location of everything in this workspace; find out which resources contain a piece of text (without seeing the content itself)",
   "kernel.error.reason.refused|message": "{message}",
   "kernel.error.invalid.refused": "It cannot go there.",
   "kernel.error.invalid.noEmbedAct": "This cannot be acted on here.",

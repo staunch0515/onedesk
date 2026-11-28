@@ -857,7 +857,7 @@
   "kernel.error.reason.badDropAnswer": "プラグインのドロップへの応答をカーネルが理解できませんでした。何も移動していません。",
   "kernel.audit.tree.drop": "ノードへのドロップ",
   "kernel.audit.resources.search": "リソースの検索",
-  "kernel.permission.resourcesAll": "このワークスペースのすべての項目の名前、種類、場所を読む（内容は除く）",
+  "kernel.permission.resourcesAll": "このワークスペースのすべての項目の名前、種類、場所を読む。ある文字列がどの項目に含まれているかを調べられる（内容そのものは見えない）",
   "topbar.manageWorkspaces": "ワークスペースを管理…",
   "workspace.name": "名前",
   "workspace.nameEmpty": "名前を入力してください。",

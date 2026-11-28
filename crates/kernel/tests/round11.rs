@@ -528,3 +528,26 @@ async fn switching_a_language_plugins_version_publishes_languages() {
     assert_eq!(locales(&w.c).await, vec![pair("en-US", None), pair("zh-CN", Some("t.lang.v"))]);
     assert_eq!(w.env.kernel.activation_count(), 0);
 }
+
+/// Stage 1 (D-7): a language plugin that comes with OneDesk gives its locale before any other (whatever the ids), and
+/// says so; the shell takes the protected texts only from such a one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_built_in_language_plugin_wins_its_locale_and_is_marked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("plugins");
+    std::fs::create_dir_all(&root).unwrap();
+    lang(&root, "t.lang.z", &[("zh-CN", "简体中文", r#"{ "a": "内置" }"#)]);
+    lang(&root, "t.lang.a", &[("zh-CN", "简体中文（外来）", r#"{ "a": "外来" }"#), ("ko-KR", "한국어", "{}")]);
+    let cfg = onedesk_kernel::KernelConfig { builtin: vec!["t.lang.z@0.1.0".into()], ..test_config() };
+    let env = open_exact(tmp, &root, cfg);
+    let c = Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    // t.lang.a is not confirmed by itself here (no permissions, first sight: usable).
+    let l = c.ok("i18n.languages", json!({})).await;
+    let zh = l.as_array().unwrap().iter().find(|x| x["locale"] == "zh-CN").unwrap().clone();
+    assert_eq!((zh["plugin"].as_str(), zh["builtin"].clone()), (Some("t.lang.z"), json!(true)), "{l}");
+    let ko = l.as_array().unwrap().iter().find(|x| x["locale"] == "ko-KR").unwrap().clone();
+    assert_eq!(ko["builtin"], false);
+    assert_eq!(l[0], json!({ "locale": "en-US", "name": "English" }));
+    assert_eq!(c.ok("i18n.shell", json!({ "locale": "zh-CN" })).await["texts"]["a"], "内置");
+}

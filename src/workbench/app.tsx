@@ -24,7 +24,7 @@ const ENGLISH: LanguageInfo = { locale: BUILT_IN_LOCALE, name: "English" };
  * The languages on offer (`i18n.languages`, refreshed on the `languages` topic) and the chosen one's texts (D379).
  * The chosen language is the configured one if it is on offer, else English; its texts overlay the built-in English.
  */
-export function useLanguage(configured: Locale): { languages: LanguageInfo[]; locale: Locale; texts: Record<string, string> | undefined } {
+export function useLanguage(configured: Locale): { languages: LanguageInfo[]; locale: Locale; texts: Record<string, string> | undefined; builtin: boolean } {
   const client = useClient();
   const [languages, setLanguages] = useState<LanguageInfo[]>([ENGLISH]);
   const [loaded, setLoaded] = useState(!client.i18n);
@@ -65,7 +65,8 @@ export function useLanguage(configured: Locale): { languages: LanguageInfo[]; lo
       live = false;
     };
   }, [client, locale, plugin]);
-  return { languages, locale, texts: shell?.locale === locale ? shell.texts : undefined };
+  const builtin = languages.find((l) => l.locale === locale)?.builtin === true;
+  return { languages, locale, texts: shell?.locale === locale ? shell.texts : undefined, builtin };
 }
 
 function Toasts({ store, children }: { store: Store; children: React.ReactNode }) {
@@ -127,7 +128,7 @@ function Shell({ store, initial, startupError }: { store: Store; initial: Settin
   );
 
   return (
-    <I18nProvider locale={language.locale} texts={language.texts}>
+    <I18nProvider locale={language.locale} texts={language.texts} builtin={language.builtin}>
       <ThemeProvider theme={settings.theme} density={settings.density}>
         <Toasts store={store}>
           <ConnectionNotices startupError={startupError} />
