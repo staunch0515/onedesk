@@ -212,10 +212,11 @@ async fn a_published_edition_is_kept_and_variants_drop_what_they_should() {
     // Teacher variant: everything.
     let r = publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "teacher", "path": file(&t, "math-teacher.odpack") })).await;
     assert_eq!(r["ok"]["resources"], 5, "{r}");
-    let (pkg, blobs) = onedesk_kernel::packages::read_package(
+    let r = onedesk_kernel::packages::read_package(
         &std::fs::read(t.out.join("math-teacher.odpack")).unwrap(),
     )
     .unwrap();
+    let (pkg, blobs) = (r.pkg, r.blobs);
     assert_eq!(pkg.variant, "teacher");
     assert_eq!(pkg.resources[0].id, root);
     assert_eq!(
@@ -236,10 +237,11 @@ async fn a_published_edition_is_kept_and_variants_drop_what_they_should() {
     .await;
     let r = publish(&t, "reprint", &root, json!({ "edition": 1, "printing": 2, "variant": "student", "exclude": [x], "path": file(&t, "math-student.odpack") })).await;
     assert_eq!(r["ok"]["resources"], 3, "{r}");
-    let (pkg, blobs) = onedesk_kernel::packages::read_package(
+    let r = onedesk_kernel::packages::read_package(
         &std::fs::read(t.out.join("math-student.odpack")).unwrap(),
     )
     .unwrap();
+    let (pkg, blobs) = (r.pkg, r.blobs);
     assert_eq!(
         (pkg.edition, pkg.printing, pkg.variant.as_str()),
         (1, 2, "student")
@@ -257,10 +259,11 @@ async fn a_published_edition_is_kept_and_variants_drop_what_they_should() {
     // Revealed: the original text, no fingerprint.
     let r = publish(&t, "reprint", &root, json!({ "edition": 1, "printing": 3, "variant": "student", "exclude": [x], "reveal": { q2.clone(): ["answer"] }, "path": file(&t, "math-student-3.odpack") })).await;
     assert!(r.get("ok").is_some(), "{r}");
-    let (pkg, _) = onedesk_kernel::packages::read_package(
+    let r = onedesk_kernel::packages::read_package(
         &std::fs::read(t.out.join("math-student-3.odpack")).unwrap(),
     )
     .unwrap();
+    let (pkg, _) = (r.pkg, r.blobs);
     assert_eq!(
         pkg.resources.iter().find(|r| r.id == q2).unwrap().body["answer"],
         "secret"
@@ -424,7 +427,7 @@ async fn a_copy_keeps_ids_is_read_only_and_a_newer_printing_replaces_it() {
     s.c.ok("package.import", json!({ "path": file(&t, "s2.odpack") }))
         .await;
     assert_eq!(names(&s.c, &root).await, ["Q1 new", "Q3"]);
-    // A broken file.
+    // A broken file (stage 1 §3.8: said as what it is).
     std::fs::write(t.out.join("bad.odpack"), b"nope").unwrap();
     let e =
         s.c.call("package.inspect", json!({ "path": file(&t, "bad.odpack") }))
@@ -432,7 +435,7 @@ async fn a_copy_keeps_ids_is_read_only_and_a_newer_printing_replaces_it() {
             .unwrap_err();
     assert_eq!(
         e.params.get("reason").map(String::as_str),
-        Some("badPackage")
+        Some("notZip")
     );
 }
 
@@ -494,38 +497,62 @@ async fn sealed_fields_are_checked_by_fingerprint_and_opened_from_the_keychain_o
     );
 }
 
-#[test]
-fn a_zip_from_elsewhere_with_compressed_entries_is_refused() {
-    let mut z = onedesk_kernel::packages::zip_write(&[("package.json".into(), b"{}".to_vec())]);
-    // Method 8 (deflate) in the central directory.
-    let at = z
-        .windows(4)
-        .position(|w| w == [0x50, 0x4b, 0x01, 0x02])
-        .unwrap();
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zip_from_elsewhere_with_compressed_entries_is_refused() {
+    let (t, s, _p) = two().await;
+    let mut z = onedesk_formats::zip::write_stored(&[onedesk_formats::zip::Entry::new("package.json", b"{}".to_vec())]);
+    // Method 8 (deflate) in the central directory: its one record is the 46 + 12 bytes before the 22 of the end record.
+    let at = z.len() - 22 - (46 + "package.json".len());
     z[at + 10] = 8;
-    assert!(onedesk_kernel::packages::zip_read(&z).is_err());
+    let path = file(&t, "deflated.odpack");
+    std::fs::write(&path, &z).unwrap();
+    let e = s.c.call("package.inspect", json!({ "path": path })).await.unwrap_err();
+    assert_eq!(e.params.get("reason").map(String::as_str), Some("unsupported"), "{e:?}");
 }
 
 /* ------------------------------------------------------------------ D487 §33 (K18): signed packages */
 
-/// A package file rewritten: `edit` changes its `package.json`; `key` signs it again with another key.
-fn rewrite(path: &str, out: &str, edit: impl Fn(&mut onedesk_kernel::packages::PackageFile), key: Option<&ed25519_dalek::SigningKey>) {
-    use ed25519_dalek::Signer;
-    let entries = onedesk_kernel::packages::zip_read(&std::fs::read(path).unwrap()).unwrap();
-    let (mut pkg, blobs) = onedesk_kernel::packages::read_package(&std::fs::read(path).unwrap()).unwrap();
-    edit(&mut pkg);
-    if let Some(k) = key {
-        pkg.publisher_key = Some(onedesk_kernel::identity::hex(k.verifying_key().as_bytes()));
-        pkg.signature = None;
-        let names: Vec<String> = blobs.iter().map(|(h, _)| h.clone()).collect();
-        let msg = onedesk_kernel::packages::package_message(&pkg, &names);
-        pkg.signature = Some(onedesk_kernel::identity::hex(&k.sign(msg.as_bytes()).to_bytes()));
+/// How `rewrite` signs what it wrote.
+enum Sign<'a> {
+    /// The `signature.json` as it was (so it no longer matches what changed).
+    Keep,
+    With(&'a ed25519_dalek::SigningKey),
+    /// No `signature.json`: unsigned.
+    Drop,
+}
+
+struct TestKey<'a>(&'a ed25519_dalek::SigningKey);
+
+impl onedesk_formats::keys::Signer for TestKey<'_> {
+    fn public_key(&self) -> String {
+        onedesk_formats::keys::hex(self.0.verifying_key().as_bytes())
     }
-    let out_entries: Vec<(String, Vec<u8>)> = entries
-        .into_iter()
-        .map(|(n, b)| if n == "package.json" { (n, serde_json::to_vec(&pkg).unwrap()) } else { (n, b) })
-        .collect();
-    std::fs::write(out, onedesk_kernel::packages::zip_write(&out_entries)).unwrap();
+    fn name(&self) -> String {
+        "Forger".into()
+    }
+    fn sign(&self, message: &[u8]) -> Result<String, onedesk_formats::FormatError> {
+        use ed25519_dalek::Signer;
+        Ok(onedesk_formats::keys::hex(&self.0.sign(message).to_bytes()))
+    }
+}
+
+/// A package file rewritten (format 2): `edit` changes its `package.json`.
+fn rewrite(path: &str, out: &str, edit: impl Fn(&mut onedesk_kernel::packages::PackageFile), sign: Sign) {
+    let r = onedesk_kernel::packages::read_package(&std::fs::read(path).unwrap()).unwrap();
+    let mut pkg = r.pkg;
+    edit(&mut pkg);
+    let bytes = match sign {
+        Sign::With(k) => onedesk_formats::package::write(&pkg, &r.blobs, Some(&TestKey(k))).unwrap(),
+        Sign::Drop => onedesk_formats::package::write(&pkg, &r.blobs, None).unwrap(),
+        Sign::Keep => {
+            let old = onedesk_formats::zip::read(&std::fs::read(path).unwrap(), &onedesk_formats::package::LIMITS).unwrap();
+            let fresh = onedesk_formats::zip::read(&onedesk_formats::package::write(&pkg, &r.blobs, None).unwrap(), &onedesk_formats::package::LIMITS).unwrap();
+            let mut entries = fresh;
+            entries.extend(old.into_iter().filter(|e| e.name == "signature.json"));
+            onedesk_formats::zip::write_stored(&entries)
+        }
+    };
+    std::fs::write(out, bytes).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -543,7 +570,7 @@ async fn packages_are_signed_by_their_publisher_and_a_copy_follows_that_key() {
     assert_eq!(info["publisherName"], me["name"]);
     // Changed on the way: refused.
     let bad = file(&t, "bad.odpack");
-    rewrite(&path, &bad, |p| p.title = "Math (pirated)".into(), None);
+    rewrite(&path, &bad, |p| p.title = "Math (pirated)".into(), Sign::Keep);
     let e = s.c.call("package.import", json!({ "path": bad })).await.unwrap_err();
     assert_eq!(e.params.get("reason").map(String::as_str), Some("badSignature"));
     assert_eq!(s.c.ok("package.inspect", json!({ "path": bad })).await["refused"], "badSignature");
@@ -557,15 +584,11 @@ async fn packages_are_signed_by_their_publisher_and_a_copy_follows_that_key() {
     // An update signed by someone else (same book, a newer printing): refused; so is one without a signature.
     let other = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
     let forged = file(&t, "forged.odpack");
-    rewrite(&path, &forged, |p| p.printing = 9, Some(&other));
+    rewrite(&path, &forged, |p| p.printing = 9, Sign::With(&other));
     let i = s.c.ok("package.inspect", json!({ "path": forged })).await;
     assert_eq!((i["signature"].as_str(), i["refused"].as_str()), (Some("valid"), Some("otherPublisher")));
     let unsigned = file(&t, "unsigned.odpack");
-    rewrite(&path, &unsigned, |p| {
-        p.printing = 9;
-        p.publisher_key = None;
-        p.signature = None;
-    }, None);
+    rewrite(&path, &unsigned, |p| p.printing = 9, Sign::Drop);
     let i = s.c.ok("package.inspect", json!({ "path": unsigned })).await;
     assert_eq!((i["signature"].as_str(), i["refused"].as_str()), (Some("unsigned"), Some("otherPublisher")));
     // The real publisher's next printing: accepted, and now known as checked.
@@ -576,10 +599,7 @@ async fn packages_are_signed_by_their_publisher_and_a_copy_follows_that_key() {
     // A package from before signatures may still be imported where there is no copy yet (shown unsigned).
     let (_t2, s2, _p2) = two().await;
     let old = file(&t, "old.odpack");
-    rewrite(&path, &old, |p| {
-        p.publisher_key = None;
-        p.signature = None;
-    }, None);
+    rewrite(&path, &old, |_| {}, Sign::Drop);
     let i = s2.c.ok("package.inspect", json!({ "path": old })).await;
     assert_eq!((i["signature"].as_str(), i["refused"].clone()), (Some("unsigned"), Value::Null));
     assert!(i.get("publisherIdentity").is_none());
@@ -629,4 +649,121 @@ async fn new_goes_into_the_chosen_container_or_the_nearest_one_above() {
     // What the command names is where the save puts it.
     let made = c.ok("page.save", json!({ "target": new(Some(leaf)).await, "changes": { "name": "Second" } })).await;
     assert_eq!(made["page"]["breadcrumb"].as_array().unwrap().iter().map(|b| b["label"].as_str().unwrap()).collect::<Vec<_>>(), vec!["Shelf", "Inner", "Second"]);
+}
+
+/* ------------------------------------------------------------------ stage 1 §3.5–§3.9: format 2, format 1 read only */
+
+async fn side_keeping_keys(root: &Path) -> (Side, std::sync::Arc<onedesk_kernel::secrets::MemoryStore>) {
+    let (env, store) = open_keeping_keys(tempfile::tempdir().unwrap(), root);
+    let c = Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    let out = env.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    c.ok("plugin.grantFolder", json!({ "plugin": "test.pub", "path": out.display().to_string() })).await;
+    c.ok("identity.create", json!({ "name": "Keeper" })).await;
+    (Side { env, c, out }, store)
+}
+
+fn format_of(path: &str) -> u64 {
+    onedesk_formats::package::read(&std::fs::read(path).unwrap()).unwrap().format
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_of_format_1_is_brought_up_to_date_by_the_same_publishers_format_2() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root_dir = plugins(ptmp.path());
+    let (t, keys) = side_keeping_keys(&root_dir).await;
+    let s = side(tempfile::tempdir().unwrap(), &root_dir).await;
+    let (root, _q1, _q2, x, blob) = book(&t).await;
+    publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "student", "exclude": [x], "path": file(&t, "s1.odpack") })).await;
+    assert_eq!(format_of(&file(&t, "s1.odpack")), 2, "what is written is format 2");
+    // The same printing as OneDesk wrote it before stage 1, signed by the same identity.
+    let old = file(&t, "s1-v1.odpack");
+    std::fs::write(&old, as_format_1(&std::fs::read(file(&t, "s1.odpack")).unwrap(), Some(identity_seed(&keys)))).unwrap();
+    assert_eq!(format_of(&old), 1);
+    let i = s.c.ok("package.inspect", json!({ "path": old })).await;
+    assert_eq!((i["signature"].as_str(), i["refused"].clone()), (Some("valid"), Value::Null), "{i}");
+    s.c.ok("package.import", json!({ "path": old })).await;
+    assert!(s.c.call("blob.read", json!({ "blob": blob, "resource": _q1 })).await.is_ok());
+    // The next printing, format 2: the same publisher, accepted as an update.
+    publish(&t, "reprint", &root, json!({ "edition": 1, "printing": 2, "variant": "student", "exclude": [x], "path": file(&t, "s2.odpack") })).await;
+    let i = s.c.ok("package.inspect", json!({ "path": file(&t, "s2.odpack") })).await;
+    assert_eq!((i["signature"].as_str(), i["refused"].clone(), i["update"].clone()), (Some("valid"), Value::Null, json!(true)), "{i}");
+    let r = s.c.ok("package.import", json!({ "path": file(&t, "s2.odpack") })).await;
+    assert_eq!(r["updated"], 3, "{r}");
+    // Someone else's format 1 is still someone else.
+    let other = file(&t, "other-v1.odpack");
+    let mut seed = identity_seed(&keys);
+    seed[0] ^= 1;
+    std::fs::write(&other, as_format_1(&std::fs::read(file(&t, "s2.odpack")).unwrap(), Some(seed))).unwrap();
+    assert_eq!(s.c.ok("package.inspect", json!({ "path": other })).await["refused"], "otherPublisher");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archive_of_format_1_prints_format_2() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root_dir = plugins(ptmp.path());
+    let (t, _keys) = side_keeping_keys(&root_dir).await;
+    let s = side(tempfile::tempdir().unwrap(), &root_dir).await;
+    let (root, ..) = book(&t).await;
+    publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "teacher", "path": file(&t, "t1.odpack") })).await;
+    // The kept edition as it was kept before stage 1.
+    let archive = t.env.path().join("ws").join("packages").join(&root).join("e1.odpack");
+    assert_eq!(format_of(&archive.display().to_string()), 2);
+    std::fs::write(&archive, as_format_1(&std::fs::read(&archive).unwrap(), None)).unwrap();
+    assert_eq!(format_of(&archive.display().to_string()), 1);
+    let r = publish(&t, "reprint", &root, json!({ "edition": 1, "printing": 2, "variant": "teacher", "path": file(&t, "t2.odpack") })).await;
+    assert!(r.get("ok").is_some(), "{r}");
+    assert_eq!(format_of(&file(&t, "t2.odpack")), 2);
+    let i = s.c.ok("package.inspect", json!({ "path": file(&t, "t2.odpack") })).await;
+    assert_eq!((i["signature"].as_str(), i["refused"].clone(), i["resources"].clone()), (Some("valid"), Value::Null, json!(5)), "{i}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_image_a_newer_format_and_a_signature_kept_from_before_are_refused() {
+    let (t, s, _p) = two().await;
+    let (root, ..) = book(&t).await;
+    publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "teacher", "path": file(&t, "t1.odpack") })).await;
+    let entries = onedesk_formats::zip::read(&std::fs::read(file(&t, "t1.odpack")).unwrap(), &onedesk_formats::package::LIMITS).unwrap();
+    let reason = |e: onedesk_protocol::ProtocolError| e.params.get("reason").cloned().unwrap_or_default();
+    // An image whose content is not its name: the whole package (it used to import without it).
+    let mut changed = entries.clone();
+    changed.iter_mut().find(|e| e.name.starts_with("blobs/")).unwrap().data.push(0);
+    std::fs::write(file(&t, "img.odpack"), onedesk_formats::zip::write_stored(&changed)).unwrap();
+    let e = s.c.call("package.import", json!({ "path": file(&t, "img.odpack") })).await.unwrap_err();
+    assert_eq!(reason(e), "blobMismatch");
+    // A newer format: "update OneDesk".
+    let mut newer = entries.clone();
+    let j = newer.iter_mut().find(|e| e.name == "package.json").unwrap();
+    j.data = String::from_utf8(j.data.clone()).unwrap().replacen("\"format\":2", "\"format\":3", 1).into_bytes();
+    std::fs::write(file(&t, "new.odpack"), onedesk_formats::zip::write_stored(&newer)).unwrap();
+    let e = s.c.call("package.inspect", json!({ "path": file(&t, "new.odpack") })).await.unwrap_err();
+    assert_eq!((e.params.get("reason").map(String::as_str), e.params.get("what").map(String::as_str), e.params.get("format").map(String::as_str), e.params.get("known").map(String::as_str)), (Some("tooNew"), Some("package"), Some("3"), Some("2")));
+    // A signature of a newer way.
+    let mut sig = entries.clone();
+    let j = sig.iter_mut().find(|e| e.name == "signature.json").unwrap();
+    let mut v: Value = serde_json::from_slice(&j.data).unwrap();
+    v["format"] = json!(2);
+    j.data = serde_json::to_vec(&v).unwrap();
+    std::fs::write(file(&t, "sig.odpack"), onedesk_formats::zip::write_stored(&sig)).unwrap();
+    let e = s.c.call("package.inspect", json!({ "path": file(&t, "sig.odpack") })).await.unwrap_err();
+    assert_eq!((e.params.get("reason").map(String::as_str), e.params.get("what").map(String::as_str)), (Some("tooNew"), Some("signature")));
+    // Two entries of the same name.
+    let mut twice = entries.clone();
+    twice.push(twice[0].clone());
+    std::fs::write(file(&t, "twice.odpack"), onedesk_formats::zip::write_stored(&twice)).unwrap();
+    let e = s.c.call("package.inspect", json!({ "path": file(&t, "twice.odpack") })).await.unwrap_err();
+    assert_eq!(reason(e), "duplicateEntry");
+}
+
+/// Stage 1 §8 step 3: the sample written before stage 1 imports in the real kernel, its signature valid.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_format_1_sample_imports() {
+    let (_t, s, _p) = two().await;
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../formats/tests/data/v1-student.odpack").display().to_string();
+    let i = s.c.ok("package.inspect", json!({ "path": sample })).await;
+    assert_eq!((i["signature"].as_str(), i["refused"].clone(), i["printing"].clone(), i["variant"].as_str()), (Some("valid"), Value::Null, json!(2), Some("student")), "{i}");
+    assert_eq!(i["publisherIdentity"]["fingerprint"], "FC79 473E D564 25AA 6A38 6742 A5FF 05DA");
+    let r = s.c.ok("package.import", json!({ "path": sample })).await;
+    assert_eq!(r["created"], 3, "{r}");
 }

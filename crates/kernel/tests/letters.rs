@@ -240,3 +240,45 @@ async fn a_letter_to_anyone_and_what_cannot_be_sent() {
     let e = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "path": path }])).await;
     assert_eq!(reason(&e), "noIdentity", "{e}");
 }
+
+/// Stage 1 §3.9: a letter of format 1 (as sent before stage 1) is received; the reply to it is format 2.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_letter_of_format_1_is_received_and_answered_in_format_2() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    let (env, keys) = open_keeping_keys(tempfile::tempdir().unwrap(), &root);
+    let c = Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    let out = env.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    c.ok("plugin.grantFolder", json!({ "plugin": "test.mail", "path": out.display().to_string() })).await;
+    c.ok("identity.create", json!({ "name": "Teacher" })).await;
+    let a = W { env, c, out };
+    let b = side(&root, "Student").await;
+    let to_b = know(&a, &b).await;
+    let page = make(&a.c, "page", None, "Quiz", json!({ "text": "2+2" })).await;
+    let sent = make(&a.c, "sent", None, "Homework", json!({})).await;
+    let path = a.out.join("hw.odletter").display().to_string();
+    let w = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "to": [to_b], "subject": "Homework", "rootKind": "letter", "path": path }])).await;
+    assert!(w["ok"]["letter"].is_string(), "{w}");
+    let format = |p: &str| onedesk_formats::package::read(&std::fs::read(p).unwrap()).unwrap().format;
+    assert_eq!(format(&path), 2);
+    let old = a.out.join("hw-v1.odletter").display().to_string();
+    std::fs::write(&old, as_format_1(&std::fs::read(&path).unwrap(), Some(identity_seed(&keys)))).unwrap();
+    assert_eq!(format(&old), 1);
+    make(&b.c, "box", None, "Inbox", json!({})).await;
+    let i = b.c.ok("letter.inspect", json!({ "path": old })).await;
+    assert_eq!((i["from"]["name"].as_str(), i["refused"].clone()), (Some("Teacher"), Value::Null), "{i}");
+    let letter = b.c.ok("letter.receive", json!({ "path": old })).await["resource"].as_str().unwrap().to_string();
+    // Unsigned, format 1: refused like a wrong signature.
+    let unsigned = a.out.join("hw-v1-unsigned.odletter").display().to_string();
+    std::fs::write(&unsigned, as_format_1(&std::fs::read(&path).unwrap(), None)).unwrap();
+    assert_eq!(b.c.ok("letter.inspect", json!({ "path": unsigned })).await["refused"], "badSignature");
+    let rpath = b.out.join("reply.odletter").display().to_string();
+    let w = b.c.probe("test.mail", "letters.write", json!([letter, { "reply": { "pages": [], "response": { "agree": true } }, "path": rpath }])).await;
+    assert!(w["ok"]["path"].is_string(), "{w}");
+    assert_eq!(format(&rpath), 2);
+    a.c.ok("letter.receive", json!({ "path": rpath })).await;
+    let info = a.c.probe("test.mail", "letters.info", json!([sent])).await["ok"].clone();
+    assert_eq!(info["replies"][0]["response"]["agree"], true);
+}

@@ -17,7 +17,7 @@ use std::io::Write;
 
 use onedesk_protocol::*;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
+
 use serde_json::{json, Value};
 
 use crate::kernel::Inner;
@@ -29,85 +29,12 @@ use crate::util::*;
 
 /// `origin` of a read-only copy's rows (their `origin_ref` is the copy's root).
 pub const ORIGIN_COPY: &str = "subscribed";
-pub const FORMAT: u32 = 1;
 /// The largest package file read (images included).
-pub const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
-/// Most resources one package holds.
-pub const MAX_PACKAGE_RESOURCES: usize = 50_000;
+pub use onedesk_formats::package::MAX_PACKAGE_BYTES;
 const SEAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PackRow {
-    pub id: String,
-    pub kind: String,
-    pub parent: Option<String>,
-    pub pos: i64,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub body: JsonMap,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SealedEntry {
-    pub resource: String,
-    pub field: String,
-    pub salt: String,
-    pub hashes: Vec<String>,
-    /// The original text; on import it goes to the keychain, never to the database.
-    pub value: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PackageFile {
-    pub format: u32,
-    pub publisher: String,
-    pub publisher_name: String,
-    pub root: String,
-    pub title: String,
-    pub edition: u32,
-    pub printing: u32,
-    /// `archive` (kept by the publisher), `student`, `teacher`.
-    pub variant: String,
-    pub published_at: i64,
-    pub resources: Vec<PackRow>,
-    #[serde(default)]
-    pub sealed: Vec<SealedEntry>,
-    /// D487 §33 (K18): the publisher's public key and its signature of the package (`package_message`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publisher_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signature: Option<String>,
-    /// D487 §35 (K19): a letter's or a reply's own part.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub letter: Option<crate::letters::LetterMeta>,
-}
-
-/// What a package's signature covers: its root, edition, printing and variant, the SHA-256 of `package.json` without the
-/// signature, and the names (hashes) of its images in order.
-pub fn package_message(pkg: &PackageFile, blobs: &[String]) -> String {
-    let mut unsigned = pkg.clone();
-    unsigned.signature = None;
-    let json = serde_json::to_vec(&unsigned).unwrap_or_default();
-    let mut names: Vec<&String> = blobs.iter().collect();
-    names.sort();
-    let names: Vec<&str> = names.into_iter().map(String::as_str).collect();
-    format!(
-        "onedesk-package/1\n{}\n{}\n{}\n{}\n{}\n{}",
-        pkg.root,
-        pkg.edition,
-        pkg.printing,
-        pkg.variant,
-        crate::identity::sha256_hex(&json),
-        names.join(",")
-    )
-}
+/// The package's own types are the format library's (stage 1 §3.3).
+pub use onedesk_formats::package::{LetterMeta, PackRow, PackageFile, ReadPackage, SealedEntry};
 
 /// Everything of one import, written in one transaction.
 #[derive(Debug, Clone)]
@@ -120,7 +47,7 @@ pub struct PackagePlan {
 
 /// The fingerprint of an accepted writing.
 pub fn fingerprint(salt: &str, resource: &str, field: &str, text: &str) -> String {
-    sha256_hex(format!("{salt}\u{1f}{resource}\u{1f}{field}\u{1f}{text}").as_bytes())
+    onedesk_formats::package::sealed_fingerprint(salt, resource, field, text)
 }
 
 /// The keychain name of a withheld field's original text.
@@ -128,150 +55,25 @@ pub fn sealed_secret(resource: &str, field: &str) -> String {
     format!("sealed.{resource}.{field}")
 }
 
-/* ------------------------------------------------------------------ zip (stored entries only) */
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for (i, t) in table.iter_mut().enumerate() {
-        let mut c = i as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 {
-                0xEDB8_8320 ^ (c >> 1)
-            } else {
-                c >> 1
-            };
-        }
-        *t = c;
-    }
-    let mut crc = 0xFFFF_FFFFu32;
-    for b in data {
-        crc = table[((crc ^ u32::from(*b)) & 0xFF) as usize] ^ (crc >> 8);
-    }
-    crc ^ 0xFFFF_FFFF
-}
-
-/// A zip file of `entries` (name, bytes), stored without compression.
-pub fn zip_write(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut central = Vec::new();
-    for (name, data) in entries {
-        let offset = out.len() as u32;
-        let crc = crc32(data);
-        let n = name.as_bytes();
-        let mut h = Vec::new();
-        h.extend(0x0403_4b50u32.to_le_bytes());
-        h.extend(20u16.to_le_bytes());
-        h.extend(0x0800u16.to_le_bytes()); // UTF-8 names
-        h.extend(0u16.to_le_bytes()); // stored
-        h.extend([0u8; 4]); // time, date
-        h.extend(crc.to_le_bytes());
-        h.extend((data.len() as u32).to_le_bytes());
-        h.extend((data.len() as u32).to_le_bytes());
-        h.extend((n.len() as u16).to_le_bytes());
-        h.extend(0u16.to_le_bytes());
-        out.extend(&h);
-        out.extend(n);
-        out.extend(data);
-        central.extend(0x0201_4b50u32.to_le_bytes());
-        central.extend(20u16.to_le_bytes());
-        central.extend(20u16.to_le_bytes());
-        central.extend(0x0800u16.to_le_bytes());
-        central.extend(0u16.to_le_bytes());
-        central.extend([0u8; 4]);
-        central.extend(crc.to_le_bytes());
-        central.extend((data.len() as u32).to_le_bytes());
-        central.extend((data.len() as u32).to_le_bytes());
-        central.extend((n.len() as u16).to_le_bytes());
-        central.extend([0u8; 8]); // extra, comment, disk, internal attrs
-        central.extend(0u32.to_le_bytes()); // external attrs
-        central.extend(offset.to_le_bytes());
-        central.extend(n);
-    }
-    let start = out.len() as u32;
-    let count = entries.len() as u16;
-    out.extend(&central);
-    out.extend(0x0605_4b50u32.to_le_bytes());
-    out.extend([0u8; 4]);
-    out.extend(count.to_le_bytes());
-    out.extend(count.to_le_bytes());
-    out.extend((central.len() as u32).to_le_bytes());
-    out.extend(start.to_le_bytes());
-    out.extend(0u16.to_le_bytes());
-    out
-}
-
-/// The entries of a zip file written by `zip_write` (stored entries only; anything else is refused).
-pub fn zip_read(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, &'static str> {
-    let le16 = |b: &[u8], i: usize| -> Option<usize> {
-        b.get(i..i + 2)
-            .map(|x| u16::from_le_bytes([x[0], x[1]]) as usize)
-    };
-    let le32 = |b: &[u8], i: usize| -> Option<usize> {
-        b.get(i..i + 4)
-            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize)
-    };
-    let eocd = (0..bytes.len().saturating_sub(21))
-        .rev()
-        .find(|&i| bytes[i..].starts_with(&[0x50, 0x4b, 0x05, 0x06]))
-        .ok_or("not a zip")?;
-    let count = le16(bytes, eocd + 10).ok_or("short")?;
-    let mut at = le32(bytes, eocd + 16).ok_or("short")?;
-    let mut out = Vec::new();
-    for _ in 0..count {
-        if !bytes
-            .get(at..)
-            .is_some_and(|b| b.starts_with(&[0x50, 0x4b, 0x01, 0x02]))
-        {
-            return Err("bad central directory");
-        }
-        let method = le16(bytes, at + 10).ok_or("short")?;
-        let size = le32(bytes, at + 20).ok_or("short")?;
-        let name_len = le16(bytes, at + 28).ok_or("short")?;
-        let extra = le16(bytes, at + 30).ok_or("short")?;
-        let comment = le16(bytes, at + 32).ok_or("short")?;
-        let local = le32(bytes, at + 42).ok_or("short")?;
-        let name = std::str::from_utf8(bytes.get(at + 46..at + 46 + name_len).ok_or("short")?)
-            .map_err(|_| "bad name")?
-            .to_string();
-        if method != 0 {
-            return Err("compressed entry");
-        }
-        let lname = le16(bytes, local + 26).ok_or("short")?;
-        let lextra = le16(bytes, local + 28).ok_or("short")?;
-        let data_at = local + 30 + lname + lextra;
-        let data = bytes.get(data_at..data_at + size).ok_or("short")?.to_vec();
-        out.push((name, data));
-        at += 46 + name_len + extra + comment;
-    }
-    Ok(out)
-}
-
-/// Named files with their bytes (a zip's entries; a package's blobs by hash).
+/// Named files with their bytes (a package's blobs by hash).
 pub type Entries = Vec<(String, Vec<u8>)>;
 
-/// A package file's content: `package.json` and its blobs.
-pub fn read_package(bytes: &[u8]) -> KResult<(PackageFile, Entries)> {
-    let entries = zip_read(bytes).map_err(|_| invalid("badPackage"))?;
-    let json = entries
-        .iter()
-        .find(|(n, _)| n == "package.json")
-        .ok_or_else(|| invalid("badPackage"))?;
-    let pkg: PackageFile = serde_json::from_slice(&json.1).map_err(|_| invalid("badPackage"))?;
-    if pkg.format != FORMAT
-        || pkg.resources.len() > MAX_PACKAGE_RESOURCES
-        || (pkg.variant != "reply" && pkg.resources.first().map(|r| r.id.as_str()) != Some(pkg.root.as_str()))
-    {
-        return Err(invalid("badPackage"));
+/// A package file's content, checked (any format read; stage 1 §3.5, §3.7).
+pub fn read_package(bytes: &[u8]) -> KResult<ReadPackage> {
+    onedesk_formats::package::read(bytes).map_err(format_error)
+}
+
+/// A package file of the newest format, signed by `signer` (none: the publisher's own archive).
+pub fn write_package(pkg: &PackageFile, blobs: &[(String, Vec<u8>)], signer: Option<&dyn onedesk_formats::keys::Signer>) -> KResult<Vec<u8>> {
+    onedesk_formats::package::write(pkg, blobs, signer).map_err(format_error)
+}
+
+/// A signature that may not be taken: refused like the file itself (`badSignature`; `tooNew` with what it needs).
+pub fn signing_error(s: &onedesk_formats::Signing) -> Option<ProtocolError> {
+    match s {
+        onedesk_formats::Signing::Invalid { why } => Some(format_error(why.clone().into())),
+        _ => None,
     }
-    let blobs = entries
-        .into_iter()
-        .filter_map(|(n, b)| {
-            n.strip_prefix("blobs/")
-                .filter(|h| crate::blobs::is_blob(h))
-                .map(|h| (h.to_string(), b))
-        })
-        .collect();
-    Ok((pkg, blobs))
 }
 
 /* ------------------------------------------------------------------ publishing */
@@ -411,7 +213,7 @@ impl Inner {
             }
             let (resources, blobs) = self.snapshot(&root)?;
             let pkg = PackageFile {
-                format: FORMAT,
+                format: onedesk_formats::package::WRITE_FORMAT,
                 publisher: self.ws.id.clone(),
                 publisher_name: self.ws.name.clone(),
                 root: root.id.clone(),
@@ -426,17 +228,14 @@ impl Inner {
                 signature: None,
                 letter: None,
             };
-            let mut entries = vec![(
-                "package.json".to_string(),
-                serde_json::to_vec(&pkg).map_err(internal)?,
-            )];
-            entries.extend(blobs.into_iter().map(|(h, b)| (format!("blobs/{h}"), b)));
+            let data = write_package(&pkg, &blobs, None)?;
             std::fs::create_dir_all(archive.parent().unwrap_or(&self.ws.dir)).map_err(internal)?;
-            std::fs::write(&archive, zip_write(&entries)).map_err(internal)?;
+            std::fs::write(&archive, data).map_err(internal)?;
         }
         let bytes = std::fs::read(&archive)
             .map_err(|_| err_p(ErrorCode::NotFound, &[("what", "edition")]))?;
-        let (mut pkg, blobs) = read_package(&bytes)?;
+        // An archive of either format (format 1 ones are kept as they were); what is printed is the newest format.
+        let ReadPackage { mut pkg, blobs, .. } = read_package(&bytes)?;
         pkg.printing = printing;
         pkg.variant = variant.clone();
         pkg.published_at = now_ms();
@@ -458,20 +257,10 @@ impl Inner {
             v.collect()
         })?;
         let blobs: Vec<(String, Vec<u8>)> = blobs.into_iter().filter(|(h, _)| used.contains(h) || variant == "teacher").collect();
-        // D487 §33 (K18): signed by the publisher's identity.
-        let who = self.identity()?.ok_or_else(|| invalid("noIdentity"))?;
-        pkg.publisher_key = Some(who.public_key.clone());
-        pkg.publisher_name = who.name.clone();
-        pkg.signature = None;
-        let names: Vec<String> = blobs.iter().map(|(h, _)| h.clone()).collect();
-        let (_, sig) = self.sign(package_message(&pkg, &names).as_bytes())?.ok_or_else(|| invalid("noIdentity"))?;
-        pkg.signature = Some(sig);
-        let mut entries = vec![(
-            "package.json".to_string(),
-            serde_json::to_vec(&pkg).map_err(internal)?,
-        )];
-        entries.extend(blobs.into_iter().map(|(h, b)| (format!("blobs/{h}"), b)));
-        let data = zip_write(&entries);
+        // D487 §33 (K18): signed by the publisher's identity (stage 1: `signature.json`, over the bytes as they are).
+        let who = self.signer()?.ok_or_else(|| invalid("noIdentity"))?;
+        pkg.publisher_name = who.info.name.clone();
+        let data = write_package(&pkg, &blobs, Some(&who))?;
         let (grants, raw) = self.files_scope_pub(plugin, &raw_path)?;
         let me = self
             .me
@@ -576,16 +365,13 @@ impl Inner {
 
     /* ------------------------------------------------------------------ copies */
 
-    fn read_package_file(&self, path: &str) -> KResult<(PackageFile, Entries)> {
-        let meta = std::fs::metadata(path).map_err(|_| not_found("file"))?;
-        if !meta.is_file() || meta.len() > MAX_PACKAGE_BYTES {
-            return Err(invalid("badPackage"));
-        }
-        read_package(&std::fs::read(path).map_err(|_| not_found("file"))?)
+    fn read_package_file(&self, path: &str) -> KResult<ReadPackage> {
+        read_package_path(path)
     }
 
     /// What importing `pkg` would do, or why not.
-    fn package_info(&self, pkg: &PackageFile, blobs: &[String]) -> KResult<PackageInfo> {
+    fn package_info(&self, read: &ReadPackage) -> KResult<PackageInfo> {
+        let pkg = &read.pkg;
         // A copy deleted (in the trash, or gone) counts as none: it may be imported again, any printing.
         let live = self
             .read(|c| store::get(c, &pkg.root))?
@@ -606,11 +392,9 @@ impl Inner {
         })?;
         // D487 §33 (K18): signed, or published before there were signatures; a copy follows its publisher's key.
         let known_key: Option<String> = self.read(|c| c.query_row("SELECT publisher_key FROM copies WHERE root_id = ?1", [&pkg.root], |r| r.get(0)).optional().map(Option::flatten))?;
-        let signature = match (&pkg.publisher_key, &pkg.signature) {
-            (Some(k), Some(s)) => crate::identity::verify(k, package_message(pkg, blobs).as_bytes(), s),
-            (None, None) => true,
-            _ => false,
-        };
+        // Format 2: the key of `signature.json`; format 1: `publisherKey` (the same column of `copies` either way, so a
+        // copy imported from format 1 is brought up to date by the same publisher's format 2).
+        let signature = !matches!(read.signing, onedesk_formats::Signing::Invalid { .. });
         let mine = self.identity()?.map(|i| i.public_key);
         let refused = if !signature {
             Some("badSignature")
@@ -647,7 +431,7 @@ impl Inner {
             update: current.is_some(),
             current,
             refused: refused.map(String::from),
-            signature: Some(if pkg.signature.is_none() { "unsigned" } else if signature { "valid" } else { "invalid" }.into()),
+            signature: Some(read.signing.status().into()),
             publisher_identity: pkg.publisher_key.as_ref().filter(|_| signature).map(|k| self.signed_by(k, &pkg.publisher_name)),
         })
     }
@@ -656,7 +440,7 @@ impl Inner {
         let p: PackagePathParams =
             serde_json::from_value(params).map_err(|e| invalid_params(e.to_string()))?;
         let path = p.path.clone();
-        let (pkg, blobs) = tokio::task::spawn_blocking({
+        let read = tokio::task::spawn_blocking({
             let me = self
                 .me
                 .upgrade()
@@ -665,24 +449,25 @@ impl Inner {
         })
         .await
         .map_err(internal)??;
-        if pkg.variant == "archive" {
+        if read.pkg.variant == "archive" {
             return Err(invalid("badPackage"));
         }
-        let names: Vec<String> = blobs.iter().map(|(h, _)| h.clone()).collect();
-        let info = self.package_info(&pkg, &names)?;
+        // A signature in a newer way: "update OneDesk first" (stage 1 §3.8), not "changed on the way".
+        if let onedesk_formats::Signing::Invalid { why: onedesk_formats::Reason::TooNew { .. } } = &read.signing {
+            return Err(signing_error(&read.signing).unwrap_or_else(|| invalid("badSignature")));
+        }
+        let info = self.package_info(&read)?;
+        let ReadPackage { pkg, blobs, .. } = read;
         if m == method5::PACKAGE_INSPECT {
             return serde_json::to_value(info).map_err(internal);
         }
         if let Some(why) = &info.refused {
             return Err(err_p(ErrorCode::Invalid, &[("reason", why)]));
         }
-        // The images first (their rows go in with the rest).
+        // The images first (their rows go in with the rest); each was checked against its name as the file was read.
         let mut infos = Vec::new();
-        for (h, b) in &blobs {
-            let i = crate::blobs::prepare(&self.ws.dir, b)?;
-            if &i.blob == h {
-                infos.push(i);
-            }
+        for (_, b) in &blobs {
+            infos.push(crate::blobs::prepare(&self.ws.dir, b)?);
         }
         let mut versions = HashMap::new();
         for r in &pkg.resources {
@@ -1037,27 +822,11 @@ impl Tx<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_zip_written_reads_back_and_others_are_refused() {
-        let entries = vec![
-            ("package.json".to_string(), b"{}".to_vec()),
-            ("blobs/x".to_string(), vec![0, 1, 2, 255]),
-        ];
-        let z = zip_write(&entries);
-        assert_eq!(zip_read(&z).unwrap(), entries);
-        assert!(zip_read(b"not a zip at all, really not").is_err());
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+/// A package file on disk, read and checked.
+pub fn read_package_path(path: &str) -> KResult<ReadPackage> {
+    let meta = std::fs::metadata(path).map_err(|_| not_found("file"))?;
+    if !meta.is_file() || meta.len() > MAX_PACKAGE_BYTES {
+        return Err(invalid("badPackage"));
     }
-
-    #[test]
-    fn fingerprints_depend_on_salt_resource_field_and_text() {
-        let a = fingerprint("s", "r", "f", "8");
-        assert_eq!(a, fingerprint("s", "r", "f", "8"));
-        assert_ne!(a, fingerprint("t", "r", "f", "8"));
-        assert_ne!(a, fingerprint("s", "r", "f", "9"));
-    }
+    read_package(&std::fs::read(path).map_err(|_| not_found("file"))?)
 }

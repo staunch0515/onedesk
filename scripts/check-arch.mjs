@@ -4,7 +4,9 @@
  *  1. crates/kernel, crates/worker, crates/protocol, crates/host, src-tauri: source (not tests/fixtures)
  *     must not mention any plugin id under plugins/ or its kind names, nor the banned tool words
  *     (note, sql, postgres, ssh, docker, psql, video, ffmpeg) as whole words.
+ *     crates/formats (stage 1) counts as kernel-side.
  *  2. crates/kernel must not depend on tauri.
+ *  2b. crates/formats depends only on its six packages, and only it reads or writes zip files (stage 1 §3.10).
  *  3. src/workbench must not import plugins/; only main.tsx may import protocol/mock.
  *  4. plugins/<id> and plugins-external/<id>: no imports outside the package, no browser/sandbox-absent globals
  *     (the rule itself is in plugin-rules.mjs, shared with `pnpm plugin:check`).
@@ -55,7 +57,7 @@ const wordReNoSql = new RegExp(`(?<![A-Za-z0-9_])(${BANNED_WORDS.filter((w) => w
 // banned in crates/kernel is what only a database plugin would write: a "sql" string (a language or kind
 // name), PostgreSQL's words, and read-only transaction / timeout statements.
 const kernelDbRe = /["'`]sql["'`]|postgres|pg_dump|pg_restore|statement_timeout|BEGIN\s+READ\s+ONLY|READ\s+ONLY\s*;/i;
-const kernelSide = ["crates/kernel", "crates/worker", "crates/protocol", "crates/host", "src-tauri"].map((d) => join(root, d));
+const kernelSide = ["crates/kernel", "crates/worker", "crates/protocol", "crates/formats", "crates/host", "src-tauri"].map((d) => join(root, d));
 const isFixture = (f) => f.includes(`${sep}tests${sep}fixtures${sep}`) || f.includes(`${sep}gen${sep}`);
 // Doc comments and `#[cfg(test)]` modules (last in the file by convention) are not scanned for words.
 const stripRust = (f, code) => {
@@ -99,6 +101,26 @@ const kernelToml = join(root, "crates/kernel/Cargo.toml");
 if (existsSync(kernelToml) && /^\s*tauri[\w-]*\s*[=.{]/m.test(readFileSync(kernelToml, "utf8"))) errors.push("crates/kernel/Cargo.toml: 内核不得依赖 tauri");
 for (const f of walk(join(root, "crates/kernel"), /\.rs$/)) {
   if (/\btauri\b/.test(readFileSync(f, "utf8").replace(/\/\/.*$/gm, ""))) errors.push(`${rel(f)}: 内核源码不得使用 tauri`);
+}
+
+// ---- 2b: the format library (stage 1 §3.10): pure reading and writing of bytes, and the only zip code.
+const formatsToml = join(root, "crates/formats/Cargo.toml");
+if (existsSync(formatsToml)) {
+  const ALLOWED = ["serde", "serde_json", "sha2", "ed25519-dalek", "flate2", "crc32fast"];
+  const toml = readFileSync(formatsToml, "utf8");
+  const section = toml.match(/^\[dependencies\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m);
+  for (const line of (section ? section[1] : "").split("\n")) {
+    const m = line.replace(/#.*$/, "").match(/^\s*([A-Za-z0-9_-]+)\s*[=.]/);
+    if (m && !ALLOWED.includes(m[1])) errors.push(`crates/formats/Cargo.toml: 格式库不得依赖 "${m[1]}"（只许 ${ALLOWED.join("、")}）`);
+  }
+} else errors.push("crates/formats/Cargo.toml: 格式库不见了");
+const ZIP_SIGNATURES = /0x0403_?4b50|0x0201_?4b50|0x0605_?4b50|\[0x50,\s*0x4b,\s*0x0[135],\s*0x0[246]\]/i;
+for (const dir of ["crates/kernel", "crates/host", "crates/worker", "crates/mcp", "crates/protocol", "src-tauri"]) {
+  for (const f of walk(join(root, dir), /\.rs$/)) {
+    readFileSync(f, "utf8").split("\n").forEach((line, i) => {
+      if (ZIP_SIGNATURES.test(line.replace(/\/\/.*$/, ""))) errors.push(`${rel(f)}:${i + 1}: zip 的读写只许在格式库 crates/formats 里（第二份 zip 读取）`);
+    });
+  }
 }
 
 // ---- 3: workbench imports

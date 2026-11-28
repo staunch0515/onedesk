@@ -906,8 +906,8 @@ export const enUS = {
   "kernel.error.reason.noProvider": "No plugin offers writing help (install or enable the AI plugin).",
   "kernel.error.reason.notPackage": "The file is not a plugin package (a .odplugin zip file).",
   "kernel.error.reason.unsafePath": "The package contains a file with an unsafe name (an absolute path, “..”, or the same file twice).",
-  "kernel.error.reason.unsupported": "The package uses a zip feature OneDesk does not accept (encryption, zip64, or an unusual compression).",
-  "kernel.error.reason.corrupt": "The package file is damaged.",
+  "kernel.error.reason.unsupported": "The file uses something OneDesk does not accept (a password, several parts, or the large-file format).",
+  "kernel.error.reason.corrupt": "The file is damaged (its contents do not match their checksums).",
   "kernel.error.reason.nameMismatch": "The file name does not match the plugin inside (it should be <id>-<version>.odplugin).",
   "kernel.error.reason.needsVersion": "That needs a plugin version that is no longer installed.",
   "kernel.error.reason.badOutput": "The plugin returned something that does not fit its declaration.",
@@ -1288,6 +1288,12 @@ export const enUS = {
   "kernel.audit.letter.receive": "Letter received",
   "kernel.audit.letter.reply": "Reply written",
   "kernel.audit.letter.replied": "Reply received",
+  "kernel.error.invalid.tooNew.package": "This file was made by a newer OneDesk (file format {format}; this one reads up to {known}). Update OneDesk, then open it again.",
+  "kernel.error.invalid.tooNew.card": "This identity card was made by a newer OneDesk (version {format}; this one reads up to {known}). Update OneDesk, then import it again.",
+  "kernel.error.invalid.tooNew.signature": "This file is signed in a way only a newer OneDesk understands. Update OneDesk first.",
+  "kernel.error.reason.blobMismatch": "A file in the package does not match its id: the package was changed or is damaged, and cannot be imported.",
+  "kernel.error.reason.duplicateEntry": "The same file appears twice in the package; it cannot be used.",
+  "kernel.error.reason.notZip": "This is not a OneDesk package file.",
 } as const;
 
 export type MessageKey = keyof typeof enUS;

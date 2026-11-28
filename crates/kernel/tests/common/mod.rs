@@ -250,3 +250,42 @@ impl Client {
         serde_json::from_str(effects[0]["text"].as_str().expect("copy effect")).unwrap()
     }
 }
+
+/* ------------------------------------------------------------------ stage 1: files of format 1 */
+
+/// A kernel like `open_with(.., config_for(plugins))` whose in-memory keychain the test keeps (to read the workspace's
+/// private key, e.g. to make a file of an older format signed by it).
+pub fn open_keeping_keys(tmp: tempfile::TempDir, plugins: &Path) -> (Env, Arc<onedesk_kernel::secrets::MemoryStore>) {
+    let (handle, store) = onedesk_kernel::secrets::SecretStoreHandle::memory();
+    let cfg = KernelConfig { secrets: handle, ..config_for(plugins) };
+    (open_with(tmp, plugins, cfg), store)
+}
+
+/// The identity's private key (its seed) in a memory keychain.
+pub fn identity_seed(store: &onedesk_kernel::secrets::MemoryStore) -> [u8; 32] {
+    use onedesk_kernel::secrets::SecretStore;
+    let account = store.accounts().into_iter().find(|a| a.ends_with("/#identity")).expect("an identity");
+    let hex = store.get(&account).unwrap().unwrap();
+    onedesk_formats::keys::unhex(&hex).unwrap().try_into().unwrap()
+}
+
+/// A package of format 2 written again as format 1 (what OneDesk wrote before stage 1): `package.json` with the
+/// publisher's key and signature in it, signed by `seed` the way format 1 was (`None`: unsigned).
+pub fn as_format_1(bytes: &[u8], seed: Option<[u8; 32]>) -> Vec<u8> {
+    use ed25519_dalek::Signer;
+    use onedesk_formats::package::{self, v1};
+    let r = package::read(bytes).unwrap();
+    let mut p = v1::Package::from_current(&r.pkg).unwrap();
+    p.publisher_key = None;
+    p.signature = None;
+    if let Some(seed) = seed {
+        let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+        p.publisher_key = Some(onedesk_formats::keys::hex(key.verifying_key().as_bytes()));
+        let names: Vec<String> = r.blobs.iter().map(|(h, _)| h.clone()).collect();
+        p.signature = Some(onedesk_formats::keys::hex(&key.sign(v1::message(&p, &names).as_bytes()).to_bytes()));
+    }
+    // Format 1's writer put package.json first, then the images (not sorted); the order does not matter to readers.
+    let mut entries = vec![onedesk_formats::zip::Entry::new("package.json", serde_json::to_vec(&p).unwrap())];
+    entries.extend(r.blobs.into_iter().map(|(h, b)| onedesk_formats::zip::Entry::new(format!("blobs/{h}"), b)));
+    onedesk_formats::zip::write_stored(&entries)
+}

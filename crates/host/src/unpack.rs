@@ -2,12 +2,14 @@
 //! this, before the usual folder checks (install.rs): the result is an ordinary package folder that the
 //! worker inspects and the installer copies as before. Knows no plugin.
 //!
-//! Deliberately small and strict (fails closed): stored or deflate entries only; no encryption, no zip64,
-//! no multi-disk; no links; every name a plain relative path; sizes and CRCs must match; the total is
-//! bounded before anything is inflated. `._*`, `.DS_Store` and `__MACOSX/` are skipped.
+//! The archive is read by the format library's one strict zip reader (stage 1 §3.7: stored or deflate, no
+//! encryption, no zip64, one part, no links, plain relative names, local headers agree, sizes and CRCs match,
+//! bounded before inflating; `._*`, `.DS_Store` and `__MACOSX/` skipped). What stays here: writing it to the
+//! disk, finding the package's root, checking the file's name.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
+
+use onedesk_formats::{zip, Reason};
 
 /// The extension of a package file.
 pub use onedesk_kernel::util::PACKAGE_EXTENSION as EXTENSION;
@@ -19,7 +21,6 @@ pub const MAX_ENTRIES: usize = 10_000;
 pub enum Problem {
     NotPackage,
     TooBig,
-    Symlink,
     UnsafePath,
     Unsupported,
     Corrupt,
@@ -32,7 +33,6 @@ impl Problem {
         match self {
             Problem::NotPackage => "notPackage",
             Problem::TooBig => "tooBig",
-            Problem::Symlink => "symlink",
             Problem::UnsafePath => "unsafePath",
             Problem::Unsupported => "unsupported",
             Problem::Corrupt => "corrupt",
@@ -46,35 +46,14 @@ impl Problem {
 /// may ask to install and what the main process unpacks are judged by the same rule.
 pub use onedesk_kernel::util::is_package_file;
 
-fn u16_at(b: &[u8], i: usize) -> Result<u16, Problem> {
-    b.get(i..i + 2).map(|s| u16::from_le_bytes([s[0], s[1]])).ok_or(Problem::Corrupt)
-}
-
-fn u32_at(b: &[u8], i: usize) -> Result<u32, Problem> {
-    b.get(i..i + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).ok_or(Problem::Corrupt)
-}
-
-fn is_junk(segment: &str) -> bool {
-    segment.starts_with("._") || segment == ".DS_Store" || segment == "__MACOSX"
-}
-
-/// A name inside the archive as safe relative segments, or None for a skipped (junk) entry.
-fn safe_name(name: &str) -> Result<Option<Vec<String>>, Problem> {
-    if name.is_empty() || name.starts_with('/') || name.contains('\\') || name.contains('\0') || name.contains(':') {
-        return Err(Problem::UnsafePath);
+fn problem(r: &Reason) -> Problem {
+    match r {
+        Reason::NotZip => Problem::NotPackage,
+        Reason::TooBig => Problem::TooBig,
+        Reason::UnsafePath | Reason::Duplicate => Problem::UnsafePath,
+        Reason::Unsupported => Problem::Unsupported,
+        _ => Problem::Corrupt,
     }
-    let trimmed = name.strip_suffix('/').unwrap_or(name);
-    let mut out = Vec::new();
-    for seg in trimmed.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
-            return Err(Problem::UnsafePath);
-        }
-        if is_junk(seg) {
-            return Ok(None);
-        }
-        out.push(seg.to_string());
-    }
-    Ok(Some(out))
 }
 
 /// Unpacks `file` into the NEW folder `dest` (must not exist) and returns the package root inside it:
@@ -89,14 +68,9 @@ pub fn unpack(file: &Path, dest: &Path, limit: u64) -> Result<PathBuf, Problem> 
         return Err(Problem::TooBig);
     }
     let bytes = std::fs::read(file).map_err(|_| Problem::NotPackage)?;
-    let entries = read_directory(&bytes)?;
-    let declared: u64 = entries.iter().map(|e| e.size as u64).sum();
-    if declared > limit {
-        return Err(Problem::TooBig);
-    }
+    let entries = zip::read(&bytes, &zip::Limits { max_entries: MAX_ENTRIES, ..zip::Limits::plugin(limit) }).map_err(|e| problem(&e.reason))?;
     std::fs::create_dir(dest).map_err(|_| Problem::NotPackage)?;
-    let result = write_entries(&bytes, &entries, dest);
-    if let Err(p) = result {
+    if let Err(p) = write_entries(&entries, dest) {
         let _ = std::fs::remove_dir_all(dest);
         return Err(p);
     }
@@ -111,104 +85,14 @@ pub fn unpack(file: &Path, dest: &Path, limit: u64) -> Result<PathBuf, Problem> 
     Ok(root)
 }
 
-struct Entry {
-    segments: Vec<String>,
-    dir: bool,
-    method: u16,
-    crc: u32,
-    csize: u32,
-    size: u32,
-    local: usize,
-}
-
-fn read_directory(b: &[u8]) -> Result<Vec<Entry>, Problem> {
-    // End of central directory: the last signature within the final 64 KiB + 22 bytes.
-    if b.len() < 22 {
-        return Err(Problem::NotPackage);
-    }
-    let from = b.len().saturating_sub(22 + 0xFFFF);
-    let eocd = (from..=b.len() - 22).rev().find(|&i| b[i..i + 4] == [0x50, 0x4b, 0x05, 0x06]).ok_or(Problem::NotPackage)?;
-    let (disk, cd_disk) = (u16_at(b, eocd + 4)?, u16_at(b, eocd + 6)?);
-    let (here, total) = (u16_at(b, eocd + 8)?, u16_at(b, eocd + 10)?);
-    let (cd_size, cd_off) = (u32_at(b, eocd + 12)?, u32_at(b, eocd + 16)?);
-    if disk != 0 || cd_disk != 0 || here != total || total == 0xFFFF || cd_off == 0xFFFF_FFFF || cd_size == 0xFFFF_FFFF {
-        return Err(Problem::Unsupported);
-    }
-    if total as usize > MAX_ENTRIES {
-        return Err(Problem::TooBig);
-    }
-    let mut at = cd_off as usize;
-    if at.checked_add(cd_size as usize).is_none_or(|end| end > eocd) {
-        return Err(Problem::Corrupt);
-    }
-    let mut out = Vec::new();
-    for _ in 0..total {
-        if u32_at(b, at)? != 0x0201_4b50 {
-            return Err(Problem::Corrupt);
-        }
-        let made_by = u16_at(b, at + 4)?;
-        let flags = u16_at(b, at + 8)?;
-        let method = u16_at(b, at + 10)?;
-        let crc = u32_at(b, at + 16)?;
-        let csize = u32_at(b, at + 20)?;
-        let size = u32_at(b, at + 24)?;
-        let (nlen, xlen, clen) = (u16_at(b, at + 28)? as usize, u16_at(b, at + 30)? as usize, u16_at(b, at + 32)? as usize);
-        let external = u32_at(b, at + 38)?;
-        let local = u32_at(b, at + 42)? as usize;
-        let name_bytes = b.get(at + 46..at + 46 + nlen).ok_or(Problem::Corrupt)?;
-        at += 46 + nlen + xlen + clen;
-        if flags & 0x0001 != 0 || flags & 0x0040 != 0 {
-            return Err(Problem::Unsupported); // encrypted
-        }
-        if csize == 0xFFFF_FFFF || size == 0xFFFF_FFFF || local == 0xFFFF_FFFF {
-            return Err(Problem::Unsupported); // zip64
-        }
-        // Unix file type in the high half of the external attributes: a link is refused outright.
-        if made_by >> 8 == 3 && (external >> 16) & 0o170000 == 0o120000 {
-            return Err(Problem::Symlink);
-        }
-        let name = std::str::from_utf8(name_bytes).map_err(|_| Problem::UnsafePath)?;
-        let Some(segments) = safe_name(name)? else { continue };
-        let dir = name.ends_with('/');
-        if !dir && method != 0 && method != 8 {
-            return Err(Problem::Unsupported);
-        }
-        out.push(Entry { segments, dir, method, crc, csize, size, local });
-    }
-    Ok(out)
-}
-
-fn write_entries(b: &[u8], entries: &[Entry], dest: &Path) -> Result<(), Problem> {
-    let mut seen = std::collections::HashSet::new();
+fn write_entries(entries: &[zip::Entry], dest: &Path) -> Result<(), Problem> {
     for e in entries {
-        let path = e.segments.iter().fold(dest.to_path_buf(), |p, s| p.join(s));
-        if !seen.insert(e.segments.join("/").to_lowercase()) && !e.dir {
-            return Err(Problem::UnsafePath); // the same file twice (or differing only in case)
-        }
-        if e.dir {
-            std::fs::create_dir_all(&path).map_err(|_| Problem::Corrupt)?;
-            continue;
-        }
-        if u32_at(b, e.local)? != 0x0403_4b50 {
-            return Err(Problem::Corrupt);
-        }
-        let (nlen, xlen) = (u16_at(b, e.local + 26)? as usize, u16_at(b, e.local + 28)? as usize);
-        let start = e.local + 30 + nlen + xlen;
-        let raw = b.get(start..start + e.csize as usize).ok_or(Problem::Corrupt)?;
-        let data = if e.method == 0 {
-            raw.to_vec()
-        } else {
-            let mut out = Vec::with_capacity(e.size as usize);
-            flate2::read::DeflateDecoder::new(raw).take(e.size as u64 + 1).read_to_end(&mut out).map_err(|_| Problem::Corrupt)?;
-            out
-        };
-        if data.len() != e.size as usize || crc32fast::hash(&data) != e.crc {
-            return Err(Problem::Corrupt);
-        }
+        // The reader gave only plain relative names; they join below `dest`.
+        let path = e.name.split('/').fold(dest.to_path_buf(), |p, s| p.join(s));
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|_| Problem::Corrupt)?;
         }
-        std::fs::write(&path, &data).map_err(|_| Problem::Corrupt)?;
+        std::fs::write(&path, &e.data).map_err(|_| Problem::Corrupt)?;
     }
     Ok(())
 }
@@ -241,62 +125,10 @@ fn check_file_name(file: &Path, root: &Path) -> Result<(), Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use onedesk_formats::zip::{write_stored, Entry};
 
-    /// A tiny zip writer for the tests (deflate or stored), matching what scripts/plugin-tool.mjs writes.
-    fn zip(entries: &[(&str, &[u8], bool)], link: Option<&str>) -> Vec<u8> {
-        let (mut body, mut cen) = (Vec::new(), Vec::new());
-        let mut all: Vec<(&str, &[u8], bool, bool)> = entries.iter().map(|(n, d, z)| (*n, *d, *z, false)).collect();
-        if let Some(l) = link {
-            all.push((l, b"/etc/passwd", false, true));
-        }
-        for (name, data, deflate, is_link) in all {
-            let packed = if deflate {
-                let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-                e.write_all(data).unwrap();
-                e.finish().unwrap()
-            } else {
-                data.to_vec()
-            };
-            let crc = crc32fast::hash(data);
-            let method: u16 = if deflate { 8 } else { 0 };
-            let off = body.len() as u32;
-            body.extend(0x0403_4b50u32.to_le_bytes());
-            body.extend([20, 0, 0, 0]);
-            body.extend(method.to_le_bytes());
-            body.extend([0, 0, 0x21, 0]);
-            body.extend(crc.to_le_bytes());
-            body.extend((packed.len() as u32).to_le_bytes());
-            body.extend((data.len() as u32).to_le_bytes());
-            body.extend((name.len() as u16).to_le_bytes());
-            body.extend([0, 0]);
-            body.extend(name.as_bytes());
-            body.extend(&packed);
-            cen.extend(0x0201_4b50u32.to_le_bytes());
-            cen.extend([0x14, 0x03, 20, 0, 0, 0]);
-            cen.extend(method.to_le_bytes());
-            cen.extend([0, 0, 0x21, 0]);
-            cen.extend(crc.to_le_bytes());
-            cen.extend((packed.len() as u32).to_le_bytes());
-            cen.extend((data.len() as u32).to_le_bytes());
-            cen.extend((name.len() as u16).to_le_bytes());
-            cen.extend([0, 0, 0, 0, 0, 0, 0, 0]);
-            let mode: u32 = if is_link { 0o120777 } else { 0o100644 };
-            cen.extend((mode << 16).to_le_bytes());
-            cen.extend(off.to_le_bytes());
-            cen.extend(name.as_bytes());
-        }
-        let n = (entries.len() + usize::from(link.is_some())) as u16;
-        let (cen_off, cen_len) = (body.len() as u32, cen.len() as u32);
-        body.extend(cen);
-        body.extend(0x0605_4b50u32.to_le_bytes());
-        body.extend([0, 0, 0, 0]);
-        body.extend(n.to_le_bytes());
-        body.extend(n.to_le_bytes());
-        body.extend(cen_len.to_le_bytes());
-        body.extend(cen_off.to_le_bytes());
-        body.extend([0, 0]);
-        body
+    fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        write_stored(&entries.iter().map(|(n, d)| Entry::new(*n, d.to_vec())).collect::<Vec<_>>())
     }
 
     const MANIFEST: &[u8] = br#"{"id":"org.test.pkg","version":"1.2.0"}"#;
@@ -310,7 +142,7 @@ mod tests {
     #[test]
     fn unpacks_a_package_with_the_manifest_at_the_top_and_skips_junk() {
         let tmp = tempfile::tempdir().unwrap();
-        let file = put(tmp.path(), "org.test.pkg-1.2.0.odplugin", &zip(&[("manifest.json", MANIFEST, true), ("main.js", b"export default {};", false), ("locales/en-US.json", b"{}", true), ("._main.js", b"x", false), ("__MACOSX/._x", b"x", false)], None));
+        let file = put(tmp.path(), "org.test.pkg-1.2.0.odplugin", &zip(&[("manifest.json", MANIFEST), ("main.js", b"export default {};"), ("locales/en-US.json", b"{}"), ("._main.js", b"x"), ("__MACOSX/._x", b"x")]));
         let root = unpack(&file, &tmp.path().join("out"), 1 << 20).unwrap();
         assert_eq!(root, tmp.path().join("out"));
         assert_eq!(std::fs::read(root.join("manifest.json")).unwrap(), MANIFEST);
@@ -321,19 +153,21 @@ mod tests {
     #[test]
     fn a_single_top_folder_holding_the_manifest_is_the_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let file = put(tmp.path(), "anything.zip", &zip(&[("pkg/manifest.json", MANIFEST, true), ("pkg/main.js", b"x", true)], None));
+        let file = put(tmp.path(), "anything.zip", &zip(&[("pkg/manifest.json", MANIFEST), ("pkg/main.js", b"x")]));
         assert_eq!(unpack(&file, &tmp.path().join("out"), 1 << 20).unwrap(), tmp.path().join("out/pkg"));
     }
 
+    /// The archive checks themselves are the format library's (its own tests); here: that they stop the unpacking and
+    /// leave nothing behind, and what only this module checks.
     #[test]
-    fn refuses_unsafe_names_links_bad_crcs_size_and_mismatched_file_names() {
+    fn refuses_unsafe_names_bad_crcs_size_and_mismatched_file_names() {
         let tmp = tempfile::tempdir().unwrap();
         let cases: Vec<(&str, Vec<u8>, Problem)> = vec![
-            ("a.odplugin", zip(&[("manifest.json", MANIFEST, false), ("../evil.js", b"x", false)], None), Problem::UnsafePath),
-            ("b.odplugin", zip(&[("manifest.json", MANIFEST, false), ("/abs.js", b"x", false)], None), Problem::UnsafePath),
-            ("c.odplugin", zip(&[("manifest.json", MANIFEST, false)], Some("leak")), Problem::Symlink),
-            ("d.odplugin", zip(&[("main.js", b"x", false)], None), Problem::NoManifest),
-            ("org.test.pkg-9.9.9.odplugin", zip(&[("manifest.json", MANIFEST, false)], None), Problem::NameMismatch),
+            ("a.odplugin", zip(&[("manifest.json", MANIFEST), ("../evil.js", b"x")]), Problem::UnsafePath),
+            ("b.odplugin", zip(&[("manifest.json", MANIFEST), ("/abs.js", b"x")]), Problem::UnsafePath),
+            ("c.odplugin", zip(&[("manifest.json", MANIFEST), ("MANIFEST.JSON", b"x")]), Problem::UnsafePath),
+            ("d.odplugin", zip(&[("main.js", b"x")]), Problem::NoManifest),
+            ("org.test.pkg-9.9.9.odplugin", zip(&[("manifest.json", MANIFEST)]), Problem::NameMismatch),
             ("e.odplugin", b"not a zip at all, just some text that is long enough".to_vec(), Problem::NotPackage),
         ];
         for (i, (name, bytes, want)) in cases.into_iter().enumerate() {
@@ -342,12 +176,12 @@ mod tests {
             assert_eq!(unpack(&file, &dest, 1 << 20).unwrap_err(), want, "{name}");
             assert!(!dest.exists(), "{name}: nothing is left behind");
         }
-        let mut bad = zip(&[("manifest.json", MANIFEST, false)], None);
+        let mut bad = zip(&[("manifest.json", MANIFEST)]);
         let at = bad.windows(MANIFEST.len()).position(|w| w == MANIFEST).unwrap();
         bad[at + 2] ^= 0xFF; // data no longer matches its CRC
         let file = put(tmp.path(), "f.odplugin", &bad);
         assert_eq!(unpack(&file, &tmp.path().join("outf"), 1 << 20).unwrap_err(), Problem::Corrupt);
-        let file = put(tmp.path(), "g.odplugin", &zip(&[("manifest.json", MANIFEST, false)], None));
+        let file = put(tmp.path(), "g.odplugin", &zip(&[("manifest.json", MANIFEST)]));
         assert_eq!(unpack(&file, &tmp.path().join("outg"), 10).unwrap_err(), Problem::TooBig);
     }
 

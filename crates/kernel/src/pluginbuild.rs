@@ -31,13 +31,10 @@ fn problem(file: &str, field: &str, code: &str) -> Value {
     json!({ "file": file, "field": field, "code": code })
 }
 
-/// What `signature.json` signs: the id, the version, and each file's SHA-256, in order.
+/// What `signature.json` signs: the id, the version, and each file's SHA-256, in order (the format library's).
 pub fn plugin_message(id: &str, version: &str, files: &BTreeMap<String, String>) -> String {
-    let mut s = format!("onedesk-plugin/1\n{id}\n{version}");
-    for (p, t) in files {
-        s.push_str(&format!("\n{p} {}", crate::identity::sha256_hex(t.as_bytes())));
-    }
-    s
+    let list: Vec<(&str, &[u8])> = files.iter().map(|(p, t)| (p.as_str(), t.as_bytes())).collect();
+    onedesk_formats::plugin::plugin_message(id, version, &list)
 }
 
 /// The checks: paths, sizes, the manifest as installing reads it, the main file, the language files.
@@ -135,13 +132,12 @@ impl Inner {
         let (Some((id, version)), true) = (idv, problems.is_empty()) else {
             return Err(err_p(ErrorCode::Invalid, &[("reason", "badPlugin")]));
         };
-        let who = self.identity()?.ok_or_else(|| invalid("noIdentity"))?;
-        let (_, sig) = self.sign(plugin_message(&id, &version, &files).as_bytes())?.ok_or_else(|| invalid("noIdentity"))?;
-        let signature = json!({ "format": 1, "publisher": who.name, "publicKey": who.public_key, "fingerprint": who.fingerprint, "signature": sig });
-        let mut entries: Vec<(String, Vec<u8>)> = files.iter().map(|(p, t)| (p.clone(), t.clone().into_bytes())).collect();
-        entries.push(("signature.json".into(), serde_json::to_vec_pretty(&signature).map_err(internal)?));
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        let data = crate::packages::zip_write(&entries);
+        let who = self.signer()?.ok_or_else(|| invalid("noIdentity"))?;
+        let list: Vec<(String, Vec<u8>)> = files.iter().map(|(p, t)| (p.clone(), t.clone().into_bytes())).collect();
+        let signature = onedesk_formats::plugin::sign_files(&id, &version, &list, &who).map_err(format_error)?;
+        let mut entries: Vec<onedesk_formats::zip::Entry> = list.into_iter().map(|(p, d)| onedesk_formats::zip::Entry::new(p, d)).collect();
+        entries.push(onedesk_formats::zip::Entry::new(onedesk_formats::sigfile::SIGFILE, signature));
+        let data = onedesk_formats::zip::write_stored(&entries);
         let raw = args.get(1).and_then(|o| o.get("path")).and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string();
         let (grants, rawp) = self.files_scope_pub(plugin, &raw)?;
         let bytes = data.len();

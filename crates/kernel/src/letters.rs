@@ -15,12 +15,12 @@ use std::collections::{HashMap, HashSet};
 
 use onedesk_protocol::*;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::kernel::Inner;
 use crate::manifest::Plugin;
-use crate::packages::{package_message, read_package, zip_write, PackRow, PackageFile, ORIGIN_COPY};
+use crate::packages::{write_package, PackRow, PackageFile, ReadPackage, ORIGIN_COPY};
+use onedesk_formats::Signing;
 use crate::pipeline::{Actor, Command, Outcome, Tx};
 use crate::sandbox::CallInfo;
 use crate::store::{self, Row};
@@ -35,33 +35,8 @@ pub const MAX_PAGES: usize = 50;
 pub const MAX_REPLY_BYTES: usize = 1024 * 1024;
 const MAX_TEXT: usize = 4000;
 
-/// What a letter or reply says beside its resources (`package.json` → `letter`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LetterMeta {
-    pub id: String,
-    #[serde(default)]
-    pub subject: String,
-    #[serde(default)]
-    pub comment: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub due: Option<String>,
-    /// Fingerprints of the recipients; empty: anyone may take it.
-    #[serde(default)]
-    pub to: Vec<String>,
-    /// `[{ page, task, label }]`: what is asked of which page (ids as sent).
-    #[serde(default)]
-    pub tasks: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub in_reply_to: Option<String>,
-    /// A reply's content: `{ pages: [{ page, task, data, summary }], response }` (page ids as sent).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reply: Option<Value>,
-    /// A letter's pages: the id each has in the letter → the id it has where it was sent from. Ordered: what is
-    /// signed is written out again to be checked, and must come out the same.
-    #[serde(default)]
-    pub pages: std::collections::BTreeMap<String, String>,
-}
+/// What a letter or reply says beside its resources (`package.json` → `letter`; the format library's).
+pub use onedesk_formats::package::LetterMeta;
 
 /// One row of `letters`.
 #[derive(Debug, Clone)]
@@ -111,7 +86,7 @@ pub fn letter_by_id(c: &Connection, id: &str, dir: &str) -> rusqlite::Result<Opt
 
 /// The id a resource has in a letter: the same each time that letter is sent, never one of a workspace's own.
 fn local_id(letter: &str, sent: &str) -> String {
-    crate::identity::sha256_hex(format!("letter\u{1f}{letter}\u{1f}{sent}").as_bytes())[..32].to_string()
+    onedesk_formats::package::letter_resource_id(letter, sent)
 }
 
 fn cut(s: &str) -> String {
@@ -267,12 +242,9 @@ impl Inner {
                     Some(letter) => self.reply_package(&letter, &o)?,
                     None => self.letter_package(plugin, &row, &o).await?,
                 };
-                let entries = {
-                    let mut e = vec![("package.json".to_string(), serde_json::to_vec(&pkg).map_err(internal)?)];
-                    e.extend(blobs.into_iter().map(|(h, b)| (format!("blobs/{h}"), b)));
-                    e
-                };
-                let data = zip_write(&entries);
+                // Signed by this workspace's identity (stage 1: `signature.json`, over the bytes as they are).
+                let who = self.signer()?.ok_or_else(|| invalid("noIdentity"))?;
+                let data = write_package(&pkg, &blobs, Some(&who))?;
                 let (grants, rawp) = self.files_scope_pub(plugin, &raw)?;
                 let path = tokio::task::spawn_blocking(move || -> KResult<String> {
                     use std::io::Write;
@@ -366,7 +338,7 @@ impl Inner {
         }
         let id = self.read(|c| letter_by_resource(c, &root.id))?.filter(|l| l.dir == "out").map(|l| l.id).unwrap_or_else(new_id);
         // Withheld fields as a student's edition has them, fingerprinted for the ids the letter gives.
-        let mut held = PackageFile { format: crate::packages::FORMAT, publisher: String::new(), publisher_name: String::new(), root: root_row.id.clone(), title: String::new(), edition: 1, printing: 1, variant: "letter".into(), published_at: 0, resources, sealed: vec![], publisher_key: None, signature: None, letter: None };
+        let mut held = PackageFile { format: onedesk_formats::package::WRITE_FORMAT, publisher: String::new(), publisher_name: String::new(), root: root_row.id.clone(), title: String::new(), edition: 1, printing: 1, variant: "letter".into(), published_at: 0, resources, sealed: vec![], publisher_key: None, signature: None, letter: None };
         let lid = id.clone();
         self.withhold_as(&mut held, &HashMap::new(), &move |x: &str| local_id(&lid, x)).await;
         let (resources, sealed) = (held.resources, held.sealed);
@@ -378,8 +350,8 @@ impl Inner {
             .map(|r| PackRow { id: map[&r.id].clone(), parent: r.parent.as_ref().map(|p| map.get(p).cloned().unwrap_or_else(|| p.clone())), ..r })
             .collect();
         let me = self.identity()?.ok_or_else(|| invalid("noIdentity"))?;
-        let mut pkg = PackageFile {
-            format: crate::packages::FORMAT,
+        let pkg = PackageFile {
+            format: onedesk_formats::package::WRITE_FORMAT,
             publisher: self.ws.id.clone(),
             publisher_name: me.name.clone(),
             root: map[&root_row.id].clone(),
@@ -394,8 +366,6 @@ impl Inner {
             signature: None,
             letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map }),
         };
-        let names: Vec<String> = blobs.iter().map(|(h, _)| h.clone()).collect();
-        self.sign_package(&mut pkg, &names)?;
         Ok((pkg, blobs))
     }
 
@@ -413,8 +383,8 @@ impl Inner {
             return Err(err_p(ErrorCode::Invalid, &[("reason", "tooLarge")]));
         }
         let me = self.identity()?.ok_or_else(|| invalid("noIdentity"))?;
-        let mut pkg = PackageFile {
-            format: crate::packages::FORMAT,
+        let pkg = PackageFile {
+            format: onedesk_formats::package::WRITE_FORMAT,
             publisher: self.ws.id.clone(),
             publisher_name: me.name,
             root: letter.id.clone(),
@@ -429,17 +399,7 @@ impl Inner {
             signature: None,
             letter: Some(LetterMeta { id: new_id(), subject: letter.subject.clone(), in_reply_to: Some(letter.id.clone()), reply: Some(reply), ..Default::default() }),
         };
-        self.sign_package(&mut pkg, &[])?;
         Ok((pkg, vec![]))
-    }
-
-    fn sign_package(&self, pkg: &mut PackageFile, blobs: &[String]) -> KResult<()> {
-        let who = self.identity()?.ok_or_else(|| invalid("noIdentity"))?;
-        pkg.publisher_key = Some(who.public_key);
-        pkg.signature = None;
-        let (_, sig) = self.sign(package_message(pkg, blobs).as_bytes())?.ok_or_else(|| invalid("noIdentity"))?;
-        pkg.signature = Some(sig);
-        Ok(())
     }
 
     /// A letter as this workspace knows it, found by its resource or any resource below it.
@@ -492,17 +452,13 @@ impl Inner {
 
     pub(crate) async fn handle_letters(&self, m: &str, params: Value) -> KResult<Value> {
         let path = params.get("path").and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string();
-        let (pkg, blobs) = tokio::task::spawn_blocking(move || -> KResult<(PackageFile, crate::packages::Entries)> {
-            let meta = std::fs::metadata(&path).map_err(|_| not_found("file"))?;
-            if !meta.is_file() || meta.len() > crate::packages::MAX_PACKAGE_BYTES {
-                return Err(invalid("badPackage"));
-            }
-            read_package(&std::fs::read(&path).map_err(|_| not_found("file"))?)
-        })
-        .await
-        .map_err(internal)??;
-        let names: Vec<String> = blobs.iter().map(|(h, _)| h.clone()).collect();
-        let check = self.letter_check(&pkg, &names)?;
+        let read = tokio::task::spawn_blocking(move || crate::packages::read_package_path(&path)).await.map_err(internal)??;
+        // A signature in a newer way: "update OneDesk first" (stage 1 §3.8).
+        if let Signing::Invalid { why: onedesk_formats::Reason::TooNew { .. } } = &read.signing {
+            return Err(crate::packages::signing_error(&read.signing).unwrap_or_else(|| invalid("badSignature")));
+        }
+        let check = self.letter_check(&read)?;
+        let ReadPackage { pkg, blobs, .. } = read;
         if m == method5::LETTER_INSPECT {
             return Ok(check.info);
         }
@@ -529,12 +485,10 @@ impl Inner {
         let ids: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         let pages: HashMap<String, String> = meta.pages.iter().filter(|(k, _)| ids.contains(k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
         let sealed = pkg.sealed.clone();
+        // Each image was checked against its name as the file was read.
         let mut infos = Vec::new();
-        for (h, b) in &blobs {
-            let i = crate::blobs::prepare(&self.ws.dir, b)?;
-            if &i.blob == h {
-                infos.push(i);
-            }
+        for (_, b) in &blobs {
+            infos.push(crate::blobs::prepare(&self.ws.dir, b)?);
         }
         let versions = pkg.resources.iter().map(|r| (r.kind.clone(), self.registry.kind(&r.kind).map(|(p, _)| p.version.clone()))).collect();
         let root = pkg.root.clone();
@@ -579,12 +533,11 @@ impl Inner {
     }
 
     /// What a letter or reply file is, whether it may be taken, and where a letter may go.
-    fn letter_check(&self, pkg: &PackageFile, blobs: &[String]) -> KResult<Checked> {
+    fn letter_check(&self, read: &ReadPackage) -> KResult<Checked> {
+        let pkg = &read.pkg;
         let meta = pkg.letter.clone().unwrap_or_default();
-        let signed = match (&pkg.publisher_key, &pkg.signature) {
-            (Some(k), Some(s)) => crate::identity::verify(k, package_message(pkg, blobs).as_bytes(), s),
-            _ => false,
-        };
+        // Letters and replies are always signed (spec §13.3): unsigned is refused like a wrong signature.
+        let signed = matches!(read.signing, Signing::Valid { .. });
         let mine = self.identity()?;
         let from = pkg.publisher_key.as_ref().filter(|_| signed).map(|k| self.signed_by(k, &pkg.publisher_name));
         let fp = pkg.publisher_key.as_deref().and_then(crate::identity::fingerprint).unwrap_or_default();

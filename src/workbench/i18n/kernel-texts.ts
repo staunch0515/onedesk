@@ -112,7 +112,7 @@ export const KERNEL_LABELS: Table = {
   "deleted.purge.confirm": "kernel.label.deleted.purge.confirm",
 };
 
-/** Error codes and reasons: `code`, `code.reason`, `reason.<reason>`, `code.<what>`. */
+/** Error codes and reasons: `code.reason.what`, `code`, `code.reason`, `reason.<reason>`, `code.<what>`. */
 export const KERNEL_ERRORS: Table = {
   "versionMismatch": "kernel.error.versionMismatch",
   "unknownMethod": "kernel.error.unknownMethod",
@@ -307,6 +307,13 @@ export const KERNEL_ERRORS: Table = {
   "reason.unsafePath": "kernel.error.reason.unsafePath",
   "reason.unsupported": "kernel.error.reason.unsupported",
   "reason.corrupt": "kernel.error.reason.corrupt",
+  // Stage 1 §3.8: packages, letters, cards and signatures refused by the format library.
+  "invalid.tooNew.package": "kernel.error.invalid.tooNew.package",
+  "invalid.tooNew.card": "kernel.error.invalid.tooNew.card",
+  "invalid.tooNew.signature": "kernel.error.invalid.tooNew.signature",
+  "reason.blobMismatch": "kernel.error.reason.blobMismatch",
+  "reason.duplicateEntry": "kernel.error.reason.duplicateEntry",
+  "reason.notZip": "kernel.error.reason.notZip",
   "reason.nameMismatch": "kernel.error.reason.nameMismatch",
   "reason.needsVersion": "kernel.error.reason.needsVersion",
   "reason.badOutput": "kernel.error.reason.badOutput",

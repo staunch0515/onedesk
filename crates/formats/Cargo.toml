@@ -1,0 +1,19 @@
+[package]
+name = "onedesk-formats"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "OneDesk's file formats: packages, letters, identity cards, plugin package signatures (the reference implementation of docs/book-spec)."
+
+# Stage 1 (D-2, design §3.2): only these six; `pnpm lint` fails on any other.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+flate2 = "1"
+crc32fast = "1"
+
+[dev-dependencies]
+tempfile.workspace = true

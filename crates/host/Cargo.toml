@@ -22,14 +22,14 @@ path = "src/bin/onedesk-plugin.rs"
 [dependencies]
 onedesk-protocol.workspace = true
 onedesk-kernel.workspace = true
+# Stage 1 (D-2): the one strict zip reader and the plugin signature.
+onedesk-formats.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 libc = "0.2"
-flate2 = "1"
-crc32fast = "1"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use onedesk_kernel::{identity, packages, pluginbuild};
+use onedesk_kernel::{identity, pluginbuild};
 use serde_json::{json, Value};
 
 const MAIN: &str = r#"
@@ -97,7 +97,7 @@ async fn files_checked_as_a_plugin_and_built_into_a_signed_reproducible_package(
     assert_eq!(std::fs::read(&again).unwrap(), first);
 
     // Inside: the files in order and the signature, which checks against the publisher's key.
-    let entries = packages::zip_read(&first).unwrap();
+    let entries: Vec<(String, Vec<u8>)> = onedesk_formats::zip::read(&first, &onedesk_formats::zip::Limits::plugin(1 << 20)).unwrap().into_iter().map(|e| (e.name, e.data)).collect();
     let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["lib/convert.js", "locales/en-US.json", "locales/zh-CN.json", "main.js", "manifest.json", "signature.json"]);
     let sig: Value = serde_json::from_slice(&entries[5].1).unwrap();

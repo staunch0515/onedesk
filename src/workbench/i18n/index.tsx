@@ -94,7 +94,7 @@ function build(locale: Locale, texts?: Record<string, string>): I18n {
       const known = kernelErrorCode(error);
       const reason = known?.params.reason;
       const what = known?.params.what;
-      const pick = (table: Record<string, MessageKey>): MessageKey | undefined => (known && reason ? (table[`${known.code}.${reason}`] ?? table[`reason.${reason}`] ?? KERNEL_LABELS[reason]) : undefined) ?? (known && what ? table[`${known.code}.${what}`] : undefined) ?? (known ? table[known.code] : undefined);
+      const pick = (table: Record<string, MessageKey>): MessageKey | undefined => (known && reason ? ((what ? table[`${known.code}.${reason}.${what}`] : undefined) ?? table[`${known.code}.${reason}`] ?? table[`reason.${reason}`] ?? KERNEL_LABELS[reason]) : undefined) ?? (known && what ? table[`${known.code}.${what}`] : undefined) ?? (known ? table[known.code] : undefined);
       // A refusal that names the layer which forbids ("reason|layerName") says which one to change.
       const named = known && reason && known.params.layerName ? KERNEL_ERRORS[`reason.${reason}|layerName`] : undefined;
       const key = named ?? (known && pick(KERNEL_ERRORS));

@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 onedesk-protocol.workspace = true
+# Stage 1 (D-2): the file formats (packages, letters, cards, plugin signatures, zip) live in the format library.
+onedesk-formats.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rquickjs.workspace = true

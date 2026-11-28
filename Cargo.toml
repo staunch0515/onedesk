@@ -1,7 +1,7 @@
 # OneDesk Rust workspace (kernel-design §2.6). Root file owned by the coordinating session.
 [workspace]
 resolver = "2"
-members = ["crates/protocol", "crates/kernel", "crates/worker", "crates/host", "crates/mcp", "src-tauri"]
+members = ["crates/protocol", "crates/formats", "crates/kernel", "crates/worker", "crates/host", "crates/mcp", "src-tauri"]
 
 
 [workspace.package]
@@ -12,6 +12,7 @@ license = "MIT"
 
 [workspace.dependencies]
 onedesk-protocol = { path = "crates/protocol" }
+onedesk-formats = { path = "crates/formats" }
 onedesk-kernel = { path = "crates/kernel" }
 onedesk-host = { path = "crates/host" }
 serde = { version = "1", features = ["derive"] }

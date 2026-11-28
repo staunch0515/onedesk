@@ -2636,13 +2636,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "onedesk-host"
+name = "onedesk-formats"
 version = "1.1.0"
 dependencies = [
  "crc32fast",
+ "ed25519-dalek",
  "flate2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "onedesk-host"
+version = "1.1.0"
+dependencies = [
  "futures-util",
  "libc",
+ "onedesk-formats",
  "onedesk-kernel",
  "onedesk-protocol",
  "serde",
@@ -2666,6 +2678,7 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-foundation",
+ "onedesk-formats",
  "onedesk-protocol",
  "reqwest 0.12.28",
  "rquickjs",

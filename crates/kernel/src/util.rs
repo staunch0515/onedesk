@@ -22,11 +22,10 @@ pub fn err_d(code: ErrorCode, detail: impl Into<String>) -> ProtocolError {
     ProtocolError { code, params: BTreeMap::new(), detail: Some(detail.into()) }
 }
 
-/// Files a file system adds beside a package's own (AppleDouble `._*` from copying to exFAT/FAT or
-/// a zip, Finder's `.DS_Store`): never part of a package, never read or copied.
+/// Files a file system or an archiver adds beside a package's own (AppleDouble `._*`, Finder's `.DS_Store`, the
+/// `__MACOSX` folder): never part of a package, never read or copied. The format library's one rule.
 pub fn is_junk_name(name: &std::ffi::OsStr) -> bool {
-    let n = name.to_string_lossy();
-    n.starts_with("._") || n == ".DS_Store"
+    onedesk_formats::zip::is_junk(&name.to_string_lossy())
 }
 
 /// D461: whether `path` names a plugin package file — a regular file (a link is not one) whose extension is
@@ -85,8 +84,25 @@ pub fn new_id() -> String {
 
 /// D359: the fingerprint the user confirms (install and import): SHA-256, lowercase hex.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    onedesk_formats::keys::sha256_hex(bytes)
+}
+
+/// A refused file as the protocol says it: `invalid` with the format library's reason (stage 1 §3.8). The structural
+/// reasons people need no finer word for are `badPackage`; `tooNew` carries what, its format and the one known.
+pub fn format_error(e: onedesk_formats::FormatError) -> ProtocolError {
+    use onedesk_formats::Reason as R;
+    let reason = match &e.reason {
+        R::NotZip | R::Unsupported | R::Corrupt | R::Duplicate | R::BlobMismatch | R::TooNew { .. } | R::BadSignature | R::BadCard => e.reason.code(),
+        R::UnsafePath | R::TooBig | R::Missing(_) | R::BadJson | R::Schema(_) => "badPackage",
+    };
+    let mut out = err_p(ErrorCode::Invalid, &[("reason", reason)]);
+    if let R::TooNew { what, format, known } = &e.reason {
+        out.params.insert("what".into(), what.to_string());
+        out.params.insert("format".into(), format.to_string());
+        out.params.insert("known".into(), known.to_string());
+    }
+    out.detail = e.detail;
+    out
 }
 
 /// A result as the JSON a protocol method answers with.

@@ -37,6 +37,14 @@ describe("run failures and refusals in words", () => {
     expect(screen.getByText(/disabled/)).toBeTruthy();
   });
 
+  it("words a file too new by what it is, with its format and the one known (stage 1 §3.8)", () => {
+    const { unmount } = view("en-US", { error: new KernelError("invalid", { reason: "tooNew", what: "package", format: "3", known: "2" }) });
+    expect(screen.getByText(/file format 3; this one reads up to 2\)\. Update OneDesk/)).toBeTruthy();
+    unmount();
+    view("en-US", { error: new KernelError("invalid", { reason: "tooNew", what: "signature", format: "2", known: "1" }) });
+    expect(screen.getByText(/signed in a way only a newer OneDesk understands/)).toBeTruthy();
+  });
+
   it("words the host-call refusals for cancel and timeout", () => {
     const { unmount } = view("en-US", { error: new KernelError("denied", { reason: "cancelled" }) });
     expect(screen.getByText(/cancelled/i)).toBeTruthy();

@@ -4,12 +4,11 @@
 //! (`.odid`) kept in the contacts (`core:contact`, the kernel's tree `contacts`), checked by comparing fingerprints the
 //! way one compares a signature with the specimen kept at the bank. The kernel knows no book, no document.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signer as _, SigningKey};
 use onedesk_protocol::*;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::kernel::Inner;
 use crate::pipeline::{Actor, Changes, Command, NewResource};
@@ -17,11 +16,12 @@ use crate::store::{self, Row};
 use crate::util::*;
 
 /// Longest name and organisation (characters).
-pub const MAX_NAME: usize = 100;
-/// The format of an identity card.
-pub const CARD_FORMAT: u32 = 1;
-/// Largest identity card file read.
-const MAX_CARD_BYTES: u64 = 64 * 1024;
+pub use onedesk_formats::card::MAX_NAME;
+use onedesk_formats::card::MAX_CARD_BYTES;
+/// An identity card (`.odid`, the format library's).
+pub use onedesk_formats::card::Card;
+/// Keys, fingerprints and signatures are the format library's (stage 1 §3.3).
+pub use onedesk_formats::keys::{fingerprint, hex, sha256_hex, unhex, verify};
 
 pub const METHODS: &[&str] = &[
     method5::IDENTITY_GET,
@@ -36,59 +36,22 @@ pub const METHODS: &[&str] = &[
 
 /* ------------------------------------------------------------------ keys */
 
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+/// This workspace's identity as the format library's signer: the private key stays here (from the keychain).
+pub struct KernelSigner {
+    pub info: IdentityInfo,
+    key: SigningKey,
 }
 
-pub fn unhex(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) {
-        return None;
+impl onedesk_formats::keys::Signer for KernelSigner {
+    fn public_key(&self) -> String {
+        self.info.public_key.clone()
     }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
-}
-
-fn key_of(public_key: &str) -> Option<VerifyingKey> {
-    let b: [u8; 32] = unhex(public_key)?.try_into().ok()?;
-    VerifyingKey::from_bytes(&b).ok()
-}
-
-/// A public key's fingerprint: the first 16 bytes of its SHA-256, in 8 groups of 4 upper-case hex digits.
-pub fn fingerprint(public_key: &str) -> Option<String> {
-    let b = unhex(public_key)?;
-    if b.len() != 32 {
-        return None;
+    fn name(&self) -> String {
+        self.info.name.clone()
     }
-    let h = hex(&Sha256::digest(&b)[..16]).to_uppercase();
-    Some(h.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join(" "))
-}
-
-/// Whether `signature` (hex) is `public_key`'s (hex) signature of `message`.
-pub fn verify(public_key: &str, message: &[u8], signature: &str) -> bool {
-    let (Some(k), Some(sig)) = (key_of(public_key), unhex(signature).and_then(|b| <[u8; 64]>::try_from(b).ok())) else { return false };
-    k.verify(message, &Signature::from_bytes(&sig)).is_ok()
-}
-
-pub fn sha256_hex(data: &[u8]) -> String {
-    hex(&Sha256::digest(data))
-}
-
-/// What an identity card's signature covers.
-fn card_message(name: &str, org: &str, public_key: &str, created_at: i64) -> String {
-    format!("onedesk-card/1\n{name}\n{org}\n{public_key}\n{created_at}")
-}
-
-/// An identity card (`.odid`): who, their public key, signed by itself (so it was not changed on the way).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Card {
-    pub format: u32,
-    pub name: String,
-    #[serde(default)]
-    pub org: String,
-    pub public_key: String,
-    pub fingerprint: String,
-    pub created_at: i64,
-    pub signature: String,
+    fn sign(&self, message: &[u8]) -> Result<String, onedesk_formats::FormatError> {
+        Ok(hex(&self.key.sign(message).to_bytes()))
+    }
 }
 
 fn clean(s: &str, what: &str, required: bool) -> KResult<String> {
@@ -121,7 +84,7 @@ pub fn guard(conn: &Connection, cmd: &crate::pipeline::Command) -> KResult<()> {
         C::Create(n) if n.kind == store::KIND_CONTACT => {
             let pk = n.body.get("publicKey").and_then(Value::as_str).unwrap_or_default();
             let fp = n.body.get("fingerprint").and_then(Value::as_str).unwrap_or_default();
-            if key_of(pk).is_none() || fingerprint(pk).as_deref() != Some(fp) {
+            if !onedesk_formats::keys::is_public_key(pk) || fingerprint(pk).as_deref() != Some(fp) {
                 return bad();
             }
             if contact_with(conn, fp).map_err(crate::pipeline::db_err)?.is_some() {
@@ -185,6 +148,11 @@ impl Inner {
     /// Signs `message` with this workspace's identity: `(identity, signature hex)`; `None` without one.
     pub(crate) fn sign(&self, message: &[u8]) -> KResult<Option<(IdentityInfo, String)>> {
         Ok(self.signing_key()?.map(|(id, k)| (id, hex(&k.sign(message).to_bytes()))))
+    }
+
+    /// This workspace's identity as a signer for the format library; `None` without one.
+    pub(crate) fn signer(&self) -> KResult<Option<KernelSigner>> {
+        Ok(self.signing_key()?.map(|(info, key)| KernelSigner { info, key }))
     }
 
     /// Who a public key is, as this workspace knows it.
@@ -291,9 +259,9 @@ impl Inner {
 
     /// This workspace's card, signed by itself.
     fn own_card(&self) -> KResult<Option<Card>> {
-        let Some((id, key)) = self.signing_key()? else { return Ok(None) };
-        let sig = hex(&key.sign(card_message(&id.name, &id.org, &id.public_key, id.created_at).as_bytes()).to_bytes());
-        Ok(Some(Card { format: CARD_FORMAT, name: id.name, org: id.org, fingerprint: id.fingerprint, public_key: id.public_key, created_at: id.created_at, signature: sig }))
+        let Some(s) = self.signer()? else { return Ok(None) };
+        let (name, org, at) = (s.info.name.clone(), s.info.org.clone(), s.info.created_at);
+        onedesk_formats::card::make(&s, &name, &org, at).map(Some).map_err(format_error)
     }
 
     fn contact_row(&self, id: &str) -> KResult<Row> {
@@ -307,16 +275,7 @@ impl Inner {
         if !meta.is_file() || meta.len() > MAX_CARD_BYTES {
             return Err(invalid("badCard"));
         }
-        let card: Card = serde_json::from_slice(&std::fs::read(path).map_err(|_| not_found("file"))?).map_err(|_| invalid("badCard"))?;
-        let ok = card.format == CARD_FORMAT
-            && fingerprint(&card.public_key).as_deref() == Some(card.fingerprint.as_str())
-            && verify(&card.public_key, card_message(&card.name, &card.org, &card.public_key, card.created_at).as_bytes(), &card.signature)
-            && !card.name.trim().is_empty()
-            && card.name.chars().count() <= MAX_NAME
-            && card.org.chars().count() <= MAX_NAME;
-        if !ok {
-            return Err(invalid("badCard"));
-        }
+        let card = onedesk_formats::card::read(&std::fs::read(path).map_err(|_| not_found("file"))?).map_err(format_error)?;
         if self.identity()?.is_some_and(|i| i.public_key == card.public_key) {
             return Err(invalid("ownCard"));
         }
@@ -357,26 +316,5 @@ fn write_card(path: &str, card: &Card) -> KResult<()> {
     if !p.is_absolute() {
         return Err(invalid_params("path"));
     }
-    std::fs::write(p, serde_json::to_vec_pretty(card).map_err(internal)?).map_err(|e| err_d(ErrorCode::Internal, e.to_string()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keys_fingerprints_and_signatures() {
-        let k = SigningKey::from_bytes(&[7u8; 32]);
-        let pk = hex(k.verifying_key().as_bytes());
-        let fp = fingerprint(&pk).unwrap();
-        assert_eq!(fp.split(' ').count(), 8);
-        assert!(fp.split(' ').all(|g| g.len() == 4 && g.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase())));
-        let sig = hex(&k.sign(b"hello").to_bytes());
-        assert!(verify(&pk, b"hello", &sig));
-        assert!(!verify(&pk, b"hellO", &sig));
-        assert!(!verify(&pk, b"hello", "00"));
-        assert!(!verify("zz", b"hello", &sig));
-        assert_eq!(unhex(&hex(&[1, 2, 255])), Some(vec![1, 2, 255]));
-        assert_eq!(fingerprint("abc"), None);
-    }
+    std::fs::write(p, onedesk_formats::card::to_bytes(card)).map_err(|e| err_d(ErrorCode::Internal, e.to_string()))
 }

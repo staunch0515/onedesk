@@ -716,8 +716,8 @@
   "kernel.error.reason.noProvider": "没有提供写作辅助的插件（请安装或启用 AI 插件）。",
   "kernel.error.reason.notPackage": "这个文件不是插件包（.odplugin 压缩文件）。",
   "kernel.error.reason.unsafePath": "插件包里有名字不安全的文件（绝对路径、“..”或重复的文件）。",
-  "kernel.error.reason.unsupported": "插件包用了 OneDesk 不接受的压缩方式（加密、zip64 或不常见的压缩算法）。",
-  "kernel.error.reason.corrupt": "插件包文件已损坏。",
+  "kernel.error.reason.unsupported": "这个文件用了 OneDesk 不接受的写法（加了密码、分卷或者超大格式）。",
+  "kernel.error.reason.corrupt": "这个文件坏了（内容和记录的校验值对不上）。",
   "kernel.error.reason.nameMismatch": "文件名与包里的插件不一致（应为 <id>-<版本>.odplugin）。",
   "kernel.error.reason.needsVersion": "这需要一个已经不在的插件版本。",
   "kernel.error.reason.badOutput": "插件返回的内容与它的声明不符。",
@@ -1258,5 +1258,11 @@
   "kernel.audit.letter.send": "寄出发件",
   "kernel.audit.letter.receive": "收下来件",
   "kernel.audit.letter.reply": "写回件",
-  "kernel.audit.letter.replied": "收下回件"
+  "kernel.audit.letter.replied": "收下回件",
+  "kernel.error.invalid.tooNew.package": "这个文件是用更新的 OneDesk 做的（文件格式第 {format} 版，这里只认得到第 {known} 版）。请先更新 OneDesk 再打开。",
+  "kernel.error.invalid.tooNew.card": "这张身份卡是更新的 OneDesk 做的（第 {format} 版，这里只认得到第 {known} 版）。请先更新 OneDesk 再导入。",
+  "kernel.error.invalid.tooNew.signature": "这个文件的签名是更新的 OneDesk 才认得的写法。请先更新 OneDesk。",
+  "kernel.error.reason.blobMismatch": "包里有一个文件的内容和它的编号对不上：这个包被改过或者坏了，不能导入。",
+  "kernel.error.reason.duplicateEntry": "包里同一个文件出现了两次，不能使用。",
+  "kernel.error.reason.notZip": "这不是一个 OneDesk 的包文件。"
 }
