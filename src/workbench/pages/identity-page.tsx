@@ -532,6 +532,116 @@ function RevokeDialog({ device, custodian, onClose, onDone }: { device: DeviceIn
   );
 }
 
+/** 身-10 (§9.6): the identity from before becomes the person's — pick the key (when there are several), the name, then
+ * the recovery card (must be copied). */
+function UpgradeDialog({ open, legacyName, legacyOrg, onClose, onCard }: { open: boolean; legacyName: string; legacyOrg: string; onClose: () => void; onCard: (root: string, name: string, org: string, card: RecoveryCard) => void }) {
+  const { client, actions } = useWorkbench();
+  const { t } = useI18n();
+  const plan = useQuery((c) => (open && c.identity ? c.identity.upgradePlan() : Promise.resolve(null)), [open], []);
+  const [root, setRoot] = useState("");
+  const [name, setName] = useState(legacyName);
+  const [org, setOrg] = useState(legacyOrg);
+  useEffect(() => {
+    setName(legacyName);
+    setOrg(legacyOrg);
+  }, [legacyName, legacyOrg]);
+  const keys = plan.data?.keys ?? [];
+  useEffect(() => {
+    if (!root && keys[0]) setRoot(keys[0].fingerprint);
+  }, [keys, root]);
+  const next = () =>
+    client.identity?.upgradePrepare(root).then((c) => onCard(root, name.trim() || t("identity.defaultName"), org.trim(), { ...c, name: name.trim() }), actions.fail);
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => !o && onClose()}
+      size="md"
+      title={t("upgrade.title")}
+      description={t("upgrade.body")}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("upgrade.later")}</Button>
+          <Button variant="primary" disabled={!root} onClick={() => void next()}>
+            {t("upgrade.next")}
+          </Button>
+        </>
+      }
+    >
+      <Pane gap="md">
+        {keys.length > 1 && (
+          <FormField label={t("upgrade.pick")} description={t("upgrade.pickHint")}>
+            <Select value={root} onValueChange={setRoot} options={keys.map((k) => ({ value: k.fingerprint, label: `${k.fingerprint} — ${k.workspaces.join(t("org.join"))}` }))} />
+          </FormField>
+        )}
+        <FormField label={t("identity.name")}>
+          <Input value={name} onChange={(e) => setName(e.target.value)} />
+        </FormField>
+        <FormField label={t("identity.org")}>
+          <Input value={org} onChange={(e) => setOrg(e.target.value)} />
+        </FormField>
+      </Pane>
+    </Dialog>
+  );
+}
+
+/** A recovery code typed for one action: this computer can agree from now on, or an organisation's seal comes here. */
+function CodeDialog({ open, title, body, withNumber, onClose, onCode }: { open: boolean; title: string; body: string; withNumber?: boolean; onClose: () => void; onCode: (code: string, number: string) => Promise<unknown> | undefined }) {
+  const { actions } = useWorkbench();
+  const { t } = useI18n();
+  const [code, setCode] = useState("");
+  const [number, setNumber] = useState("");
+  const [problem, setProblem] = useState<string | undefined>();
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => !o && onClose()}
+      size="sm"
+      title={title}
+      description={body}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button
+            variant="primary"
+            disabled={!code.trim() || (withNumber && !number.trim())}
+            onClick={() =>
+              void onCode(code, number)?.then(
+                () => {
+                  setCode("");
+                  onClose();
+                },
+                (e) => {
+                  const pr = problemText(t, e);
+                  if (pr) setProblem(pr);
+                  else actions.fail(e);
+                },
+              )
+            }
+          >
+            {t("join.done")}
+          </Button>
+        </>
+      }
+    >
+      <Pane gap="md">
+        {withNumber && (
+          <FormField label={t("identity.number")}>
+            <Input value={number} onChange={(e) => setNumber(e.target.value)} placeholder="XXXX-XXXX" />
+          </FormField>
+        )}
+        <CodeField
+          value={code}
+          onChange={(v) => {
+            setCode(v);
+            setProblem(undefined);
+          }}
+          problem={problem}
+        />
+      </Pane>
+    </Dialog>
+  );
+}
+
 /** Stage 2 (§1.7): the person on this computer — claim one, log in, the recovery card, my computers, organisations. */
 export function IdentityPage({ tab }: { tab: TabState }) {
   const { client, actions } = useWorkbench();
@@ -547,6 +657,10 @@ export function IdentityPage({ tab }: { tab: TabState }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [orgName, setOrgName] = useState("");
   const [orgAsk, setOrgAsk] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
+  const [codeFor, setCodeFor] = useState<"custodian" | "org" | null>(null);
+  const [rotating, setRotating] = useState(false);
+  const [rotateReason, setRotateReason] = useState("suspected");
   const save = useSavePath();
   const importer = useImportCard();
   const a = q.data;
@@ -578,29 +692,26 @@ export function IdentityPage({ tab }: { tab: TabState }) {
       reload();
       void showCard();
     }, actions.fail);
-  const upgrade = async () => {
-    const plan = await client.identity?.upgradePlan();
-    const key = plan?.keys[0];
-    if (!key) return;
-    const c = await client.identity!.upgradePrepare(key.fingerprint);
-    const legacyName = ws.data?.legacy?.name ?? "";
+  const upgradeWith = (root: string, nm: string, og: string, c: RecoveryCard) => {
+    setUpgrading(false);
     setCard({
-      card: { ...c, name: legacyName },
+      card: c,
       later: false,
       then: (answers) =>
-        void client.identity!.upgrade({ root: key.fingerprint, name: legacyName || name || t("identity.defaultName"), org: ws.data?.legacy?.org ?? "", deviceName: t("identity.defaultDevice"), answers }).then(() => {
+        void client.identity!.upgrade({ root, name: nm, org: og, deviceName: t("identity.defaultDevice"), answers }).then(() => {
           setCard(null);
           reload();
         }, actions.fail),
     });
   };
   const rotate = async () => {
+    setRotating(false);
     const c = await client.identity!.rotatePrepare();
     setCard({
       card: c,
       later: false,
       then: (answers) =>
-        void client.identity!.rotate("suspected", answers).then(() => {
+        void client.identity!.rotate(rotateReason, answers).then(() => {
           setCard(null);
           reload();
         }, actions.fail),
@@ -630,7 +741,7 @@ export function IdentityPage({ tab }: { tab: TabState }) {
         const items: MenuEntry[] = d.thisOne
           ? p?.custodian
             ? [{ key: "leave", label: t("devices.leave"), onSelect: () => void run(client.identity?.custodianLeave()) }]
-            : []
+            : [{ key: "join", label: t("devices.join"), onSelect: () => setCodeFor("custodian") }]
           : d.revokedAt == null
             ? [{ key: "revoke", label: t("devices.revoke"), icon: "ban", onSelect: () => setRevoking(d) }]
             : [];
@@ -649,7 +760,7 @@ export function IdentityPage({ tab }: { tab: TabState }) {
         ) : !p ? (
           <>
             {a.upgrade && (
-              <Banner tone="info" title={t("upgrade.title")} actions={<Button variant="primary" onClick={() => void upgrade().catch(actions.fail)}>{t("upgrade.start")}</Button>}>
+              <Banner tone="info" title={t("upgrade.title")} actions={<Button variant="primary" onClick={() => setUpgrading(true)}>{t("upgrade.start")}</Button>}>
                 {t("upgrade.body")}
               </Banner>
             )}
@@ -688,7 +799,7 @@ export function IdentityPage({ tab }: { tab: TabState }) {
                 <DropdownMenu
                   align="end"
                   items={[
-                    ...(p.custodian ? [{ key: "rotate", label: t("rotate.menu"), icon: "refresh-cw", onSelect: () => void rotate().catch(actions.fail) }] : []),
+                    ...(p.custodian ? [{ key: "rotate", label: t("rotate.menu"), icon: "refresh-cw", onSelect: () => setRotating(true) }] : []),
                     { key: "delete", label: t("identity.delete"), icon: "trash-2", onSelect: () => setConfirmDelete(true) },
                   ]}
                   trigger={<IconButton icon="ellipsis" label={t("devices.more")} />}
@@ -741,9 +852,12 @@ export function IdentityPage({ tab }: { tab: TabState }) {
                     </Button>
                   </Pane>
                 ))}
-                <Pane direction="row">
+                <Pane direction="row" gap="sm">
                   <Button icon="building-2" onClick={() => setOrgAsk(true)}>
                     {t("org.create")}
+                  </Button>
+                  <Button icon="key-round" onClick={() => setCodeFor("org")}>
+                    {t("org.joinWithCode")}
                   </Button>
                 </Pane>
               </Pane>
@@ -829,6 +943,49 @@ export function IdentityPage({ tab }: { tab: TabState }) {
           </>
         }
       />
+      <UpgradeDialog open={upgrading} legacyName={ws.data?.legacy?.name ?? ""} legacyOrg={ws.data?.legacy?.org ?? ""} onClose={() => setUpgrading(false)} onCard={upgradeWith} />
+      <CodeDialog
+        open={codeFor === "custodian"}
+        title={t("devices.join")}
+        body={t("devices.joinBody")}
+        onClose={() => setCodeFor(null)}
+        onCode={(code) => client.identity?.custodianJoin(code).then(reload)}
+      />
+      <CodeDialog
+        open={codeFor === "org"}
+        title={t("org.joinWithCode")}
+        body={t("org.joinBody")}
+        withNumber
+        onClose={() => setCodeFor(null)}
+        onCode={(code, number) => client.identity?.lookup(number).then((f) => client.identity!.orgJoin(code, f.card)).then(reload)}
+      />
+      <Dialog
+        open={rotating}
+        onOpenChange={(o) => !o && setRotating(false)}
+        size="sm"
+        title={t("rotate.title")}
+        description={t("rotate.body")}
+        footer={
+          <>
+            <Button onClick={() => setRotating(false)}>{t("common.cancel")}</Button>
+            <Button variant="danger" onClick={() => void rotate().catch(actions.fail)}>
+              {t("rotate.go")}
+            </Button>
+          </>
+        }
+      >
+        <FormField label={t("revoke.reason")}>
+          <Select
+            value={rotateReason}
+            onValueChange={setRotateReason}
+            options={[
+              { value: "suspected", label: t("rotate.suspected") },
+              { value: "lostCustodian", label: t("rotate.lostCustodian") },
+              { value: "routine", label: t("rotate.routine") },
+            ]}
+          />
+        </FormField>
+      </Dialog>
       {save.dialog}
       {importer.dialog}
     </Frame>

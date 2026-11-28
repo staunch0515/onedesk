@@ -147,7 +147,7 @@ describe("resource packages (D487 §21)", () => {
     expect(screen.getByText("Student's edition")).toBeTruthy();
     expect(screen.getByText("It comes in as a read-only copy: you can read and use it, not change it.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Import" }));
-    await waitFor(() => expect(importFn).toHaveBeenCalledWith("/p/science.odpack"));
+    await waitFor(() => expect(importFn).toHaveBeenCalledWith("/p/science.odpack", undefined));
   });
 
   it("an update says what is there now; a refusal says why and imports nothing", async () => {

@@ -1,0 +1,5 @@
+{
+  "format": 2,
+  "signed": "{\"kind\":\"org\",\"name\":\"OneDesk Sample\",\"org\":\"样本单位\",\"rootKey\":\"8c0d4f9de2f43aa1c5384e031a1f73ebca7dffbdea458fa4adac55a13cf96b1f\",\"fingerprint\":\"601D DF3D 5BB1 B916 EB52 9F0C B12E 0BDF\",\"serial\":1,\"updatedAt\":1795000000000,\"devices\":[],\"revoked\":[],\"previous\":[]}",
+  "signature": "fd131b4b0fd87390206e626e57d3b2d960c08b11ebb1672560de7969a2fd8d775b3ce3a99ff672261f9b0d4c1ce1b3fd20d857a53d69e94799d0a3d10d85c003"
+}

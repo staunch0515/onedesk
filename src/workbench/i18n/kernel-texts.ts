@@ -281,6 +281,8 @@ export const KERNEL_ERRORS: Table = {
   "invalid.unknownNumber": "kernel.error.invalid.unknownNumber",
   "invalid.notMine": "kernel.error.invalid.notMine",
   "invalid.loginExpired": "kernel.error.invalid.loginExpired",
+  "invalid.rotated": "kernel.error.invalid.rotated",
+  "invalid.prefixOwner": "kernel.error.invalid.prefixOwner",
   "invalid.badSignature": "kernel.error.invalid.badSignature",
   "invalid.badCard": "kernel.error.invalid.badCard",
   "invalid.ownCard": "kernel.error.invalid.ownCard",

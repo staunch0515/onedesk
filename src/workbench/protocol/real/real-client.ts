@@ -92,7 +92,7 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       importPreview: (folder) => call<ImportPreview>("workspace.importPreview", { folder }),
       import: (folder, fingerprint, parent) => call<ImportResult>("workspace.import", compact({ folder, fingerprint, parent })),
       packageInspect: (path) => call<PackageInfo>("package.inspect", { path }),
-      packageImport: (path) => call<PackageImportResult>("package.import", { path }),
+      packageImport: (path, acceptRoot) => call<PackageImportResult>("package.import", { path, ...(acceptRoot ? { acceptRoot } : {}) }),
     },
     refs: {
       outgoing: (id) => call<RefInfo[]>("refs.outgoing", { id }),
@@ -154,6 +154,7 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       rotate: (reason, answers, code) => call<AppIdentity>("app.identityRotate", { reason, answers, ...(code ? { code } : {}) }),
       delete: async () => void (await call("app.identityDelete", {})),
       orgCreate: (name) => call<AppIdentity>("app.orgCreate", { name }),
+      orgJoin: (code, card) => call<AppIdentity>("app.orgJoin", { code, card }),
     },
     letter: {
       inspect: (path) => call("letter.inspect", { path }),

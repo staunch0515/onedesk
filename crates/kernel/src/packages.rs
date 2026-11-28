@@ -399,7 +399,9 @@ impl Inner {
         } else if pkg.publisher == self.ws.id || pkg.publisher_key.as_deref().is_some_and(|k| self.is_mine(k)) {
             Some("ownPackage")
         } else if match (&known_key, &pkg.publisher_key) {
-            (Some(k), Some(p)) => k != p,
+            // Stage 2 (身-14): another root with a chain of key changes from the known one is the same publisher,
+            // taken once the user confirms (`rotated` below).
+            (Some(k), Some(p)) => k != p && !rotated_from(&read.signing, k),
             (Some(_), None) => true,
             _ => publisher.as_ref().is_some_and(|p| p != &pkg.publisher),
         } {
@@ -429,6 +431,10 @@ impl Inner {
             update: current.is_some(),
             current,
             refused: refused.map(String::from),
+            rotated: match (&known_key, &pkg.publisher_key) {
+                (Some(k), Some(p)) if k != p && rotated_from(&read.signing, k) => Some(true),
+                _ => None,
+            },
             signature: Some(read.signing.status().into()),
             publisher_identity: if signature { self.signed_by_signing(&read.signing, &pkg.publisher_name) } else { None },
         })
@@ -463,6 +469,10 @@ impl Inner {
         }
         if let Some(why) = &info.refused {
             return Err(err_p(ErrorCode::Invalid, &[("reason", why)]));
+        }
+        // Stage 2 (身-14): the publisher changed keys — taken only when the user said they know (`acceptRoot`).
+        if info.rotated == Some(true) && p.accept_root.as_deref() != read.signing.public_key().and_then(crate::identity::fingerprint).as_deref() {
+            return Err(err_p(ErrorCode::Invalid, &[("reason", "rotated")]));
         }
         // The images first (their rows go in with the rest); each was checked against its name as the file was read.
         let mut infos = Vec::new();
@@ -831,4 +841,12 @@ pub fn read_package_path(path: &str) -> KResult<ReadPackage> {
         return Err(invalid("badPackage"));
     }
     read_package(&std::fs::read(path).map_err(|_| not_found("file"))?)
+}
+
+/// Whether a signing's carried card says its root was once `old_key`'s (a chain of key changes, 身-14).
+fn rotated_from(s: &onedesk_formats::Signing, old_key: &str) -> bool {
+    let onedesk_formats::Signing::Valid { by: Some(b), .. } = s else { return false };
+    let Some(old) = crate::identity::fingerprint(old_key) else { return false };
+    let card = if b.org.is_some() { b.org_card.as_ref() } else { b.card.as_ref() };
+    card.and_then(|c| onedesk_formats::card2::Person::open(c).ok()).is_some_and(|p| p.relation(&old) == onedesk_formats::card2::Relation::Rotated)
 }

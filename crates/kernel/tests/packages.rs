@@ -775,3 +775,28 @@ async fn the_format_1_sample_imports() {
     let r = s.c.ok("package.import", json!({ "path": sample })).await;
     assert_eq!(r["created"], 3, "{r}");
 }
+
+/// Stage 2 (身-14): the publisher gets a new ID card (a new root, with a proof signed by the old one). A copy imported
+/// before is updated only once the reader says they know; another root without a proof stays refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_publisher_who_changed_keys_updates_a_copy_once_the_reader_knows() {
+    let (t, s, _p) = two().await;
+    let (root, _q1, _q2, _x, _blob) = book(&t).await;
+    publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "teacher", "path": file(&t, "e1.odpack") })).await;
+    s.c.ok("package.import", json!({ "path": file(&t, "e1.odpack") })).await;
+    // A new root: the new recovery code copied first.
+    let fresh = t.c.ok("app.identityRotatePrepare", json!({})).await;
+    let g: Vec<String> = serde_json::from_value(fresh["groups"].clone()).unwrap();
+    t.c.ok("app.identityRotate", json!({ "reason": "suspected", "answers": [[1, g[0]], [2, g[1]]] })).await;
+    publish(&t, "publish", &root, json!({ "edition": 2, "printing": 1, "variant": "teacher", "path": file(&t, "e2.odpack") })).await;
+    let info = s.c.ok("package.inspect", json!({ "path": file(&t, "e2.odpack") })).await;
+    assert_eq!((info["rotated"].clone(), info["refused"].clone()), (json!(true), Value::Null), "{info}");
+    let e = s.c.call("package.import", json!({ "path": file(&t, "e2.odpack") })).await.unwrap_err();
+    assert_eq!(e.params.get("reason").map(String::as_str), Some("rotated"));
+    let new_root = info["publisherIdentity"]["fingerprint"].as_str().unwrap().to_string();
+    s.c.ok("package.import", json!({ "path": file(&t, "e2.odpack"), "acceptRoot": new_root })).await;
+    // From now on the new root is the publisher: its next printing goes in without asking.
+    publish(&t, "publish", &root, json!({ "edition": 3, "printing": 1, "variant": "teacher", "path": file(&t, "e3.odpack") })).await;
+    let info = s.c.ok("package.inspect", json!({ "path": file(&t, "e3.odpack") })).await;
+    assert_eq!((info["rotated"].clone(), info["refused"].clone()), (Value::Null, Value::Null), "{info}");
+}

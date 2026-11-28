@@ -1,0 +1,17 @@
+{
+  "envelopeKey": "30b2bfbeb3488fc5d6a4f6794d58d872877e0c2a852741b6be5cf9e0365eb15e",
+  "envelopeText": "样本信封 sample envelope",
+  "note": "Format 2 samples (stage 2 §15), written once on 2026-11-28. The signing keys were never written down; the envelope's receiving key is a test key kept here so the sample can be opened.",
+  "org": {
+    "name": "OneDesk Sample",
+    "root": "601D DF3D 5BB1 B916 EB52 9F0C B12E 0BDF"
+  },
+  "person": {
+    "laptop": "E051 9844 0012 61AC 2BDC F5E1 5859 BEB7",
+    "mac": "8A85 30C7 83EB 0E56 B011 7C11 DE61 8A74",
+    "name": "Sample Person 样本",
+    "oldRoot": "112B 4A67 66CA F701 8140 CA3D 38F6 2B7C",
+    "root": "C4C8 1AC2 0576 A05E 1105 7822 B0D1 92CC",
+    "serial": 3
+  }
+}

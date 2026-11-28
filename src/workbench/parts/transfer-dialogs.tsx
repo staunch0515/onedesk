@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Badge, Banner, Button, Dialog, FormField, Input, Pane, Select, Text, useToast } from "../../design";
+import { Badge, Banner, Button, Checkbox, Dialog, FormField, Input, Pane, Select, Text, useToast } from "../../design";
 import { useI18n } from "../i18n";
 import type { ProtocolClient } from "../protocol";
 import type { LetterInfo } from "../protocol/client";
@@ -135,6 +135,7 @@ export function TransferDialogs() {
   const exportCsv = useUi((s) => s.exportCsv);
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
+  const [knowRotated, setKnowRotated] = useState(false);
 
   const close = () => {
     store.set({ transfer: null, exportCsv: null });
@@ -300,11 +301,11 @@ export function TransferDialogs() {
             <Button
               variant="primary"
               loading={busy}
-              disabled={!pkg || !!pkg.refused}
+              disabled={!pkg || !!pkg.refused || (pkg.rotated === true && !knowRotated)}
               onClick={() =>
                 void run(async () => {
                   if (transfer?.stage !== "package-preview" || !client.workspace.packageImport) return;
-                  const result = await client.workspace.packageImport(transfer.path);
+                  const result = await client.workspace.packageImport(transfer.path, transfer.info.rotated ? transfer.info.publisherIdentity?.fingerprint : undefined);
                   toast({ tone: "success", title: t("package.importDone", { title: transfer.info.title, created: result.created, updated: result.updated, removed: result.removed }) });
                   close();
                   const res = await client.resource.get(result.root);
@@ -320,6 +321,12 @@ export function TransferDialogs() {
         {pkg && (
           <Pane gap="md">
             {pkg.refused && <Banner tone="danger">{refusedText(t, pkg.refused)}</Banner>}
+            {/* Stage 2 (身-14): the publisher changed keys, with a proof from the old one. */}
+            {pkg.rotated && (
+              <Banner tone="warning" title={t("package.rotated", { publisher: pkg.publisherName })}>
+                <Checkbox checked={knowRotated} onCheckedChange={setKnowRotated} label={t("package.rotatedKnow")} />
+              </Banner>
+            )}
             <Pane direction="row" gap="xs" align="center" wrap>
               <Badge tone="neutral" icon="book-open">{t("package.edition", { edition: pkg.edition, printing: pkg.printing })}</Badge>
               <Badge tone="neutral">{t(pkg.variant === "teacher" ? "package.variant.teacher" : "package.variant.student")}</Badge>

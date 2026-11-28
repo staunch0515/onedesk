@@ -3,4 +3,8 @@
 /**
  * D487 §21 (K9): a package file chosen by the user.
  */
-export type PackagePathParams = { path: string, };
+export type PackagePathParams = { path: string, 
+/**
+ * Stage 2 (身-14): the publisher's new root the user agreed to (a key change with a proof).
+ */
+acceptRoot?: string, };

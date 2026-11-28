@@ -116,6 +116,17 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
     return () => offs.forEach((off) => off());
   }, [client, store, actions, resourceTargets, locale]);
 
+  // Stage 2 (design §0.3, §1.6): an identity from before waits to be upgraded — said once when the window opens.
+  useEffect(() => {
+    void client.identity?.get().then(
+      (a) => {
+        if (a.upgrade && !a.person) toast({ tone: "info", title: t("upgrade.toast"), description: t("upgrade.body"), duration: 120_000, action: { label: t("upgrade.start"), altText: t("identity.title"), onClick: () => actions.open(IDENTITY_TARGET) } });
+      },
+      () => undefined,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client]);
+
   // Stage 2 (design §1.2): a new computer asks to log in with this identity — on a computer that can agree, a notice.
   useEffect(
     () =>

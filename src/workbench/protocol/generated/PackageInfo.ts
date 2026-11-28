@@ -15,4 +15,8 @@ signature?: string,
 /**
  * The publisher's identity, when signed.
  */
-publisherIdentity?: SignedBy, };
+publisherIdentity?: SignedBy, 
+/**
+ * Stage 2 (身-14): the publisher of the copy here changed keys, with a proof; importing takes `acceptRoot`.
+ */
+rotated?: boolean, };

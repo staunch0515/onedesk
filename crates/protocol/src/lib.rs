@@ -2514,6 +2514,10 @@ pub struct EmbedResult {
 #[ts(export)]
 pub struct PackagePathParams {
     pub path: String,
+    /// Stage 2 (身-14): the publisher's new root the user agreed to (a key change with a proof).
+    #[serde(default)]
+    #[ts(optional)]
+    pub accept_root: Option<String>,
 }
 
 /// D487 §21 (K9): what a package holds — its title, who published it, which edition and printing, the variant
@@ -2538,6 +2542,8 @@ pub struct PackageInfo {
     pub signature: Option<String>,
     /// The publisher's identity, when signed.
     pub publisher_identity: Option<SignedBy>,
+    /// Stage 2 (身-14): the publisher of the copy here changed keys, with a proof; importing takes `acceptRoot`.
+    pub rotated: Option<bool>,
 }
 
 /// D487 §21 (K9): what an import did.

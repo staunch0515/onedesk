@@ -63,6 +63,33 @@ describe("my identity (stage 2)", () => {
     await waitFor(() => expect(identity.exportCard).toHaveBeenCalledWith("/tmp/zhang.odid"));
   });
 
+  it("upgrades an identity from before: several keys — one is picked, the name kept, the recovery card copied", async () => {
+    let id: AppIdentity = { waiting: false, upgrade: true, revoked: false, orgs: [], registry: "" };
+    const identity = {
+      get: vi.fn(async () => id),
+      workspace: vi.fn(async () => ({ ownerIsMe: false, legacy: { name: "Old Zhang", org: "School", publicKey: "ab", fingerprint: "AAAA", createdAt: 1 } })),
+      upgradePlan: vi.fn(async () => ({ keys: [{ fingerprint: "AAAA 1111", workspaces: ["Home"] }, { fingerprint: "BBBB 2222", workspaces: ["Work", "Lab"] }] })),
+      upgradePrepare: vi.fn(async (root: string) => ({ name: "", fingerprint: root, groups, madeAt: 1 })),
+      upgrade: vi.fn(async () => (id = person("Old Zhang"))),
+      loginRequests: vi.fn(async () => []),
+    };
+    renderInShell(kernelLikeClient(createMockClient({ fresh: true, quiet: true }), { identity: identity as never }), <IdentityPage tab={tab} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Upgrade now" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("Which one is you")).toBeTruthy();
+    expect((within(dialog).getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Old Zhang");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(identity.upgradePrepare).toHaveBeenCalledWith("AAAA 1111"));
+    const card = await screen.findByRole("dialog", { name: "Your recovery card" });
+    // Upgrading: the card must be copied (no “copy later”).
+    expect(within(card).queryByRole("button", { name: "Copy later" })).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "I have copied it" }));
+    const asked = within(await screen.findByRole("dialog")).getAllByText(/^Group \d+$/).map((l) => Number(l.textContent!.slice(6)));
+    within(screen.getByRole("dialog")).getAllByRole("textbox").forEach((f, i) => fireEvent.change(f, { target: { value: groups[asked[i]! - 1] } }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(identity.upgrade).toHaveBeenCalledWith(expect.objectContaining({ root: "AAAA 1111", name: "Old Zhang", org: "School" })));
+  });
+
   it("never shows the words of the machinery (stage 2 §1)", async () => {
     const identity = { get: vi.fn(async () => person("Zhang")), workspace: vi.fn(async () => ({ ownerIsMe: true })), loginRequests: vi.fn(async () => []) };
     renderInShell(kernelLikeClient(createMockClient({ fresh: true, quiet: true }), { identity: identity as never }), <IdentityPage tab={tab} />);

@@ -150,7 +150,7 @@ export interface ProtocolClient {
     /** D487 §21: what a resource package (`.odpack`) holds and whether it can be imported; changes nothing. */
     packageInspect?(path: string): Promise<PackageInfo>;
     /** D487 §21: imports a package as a read-only copy (or brings the copy up to date). */
-    packageImport?(path: string): Promise<PackageImportResult>;
+    packageImport?(path: string, acceptRoot?: string): Promise<PackageImportResult>;
   };
 
   refs: {
@@ -341,6 +341,8 @@ export interface ProtocolClient {
     rotate(reason: string, answers: Array<[number, string]>, code?: string): Promise<AppIdentity>;
     delete(): Promise<void>;
     orgCreate(name: string): Promise<AppIdentity>;
+    /** An organisation's seal brought to this computer with its recovery code (`card`: its card's text). */
+    orgJoin(code: string, card: string): Promise<AppIdentity>;
   };
 
   /** D487 §35 (K19): letter and reply files; absent in the demo. */
