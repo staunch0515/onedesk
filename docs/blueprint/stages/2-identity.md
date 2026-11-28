@@ -839,7 +839,7 @@ pub struct WorkspaceIdentity { pub person: Option<PersonInfo>, pub owner: Option
 1. 退出正在用的 OneDesk（菜单栏 **OneDesk → 退出**）。
 2. 把文件夹里的 `OneDesk.app` 拖到访达左边的 **应用程序** 里，问“要替换吗”时点 **替换**。
 3. 双击 `1 启动登记处.command`。**对的样子：** 弹出一个终端窗口，最后一行写着 `onedesk-registry: listening on 127.0.0.1:47830`。**这个窗口别关**，试完再关。
-4. 打开 OneDesk（第一次可能要右键 → 打开）。
+4. 打开 OneDesk（第一次可能要右键 → 打开）。这一版是新做的程序，macOS 可能问“OneDesk 想使用你钥匙串里的……”：输入开机密码，点 **始终允许**（你以前的身份钥匙是旧版程序存的，新版第一次读要你同意一次）。
 
 ### 第 1 件：把你现在的身份升上来（约 3 分钟）
 

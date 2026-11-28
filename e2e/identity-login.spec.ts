@@ -59,7 +59,11 @@ test.afterAll(async () => {
   if (base) rmSync(base, { recursive: true, force: true });
 });
 
-const shot = (page: Page, name: string) => page.screenshot({ path: path.join(SHOTS, `identity-login-${name}.png`) });
+// After the dialogs' opening animation.
+const shot = async (page: Page, name: string) => {
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: path.join(SHOTS, `identity-login-${name}.png`) });
+};
 async function open(page: Page, h: Host) {
   await openKernel(page, h);
   await page.goto(page.url() + "&lang=zh-CN");
