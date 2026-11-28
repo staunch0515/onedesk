@@ -123,7 +123,7 @@ impl Inner {
             person: person.as_ref().filter(|_| matches!(joined, Some(Ok(())) | Some(Err(IdError::DeviceRevoked)))).map(|p| person_info(p, Some(&store), this.as_deref())),
             this_device,
             waiting: matches!(joined, Some(Err(IdError::NotJoined))),
-            upgrade: person.is_none() && !store.legacy_keys().map_err(id_error)?.is_empty(),
+            upgrade: person.is_none() && !store.legacy_workspaces().map_err(id_error)?.is_empty(),
             revoked: matches!(joined, Some(Err(IdError::DeviceRevoked))),
             orgs,
             registry: store.registry().server,

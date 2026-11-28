@@ -324,10 +324,14 @@ impl Store {
         [ME, DEVICE_FILE].iter().filter_map(|f| std::fs::metadata(self.dir.join(f)).ok()?.modified().ok()).max()
     }
 
-    /// Whether this device holds the root key.
+    /// Whether a keychain account is there, by its name (the value not read: macOS asks nothing).
+    fn has(&self, account: &str) -> bool {
+        self.secrets.0.list(account).is_ok_and(|v| v.iter().any(|a| a == account))
+    }
+
+    /// Whether this device holds the root key (by the account's name; signing with it checks the key itself, `root`).
     pub fn custodian(&self) -> bool {
-        let (Ok(Some(seed)), Some(p)) = (self.seed(ROOT_ACCOUNT), self.me()) else { return false };
-        keys::fingerprint(&hex(SigningKey::from_bytes(&seed).verifying_key().as_bytes())).as_deref() == Some(p.root.as_str())
+        self.me().is_some() && self.has(ROOT_ACCOUNT)
     }
 
     /// Organisations whose root is here.
@@ -341,7 +345,7 @@ impl Store {
             }
             if let Some(c) = read_json::<Card2>(&e.path()) {
                 if let Ok(p) = Person::open(&c) {
-                    let holds = self.seed(&org_account(&p.root)).ok().flatten().is_some();
+                    let holds = self.has(&org_account(&p.root));
                     out.push((p, holds));
                 }
             }
@@ -851,7 +855,22 @@ impl Store {
         Ok(())
     }
 
-    /// 身-10: the workspaces' keys from before (`<workspace id>/#identity`): (workspace id, seed, fingerprint).
+    /// The workspaces that have a key from before (`<workspace id>/#identity`), by the account names alone: the keys
+    /// are not read, so macOS asks nothing (only the upgrade itself reads them, once, `legacy_keys`).
+    pub fn legacy_workspaces(&self) -> IdResult<Vec<String>> {
+        Ok(self
+            .secrets
+            .0
+            .list("")
+            .map_err(IdError::Keychain)?
+            .into_iter()
+            .filter_map(|a| a.strip_suffix(LEGACY_SUFFIX).map(str::to_string))
+            .filter(|ws| !ws.contains('/') && !ws.starts_with('#'))
+            .collect())
+    }
+
+    /// 身-10: the workspaces' keys from before (`<workspace id>/#identity`): (workspace id, seed, fingerprint). Reads
+    /// each key: macOS may ask once per key (“Always Allow”) — only when upgrading.
     pub fn legacy_keys(&self) -> IdResult<Vec<(String, [u8; 32], String)>> {
         let mut out = Vec::new();
         for account in self.secrets.0.list("").map_err(IdError::Keychain)? {

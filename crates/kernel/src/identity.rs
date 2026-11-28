@@ -172,7 +172,9 @@ impl Inner {
     }
 
     fn no_person(&self) -> ProtocolError {
-        let legacy = self.identity().ok().flatten().is_some() && self.cfg.secrets.0.get(&format!("{}{}", self.ws.id, crate::person::LEGACY_SUFFIX)).ok().flatten().is_some();
+        // The account's name only (reading the key would make macOS ask).
+        let account = format!("{}{}", self.ws.id, crate::person::LEGACY_SUFFIX);
+        let legacy = self.identity().ok().flatten().is_some() && self.cfg.secrets.0.list(&account).ok().is_some_and(|v| v.contains(&account));
         invalid(if legacy { "notUpgraded" } else { "noIdentity" })
     }
 
