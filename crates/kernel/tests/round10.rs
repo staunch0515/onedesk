@@ -441,9 +441,9 @@ async fn with_thousands_of_packages_the_first_answers_do_not_look_at_every_plugi
         let m = json!({ "id": id, "version": "0.1.0", "apiVersion": "2", "name": "n", "icon": "box", "main": "main.js" }).to_string();
         std::fs::write(dir.join("manifest.json"), &m).unwrap();
         std::fs::write(dir.join("main.js"), "export default { activate() {} };").unwrap();
-        entries.push(json!({ "dir": format!("{id}/0.1.0"), "mtime": 0, "size": m.len(), "manifest": m }));
+        entries.push(json!({ "dir": format!("{id}/0.1.0"), "mtime": 0, "size": m.len(), "manifest": m, "signing": { "status": "unsigned" } }));
     }
-    std::fs::write(root.join(".index"), serde_json::to_vec(&json!({ "version": 1, "entries": entries })).unwrap()).unwrap();
+    std::fs::write(root.join(".index"), serde_json::to_vec(&json!({ "version": 2, "entries": entries })).unwrap()).unwrap();
     let ws = tmp.path().join("ws");
     // First open registers the packages; the second is the start that has to be quick.
     onedesk_kernel::Kernel::open(&ws, &root, test_config()).unwrap().shutdown();

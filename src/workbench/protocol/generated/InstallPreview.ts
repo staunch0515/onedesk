@@ -2,6 +2,7 @@
 import type { Label } from "./Label";
 import type { PluginPermission } from "./PluginPermission";
 import type { PluginProvides } from "./PluginProvides";
+import type { PluginSigning } from "./PluginSigning";
 import type { ProtocolError } from "./ProtocolError";
 
 /**
@@ -32,4 +33,17 @@ addedPermissions: Array<string>, provides: PluginProvides,
  * Fingerprint of this package's permission list (D312); sent back with the install and the
  * confirmation so the user confirms exactly what was shown.
  */
-fingerprint: string, };
+fingerprint: string, 
+/**
+ * Stage 1 (D-5): the package's signature.
+ */
+signing?: PluginSigning, 
+/**
+ * Stage 1 (D-5): how it stands to the publisher recorded for this plugin: `first` (the first signed version),
+ * `same`, `firstSigned` (earlier versions were unsigned), `unsigned` (installed from this computer unsigned).
+ */
+publisher?: string, 
+/**
+ * Stage 1 (D-6): the programs it runs on this computer, each `name` or `name → folder, folder…` (none: none).
+ */
+programs?: Array<string>, };

@@ -29,7 +29,9 @@ const preview: InstallPreview = {
 
 describe("programs permission", () => {
   it("parses names and marks the plugin's own", () => {
-    expect(parsePrograms("echo, hello (plugin)")).toEqual([{ name: "echo", bundled: false }, { name: "hello", bundled: true }]);
+    expect(parsePrograms("echo, hello (plugin)")).toEqual([{ name: "echo", bundled: false, folders: [] }, { name: "hello", bundled: true, folders: [] }]);
+    // Stage 1 (D-6): the folders a system program is also looked for in belong to it.
+    expect(parsePrograms("psql, psql in /opt/a/bin, psql in /usr/x, ssh")).toEqual([{ name: "psql", bundled: false, folders: ["/opt/a/bin", "/usr/x"] }, { name: "ssh", bundled: false, folders: [] }]);
     expect(parsePrograms(undefined)).toEqual([]);
   });
 
@@ -38,7 +40,7 @@ describe("programs permission", () => {
     const client = kernelLikeClient(createMockClient({ fresh: true, quiet: true }), { app: app as never });
     const { store } = renderInShell(client, <InstallDialogs />);
     await act(async () => inspectFolder(client, store, "/pkg"));
-    expect(await screen.findByText("It runs external programs, and those programs can reach everything on this computer that you can reach.")).toBeTruthy();
+    expect(await screen.findByText("This plugin runs programs on this computer, outside the sandbox.")).toBeTruthy();
     expect(screen.getByText("hello")).toBeTruthy();
     expect(screen.getByText("from the plugin")).toBeTruthy();
   });

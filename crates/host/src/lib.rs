@@ -30,6 +30,7 @@ pub mod install;
 pub mod mcp_socket;
 pub mod open_link;
 pub mod plugins;
+pub mod publishers;
 pub mod socket_path;
 pub mod unpack;
 pub mod workspaces;
@@ -342,7 +343,16 @@ fn refresh_index(plugin_root: &Path, builtin: &[String]) {
         eprintln!("onedesk-host: could not refresh plugins/.index: {e}");
         // A stale index would hide changes from the kernel; without one it scans the folders itself.
         let _ = std::fs::remove_file(plugin_root.join(index::FILE_NAME));
+        return;
     }
+    // Stage 1 (D-5, design §4.4): signed versions of plugins without a publisher record get one (the first start of
+    // stage 1; a package copied in by hand).
+    publishers::record_from_index(plugin_root, &index::signings(plugin_root), &builtin_ids(builtin));
+}
+
+/// The ids of the built-in packages (`<id>@<version>` → `<id>`).
+fn builtin_ids(builtin: &[String]) -> Vec<String> {
+    builtin.iter().filter_map(|b| b.split_once('@').map(|(id, _)| id.to_string())).collect()
 }
 
 /// One running worker: its connection state, restart count and the task that watches it.
@@ -582,7 +592,7 @@ impl Host {
         // D456: a package file is unpacked first; the worker looks at the unpacked folder, which is then deleted.
         let unpacked = self.unpack_if_file(&folder.folder)?;
         let path = unpacked.as_ref().map(|u| u.root.to_string_lossy().into_owned()).unwrap_or(folder.folder);
-        self.forward(client, "plugin.inspect", json!({ "folder": path })).await
+        self.forward(client, "plugin.inspect", json!({ "folder": path, "request": folder.request })).await
     }
 
     /// D456: when `path` is a package file (`.odplugin`/`.zip`), unpacks it into `plugins/.tmp/unpacked-…` and
@@ -649,7 +659,7 @@ impl Host {
                 && preview["version"].as_str() == Some(wanted.version.as_str())
                 && preview["fingerprint"].as_str() == Some(wanted.fingerprint.as_str())
         };
-        let seen = self.forward(client, "plugin.inspect", json!({ "folder": wanted.folder })).await?;
+        let seen = self.forward(client, "plugin.inspect", json!({ "folder": wanted.folder, "request": wanted.request })).await?;
         if !same(&seen) {
             return Err(invalid(if seen.get("valid").and_then(Value::as_bool) == Some(true) { "changedSinceInspect" } else { "notValid" }));
         }
@@ -666,7 +676,7 @@ impl Host {
             return Err(if e.kind() == std::io::ErrorKind::InvalidInput { invalid("symlink") } else { err(ErrorCode::Internal, format!("copy plugin: {e}")) });
         }
         // What is about to be installed is the copy, so that is what gets looked at.
-        let copy = match self.forward(client, "plugin.inspect", json!({ "folder": tmp })).await {
+        let copy = match self.forward(client, "plugin.inspect", json!({ "folder": tmp, "request": wanted.request })).await {
             Ok(v) => v,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&tmp);
@@ -677,10 +687,22 @@ impl Host {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(invalid("changedSinceInspect"));
         }
+        // Stage 1 (D-5, kernel design K19): the main process checks the copy's signature itself, by the rule table,
+        // and it must be what the user was shown.
+        let signing = onedesk_kernel::publishers::signing_of_folder(&tmp);
+        if let Err(e) = self.signature_rules(client, &plugin_root, &wanted, &signing).await {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
         let placed = std::fs::create_dir_all(dest.parent().expect("has parent")).and_then(|_| std::fs::rename(&tmp, &dest));
         if let Err(e) = placed {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(err(ErrorCode::Internal, format!("install plugin: {e}")));
+        }
+        // A signed plugin without a publisher: this one's from now on (before the rescan, which loads by it).
+        if let onedesk_formats::Signing::Valid { public_key, fingerprint, name } = &signing {
+            let installed = index::signings(&plugin_root).remove(&wanted.id).unwrap_or_default();
+            publishers::record_install(&plugin_root, &wanted.id, &wanted.version, public_key, fingerprint, name, &installed);
         }
         // The files are installed whatever comes next. A rescan or confirmation that fails (for example the
         // automatic switch to this version could not take over a resource) is reported next to the result,
@@ -694,6 +716,32 @@ impl Host {
             None => json!({ "plugin": wanted.id, "version": wanted.version }),
             Some(w) => json!({ "plugin": wanted.id, "version": wanted.version, "warning": w }),
         })
+    }
+
+    /// Stage 1 (D-5, design §4.5): the rule table for a copy about to be installed, from what only the main process
+    /// knows (the built-in list, the publisher records, the signature it checked itself); the request's requester comes
+    /// from the worker's list of open requests (none found: the user's own install).
+    async fn signature_rules(&self, client: Option<&str>, plugin_root: &Path, wanted: &AppInstallParams, signing: &onedesk_formats::Signing) -> Result<(), ProtocolError> {
+        use onedesk_kernel::publishers::{decide, Source};
+        let ids = builtin_ids(&self.builtin.lock().unwrap().clone());
+        let source = match &wanted.request {
+            None => Source::Local,
+            Some(r) => {
+                let list = self.forward(client, "plugin.installRequests", json!({})).await.unwrap_or(Value::Null);
+                let requester = list.as_array().into_iter().flatten().find(|q| q["id"].as_str() == Some(r.as_str())).and_then(|q| q["plugin"].as_str()).map(str::to_string);
+                match requester {
+                    Some(p) => Source::Request { builtin: ids.contains(&p) },
+                    None => Source::Local,
+                }
+            }
+        };
+        let record = publishers::record(plugin_root, &wanted.id);
+        let unsigned_installed = index::signings(plugin_root).get(&wanted.id).is_some_and(|v| v.iter().any(|(_, s)| s.status == "unsigned"));
+        decide(ids.contains(&wanted.id), signing, record.as_ref(), source, unsigned_installed).map_err(|r| r.to_error())?;
+        if signing.public_key() != wanted.public_key.as_deref() {
+            return Err(invalid("changedSinceInspect"));
+        }
+        Ok(())
     }
 
     /// `app.removePlugin`: move the version to `plugins/.removed/<id>/<version>-<time>`, rescan.

@@ -171,6 +171,28 @@ impl Inner {
         SignedBy { name: name.to_string(), fingerprint: fp, known }
     }
 
+    /// Stage 1 (D-5): a plugin package's signature as the confirmation and the plugin page show it: who the key is here
+    /// and, when it is in the contacts, the name kept there.
+    pub(crate) fn plugin_signing(&self, s: &onedesk_formats::Signing) -> PluginSigning {
+        match s {
+            onedesk_formats::Signing::Unsigned => PluginSigning { status: "unsigned".into(), ..Default::default() },
+            onedesk_formats::Signing::Invalid { why } => PluginSigning { status: "invalid".into(), problem: Some(why.code().into()), ..Default::default() },
+            onedesk_formats::Signing::Valid { public_key, fingerprint, name } => {
+                let who = self.signed_by(public_key, name);
+                let contact_name = self.read(|c| contact_with(c, fingerprint)).ok().flatten().and_then(|id| self.read(|c| store::get(c, &id)).ok().flatten()).map(|r| r.name);
+                PluginSigning {
+                    status: "valid".into(),
+                    public_key: Some(public_key.clone()),
+                    fingerprint: Some(fingerprint.clone()),
+                    name: Some(name.clone()),
+                    known: Some(who.known),
+                    contact_name,
+                    problem: None,
+                }
+            }
+        }
+    }
+
     /* ------------------------------------------------------------------ RPCs */
 
     pub(crate) async fn handle_identity(&self, m: &str, params: Value) -> KResult<Value> {

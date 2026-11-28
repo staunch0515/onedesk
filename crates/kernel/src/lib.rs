@@ -53,6 +53,7 @@ pub mod identity;
 pub mod letters;
 pub mod policy;
 pub mod proposals;
+pub mod publishers;
 pub mod refs;
 pub mod sandbox;
 pub mod store;

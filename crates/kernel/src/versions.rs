@@ -33,7 +33,7 @@ pub const METHODS: &[&str] = &[
 impl Inner {
     pub async fn handle4(&self, m: &str, params: Value) -> Option<KResult<Value>> {
         Some(match m {
-            M::PLUGIN_INSPECT => parse::<PluginFolderRef>(params).and_then(|p| to_value(self.inspect(&p.folder))),
+            M::PLUGIN_INSPECT => parse::<PluginFolderRef>(params).and_then(|p| to_value(self.inspect_for(&p.folder, p.request.as_deref()))),
             M::PLUGIN_RESCAN => match parse::<PluginRescanParams>(params) {
                 Ok(p) => self.rescan(&p.builtin).await.map(|_| Value::Null),
                 Err(e) => Err(e),
@@ -179,8 +179,23 @@ impl Inner {
 
     /* ---------------------------------------------------------------- inspect, rescan (D298) */
 
-    /// Reads and checks a package folder; changes nothing (the main process copies).
-    pub fn inspect(&self, folder: &str) -> InstallPreview {
+    /// Stage 1 (D-5): whether `id` is the id of a plugin that comes with OneDesk.
+    pub fn builtin_id(&self, id: &str) -> bool {
+        self.cfg.builtin.iter().any(|b| b.split_once('@').is_some_and(|(i, _)| i == id))
+    }
+
+    /// Stage 1 (D-5): where an install comes from: the request it is for (another plugin asked) or the user.
+    pub fn install_source(&self, request: Option<&str>) -> crate::publishers::Source {
+        let requester = request.and_then(|r| self.install_requests().into_iter().find(|q| q.id == r)).map(|q| q.plugin);
+        match requester {
+            Some(p) => crate::publishers::Source::Request { builtin: self.builtin_id(&p) },
+            None => crate::publishers::Source::Local,
+        }
+    }
+
+    /// Reads and checks a package folder; changes nothing (the main process copies). `request`: the install request it
+    /// is for when another plugin asked (stage 1: its package must be signed).
+    pub fn inspect_for(&self, folder: &str, request: Option<&str>) -> InstallPreview {
         let mut pv = InstallPreview {
             valid: false,
             problem: None,
@@ -195,6 +210,9 @@ impl Inner {
             added_permissions: vec![],
             provides: PluginProvides::default(),
             fingerprint: String::new(),
+            signing: None,
+            publisher: None,
+            programs: None,
         };
         let dir = std::path::Path::new(folder);
         if !dir.is_absolute() || !dir.is_dir() {
@@ -236,6 +254,19 @@ impl Inner {
             result_tabs: m.contributes.pages.iter().flat_map(|pg| pg.result_tabs.iter().map(|t| p.label(&t.label))).collect(),
             other: m.contributes.commands.iter().map(|c| p.label(&c.label)).collect(),
         };
+        pv.programs = Some(p.program_list()).filter(|l| !l.is_empty());
+        // Stage 1 (D-5, design §4.5): the signature and the rules of the publisher recorded for this plugin.
+        pv.signing = Some(self.plugin_signing(&p.signing));
+        let record = crate::publishers::read(self.registry.root()).and_then(|r| r.plugins.get(&p.id).cloned());
+        let unsigned_installed = self.registry.versions(&p.id).iter().any(|v| v.signing == onedesk_formats::Signing::Unsigned);
+        match crate::publishers::decide(self.builtin_id(&p.id), &p.signing, record.as_ref(), self.install_source(request), unsigned_installed) {
+            Ok(relation) => pv.publisher = Some(relation.to_string()),
+            Err(r) if pv.valid => {
+                pv.valid = false;
+                pv.problem = Some(r.to_error());
+            }
+            Err(_) => {}
+        }
         pv.id = p.id;
         pv.version = p.version;
         pv
@@ -557,6 +588,8 @@ impl Inner {
                     // D312: each version's own permissions, and the fingerprint to confirm them.
                     permissions: p.permission_list(|_| self.version_confirmed(p)),
                     fingerprint: perm_fingerprint(&p.permissions()),
+                    signing: Some(self.plugin_signing(&p.signing)),
+                    programs: Some(p.runs_programs()),
                 })
             })
             .collect()

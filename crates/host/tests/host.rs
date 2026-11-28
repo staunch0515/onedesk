@@ -1020,3 +1020,203 @@ async fn d450_waiting_for_a_locked_workspace_does_not_block_other_operations() {
     assert!(tokio::time::timeout(Duration::from_secs(10), waiting).await.expect("bind finishes once the lock is free").unwrap().is_ok());
     host.shutdown().await;
 }
+
+/* ------------------------------------------------------------------ stage 1 (D-5): signatures checked at install */
+
+struct Key(ed25519_dalek::SigningKey);
+
+impl Key {
+    fn new(seed: u8) -> Key {
+        Key(ed25519_dalek::SigningKey::from_bytes(&[seed; 32]))
+    }
+    fn public(&self) -> String {
+        onedesk_formats::keys::hex(self.0.verifying_key().as_bytes())
+    }
+}
+
+impl onedesk_formats::keys::Signer for Key {
+    fn public_key(&self) -> String {
+        self.public()
+    }
+    fn name(&self) -> String {
+        format!("Signer {}", &self.public()[..4])
+    }
+    fn sign(&self, message: &[u8]) -> Result<String, onedesk_formats::FormatError> {
+        use ed25519_dalek::Signer;
+        Ok(onedesk_formats::keys::hex(&self.0.sign(message).to_bytes()))
+    }
+}
+
+/// Signs the package folder `dir` (its `signature.json`, over every other file).
+fn sign(dir: &Path, key: &Key) {
+    let _ = std::fs::remove_file(dir.join("signature.json"));
+    let files = onedesk_formats::plugin::read_folder(dir, 1 << 20).unwrap();
+    let m: Value = serde_json::from_slice(&files.iter().find(|(p, _)| p == "manifest.json").unwrap().1).unwrap();
+    let sig = onedesk_formats::plugin::sign_files(m["id"].as_str().unwrap(), m["version"].as_str().unwrap(), &files, key).unwrap();
+    std::fs::write(dir.join("signature.json"), sig).unwrap();
+}
+
+/// A fresh package folder `<tmp>/pkg-<id>-<version>`, signed by `key` when given.
+fn signed_package(tmp: &Path, id: &str, version: &str, key: Option<&Key>) -> PathBuf {
+    let dir = tmp.join(format!("pkg-{id}-{version}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    package(&dir, id, version);
+    if let Some(k) = key {
+        sign(&dir, k);
+    }
+    dir
+}
+
+/// Installs `pkg` as the interface would after the user confirmed it: with the key the confirmation showed.
+async fn install(host: &Host, pkg: &Path, shown_key: Option<&Key>, request: Option<&str>) -> Result<Value, onedesk_protocol::ProtocolError> {
+    let mut wanted = confirmed(host, pkg).await;
+    if let Some(k) = shown_key {
+        wanted["publicKey"] = json!(k.public());
+    }
+    if let Some(r) = request {
+        wanted["request"] = json!(r);
+    }
+    host.request(None, "app.installPlugin", wanted).await
+}
+
+fn publishers_file(tmp: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(tmp.join("data/plugins/.publishers.json")).unwrap_or_else(|_| "null".into())).unwrap()
+}
+
+fn installed(tmp: &Path, id: &str, version: &str) -> bool {
+    tmp.join("data/plugins").join(id).join(version).is_dir()
+}
+
+fn tmp_is_empty(tmp: &Path) -> bool {
+    std::fs::read_dir(tmp.join("data/plugins/.tmp")).map(|rd| rd.count()).unwrap_or(0) == 0
+}
+
+#[tokio::test]
+async fn a_package_changed_after_signing_or_with_a_file_more_or_less_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = start(tmp.path()).await;
+    let k = Key::new(1);
+    type Change = fn(&Path);
+    let cases: [(&str, Change); 3] = [
+        ("1.0.0", |d| std::fs::write(d.join("main.js"), "export default { changed: 1 };").unwrap()),
+        ("1.0.1", |d| std::fs::write(d.join("extra.js"), "x").unwrap()),
+        ("1.0.2", |d| std::fs::remove_file(d.join("locales/en-US.json")).unwrap()),
+    ];
+    for (version, change) in cases {
+        let pkg = signed_package(tmp.path(), "org.test.signed", version, Some(&k));
+        change(&pkg);
+        let e = install(&host, &pkg, Some(&k), None).await.unwrap_err();
+        assert_eq!(reason(&e), "badSignature", "{version}");
+        assert!(!installed(tmp.path(), "org.test.signed", version));
+        assert!(tmp_is_empty(tmp.path()));
+    }
+    assert_eq!(rescans(tmp.path()), 0);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn later_versions_must_come_from_the_same_publisher_and_stay_signed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = start(tmp.path()).await;
+    let (k, k2) = (Key::new(1), Key::new(2));
+    let id = "org.test.pub";
+    install(&host, &signed_package(tmp.path(), id, "0.1.0", Some(&k)), Some(&k), None).await.unwrap();
+    let p = publishers_file(tmp.path());
+    assert_eq!((p["plugins"][id]["publicKey"].as_str(), p["plugins"][id]["firstVersion"].as_str()), (Some(k.public().as_str()), Some("0.1.0")), "{p}");
+    install(&host, &signed_package(tmp.path(), id, "0.2.0", Some(&k)), Some(&k), None).await.unwrap();
+    let e = install(&host, &signed_package(tmp.path(), id, "0.3.0", Some(&k2)), Some(&k2), None).await.unwrap_err();
+    assert_eq!(reason(&e), "otherPublisher");
+    assert_eq!(e.params.get("fingerprint").map(String::as_str), onedesk_formats::keys::fingerprint(&k.public()).as_deref(), "names the publisher on record");
+    let e = install(&host, &signed_package(tmp.path(), id, "0.4.0", None), None, None).await.unwrap_err();
+    assert_eq!(reason(&e), "signedBefore");
+    assert!(installed(tmp.path(), id, "0.2.0") && !installed(tmp.path(), id, "0.3.0") && !installed(tmp.path(), id, "0.4.0"));
+    // Removing every version does not forget who publishes it.
+    for v in ["0.1.0", "0.2.0"] {
+        host.request(None, "app.removePlugin", json!({ "plugin": id, "version": v })).await.unwrap();
+    }
+    let e = install(&host, &signed_package(tmp.path(), id, "0.5.0", Some(&k2)), Some(&k2), None).await.unwrap_err();
+    assert_eq!(reason(&e), "otherPublisher");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn from_unsigned_to_signed_is_allowed_once_and_then_only_that_publisher() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = start(tmp.path()).await;
+    let k = Key::new(3);
+    let id = "org.test.late";
+    install(&host, &signed_package(tmp.path(), id, "0.1.0", None), None, None).await.unwrap();
+    assert!(publishers_file(tmp.path())["plugins"].get(id).is_none(), "unsigned: no record");
+    install(&host, &signed_package(tmp.path(), id, "0.2.0", Some(&k)), Some(&k), None).await.unwrap();
+    let p = publishers_file(tmp.path());
+    assert_eq!(p["plugins"][id]["publicKey"], k.public().as_str());
+    assert_eq!(p["plugins"][id]["unsignedUpTo"], "0.1.0", "the unsigned version from before stays usable");
+    let e = install(&host, &signed_package(tmp.path(), id, "0.3.0", None), None, None).await.unwrap_err();
+    assert_eq!(reason(&e), "signedBefore");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unsigned_package_another_plugin_asks_for_is_refused_unless_a_builtin_plugin_asks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = start(tmp.path()).await;
+    let ws = tmp.path().join("data/workspaces/default");
+    let req = |id: &str, plugin: &str, folder: &Path| json!({ "id": id, "plugin": plugin, "pluginName": "P", "folder": folder, "at": 0 });
+    let a = signed_package(tmp.path(), "org.test.asked", "1.0.0", None);
+    let b = signed_package(tmp.path(), "org.test.asked2", "1.0.0", None);
+    std::fs::write(ws.join("install-requests.json"), json!([req("r1", "org.test.other", &a), req("r2", "org.test.alpha", &b)]).to_string()).unwrap();
+    let e = install(&host, &a, None, Some("r1")).await.unwrap_err();
+    assert_eq!(reason(&e), "unsignedRequest");
+    assert!(!installed(tmp.path(), "org.test.asked", "1.0.0"));
+    // The built-in plugin (the market) asking: allowed, like the user's own.
+    install(&host, &b, None, Some("r2")).await.unwrap();
+    // Signed: any plugin may ask.
+    let k = Key::new(4);
+    let c = signed_package(tmp.path(), "org.test.asked3", "1.0.0", Some(&k));
+    std::fs::write(ws.join("install-requests.json"), json!([req("r3", "org.test.other", &c)]).to_string()).unwrap();
+    install(&host, &c, Some(&k), Some("r3")).await.unwrap();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_key_shown_must_be_the_copys_and_builtin_ids_come_only_with_onedesk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = start(tmp.path()).await;
+    let (k, k2) = (Key::new(5), Key::new(6));
+    // Looked at while signed by one key, installed while signed by another.
+    let pkg = signed_package(tmp.path(), "org.test.swap", "1.0.0", Some(&k));
+    let e = install(&host, &pkg, Some(&k2), None).await.unwrap_err();
+    assert_eq!(reason(&e), "changedSinceInspect");
+    let e = install(&host, &pkg, None, None).await.unwrap_err();
+    assert_eq!(reason(&e), "changedSinceInspect", "shown as unsigned, signed now");
+    assert!(!installed(tmp.path(), "org.test.swap", "1.0.0") && tmp_is_empty(tmp.path()));
+    // org.test.alpha is built in.
+    let e = install(&host, &signed_package(tmp.path(), "org.test.alpha", "0.2.0", Some(&k)), Some(&k), None).await.unwrap_err();
+    assert_eq!(reason(&e), "builtinPlugin");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_first_start_records_the_publishers_of_what_is_installed_one_key_each() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (k, k2) = (Key::new(7), Key::new(8));
+    let plugins = tmp.path().join("data/plugins");
+    for (id, v, key) in [("org.test.one", "1.0.0", Some(&k)), ("org.test.one", "1.1.0", Some(&k)), ("org.test.two", "1.0.0", Some(&k)), ("org.test.two", "2.0.0", Some(&k2)), ("org.test.none", "1.0.0", None)] {
+        let dir = plugins.join(id).join(v);
+        package(&dir, id, v);
+        if let Some(key) = key {
+            sign(&dir, key);
+        }
+    }
+    let host = start(tmp.path()).await;
+    let p = publishers_file(tmp.path());
+    assert_eq!((p["plugins"]["org.test.one"]["publicKey"].as_str(), p["plugins"]["org.test.one"]["firstVersion"].as_str()), (Some(k.public().as_str()), Some("1.0.0")), "{p}");
+    assert!(p["plugins"].get("org.test.two").is_none(), "two keys: not recorded");
+    assert!(p["plugins"].get("org.test.none").is_none() && p["plugins"].get("org.test.alpha").is_none());
+    // The index keeps each version's signature.
+    let index: Value = serde_json::from_str(&std::fs::read_to_string(plugins.join(".index")).unwrap()).unwrap();
+    assert_eq!(index["version"], 2);
+    let one = index["entries"].as_array().unwrap().iter().find(|e| e["dir"] == "org.test.one/1.0.0").unwrap();
+    assert_eq!(one["signing"]["status"], "valid");
+    host.shutdown().await;
+}

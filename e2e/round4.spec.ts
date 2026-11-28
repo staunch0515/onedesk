@@ -85,6 +85,24 @@ async function newSample(page: Page, name: string, text: string) {
 }
 const bodyOf = async (page: Page, id: string) => (await call<{ body: Record<string, unknown>; state: string; pluginVersion?: string }>(page, "resource.get", { id }));
 
+/**
+ * Stage 1 (D-5): this harness hands every official plugin to the app as built in, and a built-in plugin's id takes no
+ * package from outside (`builtinPlugin`). A newer version of such a plugin is placed in the plugin folder by hand, as
+ * an update of OneDesk would, then confirmed like an install: rescan, confirm the permissions (which switches to it).
+ */
+async function placeByHand(page: Page, folder: string, data: string) {
+  const m = JSON.parse(readFileSync(path.join(folder, "manifest.json"), "utf8")) as { id: string; version: string };
+  cpSync(folder, path.join(data, "plugins", m.id, m.version), { recursive: true });
+  await call(page, "plugin.rescan", { builtin: [] });
+  const v = (await call<{ versions: { version: string; fingerprint: string }[] }>(page, "plugin.get", { plugin: m.id })).versions.find((x) => x.version === m.version)!;
+  await call(page, "plugin.confirmPermissions", { plugin: m.id, version: m.version, fingerprint: v.fingerprint });
+}
+
+const openPlugin = async (page: Page, name: string) => {
+  await showTree(page, "Plugins");
+  await treeItem(page, pluginNode(name)).click();
+};
+
 /** Opens the install dialog from the plugin tree toolbar and looks inside a folder. */
 async function lookInside(page: Page, folder: string) {
   await showTree(page, "Plugins");
@@ -99,12 +117,15 @@ test("install sample 0.2.0: the dialog lists permissions and marks the new one; 
   await openKernel(page, host);
   await lookInside(page, path.join(FIXTURES, "org.onedesk.sample/0.2.0"));
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("0.2.0");
-  await expect(dialog).toContainText("example.com");
-  await expect(dialog.getByText("New", { exact: true })).toBeVisible(); // the added permission is marked
+  // Built in here: a package of it from outside is refused (stage 1, D-5).
+  await expect(dialog).toContainText("This plugin comes with OneDesk and is updated only with OneDesk.");
+  await expect(dialog.getByRole("button", { name: "Install", exact: true })).toBeDisabled();
   await shot(page, "install-dialog");
-  await dialog.getByRole("button", { name: "Install", exact: true }).click();
+  await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
+  // Placed as an update of OneDesk would; confirming its permissions lists the new one and switches.
+  await openPlugin(page, "Sample");
+  await placeByHand(page, path.join(FIXTURES, "org.onedesk.sample/0.2.0"), dataDir);
 
   await expect.poll(() => activeVersion(page, "org.onedesk.sample")).toBe("0.2.0");
   const r = await bodyOf(page, rid);
@@ -116,10 +137,6 @@ test("install sample 0.2.0: the dialog lists permissions and marks the new one; 
   await shot(page, "upgraded-resource");
 });
 
-const openPlugin = async (page: Page, name: string) => {
-  await showTree(page, "Plugins");
-  await treeItem(page, pluginNode(name)).click();
-};
 const versionRow = (page: Page, version: string) => page.getByRole("table", { name: "Versions" }).getByRole("row").filter({ hasText: version });
 
 test("version table: two versions, switch back to 0.1.0, undo the upgrade, and a restart does not upgrade again", async ({ page }) => {
@@ -161,9 +178,7 @@ test("a broken package is refused with its reason; 0.3.0 installs but its upgrad
   await page.keyboard.press("Escape");
 
   const before = { history: (await call<unknown[]>(page, "resource.history", { id: rid })).length, version: (await bodyOf(page, rid)).pluginVersion, active: await activeVersion(page, "org.onedesk.sample") };
-  await lookInside(page, path.join(FIXTURES, "org.onedesk.sample/0.3.0"));
-  await page.getByRole("dialog").getByRole("button", { name: "Install", exact: true }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await placeByHand(page, path.join(FIXTURES, "org.onedesk.sample/0.3.0"), dataDir).catch(() => undefined); // its switch fails
   await expect.poll(async () => (await versions(page, "org.onedesk.sample")).map((v) => v.version).sort()).toEqual(["0.1.0", "0.2.0", "0.3.0"]);
   // the automatic switch to 0.3.0 failed (its migrate throws): nothing moved
   expect(await activeVersion(page, "org.onedesk.sample")).toBe(before.active);
@@ -195,10 +210,8 @@ test("removing a version that resources use asks first; they show as plugin miss
   await expect(page.getByText(/not installed/i).first()).toBeVisible();
   await shot(page, "plugin-missing");
 
-  // install the removed version again from the built-in package folder
-  await lookInside(page, path.join(ROOT, "plugins-external/org.onedesk.sample"));
-  await page.getByRole("dialog").getByRole("button", { name: "Install", exact: true }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  // put the removed version back from the built-in package folder
+  await placeByHand(page, path.join(ROOT, "plugins-external/org.onedesk.sample"), dataDir);
   await expect.poll(async () => (await bodyOf(page, rid)).state).toBe("ok");
 });
 

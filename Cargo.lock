@@ -2652,6 +2652,7 @@ dependencies = [
 name = "onedesk-host"
 version = "1.1.0"
 dependencies = [
+ "ed25519-dalek",
  "futures-util",
  "libc",
  "onedesk-formats",

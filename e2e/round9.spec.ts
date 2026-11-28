@@ -110,7 +110,7 @@ async function restart(env: Record<string, string> = ENV) {
 test("cache: after start the data directory has plugins/.index that matches the installed packages; installing adds one entry", async ({ page }) => {
   await bare(page);
   const before = indexOf(dataDir);
-  expect(before.version).toBe(1);
+  expect(before.version).toBe(2); // stage 1: each entry carries its signature
   expect(before.entries.map((e) => e.dir)).toEqual(packageDirs(dataDir));
   for (const e of before.entries) expect(e.manifest, e.dir).toBe(readFileSync(path.join(dataDir, "plugins", e.dir, "manifest.json"), "utf8"));
   expect(before.entries.map((e) => e.dir)).not.toContain(`${KEEPER}/0.1.0`);

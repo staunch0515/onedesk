@@ -33,6 +33,8 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true
+# Stage 1: test packages signed with keys made in memory (already a dependency of the kernel and the format library).
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 
 [[bin]]
 name = "fake-worker"

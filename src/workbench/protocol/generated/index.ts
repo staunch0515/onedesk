@@ -112,6 +112,7 @@ export type * from "./PluginRuntime";
 export type * from "./PluginSetEnabledParams";
 export type * from "./PluginSetSettingParams";
 export type * from "./PluginSetting";
+export type * from "./PluginSigning";
 export type * from "./PluginVersion";
 export type * from "./PluginVersionParams";
 export type * from "./PolicyMerge";

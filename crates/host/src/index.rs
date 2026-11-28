@@ -1,16 +1,19 @@
 //! The manifest cache `<data_dir>/plugins/.index` (D364): written only here, read by the worker.
 //!
-//! `{ "version": 1, "entries": [ { "dir": "<id>/<version>", "mtime": <ms>, "size": <bytes>, "manifest": "<text>" } ] }`
-//! sorted by `dir`; a package whose manifest cannot be read has no `manifest` and `"error": "unreadable"`.
-//! A refresh lists `plugins/*/*/`, stats each `manifest.json` and reads only the ones that are new or whose
-//! modification time or size changed. The file is written to a temporary name and renamed. The main process
-//! does not interpret manifests.
+//! `{ "version": 2, "entries": [ { "dir": "<id>/<version>", "mtime": <ms>, "size": <bytes>, "sigMtime": <ms>,
+//! "sigSize": <bytes>, "manifest": "<text>", "signing": { "status": "valid", "publicKey": …, "fingerprint": …,
+//! "name": … } } ] }` sorted by `dir`; a package whose manifest cannot be read has no `manifest` and
+//! `"error": "unreadable"`. A refresh lists `plugins/*/*/`, stats each `manifest.json` and `signature.json` and
+//! reads only the packages that are new or where either file's modification time or size changed: the manifest's
+//! text, and (stage 1, D-5) the signature over every file of the folder. The file is written to a temporary name
+//! and renamed. The main process does not interpret manifests; a version-1 index is rebuilt.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use onedesk_kernel::publishers::{signing_of_folder, StoredSigning};
 use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = ".index";
@@ -18,17 +21,25 @@ const TMP_PREFIX: &str = ".index.tmp-";
 /// Refreshes run one at a time (two writers would race on the last rename), and each writes its own temporary file.
 static REFRESH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Entry {
     dir: String,
     mtime: u64,
     size: u64,
+    /// `signature.json`'s (0, 0 when there is none).
+    #[serde(default)]
+    sig_mtime: u64,
+    #[serde(default)]
+    sig_size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     manifest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signing: Option<StoredSigning>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -102,17 +113,18 @@ pub fn refresh_with(plugin_root: &Path, builtin: &[String], read: &mut dyn FnMut
             let manifest = dir.join("manifest.json");
             let seen = stat(&manifest);
             let (mtime, size) = seen.unwrap_or((0, 0));
+            let (sig_mtime, sig_size) = stat(&dir.join("signature.json")).unwrap_or((0, 0));
             if let Some(c) = cached.get(&key).filter(|_| !always.contains(&key)) {
                 // A missing manifest stays cached as unreadable; a file that exists but failed to read is retried.
-                let same = c.mtime == mtime && c.size == size;
-                let settled = c.manifest.is_some() || seen.is_none();
+                let same = c.mtime == mtime && c.size == size && c.sig_mtime == sig_mtime && c.sig_size == sig_size;
+                let settled = (c.manifest.is_some() && c.signing.is_some()) || seen.is_none();
                 if same && settled {
                     entries.push(c.clone());
                     out.reused += 1;
                     continue;
                 }
             }
-            let mut entry = Entry { dir: key, mtime, size, manifest: None, error: None };
+            let mut entry = Entry { dir: key, mtime, size, sig_mtime, sig_size, manifest: None, error: None, signing: None };
             let text = if seen.is_some() {
                 out.read += 1;
                 read(&manifest).ok().and_then(|b| String::from_utf8(b).ok())
@@ -120,7 +132,11 @@ pub fn refresh_with(plugin_root: &Path, builtin: &[String], read: &mut dyn FnMut
                 None
             };
             match text {
-                Some(t) => entry.manifest = Some(t),
+                Some(t) => {
+                    entry.manifest = Some(t);
+                    // Stage 1 (D-5, design §4.8): the signature over every file, once per change.
+                    entry.signing = Some(StoredSigning::from(&signing_of_folder(&dir)));
+                }
                 None => entry.error = Some("unreadable".into()),
             }
             entries.push(entry);
@@ -141,6 +157,16 @@ pub fn refresh_with(plugin_root: &Path, builtin: &[String], read: &mut dyn FnMut
         out.written = true;
     }
     Ok(out)
+}
+
+/// Every version in the index with its signing, by plugin id (what the publisher records are made from).
+pub fn signings(plugin_root: &Path) -> BTreeMap<String, Vec<(String, StoredSigning)>> {
+    let mut out: BTreeMap<String, Vec<(String, StoredSigning)>> = BTreeMap::new();
+    for (dir, e) in load(&plugin_root.join(FILE_NAME)) {
+        let (Some((id, version)), Some(s)) = (dir.split_once('/'), e.signing) else { continue };
+        out.entry(id.to_string()).or_default().push((version.to_string(), s));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -251,7 +277,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         pkg(tmp.path(), "org.a", "1.0.0", "{}");
         pkg(tmp.path(), "org.b", "1.0.0", "{}");
-        for bad in ["{ not json", r#"{"version":99,"entries":[]}"#, r#"{"version":1,"entries":"x"}"#, ""] {
+        for bad in ["{ not json", r#"{"version":99,"entries":[]}"#, r#"{"version":1,"entries":[]}"#, r#"{"version":2,"entries":"x"}"#, ""] {
             std::fs::write(tmp.path().join(FILE_NAME), bad).unwrap();
             let (r, reads) = counted(tmp.path());
             assert_eq!((r.read, r.written, reads), (2, true, 2), "for {bad:?}");
@@ -308,6 +334,21 @@ mod tests {
         assert_eq!(entries(&root).len(), 20);
         let temps: Vec<_> = std::fs::read_dir(&root).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with(TMP_PREFIX)).collect();
         assert!(temps.is_empty());
+    }
+
+    /// Stage 1 (design §4.8): each entry carries the signature, computed again when signature.json changes.
+    #[test]
+    fn the_signature_is_kept_and_checked_again_when_signature_json_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        pkg(tmp.path(), "org.a", "1.0.0", r#"{"id":"org.a","version":"1.0.0"}"#);
+        counted(tmp.path());
+        assert_eq!(entries(tmp.path())[0].signing.as_ref().map(|s| s.status.as_str()), Some("unsigned"));
+        std::fs::write(tmp.path().join("org.a/1.0.0/signature.json"), "{}").unwrap();
+        let (r, reads) = counted(tmp.path());
+        assert_eq!((r.read, reads), (1, 1), "signature.json changed: the entry is read again");
+        let s = entries(tmp.path())[0].signing.clone().unwrap();
+        assert_eq!((s.status.as_str(), s.problem.as_deref()), ("invalid", Some("schema")));
+        assert_eq!(signings(tmp.path())["org.a"][0].0, "1.0.0");
     }
 
     #[test]

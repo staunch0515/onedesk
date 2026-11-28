@@ -6,7 +6,7 @@
  * UI tests open the shell. Assertions use error codes/reasons and protocol results; UI checks use English
  * labels (locale en-US). Screenshots: docs/screenshots/round7-*.png.
  */
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -67,6 +67,18 @@ async function installPkg(page: Page, folder: string) {
   const preview = await call<Preview>(page, "app.inspectPlugin", { folder });
   await call(page, "app.installPlugin", { folder, id: preview.id, version: preview.version, fingerprint: preview.fingerprint });
   return preview;
+}
+/**
+ * Stage 1 (D-5): this harness hands every official plugin to the app as built in, and a built-in plugin's id takes no
+ * package from outside (`builtinPlugin`). A newer version of such a plugin is placed in the plugin folder by hand, as
+ * an update of OneDesk would, then confirmed like an install: rescan, confirm the permissions (which switches to it).
+ */
+async function placeByHand(page: Page, folder: string, data: string) {
+  const m = JSON.parse(readFileSync(path.join(folder, "manifest.json"), "utf8")) as { id: string; version: string };
+  cpSync(folder, path.join(data, "plugins", m.id, m.version), { recursive: true });
+  await call(page, "plugin.rescan", { builtin: [] });
+  const v = (await call<{ versions: { version: string; fingerprint: string }[] }>(page, "plugin.get", { plugin: m.id })).versions.find((x) => x.version === m.version)!;
+  await call(page, "plugin.confirmPermissions", { plugin: m.id, version: m.version, fingerprint: v.fingerprint });
 }
 type Dep = { id: string; range: string; satisfied: boolean; activeVersion?: string };
 type Detail = { id: string; enabled: boolean; versions: { version: string; active: boolean }[]; load: { state: string; message?: string }; depends?: Dep[]; dependents?: string[]; permissions: { id: string; detail: string; granted: boolean }[] };
@@ -305,7 +317,7 @@ test("undoing an upgrade that would break a dependent is refused and lists it", 
   await bare(page);
   const SAMPLE_ID = "org.onedesk.sample";
   await call(page, "page.save", { target: "new:org.onedesk.sample:query", changes: { name: "Upgrade me", "body.text": "select 1" } });
-  await installPkg(page, path.join(FIX, "org.onedesk.sample/0.2.0")); // upgrades the resource: a batch
+  await placeByHand(page, path.join(FIX, "org.onedesk.sample/0.2.0"), path.join(base, "data")); // upgrades the resource: a batch
   await installPkg(page, path.join(FIX, "com.example.sample-dep/0.1.0")); // needs sample >= 0.2.0
   const d = await call<{ lastUpgrade?: { batch: string } }>(page, "plugin.get", { plugin: SAMPLE_ID });
   expect(d.lastUpgrade?.batch).toBeTruthy();

@@ -4,4 +4,8 @@ export type PluginFolderRef = {
 /**
  * Absolute path of a folder that holds one plugin package (`manifest.json` at its top).
  */
-folder: string, };
+folder: string, 
+/**
+ * Stage 1 (D-5): the install request this is for, when another plugin asked (its package must be signed).
+ */
+request?: string, };

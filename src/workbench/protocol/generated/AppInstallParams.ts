@@ -3,4 +3,12 @@
 /**
  * `app.installPlugin` (D312): what the user saw in the confirmation, checked again after copying.
  */
-export type AppInstallParams = { folder: string, id: string, version: string, fingerprint: string, };
+export type AppInstallParams = { folder: string, id: string, version: string, fingerprint: string, 
+/**
+ * Stage 1 (D-5): the signer's key the user saw (none: unsigned); the copy must have the same.
+ */
+publicKey?: string, 
+/**
+ * Stage 1 (D-5): the install request this is for, when another plugin asked.
+ */
+request?: string, };

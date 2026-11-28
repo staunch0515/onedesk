@@ -35,6 +35,9 @@ pub fn is_package_file(path: &std::path::Path) -> bool {
     matches!(ext.as_deref(), Some(PACKAGE_EXTENSION) | Some("zip")) && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
 }
 
+/// The largest plugin package (a file, or a folder's files together).
+pub const MAX_PLUGIN_PACKAGE_BYTES: u64 = 200 * 1024 * 1024;
+
 /// The extension of a plugin package file.
 pub const PACKAGE_EXTENSION: &str = "odplugin";
 

@@ -18,6 +18,17 @@ type Ask =
   | { kind: "undo"; count: number }
   | { kind: "pick"; batch: string; modified: NamedRef[]; chosen: string[] };
 
+/** Whether version `a` is newer than `b` (numbers of a semantic version compared in turn; anything else as text). */
+function newerThan(a: string, b: string): boolean {
+  const parts = (v: string) => v.split(/[.+-]/).slice(0, 3).map((x) => Number.parseInt(x, 10));
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < 3; i++) {
+    if (Number.isNaN(x[i]!) || Number.isNaN(y[i]!)) return a > b;
+    if (x[i] !== y[i]) return x[i]! > y[i]!;
+  }
+  return false;
+}
+
 /** Plugin page (ui-spec §4, I.6): description, versions, enable switch, settings, permissions, what it provides, load status. */
 export function PluginPage({ tab, descriptor }: { tab: TabState; descriptor: PageDescriptor }) {
   const { client, actions } = useWorkbench();
@@ -104,6 +115,10 @@ export function PluginPage({ tab, descriptor }: { tab: TabState; descriptor: Pag
             </Badge>
           )}
           {(v.confirmed === false || p.unconfirmed.includes(v.version)) && <Badge tone="warning">{t("plugin.unconfirmed")}</Badge>}
+          {v.signing?.status === "valid" && <Badge tone="success">{t("signing.badgeSigned", { name: v.signing.contactName ?? v.signing.name ?? "" })}</Badge>}
+          {v.signing?.status === "unsigned" && <Badge>{t("signing.badgeUnsigned")}</Badge>}
+          {v.signing?.status === "invalid" && <Badge tone="danger">{t("signing.badgeInvalid")}</Badge>}
+          {v.programs && <Badge tone="danger">{t("programs.badge")}</Badge>}
         </Pane>
       ),
     },
@@ -249,6 +264,11 @@ export function PluginPage({ tab, descriptor }: { tab: TabState; descriptor: Pag
       <Pane grow scroll pad="md" gap="md">
         <Section title={t("plugin.about")}>
           <Pane gap="md">
+            {p.versions.some((v) => v.programs) && (
+              <Banner tone="danger" title={t("programs.warning")}>
+                {t("programs.warningBody")}
+              </Banner>
+            )}
             <Text as="p">{tx(p.description)}</Text>
             <KeyValueList
               items={[
@@ -315,6 +335,14 @@ export function PluginPage({ tab, descriptor }: { tab: TabState; descriptor: Pag
             {real && p.lastUpgrade && !p.lastUpgrade.undone && (
               <Banner tone="info" title={t("plugin.lastUpgrade", { count: p.lastUpgrade.count, from: p.lastUpgrade.from, to: p.lastUpgrade.to })} actions={<Button size="sm" onClick={() => setAsk({ kind: "undo", count: p.lastUpgrade!.count })}>{t("plugin.undoUpgrade")}</Button>} />
             )}
+            {real &&
+              p.versions
+                .filter((v) => !v.active && (v.confirmed === false || p.unconfirmed.includes(v.version)) && (!active || newerThan(v.version, active.version)))
+                .map((v) => (
+                  <Text key={`needs-${v.version}`} size="sm" tone="muted">
+                    {t(v.programs ? "plugin.needsConfirm.programs" : v.signing?.status !== "valid" ? "plugin.needsConfirm.unsigned" : "plugin.needsConfirm.permissions", { version: v.version })}
+                  </Text>
+                ))}
             <DataGrid label={t("plugin.versions")} size="regular" framed autoHeight columns={versionColumns} rows={p.versions} getRowKey={(v) => v.version} nullText="" />
           </Section>
         )}

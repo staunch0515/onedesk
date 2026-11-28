@@ -626,6 +626,8 @@ pub struct Plugin {
     pub manifest: Manifest,
     /// Locale → (key → text).
     pub locales: BTreeMap<String, BTreeMap<String, String>>,
+    /// Stage 1 (D-5): the package's signature as checked (by the main process for `.index`, else here).
+    pub signing: onedesk_formats::Signing,
 }
 
 /// Round 12 (D389): the permission id of `requires.resources: true`.
@@ -743,6 +745,24 @@ pub fn atoms_fingerprint(atoms: &BTreeSet<String>) -> String {
 impl Plugin {
     pub fn permissions(&self) -> BTreeSet<String> {
         permission_atoms(&self.manifest)
+    }
+
+    /// Stage 1 (D-6): it runs programs on this computer, outside the sandbox.
+    pub fn runs_programs(&self) -> bool {
+        !self.manifest.requires.programs.is_empty()
+    }
+
+    /// Stage 1 (D-6): the programs it runs, each `name` or `name → folder, folder…` (where else it looks for it).
+    pub fn program_list(&self) -> Vec<String> {
+        self.manifest
+            .requires
+            .programs
+            .iter()
+            .map(|p| match p.search_paths.as_deref().filter(|s| !s.is_empty()) {
+                Some(paths) => format!("{} → {}", p.name, paths.join(", ")),
+                None => p.name.clone(),
+            })
+            .collect()
     }
 
     /// Display form (`PluginPermission`): one entry per id, details joined.
@@ -961,7 +981,10 @@ pub fn load_package(dir: &Path) -> Result<Plugin, Rejection> {
 pub fn load_package_opts(dir: &Path, check_folder: bool) -> Result<Plugin, Rejection> {
     let mpath = dir.join("manifest.json");
     let bytes = std::fs::read(&mpath).map_err(|e| reject(dir, "noManifest", e.to_string()))?;
-    parse_package(dir, &bytes, check_folder)
+    let mut p = parse_package(dir, &bytes, check_folder)?;
+    // Stage 1 (D-5): its signature, from every file of the folder.
+    p.signing = crate::publishers::signing_of_folder(dir);
+    Ok(p)
 }
 
 /// Validates a package from its manifest's text (read from the folder, or from `plugins/.index`).
@@ -1289,7 +1312,7 @@ pub fn parse_package(dir: &Path, bytes: &[u8], check_folder: bool) -> Result<Plu
     m.exported_actions = exported_actions;
     m.implements = implements;
     m.uses = uses;
-    Ok(Plugin { id: m.id.clone(), version: m.version.clone(), dir: dir.to_path_buf(), manifest_hash, manifest: m, locales })
+    Ok(Plugin { id: m.id.clone(), version: m.version.clone(), dir: dir.to_path_buf(), manifest_hash, manifest: m, locales, signing: onedesk_formats::Signing::Unsigned })
 }
 
 /// A BCP 47 tag as the manifest may write it: letters, digits and `-` (not first, last or twice
@@ -1704,8 +1727,8 @@ pub struct RescanDiff {
 
 /// D364: the manifest cache the main process keeps at `<plugins>/.index` (the kernel only reads it).
 pub const INDEX_FILE: &str = ".index";
-/// The only cache format the kernel knows.
-pub const INDEX_VERSION: u64 = 1;
+/// The only cache format the kernel knows (stage 1: version 2, with each version's signature).
+pub const INDEX_VERSION: u64 = 2;
 
 #[derive(Deserialize)]
 struct IndexFile {
@@ -1722,9 +1745,12 @@ struct IndexEntry {
     manifest: Option<String>,
     #[serde(default)]
     error: Option<String>,
+    /// Stage 1: the signature as the main process checked it.
+    #[serde(default)]
+    signing: Option<crate::publishers::StoredSigning>,
 }
 
-/// `<plugins>/.index`, when it is there and readable as version 1. Missing → `None` (scan the
+/// `<plugins>/.index`, when it is there and readable as version 2. Missing → `None` (scan the
 /// folder); present but unreadable, not JSON or another version → also `None`, with a log line:
 /// the folder is the truth, the cache only saves reading it.
 fn read_index(root: &Path) -> Option<Vec<IndexEntry>> {
@@ -1780,11 +1806,18 @@ fn in_parallel<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Ve
 fn read_root(root: &Path, old: &BTreeMap<String, Vec<&'static Plugin>>) -> (BTreeMap<String, Vec<&'static Plugin>>, Vec<Rejection>) {
     let mut all: BTreeMap<String, Vec<&'static Plugin>> = BTreeMap::new();
     let mut rejected = Vec::new();
+    // Stage 1 (D-5, design §4.5): a version copied in by hand is loaded only if its signature meets rules 2–5.
+    let publishers = crate::publishers::read(root).unwrap_or_default();
     let mut add = |res: Result<Plugin, Rejection>| match res {
         Ok(p) => {
+            if let Some(r) = crate::publishers::load_refusal(&p.version, &p.signing, publishers.plugins.get(&p.id)) {
+                let detail = r.params.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
+                rejected.push(reject(&p.dir, r.reason, detail));
+                return;
+            }
             let reuse = old
                 .get(&p.id)
-                .and_then(|vs| vs.iter().find(|o| o.version == p.version && o.manifest_hash == p.manifest_hash))
+                .and_then(|vs| vs.iter().find(|o| o.version == p.version && o.manifest_hash == p.manifest_hash && o.signing == p.signing))
                 .copied();
             let leaked: &'static Plugin = reuse.unwrap_or_else(|| Box::leak(Box::new(p)));
             all.entry(leaked.id.clone()).or_default().push(leaked);
@@ -1795,7 +1828,8 @@ fn read_root(root: &Path, old: &BTreeMap<String, Vec<&'static Plugin>>) -> (BTre
         // D364: with a cache, no folder is listed and no `manifest.json` opened; the manifests
         // are validated here exactly as if read from the folders.
         let mut seen = HashSet::new();
-        let mut jobs: Vec<(PathBuf, Option<String>, Option<String>)> = Vec::new();
+        type Job = (PathBuf, Option<String>, Option<String>, Option<crate::publishers::StoredSigning>);
+        let mut jobs: Vec<Job> = Vec::new();
         for e in entries {
             let Some(vdir) = index_dir(root, &e.dir) else {
                 eprintln!("onedesk: {} entry {:?} is not <id>/<version>; ignored", INDEX_FILE, e.dir);
@@ -1804,10 +1838,16 @@ fn read_root(root: &Path, old: &BTreeMap<String, Vec<&'static Plugin>>) -> (BTre
             if !seen.insert(vdir.clone()) {
                 continue;
             }
-            jobs.push((vdir, e.manifest, e.error));
+            jobs.push((vdir, e.manifest, e.error, e.signing));
         }
-        for res in in_parallel(jobs, |(vdir, manifest, error)| match manifest {
-            Some(text) => parse_package(&vdir, text.as_bytes(), true),
+        for res in in_parallel(jobs, |(vdir, manifest, error, signing)| match manifest {
+            Some(text) => parse_package(&vdir, text.as_bytes(), true).map(|mut p| {
+                p.signing = match &signing {
+                    Some(s) => s.to_signing(),
+                    None => crate::publishers::signing_of_folder(&vdir),
+                };
+                p
+            }),
             None => Err(reject(&vdir, "noManifest", error.unwrap_or_else(|| "unreadable".into()))),
         }) {
             add(res);

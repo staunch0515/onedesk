@@ -164,7 +164,7 @@ fn index_of(root: &Path) -> Value {
             entries.push(e);
         }
     }
-    json!({ "version": 1, "entries": entries })
+    json!({ "version": 2, "entries": entries })
 }
 
 /// Copies a plugins folder without any `manifest.json` (code and language files only).
@@ -282,7 +282,7 @@ fn without_a_usable_index_the_folder_is_scanned() {
     cache_packages(&root);
     let expected = seen(&Registry::scan(&root), &root);
     // Not JSON, an unknown version, unreadable (a folder): the folder is read as before.
-    for bad in [b"{ broken".to_vec(), br#"{ "version": 2, "entries": [] }"#.to_vec()] {
+    for bad in [b"{ broken".to_vec(), br#"{ "version": 99, "entries": [] }"#.to_vec()] {
         std::fs::write(root.join(".index"), bad).unwrap();
         assert_eq!(seen(&Registry::scan(&root), &root), expected);
     }

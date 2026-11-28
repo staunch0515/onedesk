@@ -113,8 +113,9 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       known: () => call<KnownParam[]>("params.known"),
     },
     app: {
-      inspectPlugin: (folder) => call<InstallPreview>("app.inspectPlugin", { folder }),
-      installPlugin: (folder, id, version, fingerprint) => call<PluginVersionParams>("app.installPlugin", { folder, id, version, fingerprint }),
+      inspectPlugin: (folder, request) => call<InstallPreview>("app.inspectPlugin", { folder, ...(request ? { request } : {}) }),
+      installPlugin: (folder, id, version, fingerprint, also) =>
+        call<PluginVersionParams>("app.installPlugin", { folder, id, version, fingerprint, ...(also?.publicKey ? { publicKey: also.publicKey } : {}), ...(also?.request ? { request: also.request } : {}) }),
       removePlugin: async (plugin, version) => void (await call("app.removePlugin", { plugin, version })),
       mcpInfo: () => call<McpInfo>("app.mcpInfo", {}),
     },

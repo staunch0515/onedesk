@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Packages larger than this are refused before anything is copied.
-pub const MAX_PACKAGE_BYTES: u64 = 200 * 1024 * 1024;
+pub use onedesk_kernel::util::MAX_PLUGIN_PACKAGE_BYTES as MAX_PACKAGE_BYTES;
 
 /// Why a package folder is refused (the `reason` of an `invalid` error).
 #[derive(Debug, PartialEq, Eq)]

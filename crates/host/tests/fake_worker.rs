@@ -118,6 +118,11 @@ async fn main() {
                     }
                     ok(Value::Null);
                 }
+                "plugin.installRequests" => {
+                    // Stage 1: the open install requests, as a test left them in the workspace folder.
+                    let list = std::fs::read_to_string(std::path::Path::new(&workspace).join("install-requests.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(json!([]));
+                    ok(list);
+                }
                 "crash" => std::process::exit(1),
                 "emit" => {
                     let client = params["client"].as_str().map(str::to_string);

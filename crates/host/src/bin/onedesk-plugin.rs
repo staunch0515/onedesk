@@ -1,6 +1,7 @@
 //! `onedesk-plugin check <package folder | .odplugin file>` (D456): the kernel's own strict manifest check
 //! for plugin authors (scripts/plugin-tool.mjs runs it). Prints one JSON line:
-//! `{"ok":true,"id":…,"version":…}` (exit 0) or `{"ok":false,"reason":…,"detail":…}` (exit 1).
+//! `{"ok":true,"id":…,"version":…,"signing":{"status":…}}` (exit 0; stage 1: the signature's state, as installing
+//! would check it) or `{"ok":false,"reason":…,"detail":…}` (exit 1).
 //! A package file is unpacked into a temporary folder first, exactly as the app does before installing.
 
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ fn check_folder(dir: &Path) -> ! {
         report(json!({ "ok": false, "reason": p.reason() }), false);
     }
     match onedesk_kernel::manifest::load_package_opts(dir, false) {
-        Ok(p) => report(json!({ "ok": true, "id": p.id, "version": p.version }), true),
+        Ok(p) => report(json!({ "ok": true, "id": p.id, "version": p.version, "signing": onedesk_kernel::publishers::StoredSigning::from(&p.signing) }), true),
         Err(r) => report(json!({ "ok": false, "reason": r.reason, "detail": r.detail }), false),
     }
 }
@@ -51,7 +52,7 @@ fn main() {
         install::check_package(&root, install::MAX_PACKAGE_BYTES)
             .map_err(|p| json!({ "ok": false, "reason": p.reason() }))
             .and_then(|_| onedesk_kernel::manifest::load_package_opts(&root, false).map_err(|r| json!({ "ok": false, "reason": r.reason, "detail": r.detail })))
-            .map(|p| json!({ "ok": true, "id": p.id, "version": p.version }))
+            .map(|p| json!({ "ok": true, "id": p.id, "version": p.version, "signing": onedesk_kernel::publishers::StoredSigning::from(&p.signing) }))
     };
     match result {
         Ok(v) => report(v, true),

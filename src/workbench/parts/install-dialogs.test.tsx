@@ -35,6 +35,29 @@ function setup(p: InstallPreview, pick?: () => Promise<string | null>, pickPacka
   return { app, confirmPermissions, store, client };
 }
 
+describe("install flow: signatures (stage 1 §4.7)", () => {
+  it("names the publisher, says how it stands to the installed versions, and sends back the key it showed", async () => {
+    const signing = { status: "valid", publicKey: "ab".repeat(32), fingerprint: "AAAA BBBB", name: "Zhang", known: "self" };
+    const { app, store, client } = setup(preview({ signing, publisher: "same" }));
+    await act(async () => inspectFolder(client, store, "/pkg"));
+    expect(await screen.findByText("Publisher: you (AAAA BBBB)")).toBeTruthy();
+    expect(screen.getByText("The same publisher as the versions already installed.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    await waitFor(() => expect(app.installPlugin).toHaveBeenCalledWith("/pkg", "org.example.web", "0.2.0", "fp-web-2", { publicKey: "ab".repeat(32), request: undefined }));
+  });
+
+  it("warns about a package nobody signed, and says why a refused one cannot be installed", async () => {
+    const { store, client } = setup(preview({ signing: { status: "unsigned" }, publisher: "unsigned" }));
+    await act(async () => inspectFolder(client, store, "/pkg"));
+    expect(await screen.findByText("Not signed.")).toBeTruthy();
+    act(() => store.set({ install: null }));
+    const refused = preview({ valid: false, signing: { status: "valid", publicKey: "cd".repeat(32), fingerprint: "CCCC", name: "X", known: "unknown" }, problem: { code: "invalid", params: { reason: "otherPublisher", name: "Zhang", fingerprint: "AAAA BBBB" } } });
+    act(() => store.set({ install: { stage: "preview", folder: "/pkg", preview: refused } }));
+    expect(await screen.findByText(/signed by Zhang \(AAAA BBBB\) are installed/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Install" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
 describe("install flow", () => {
   it("lists every permission, marks the new one, and installs then confirms on Install", async () => {
     const { app, confirmPermissions, store, client } = setup(preview());
@@ -47,7 +70,7 @@ describe("install flow", () => {
     expect(app.installPlugin).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Install" }));
     // What was seen goes back with the request; the main process records the confirmation itself.
-    await waitFor(() => expect(app.installPlugin).toHaveBeenCalledWith("/pkg", "org.example.web", "0.2.0", "fp-web-2"));
+    await waitFor(() => expect(app.installPlugin).toHaveBeenCalledWith("/pkg", "org.example.web", "0.2.0", "fp-web-2", { publicKey: undefined, request: undefined }));
     expect(confirmPermissions).not.toHaveBeenCalled();
     await waitFor(() => expect(store.get().install).toBeNull());
   });

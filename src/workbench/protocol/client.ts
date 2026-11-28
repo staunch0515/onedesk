@@ -95,10 +95,12 @@ export interface ProtocolClient {
   /** Things only the window around the interface can do. Absent in a plain browser. */
   /** Installing and removing plugin packages (main process). Absent in pure demo mode. */
   readonly app?: {
-    inspectPlugin(folder: string): Promise<InstallPreview>;
+    /** `request`: the install request this is for, when another plugin asked (stage 1: its package must be signed). */
+    inspectPlugin(folder: string, request?: string): Promise<InstallPreview>;
     /** `id`, `version` and `fingerprint` are what the user saw in the confirmation; the main process refuses if the package is no longer that (D312), and records the confirmation itself.
+     * Stage 1 (D-5): `publicKey` is the signer the confirmation showed (none: unsigned), checked against the copy; `request` as for `inspectPlugin`.
      * The files are installed when this resolves; `warning` says the automatic switch to the new version failed. */
-    installPlugin(folder: string, id: string, version: string, fingerprint: string): Promise<PluginVersionParams & { warning?: ProtocolError }>;
+    installPlugin(folder: string, id: string, version: string, fingerprint: string, also?: { publicKey?: string; request?: string }): Promise<PluginVersionParams & { warning?: ProtocolError }>;
     removePlugin(plugin: string, version: string): Promise<void>;
     /** Round 19 (D449): where the `onedesk-mcp` program is and the configuration text to paste into Claude Desktop. Answered by the main process. */
     mcpInfo?(): Promise<McpInfo>;

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Banner, Button, Dialog, FormField, Input, Pane, Text, TextBlock, useToast } from "../../design";
 import { useI18n } from "../i18n";
-import { kernelErrorCode, type InstallAnswer, type InstallRequest, type ProtocolClient } from "../protocol";
+import { kernelErrorCode, type InstallAnswer, type InstallPreview, type InstallRequest, type ProtocolClient } from "../protocol";
+import type { MessageKey } from "../i18n/en-US";
 import type { Actions } from "../state/context";
 import { useUi, useWorkbench } from "../state/context";
 import type { Store } from "../state/store";
@@ -66,7 +67,7 @@ function useInstallRequests() {
       const next = queue.current.shift()!;
       active.current = next.id;
       try {
-        const preview = await client.app.inspectPlugin(next.folder);
+        const preview = await client.app.inspectPlugin(next.folder, next.id);
         if (active.current !== next.id) return;
         store.set({ install: { stage: "preview", folder: next.folder, preview, request: { id: next.id, plugin: next.plugin, name: next.pluginName, source: next.source } } });
       } catch (e) {
@@ -104,10 +105,50 @@ function useInstallRequests() {
   return answer;
 }
 
+/** Stage 1 (D-5): reasons an install is refused for its signature, in the install's own words (a protected group, §6). */
+const REFUSED: Record<string, MessageKey> = {
+  badSignature: "install.refused.badSignature",
+  otherPublisher: "install.refused.otherPublisher",
+  signedBefore: "install.refused.signedBefore",
+  unsignedRequest: "install.refused.unsignedRequest",
+  builtinPlugin: "install.refused.builtinPlugin",
+  tooNew: "install.refused.tooNew",
+};
+
+/** Stage 1 (D-5, design §4.7): who signed the package, how it stands to the versions installed, or that nobody did. */
+export function PublisherNotice({ preview }: { preview: InstallPreview }) {
+  const { t } = useI18n();
+  const s = preview.signing;
+  if (!s || s.status === "invalid") return null;
+  if (s.status === "unsigned") {
+    return (
+      <Banner tone="warning" title={t("signing.unsignedTitle")}>
+        {t("signing.unsignedBody")}
+      </Banner>
+    );
+  }
+  const vars = { fingerprint: s.fingerprint ?? "", name: s.name ?? "", contactName: s.contactName ?? s.name ?? "" };
+  const who =
+    s.known === "self" ? t("signing.publisherSelf", vars) : s.known === "checked" ? t("signing.publisherChecked", vars) : s.known === "unchecked" ? t("signing.publisherUnchecked", vars) : t("signing.publisherUnknown", vars);
+  const relation = preview.publisher === "same" ? t("signing.relation.same") : preview.publisher === "firstSigned" ? t("signing.relation.firstSigned") : preview.publisher === "first" ? t("signing.relation.first") : undefined;
+  return (
+    <Pane gap="xs">
+      <Text size="sm" weight="medium">{who}</Text>
+      {relation && <Text size="sm" tone="muted">{relation}</Text>}
+    </Pane>
+  );
+}
+
 /** The two dialogs of the install flow. */
 export function InstallDialogs() {
   const { client, store, actions } = useWorkbench();
   const { t, tx, error, permission } = useI18n();
+  /** A refusal in words: the install's own for a signature's (stage 1), else the kernel's. */
+  const refusal = (e: unknown): string => {
+    const known = kernelErrorCode(e);
+    const key = known?.params.reason ? REFUSED[known.params.reason] : undefined;
+    return key ? t(key, known!.params) : error(e);
+  };
   const { toast } = useToast();
   const install = useUi((s) => s.install);
   const [path, setPath] = useState("");
@@ -148,7 +189,7 @@ export function InstallDialogs() {
       const request = install.request;
       let done;
       try {
-        done = await client.app.installPlugin(folder, preview.id, preview.version, preview.fingerprint);
+        done = await client.app.installPlugin(folder, preview.id, preview.version, preview.fingerprint, { publicKey: preview.signing?.publicKey, request: request?.id });
       } catch (e) {
         if (!request) throw e;
         // A plugin is waiting: tell it, show the error, and let the next request come.
@@ -164,7 +205,9 @@ export function InstallDialogs() {
       else toast({ tone: "success", title: t("install.done", { name: tx(preview.name), version: done.version }) });
       if (!request) close();
     } catch (e) {
-      actions.fail(e);
+      const known = kernelErrorCode(e);
+      if (known?.params.reason && REFUSED[known.params.reason]) toast({ tone: "danger", title: t("install.invalid"), description: refusal(e) });
+      else actions.fail(e);
     } finally {
       setBusy(false);
     }
@@ -214,7 +257,7 @@ export function InstallDialogs() {
         {preview && !preview.valid && (
           <Pane gap="sm">
             <Banner tone="danger" title={t("install.invalid")}>
-              {preview.problem ? error(preview.problem) : t("install.invalidUnknown")}
+              {preview.problem ? refusal(preview.problem) : t("install.invalidUnknown")}
             </Banner>
             {preview.problem?.detail && (
               <TextBlock variant="code" tone="danger">
@@ -230,6 +273,7 @@ export function InstallDialogs() {
               {preview.author && <Text size="sm" tone="muted">{preview.author}</Text>}
               {preview.installed.length > 0 && <Badge>{t("install.installedVersions", { versions: preview.installed.join(", ") })}</Badge>}
             </Pane>
+            <PublisherNotice preview={preview} />
             {request?.source && <Text size="sm">{t("install.fromSource", { source: request.source })}</Text>}
             {preview.installed.includes(preview.version) && <Banner tone="warning" title={t("install.already")} />}
             <Text weight="semibold">{t("install.permissions")}</Text>

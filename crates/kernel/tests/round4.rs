@@ -156,7 +156,9 @@ async fn inspect_reports_bad_packages_and_permissions() {
     m["main"] = json!("main.js");
     std::fs::write(next.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
     let pv = w.c.ok("plugin.inspect", json!({ "folder": next.display().to_string() })).await;
-    assert_eq!(pv["valid"], true, "{pv}");
+    // Stage 1 (D-5): test.vers came with this workspace's plugins (built in here), so an outside package of it is refused;
+    // what it holds is still shown.
+    assert_eq!((pv["valid"].clone(), pv["problem"]["params"]["reason"].as_str()), (json!(false), Some("builtinPlugin")), "{pv}");
     assert_eq!((pv["id"].as_str(), pv["version"].as_str()), (Some("test.vers"), Some("0.2.0")));
     assert_eq!(pv["installed"], json!(["0.1.0"]));
     assert_eq!(pv["addedPermissions"], json!(["network"]));

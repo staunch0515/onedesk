@@ -1861,6 +1861,34 @@ pub struct PluginVersion {
     /// Fingerprint of `permissions` (D312).
     #[serde(default)]
     pub fingerprint: String,
+    /// Stage 1 (D-5): this version's signature as checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub signing: Option<PluginSigning>,
+    /// Stage 1 (D-6): it runs programs on this computer (`requires.programs` is not empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub programs: Option<bool>,
+}
+
+/// Stage 1 (D-5): the signing of a plugin version, as checked.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct PluginSigning {
+    /// `valid`, `unsigned`, `invalid`.
+    pub status: String,
+    /// valid: the signer's key and fingerprint, the name the package gives (not covered by the signature), and who
+    /// that key is here (`self`, `checked`, `unchecked`, `unknown`, as `SignedBy.known`).
+    pub public_key: Option<String>,
+    pub fingerprint: Option<String>,
+    pub name: Option<String>,
+    pub known: Option<String>,
+    /// valid: the name in the contacts when the key is there (checked or not).
+    pub contact_name: Option<String>,
+    /// invalid: why (`badSignature`, `tooNew`).
+    pub problem: Option<String>,
 }
 
 #[skip_serializing_none]
@@ -2083,6 +2111,10 @@ pub mod method4 {
 pub struct PluginFolderRef {
     /// Absolute path of a folder that holds one plugin package (`manifest.json` at its top).
     pub folder: String,
+    /// Stage 1 (D-5): the install request this is for, when another plugin asked (its package must be signed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub request: Option<String>,
 }
 
 /// What the user is shown before anything is installed (§7.5 "安装插件").
@@ -2112,6 +2144,13 @@ pub struct InstallPreview {
     /// confirmation so the user confirms exactly what was shown.
     #[serde(default)]
     pub fingerprint: String,
+    /// Stage 1 (D-5): the package's signature.
+    pub signing: Option<PluginSigning>,
+    /// Stage 1 (D-5): how it stands to the publisher recorded for this plugin: `first` (the first signed version),
+    /// `same`, `firstSigned` (earlier versions were unsigned), `unsigned` (installed from this computer unsigned).
+    pub publisher: Option<String>,
+    /// Stage 1 (D-6): the programs it runs on this computer, each `name` or `name → folder, folder…` (none: none).
+    pub programs: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -2131,6 +2170,14 @@ pub struct AppInstallParams {
     pub id: String,
     pub version: String,
     pub fingerprint: String,
+    /// Stage 1 (D-5): the signer's key the user saw (none: unsigned); the copy must have the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub public_key: Option<String>,
+    /// Stage 1 (D-5): the install request this is for, when another plugin asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub request: Option<String>,
 }
 
 /// `plugin.confirmPermissions` (D312): the fingerprint the user confirmed.

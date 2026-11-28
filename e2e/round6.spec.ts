@@ -8,7 +8,7 @@
  * Screenshots: docs/screenshots/round6-*.png.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -115,10 +115,17 @@ async function runOnce(page: Page, spec: CmdSpec, name = "cmd") {
 
 /** Install through the protocol, as the dialog does: inspect, then install what was shown. */
 type Preview = { valid: boolean; problem?: unknown; id: string; version: string; fingerprint: string; permissions: { id: string; detail: string }[]; addedPermissions: string[] };
-async function installPkg(page: Page, folder: string) {
-  const preview = await call<Preview>(page, "app.inspectPlugin", { folder });
-  await call(page, "app.installPlugin", { folder, id: preview.id, version: preview.version, fingerprint: preview.fingerprint });
-  return preview;
+/**
+ * Stage 1 (D-5): this harness hands every official plugin to the app as built in, and a built-in plugin's id takes no
+ * package from outside (`builtinPlugin`). A newer version of such a plugin is placed in the plugin folder by hand, as
+ * an update of OneDesk would, then confirmed like an install: rescan, confirm the permissions (which switches to it).
+ */
+async function placeByHand(page: Page, folder: string, data: string) {
+  const m = JSON.parse(readFileSync(path.join(folder, "manifest.json"), "utf8")) as { id: string; version: string };
+  cpSync(folder, path.join(data, "plugins", m.id, m.version), { recursive: true });
+  await call(page, "plugin.rescan", { builtin: [] });
+  const v = (await call<{ versions: { version: string; fingerprint: string }[] }>(page, "plugin.get", { plugin: m.id })).versions.find((x) => x.version === m.version)!;
+  await call(page, "plugin.confirmPermissions", { plugin: m.id, version: m.version, fingerprint: v.fingerprint });
 }
 type VersionRow = { version: string; active: boolean; confirmed?: boolean };
 const versions = async (page: Page, plugin: string) => (await call<{ versions: VersionRow[] }>(page, "plugin.get", { plugin })).versions;
@@ -152,7 +159,7 @@ test("install: bad-programs is refused; the dialog of the command plugin has its
   await page.getByRole("textbox", { name: "Folder path" }).fill(CMD_DIR);
   await page.getByRole("button", { name: "Look inside" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("It runs external programs");
+  await expect(dialog).toContainText("This plugin runs programs on this computer, outside the sandbox.");
   for (const name of ["echo", "sleep", "sh", "hello"]) await expect(dialog).toContainText(name);
   await expect(dialog).toContainText("from the plugin"); // hello is the packaged one
   await shot(page, "install-programs");
@@ -349,7 +356,7 @@ test("a version with one more program is shown as a new permission; installing i
 test("a failed automatic upgrade is shown on the plugin page and in the tree", async ({ page }) => {
   await openKernel(page, host);
   await call(page, "page.save", { target: `new:${SAMPLE}`, changes: { name: "To migrate", "body.text": "select 1" } });
-  await installPkg(page, path.join(FIXTURES, "org.onedesk.sample/0.3.0"));
+  await placeByHand(page, path.join(FIXTURES, "org.onedesk.sample/0.3.0"), dataDir).catch(() => undefined); // its switch fails
   await expect
     .poll(async () => (await call<{ switchFailure?: { version: string; reason: string } }>(page, "plugin.get", { plugin: "org.onedesk.sample" })).switchFailure?.version, { timeout: 15_000 })
     .toBe("0.3.0");
