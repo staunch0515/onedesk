@@ -209,10 +209,22 @@ impl Inner {
             }
             method_id::RECOVERY_CODE => {
                 let p = op(params)?;
-                let groups = store.recovery_code(p.root.as_deref()).map_err(id_error)?;
-                let (root, name) = match p.root.as_deref() {
-                    Some(o) => (o.to_string(), store.orgs().into_iter().find(|(x, _)| x.root == o).map(|(x, _)| x.name).unwrap_or_default()),
-                    None => store.me().map(|x| (x.root, x.name)).unwrap_or_default(),
+                let me = store.me();
+                // The card on the screen: a new root still waiting to be confirmed (换身份证, 升级), the person's, or an
+                // organisation's.
+                let waiting = {
+                    let w = self.pending.lock().unwrap();
+                    [w.rotate, w.upgrade].into_iter().flatten().find(|s| p.root.as_deref() == Some(SeedSigner::new(*s, "").fingerprint().as_str()))
+                };
+                let (groups, root, name) = match (waiting, p.root.as_deref()) {
+                    (Some(seed), Some(r)) => (recovery::encode(&seed), r.to_string(), me.map(|x| x.name).unwrap_or_default()),
+                    (None, Some(o)) if me.as_ref().is_none_or(|x| x.root != o) => {
+                        (store.recovery_code(Some(o)).map_err(id_error)?, o.to_string(), store.orgs().into_iter().find(|(x, _)| x.root == o).map(|(x, _)| x.name).unwrap_or_default())
+                    }
+                    _ => {
+                        let m = me.ok_or_else(|| invalid("noIdentity"))?;
+                        (store.recovery_code(None).map_err(id_error)?, m.root, m.name)
+                    }
                 };
                 to_value(self.recovery_card(&store, groups, &root, &name))
             }
@@ -230,10 +242,22 @@ impl Inner {
             }
             method_id::RECOVERY_EXPORT => {
                 let p = op(params)?;
-                let groups = store.recovery_code(p.root.as_deref()).map_err(id_error)?;
-                let (root, name) = match p.root.as_deref() {
-                    Some(o) => (o.to_string(), store.orgs().into_iter().find(|(x, _)| x.root == o).map(|(x, _)| x.name).unwrap_or_default()),
-                    None => store.me().map(|x| (x.root, x.name)).unwrap_or_default(),
+                let me = store.me();
+                // The card on the screen: a new root still waiting to be confirmed (换身份证, 升级), the person's, or an
+                // organisation's.
+                let waiting = {
+                    let w = self.pending.lock().unwrap();
+                    [w.rotate, w.upgrade].into_iter().flatten().find(|s| p.root.as_deref() == Some(SeedSigner::new(*s, "").fingerprint().as_str()))
+                };
+                let (groups, root, name) = match (waiting, p.root.as_deref()) {
+                    (Some(seed), Some(r)) => (recovery::encode(&seed), r.to_string(), me.map(|x| x.name).unwrap_or_default()),
+                    (None, Some(o)) if me.as_ref().is_none_or(|x| x.root != o) => {
+                        (store.recovery_code(Some(o)).map_err(id_error)?, o.to_string(), store.orgs().into_iter().find(|(x, _)| x.root == o).map(|(x, _)| x.name).unwrap_or_default())
+                    }
+                    _ => {
+                        let m = me.ok_or_else(|| invalid("noIdentity"))?;
+                        (store.recovery_code(None).map_err(id_error)?, m.root, m.name)
+                    }
                 };
                 // The words of the file are the shell's (it passes them as `reason`); without them, the bare facts.
                 let head = p.reason.unwrap_or_else(|| "OneDesk".into());

@@ -163,7 +163,8 @@ function twoGroups(n: number): [number, number] {
 }
 
 /** The recovery card (§9.2): shown, copied by hand, two groups typed back. `later`: may be put off. */
-function RecoveryDialog({ card, root, later, onDone, onClose }: { card: RecoveryCard | null; root?: string; later: boolean; onDone: (answers: Array<[number, string]>) => void; onClose: () => void }) {
+/** `cancel`: nothing has changed yet (a new key for 换身份证 or 升级), so it can be called off. */
+function RecoveryDialog({ card, root, later, cancel, onDone, onClose }: { card: RecoveryCard | null; root?: string; later: boolean; cancel?: boolean; onDone: (answers: Array<[number, string]>) => void; onClose: () => void }) {
   const { client, actions } = useWorkbench();
   const { t, dateTime } = useI18n();
   const [step, setStep] = useState<"show" | "check">("show");
@@ -192,7 +193,7 @@ function RecoveryDialog({ card, root, later, onDone, onClose }: { card: Recovery
   return (
     <Dialog
       open
-      onOpenChange={(o) => !o && later && onClose()}
+      onOpenChange={(o) => !o && (later || cancel) && onClose()}
       size="md"
       title={step === "show" ? t("recovery.title") : t("recovery.checkTitle")}
       description={step === "show" ? t("recovery.body") : t("recovery.checkBody", { a: pick[0], b: pick[1] })}
@@ -200,9 +201,10 @@ function RecoveryDialog({ card, root, later, onDone, onClose }: { card: Recovery
         step === "show" ? (
           <>
             {later && <Button onClick={onClose}>{t("recovery.later")}</Button>}
+            {cancel && <Button onClick={onClose}>{t("common.cancel")}</Button>}
             <Button
               icon="file-text"
-              onClick={() => save.ask(t("recovery.fileName"), (p) => void client.identity?.recoveryExport(p, t("recovery.fileHead"), root).catch(actions.fail))}
+              onClick={() => save.ask(t("recovery.fileName"), (p) => void client.identity?.recoveryExport(p, t("recovery.fileHead"), root ?? card.fingerprint).catch(actions.fail))}
             >
               {t("recovery.saveText")}
             </Button>
@@ -234,9 +236,19 @@ function RecoveryDialog({ card, root, later, onDone, onClose }: { card: Recovery
           </Pane>
           <Pane gap="xs">
             {rows.map((r, i) => (
-              <Text key={i} mono size="lg">
-                {r.join("  ")}
-              </Text>
+              <Pane key={i} direction="row" gap="lg">
+                {r.map((g, j) => (
+                  // Numbered: the check asks for “group 10”, so nobody has to count (试用中数错过).
+                  <Pane key={j} direction="row" gap="xs" align="center">
+                    <Text tone="muted" size="sm" mono>
+                      {i * 4 + j + 1}
+                    </Text>
+                    <Text mono size="lg">
+                      {g}
+                    </Text>
+                  </Pane>
+                ))}
+              </Pane>
             ))}
           </Pane>
           <Banner tone="warning">{t("recovery.warning")}</Banner>
@@ -650,7 +662,7 @@ export function IdentityPage({ tab }: { tab: TabState }) {
   const ws = useQuery((c) => (c.identity ? c.identity.workspace() : Promise.resolve(null)), [], ["identity", "app.identityChanged"]);
   const [name, setName] = useState("");
   const [org, setOrg] = useState("");
-  const [card, setCard] = useState<{ card: RecoveryCard; root?: string; later: boolean; then: (a: Array<[number, string]>) => void } | null>(null);
+  const [card, setCard] = useState<{ card: RecoveryCard; root?: string; later: boolean; cancel?: boolean; then: (a: Array<[number, string]>) => void } | null>(null);
   const [check, setCheck] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
   const [revoking, setRevoking] = useState<DeviceInfo | null>(null);
@@ -697,6 +709,7 @@ export function IdentityPage({ tab }: { tab: TabState }) {
     setCard({
       card: c,
       later: false,
+      cancel: true,
       then: (answers) =>
         void client.identity!.upgrade({ root, name: nm, org: og, deviceName: t("identity.defaultDevice"), answers }).then(() => {
           setCard(null);
@@ -710,6 +723,7 @@ export function IdentityPage({ tab }: { tab: TabState }) {
     setCard({
       card: c,
       later: false,
+      cancel: true,
       then: (answers) =>
         void client.identity!.rotate(rotateReason, answers).then(() => {
           setCard(null);
@@ -872,7 +886,7 @@ export function IdentityPage({ tab }: { tab: TabState }) {
           </Pane>
         </Section>
       </Pane>
-      {card && <RecoveryDialog card={card.card} root={card.root} later={card.later} onDone={card.then} onClose={() => setCard(null)} />}
+      {card && <RecoveryDialog card={card.card} root={card.root} later={card.later} cancel={card.cancel} onDone={card.then} onClose={() => setCard(null)} />}
       <JoinDialog
         open={joining}
         onClose={() => setJoining(false)}

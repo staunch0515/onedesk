@@ -254,3 +254,24 @@ async fn an_identity_from_before_is_upgraded_and_keeps_its_fingerprint() {
     let r = w.c.ok("resource.get", json!({ "id": pid })).await;
     assert_eq!((r["stamps"][0]["verified"].as_str(), r["stamps"][0]["signedBy"]["fingerprint"].as_str(), r["stamps"][0]["signedBy"]["known"].as_str()), (Some("valid"), Some(fp.as_str()), Some("self")));
 }
+
+/// The recovery card saved as text is the one on the screen: while changing keys, the new one (it used to be the old).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_recovery_text_is_the_card_being_shown() {
+    let a = world().await;
+    let me = a.c.ok("app.identityCreate", json!({ "name": "Zhang" })).await;
+    let old = me["person"]["fingerprint"].as_str().unwrap().to_string();
+    let file = a.env.path().join("card.txt");
+    let path = file.display().to_string();
+    let fresh = a.c.ok("app.identityRotatePrepare", json!({})).await;
+    let g: Vec<String> = serde_json::from_value(fresh["groups"].clone()).unwrap();
+    let new = fresh["fingerprint"].as_str().unwrap().to_string();
+    a.c.ok("app.recoveryExport", json!({ "path": path, "reason": "Card", "root": new })).await;
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains(&new) && !text.contains(&old) && text.contains(&g[9]), "{text}");
+    // Without a root: the person's own card, as it is now.
+    std::fs::remove_file(&file).unwrap();
+    a.c.ok("app.recoveryExport", json!({ "path": path, "reason": "Card" })).await;
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains(&old) && !text.contains(&g[9]), "{text}");
+}
