@@ -2,7 +2,10 @@
 // Stage 2 “用过” (design §19): another “computer” on this Mac, for trying identities out — its own data folder and its
 // own keychain entries (ONEDESK_KEYCHAIN_SERVICE), opened in the browser (the app itself runs once per Mac).
 //
-//   node scripts/trial-device.mjs --dir <folder> --port <kernel port> --keychain <service> [--fresh]
+//   node scripts/trial-device.mjs --dir <folder> --port <kernel port> --keychain <service> [--fresh] [--bundled-only]
+//
+// Stage 3: `--bundled-only` gives it only the plugins OneDesk comes with (as a colleague who just installed OneDesk):
+// the official external plugins are to be got from the market.
 //
 // It reaches the identity registry at ONEDESK_REGISTRY (default http://127.0.0.1:47830: scripts/registry-local.sh).
 // Ctrl+C ends it.
@@ -40,7 +43,8 @@ const bin = path.join(target, "debug", "onedesk-devhost");
 const plugins = path.join(DIR, ".plugins");
 rmSync(plugins, { recursive: true, force: true });
 mkdirSync(plugins, { recursive: true });
-for (const d of ["plugins", "plugins-external"]) for (const n of readdirSync(path.join(ROOT, d))) if (!n.startsWith(".") && !n.startsWith("_")) symlinkSync(path.join(ROOT, d, n), path.join(plugins, n));
+const sources = args.includes("--bundled-only") ? ["plugins"] : ["plugins", "plugins-external"];
+for (const d of sources) for (const n of readdirSync(path.join(ROOT, d))) if (!n.startsWith(".") && !n.startsWith("_") && existsSync(path.join(ROOT, d, n, "manifest.json"))) symlinkSync(path.join(ROOT, d, n), path.join(plugins, n));
 
 const tokenFile = path.join(DIR, ".token");
 const token = existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : randomBytes(16).toString("hex");
