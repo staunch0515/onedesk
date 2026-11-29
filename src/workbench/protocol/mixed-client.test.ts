@@ -129,6 +129,18 @@ describe("mixed client", () => {
     expect(seen).toEqual({ target: "node:org.onedesk.files%3Afiles/a.txt", basis: "7" });
   });
 
+  it("passes the key change the reader agreed to on to the kernel when updating a book copy", async () => {
+    const kernel = fakeKernel();
+    let seen: unknown[] = [];
+    kernel.workspace.packageImport = async (...args: unknown[]) => {
+      seen = args;
+      return { root: "r" } as never;
+    };
+    const client = createMixedClient(kernel, createMockClient({ fresh: true, quiet: true }));
+    await client.workspace.packageImport!("/b.odpack", "CED5 E571");
+    expect(seen).toEqual(["/b.odpack", "CED5 E571"]);
+  });
+
   it("takes configuration, environments, search and audit from the kernel and drops the demo environment tree", async () => {
     const client = createMixedClient(fakeKernel(), createMockClient({ fresh: true, quiet: true }));
     const ids = (await client.tree.list()).map((t) => t.id);

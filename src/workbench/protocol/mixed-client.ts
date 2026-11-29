@@ -106,7 +106,7 @@ export function createMixedClient(kernel: KernelClient, mock: ProtocolClient): P
       export: (folder) => kernel.workspace.export(folder),
       importPreview: (folder) => kernel.workspace.importPreview(folder),
       packageInspect: kernel.workspace.packageInspect ? (path) => kernel.workspace.packageInspect!(path) : undefined,
-      packageImport: kernel.workspace.packageImport ? (path) => kernel.workspace.packageImport!(path) : undefined,
+      packageImport: kernel.workspace.packageImport ? (path, acceptRoot) => kernel.workspace.packageImport!(path, acceptRoot) : undefined,
       import: (folder, fingerprint, parent) => kernel.workspace.import(folder, fingerprint, parent),
     },
     refs: {

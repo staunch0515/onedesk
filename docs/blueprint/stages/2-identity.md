@@ -970,4 +970,5 @@ pub struct WorkspaceIdentity { pub person: Option<PersonInfo>, pub owner: Option
 - 16 个官方插件用单位的名义签好，放在试用文件夹的 `官方插件/`；`说明.txt` 写第 6 件怎么装。
 - 试用中发现（和身份无关，但挡住了第 7 件）：往 exFAT 盘（比如 XDisk）上写文件全都失败——那种盘不会“目标已存在就不改名”，现在先看再改名（`crates/kernel/src/files.rs` `rename_excl`）；发布失败时不再留下那一版的底稿，否则再点会说“那里已经有同名的内容”（`packages.rs`）。
 - 试用中发现：换身份证（和升级）时，恢复卡上的“存成文本文件…”存的是**旧**身份的恢复码，照它抄的两组核对不过。现在存的是屏幕上那张卡（`person_rpc.rs` 的 `RECOVERY_EXPORT` 认等着核对的新钥匙）。恢复卡上每组前面标了编号，不用自己数第几组。
+- 试用中发现：出版者换了身份证以后，正式 OneDesk 更新书时勾了“我知道了”也更新不了，一直说“先确认你知道”。界面把勾选带上了，但正式版走的那层转发（`src/workbench/protocol/mixed-client.ts`）只传了文件路径，把确认丢了。内核的测试直接调内核，所以没发现；现在补了转发这一层的测试。
 - 界面测试找程序的地方跟着 `CARGO_TARGET_DIR` 走（`e2e/kernel-host.ts` 的 `BIN`）。以前写死 `./target`，编译目录搬到 APFS 磁盘映像以后，界面测试跑的是旧程序。
