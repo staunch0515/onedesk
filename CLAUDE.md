@@ -1,10 +1,10 @@
 # OneDesk
 
-OneDesk 是个人和企业日常工作的统一桌面入口：一个“内核 + 插件”的框架。内核只认识**资源、插件、视图**；所有具体功能都由插件提供。它**不是**某个具体工具（不是笔记软件、不是 HTTP 客户端），也不是 Web 服务。
+OneDesk 是个人和企业日常工作的统一桌面入口：一个“内核 + 插件”的框架。内核只认识**资源、插件、视图**；所有具体功能都由插件提供。它**不是**某个具体工具（不是笔记软件、不是 HTTP 客户端），也不是中心化的 Web 服务；网页版是单位自己的主机（总设计第十四章，D526）。
 
 ## 技术栈
 
-Tauri 2（Rust stable）· React 19 · TypeScript 7 · Vite 8 · SQLite（rusqlite）· rquickjs（插件沙箱）· ts-rs（协议类型生成）· Radix UI + 自有 CSS token · lucide 图标 · vitest · Playwright。仅 macOS 11.3+。包管理 pnpm，Node 22（`.nvmrc`）。
+Tauri 2（Rust stable）· React 19 · TypeScript 7 · Vite 8 · SQLite（rusqlite）· rquickjs（插件沙箱）· ts-rs（协议类型生成）· Radix UI + 自有 CSS token · lucide 图标 · vitest · Playwright。桌面版仅 macOS 11.3+（网页版的主机跑在 Linux 上，阶段 4.5）。包管理 pnpm，Node 22（`.nvmrc`）。
 
 总设计在 `docs/blueprint/`（从 `README.md` 读起；用户 2026-11-27 确认，D490），它是唯一的设计依据：原则在第一章，现有功能的去留在第十一章，开发顺序在第十二章。**书相关的开发必须严格遵守第一章的原-5 到原-11：书只装订，逻辑放在担当它的角色（页类型）里，加功能就是加角色，先问现实里怎么做（D487）**；每个阶段开工前先写详细设计给用户确认。`docs/redesign/` 等旧设计文档已作废，只留作历史。协议约定见 `docs/handoff/week1-protocol.md`。插件开发、测试、打包、验收见 `docs/plugins/`。第二十一轮之前的交接、验收记录、截图和技术小样已清理，需要时看标签 `v0-r21-before-cleanup`。
 
