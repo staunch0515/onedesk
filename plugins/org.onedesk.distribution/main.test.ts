@@ -237,6 +237,15 @@ describe("distribution: pages", () => {
     expect(changes["body.files"]).toEqual({ [SHA]: "/x/book-1.1-teacher.odpack" });
   });
 
+  it("“Myself” is a value the dropdown can choose, and signs in the user's own name", async () => {
+    const host = fakeHost();
+    const out = await reg.pages.listing.render(ctxOf(host, { resource: { id: "l1", body: { folder: ROOT } } }));
+    const as = (out.view as any[]).find((n) => n.type === "form").fields.find((f: any) => f.name === "as");
+    expect(as.options.every((o: any) => o.value !== "")).toBe(true);
+    await reg.actions.generate(ctxOf(host, { resource: { id: "l1", name: "Mine", body: { folder: ROOT, as: "me" } } }));
+    expect(host.listing.write).toHaveBeenCalledWith(expect.objectContaining({ as: "" }));
+  });
+
   it("a listing makes the release list through the kernel and keeps what it said", async () => {
     const host = fakeHost();
     const res = await reg.actions.generate(ctxOf(host, { resource: { id: "l1", name: "Mine", body: { folder: ROOT, title: "T", serial: 3, appVersion: "1.2.0", withdrawn: [{ file: "a.odpack", reason: "r", at: 1 }] } } }));

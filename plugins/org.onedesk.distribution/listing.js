@@ -28,6 +28,9 @@ function lastOf(item) {
   return h.length ? h[h.length - 1] : null;
 }
 
+// "Myself" in the signer choice: a dropdown cannot choose an empty value; the kernel takes "" for the user's own name.
+export const ME = "me";
+
 async function filesIn(ctx, folder) {
   if (!folder) return [];
   try {
@@ -69,7 +72,7 @@ export async function renderListing(ctx) {
       { name: "folder", label: ctx.t("field.folder"), kind: "enum", bind: "body.folder", options: roots.map((r) => ({ value: r.path, label: r.path })), hint: ctx.t("field.folder.hint") },
       { name: "title", label: ctx.t("field.title"), kind: "text", bind: "body.title" },
       { name: "description", label: ctx.t("field.description"), kind: "longtext", bind: "body.description" },
-      { name: "as", label: ctx.t("field.as"), kind: "enum", bind: "body.as", options: who.map((w) => ({ value: w.kind === "person" ? "" : w.root, label: w.kind === "person" ? tr(ctx, "as.me", { name: clean(w.name, MAX_NAME) }) : clean(w.name, MAX_NAME) })) },
+      { name: "as", label: ctx.t("field.as"), kind: "enum", bind: "body.as", options: who.map((w) => ({ value: w.kind === "person" ? ME : w.root, label: w.kind === "person" ? tr(ctx, "as.me", { name: clean(w.name, MAX_NAME) }) : clean(w.name, MAX_NAME) })) },
       { name: "appVersion", label: ctx.t("field.appVersion"), kind: "text", bind: "body.appVersion", hint: ctx.t("field.appVersion.hint") },
       { name: "appPage", label: ctx.t("field.appPage"), kind: "text", bind: "body.appPage" },
       { name: ADD, label: ctx.t("field.newItem"), kind: "ref", param: true, hint: ctx.t("field.newItem.hint") },
@@ -227,7 +230,7 @@ export async function generateAction(ctx) {
   const app = typeof b.appVersion === "string" && b.appVersion.trim() ? { version: b.appVersion.trim(), platform: "macos", minOS: "11.3", ...(typeof b.appPage === "string" && b.appPage.trim() ? { page: b.appPage.trim() } : {}) } : undefined;
   let r;
   try {
-    r = await ctx.host.listing.write({ folder: b.folder, title: clean(b.title || res.name, 200), description: clean(b.description || "", 4000), as: b.as || "", withdrawn: withdrawnOf(b), serial: Number(b.serial) || 0, ...(app ? { app } : {}) });
+    r = await ctx.host.listing.write({ folder: b.folder, title: clean(b.title || res.name, 200), description: clean(b.description || "", 4000), as: b.as && b.as !== ME ? b.as : "", withdrawn: withdrawnOf(b), serial: Number(b.serial) || 0, ...(app ? { app } : {}) });
   } catch (e) {
     const reason = (e && e.params && e.params.reason) || (e && e.code) || "";
     const text = tr(ctx, "message.failed", { reason });
