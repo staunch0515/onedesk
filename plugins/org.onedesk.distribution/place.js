@@ -36,6 +36,8 @@ async function fetchList(ctx, address, key) {
   // The plugin's own folder for downloads (made on first use).
   await ctx.host.files.mkdir(DOWNLOADS, { recursive: true }).catch(() => undefined);
   const res = await ctx.host.transfer.download({ url: where, to: `${DOWNLOADS}/list-${key}.json`, overwrite: true });
+  // Only a 2xx answer is written: anything else (404: no list there yet) is said, not handed on.
+  if (!res || !res.path || res.status < 200 || res.status >= 300) throw { code: "invalid", params: { reason: res && res.status === 404 ? "noList" : "unreachable" } };
   return res.path;
 }
 
@@ -50,6 +52,14 @@ export async function check(ctx, state, key) {
   let path;
   try {
     path = await fetchList(ctx, address, key);
+    if (!isWeb(address)) {
+      // A folder here without a list yet.
+      try {
+        await ctx.host.files.stat(path);
+      } catch {
+        return { ...s, error: "noList" };
+      }
+    }
   } catch (e) {
     return { ...s, error: errOf(e, "unreachable") };
   }

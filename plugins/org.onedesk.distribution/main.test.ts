@@ -44,6 +44,8 @@ function fakeHost(o: { files?: Record<string, { size: number; sha256: string }>;
     files: {
       roots: vi.fn(async () => [{ path: ROOT, name: "out" }]),
       stat: vi.fn(async (p: string) => {
+        // A folder's list is there unless the test says otherwise (`/nowhere`).
+        if (p.endsWith("/releases.json") && !p.startsWith("/nowhere")) return { name: "releases.json", path: p, dir: false, size: 1, modifiedAt: 0, hidden: false };
         if (!(p in files)) throw hostError("notFound");
         return { name: p.split("/").pop(), path: p.startsWith("/") ? p : `/data/${p}`, dir: false, size: files[p]!.size, modifiedAt: 0, hidden: false, sha256: files[p]!.sha256 };
       }),
@@ -78,6 +80,8 @@ describe("distribution: manifest", () => {
     expect(Object.keys(reg.pages).sort()).toEqual(["browse", "listing", "subscription"]);
     expect(Object.keys(reg.actions).sort()).toEqual(["check", "checkAll", "generate"]);
     expect(Object.keys(reg.trees)).toEqual(["market"]);
+    // Both are made from New (原-19).
+    expect(manifest.contributes.menus).toEqual({ new: ["listing", "subscription"] });
   });
 
   it("has the same locale keys in every language and every key it uses is defined", () => {
@@ -152,6 +156,14 @@ describe("distribution: checking a place (L4, L5, L6)", () => {
     // The plugin came back with another SHA-256 (the fake answers SHA for everything): removed, not kept.
     expect(fileOf(s, list().items[1])).toBe("");
     expect(host.files.remove).toHaveBeenCalledWith(`dl/${SHA2}.odplugin`);
+  });
+
+  it("a place without a list yet says so (a web address answering 404, a folder without releases.json)", async () => {
+    const host = fakeHost();
+    host.transfer.download = vi.fn(async () => ({ status: 404, headers: {}, bytes: 0 }));
+    expect((await check(ctxOf(host), { address: "https://x.github.io/rel/", root: "R1" }, "k")).error).toBe("noList");
+    expect(host.listing.read).not.toHaveBeenCalled();
+    expect((await check(ctxOf(fakeHost()), { address: "/nowhere", root: "R1" }, "k")).error).toBe("noList");
   });
 
   it("an address that cannot be reached or a list that does not hold is said, not thrown", async () => {

@@ -126,5 +126,6 @@
   "reason.incomplete": "The manifest is missing required fields.",
   "reason.mismatch": "The manifest does not match its folder (id or version differs).",
   "file.description": "Package file {file}: the name, description and permissions are shown before installing.",
-  "status.here": "Here already — Get updates it if this printing is newer"
+  "status.here": "Here already — Get updates it if this printing is newer",
+  "error.noList": "There is no release list (releases.json) at this address yet."
 }

@@ -126,5 +126,6 @@
   "reason.incomplete": "清单文件缺少必填的项。",
   "reason.mismatch": "清单文件和它所在的文件夹对不上（编号或版本不同）。",
   "file.description": "插件包文件 {file}：名字、说明和权限在安装前显示。",
-  "status.here": "这里已经有了；取来时如果是更新的印次就更新"
+  "status.here": "这里已经有了；取来时如果是更新的印次就更新",
+  "error.noList": "这个地址上还没有发行清单（releases.json）。"
 }

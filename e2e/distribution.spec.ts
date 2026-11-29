@@ -69,6 +69,18 @@ async function runOn(page: Page, h: Host, action: string, id: string): Promise<R
 }
 const event = (page: Page, h: Host, id: string, name: string, context: Record<string, unknown> = {}) =>
   rpc<{ message?: unknown }>(page, h, "page.event", { target: `resource:${id}`, event: name, context: { locale: "en-US", params: {}, ...context } });
+/** From New (原-19): the kind's menu item, a name in the info panel, saved; its id. */
+async function fromNew(page: Page, h: Host, item: string, name: string): Promise<string> {
+  await page.getByRole("button", { name: "New", exact: true }).first().click();
+  await page.getByRole("menuitem", { name: item, exact: true }).click();
+  const info = page.getByRole("complementary", { name: "Info" });
+  await expect(info.getByText("Not saved yet")).toBeVisible();
+  await info.getByRole("textbox", { name: "Name" }).fill(name);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
+  const top = await rpc<{ nodes: { key: string; label: string }[] }>(page, h, "tree.children", { tree: "resources", parent: null });
+  return top.nodes.find((n) => n.label === name)!.key;
+}
 const body = async (page: Page, h: Host, id: string) => (await rpc<{ body: Record<string, any> }>(page, h, "resource.get", { id })).body;
 
 let book = "";
@@ -85,7 +97,8 @@ test("the publisher publishes a book and a note, and has the release list signed
   expect((await runOn(page, publisher, `${B}:publish`, colophon)).status).toBe("success");
   // A note is not a book: from New → Release list, it is added and published on its row (stage 3 §0.1).
   const note = await make(page, publisher, "org.onedesk.note:note", null, { name: "Errand", "body.text": "Buy seed." });
-  listing = await make(page, publisher, `${D}:listing`, null, { name: "Press releases", "body.folder": rel, "body.title": "Press releases" });
+  listing = await fromNew(page, publisher, "Release list", "Press releases");
+  await rpc(page, publisher, "page.save", { target: `resource:${listing}`, changes: { "body.folder": rel, "body.title": "Press releases" } });
   await event(page, publisher, listing, "add", { params: { newItem: note } });
   const printed = await event(page, publisher, listing, "publish", { row: note });
   expect(JSON.stringify(printed.message)).toContain("Errand-1.1.odpack");
@@ -106,9 +119,10 @@ test("the reader subscribes, confirms the publisher, checks and gets the book wi
   await openKernel(page, reader);
   await rpc(page, reader, "app.identityCreate", { name: "Reader" });
   await rpc(page, reader, "plugin.grantFolder", { plugin: D, path: rel });
-  sub = await make(page, reader, `${D}:subscription`, null, { name: "Press", "body.address": rel });
-  await page.reload();
-  await page.getByRole("treeitem", { name: "Press", exact: true }).click();
+  sub = await fromNew(page, reader, "Subscription", "Press");
+  await page.getByRole("textbox", { name: "Address" }).fill(rel);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(async () => (await body(page, reader, sub)).address).toBe(rel);
   await action(page, "Check").click();
   await expect(page.getByText(/This is the release place of Press/).first()).toBeVisible({ timeout: 30_000 });
   await shot(page, "confirm-publisher");
