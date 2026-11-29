@@ -237,6 +237,12 @@ describe("distribution: pages", () => {
     expect(changes["body.files"]).toEqual({ [SHA]: "/x/book-1.1-teacher.odpack" });
   });
 
+  it("a listing made by 0.1.0 is taken over: the empty signer becomes “Myself”, an organisation stays", () => {
+    expect(reg.kinds.listing.migrate({ folder: "/x", as: "" }, "0.1.0")).toEqual({ folder: "/x", as: "me" });
+    expect(reg.kinds.listing.migrate({ folder: "/x" }, "0.1.0")).toEqual({ folder: "/x", as: "me" });
+    expect(reg.kinds.listing.migrate({ as: "F1BB" }, "0.1.0")).toEqual({ as: "F1BB" });
+  });
+
   it("“Myself” is a value the dropdown can choose, and signs in the user's own name", async () => {
     const host = fakeHost();
     const out = await reg.pages.listing.render(ctxOf(host, { resource: { id: "l1", body: { folder: ROOT } } }));

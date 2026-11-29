@@ -4,7 +4,7 @@
 // release place and the plugin packages in authorized folders (the local market it replaces, 插-30).
 // Sandbox rules: no console, timers or fetch; everything goes through ctx.host.
 
-import { generateAction, listingEvent, renderListing } from "./listing.js";
+import { generateAction, listingEvent, migrateListing, renderListing } from "./listing.js";
 import { checkAllAction, marketEvent, officialState, renderMarket } from "./market.js";
 import { checkAction, renderSubscription, subscriptionEvent } from "./subscription.js";
 import { PLUGIN, newerApp, tr } from "./shared.js";
@@ -24,6 +24,8 @@ export default {
         return [key];
       },
     });
+    // 0.1.0 kept "myself" as an empty signer, which the dropdown shows as nothing chosen.
+    host.kinds.handle("listing", { migrate: migrateListing });
     host.pages.handle("browse", { render: renderMarket, onEvent: marketEvent });
     host.pages.handle("listing", { render: renderListing, onEvent: listingEvent });
     host.pages.handle("subscription", { render: renderSubscription, onEvent: subscriptionEvent });

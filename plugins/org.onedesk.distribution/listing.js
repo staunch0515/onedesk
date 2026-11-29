@@ -31,6 +31,12 @@ function lastOf(item) {
 // "Myself" in the signer choice: a dropdown cannot choose an empty value; the kernel takes "" for the user's own name.
 export const ME = "me";
 
+/** A listing from 0.1.0: the empty signer ("myself") becomes `ME`; nothing else changes. */
+export function migrateListing(body) {
+  const b = body && typeof body === "object" ? body : {};
+  return b.as ? b : { ...b, as: ME };
+}
+
 async function filesIn(ctx, folder) {
   if (!folder) return [];
   try {

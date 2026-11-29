@@ -1,5 +1,10 @@
 # org.onedesk.distribution
 
+## 0.1.2
+
+- Takes over the release lists made by 0.1.0 and 0.1.1 (`upgradesFrom`): without it they stayed on the old version, which
+  still could not choose “Myself”. Their empty signer becomes “Myself”.
+
 ## 0.1.1
 
 - The release list's “Signed in the name of” can now choose “Myself”: the option had an empty value, which the dropdown
