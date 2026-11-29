@@ -9,6 +9,18 @@ pub const CARD: Option<&str> = Some(include_str!("official.odid"));
 /// Configured as this: no official publisher at all (tests whose plugins use the official prefix).
 pub const NONE: &str = "";
 
+/// Stage 3 (§0.4, §8.6): the official release place — the folder on the web holding the official `releases.json`.
+/// The user's public GitHub repository `onedesk-releases` with GitHub Pages (design §0.4; made 2026-11-29).
+pub const LISTING: Option<&str> = Some("https://staunch0515.github.io/onedesk-releases/");
+
+/// The official release place: none when the official publisher is configured away ([`NONE`]) or there is none yet.
+pub fn listing(configured: Option<&str>) -> Option<String> {
+    if configured == Some(NONE) {
+        return None;
+    }
+    LISTING.map(String::from)
+}
+
 /// The official root fingerprint: the configured one (tests; [`NONE`]: none), else the built-in card's.
 pub fn root(configured: Option<&str>) -> Option<String> {
     if let Some(c) = configured {
@@ -31,5 +43,7 @@ mod tests {
         assert_eq!(super::root(None).as_deref(), Some("F1BB 35D5 1D9E 5FA9 F17C 9046 7C43 B7FC"));
         assert_eq!(super::root(Some("X")).as_deref(), Some("X"));
         assert_eq!(super::root(Some(super::NONE)), None);
+        assert_eq!(super::listing(None).as_deref(), Some("https://staunch0515.github.io/onedesk-releases/"));
+        assert_eq!(super::listing(Some(super::NONE)), None);
     }
 }

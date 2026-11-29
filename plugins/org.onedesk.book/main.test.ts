@@ -430,9 +430,10 @@ describe("the interface and the manifest (D487 §13.6, §13.7)", () => {
     expect(page.view[0]).toMatchObject({ type: "link", target: "resource:ls" });
   });
 
-  it("thirteen kinds; the book binds and places; the contents exports; every key in every language", () => {
+  it("fourteen kinds; the book binds and places; the contents exports; every key in every language", () => {
     const kinds = manifest.contributes.kinds.map((x: any) => x.id);
-    expect(kinds).toEqual(["book", "cover", "toc", "preface", "page", "afterword", "appendix", "references", "reference", "index", "figures", "colophon", "conventions"]);
+    // Stage 3 (书-23): the errata.
+    expect(kinds).toEqual(["book", "cover", "toc", "preface", "page", "afterword", "appendix", "references", "reference", "index", "figures", "colophon", "errata", "conventions"]);
     expect(manifest.implements["onedesk.book/1"].kinds).toEqual(expect.arrayContaining(["references", "reference", "index", "figures"]));
     expect(manifest.contributes.kinds[0]).toMatchObject({ accepts: ["*"], place: true, embed: true });
     expect(manifest.requires).toEqual({ files: true, resources: true, contents: true });
@@ -934,5 +935,52 @@ describe("conventions (D487 §31)", () => {
     const { events } = registry(plugin);
     await events["resource.changed"]({ ...w.ctx(null), host: { ...w.host, resources: { ...w.host.resources, update } } }, { id: "cv", kind: k("conventions"), change: "created" });
     expect(update).toHaveBeenCalledWith("cv", { "body.text": ZH["conv.skeleton"] });
+  });
+});
+
+/* ------------------------------------------------------------------ stage 3: the errata and starters */
+
+describe("the errata and publishing as a starter (stage 3, 书-23, 书-24)", () => {
+  const R = registry(plugin) as any;
+  const book = { id: "B", kind: "org.onedesk.book:book", name: "Manual", body: {} };
+  const colophon = { id: "C", kind: "org.onedesk.book:colophon", parentId: "B", name: "Colophon", body: { edition: 1, split: false, starter: true, history: [{ edition: 1, printing: 1, variant: "student", at: 1, path: "/out/a.odpack" }] } };
+  const errata = { id: "E", kind: "org.onedesk.book:errata", parentId: "B", name: "Errata", body: { note: "Fixed the totals.", printed: null } };
+  const hostOf = () => {
+    const update = vi.fn(async () => undefined);
+    const publish = vi.fn(async (_root: string, o: any) => ({ path: o.path, resources: 3 }));
+    const byId: Record<string, any> = { B: book, C: colophon, E: errata };
+    return {
+      update,
+      publish,
+      host: {
+        resources: {
+          get: vi.fn(async (id: string) => byId[id] ?? null),
+          tree: vi.fn(async () => ({ nodes: [{ id: "C", kind: colophon.kind, depth: 1 }, { id: "E", kind: errata.kind, depth: 1 }] })),
+          update,
+        },
+        packages: { publish, reprint: publish, changes: vi.fn(async () => [{ id: "p1", name: "Totals", change: "changed" }, { id: "p2", name: "Appendix B", change: "added" }]) },
+        files: { roots: vi.fn(async () => [{ path: "/out" }]), stat: vi.fn(async () => { throw Object.assign(new Error("nf"), { code: "notFound" }); }) },
+      },
+    };
+  };
+
+  it("a new edition goes as a starter with what the errata say changed, and the errata keep what they said", async () => {
+    const { host, publish, update } = hostOf();
+    const res = await R.actions.publish!({ locale: "en-US", t, host, resource: colophon, params: {} }, {});
+    expect(res.failed).toBeUndefined();
+    const [, opts] = publish.mock.calls[0]!;
+    expect(opts).toMatchObject({ edition: 2, printing: 1, starter: true });
+    expect(opts.changed).toBe("Changed: Totals\nAdded: Appendix B\nFixed the totals.");
+    expect(update).toHaveBeenCalledWith("E", { "body.printed": { edition: 2, added: ["Appendix B"], removed: [], changed: ["Totals"], note: "Fixed the totals." } });
+  });
+
+  it("the errata page shows what will be listed and, in a copy, only what was printed", async () => {
+    const { host } = hostOf();
+    let out = await R.pages.errata!.render({ locale: "en-US", t, host, resource: errata, params: {} });
+    expect(checkView(out.view)).toEqual([]);
+    expect(JSON.stringify(out.view)).toContain("So far for edition 2");
+    out = await R.pages.errata!.render({ locale: "en-US", t, host, resource: { ...errata, copy: { edition: 2 }, body: { printed: { edition: 2, changed: ["Totals"], added: [], removed: [], note: "n" } } }, params: {} });
+    expect(out.readOnly).toBe(true);
+    expect(JSON.stringify(out.view)).toContain("Corrected in edition 2");
   });
 });

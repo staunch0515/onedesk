@@ -15,7 +15,7 @@ const MAX_TEXT = 60000;
 const out = (data) => ({ output: { type: "text", text: JSON.stringify(data, null, 1).slice(0, MAX_TEXT) } });
 
 /** The roles this book knows, each in a sentence: what the page is for and whether one edits it. */
-const ROLES = ["book", "cover", "toc", "preface", "body", "group", "afterword", "appendix", "references", "reference", "index", "figures", "colophon", "conventions"];
+const ROLES = ["book", "cover", "toc", "preface", "body", "group", "afterword", "appendix", "references", "reference", "index", "figures", "colophon", "errata", "conventions"];
 
 function roleWords(ctx, used) {
   const words = {};

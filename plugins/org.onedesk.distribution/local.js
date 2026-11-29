@@ -1,69 +1,22 @@
-// Plugin market (local): scans plugin packages in authorized folders (unpacked folders, and package files
-// `<id>-<version>.odplugin` at the top of a folder, D461), lists their state and asks the
-// framework to install one with host.plugins.requestInstall. It only reads display fields of manifests;
-// permissions are listed by the framework's own confirmation dialog.
-// Sandbox rules: no console, timers or fetch; everything goes through ctx.host.
+// Plugin packages in folders the user authorized (what the local plugin market did, 插-30: a folder is a release place
+// without a list): unpacked folders and package files `<id>-<version>.odplugin` at the top of a folder (D461). Only
+// display fields of manifests are read; permissions are listed by the framework's own confirmation dialog.
+
+import { clean, statusOf, tr } from "./shared.js";
 
 export const MAX_PACKAGES = 200;
 export const MAX_PROBES = 400;
 export const MAX_NAME = 80;
 export const MAX_DESCRIPTION = 300;
 const PAGE_SIZE = 200;
-// The page parameter holding the folder of the row picked in the table (view state, D467/D474).
-export const PICK = "view.pick";
 const MAX_LIST_PAGES = 20;
 
-/* ---------------------------------------------------------------- helpers */
-
-export function tr(ctx, key, vars) {
-  const label = ctx.t(key);
-  let text = typeof label === "string" ? label : label[ctx.locale] || label["en-US"] || key;
-  for (const k of Object.keys(vars || {})) text = text.split(`{${k}}`).join(String(vars[k]));
-  return text;
-}
-
-// Numeric semver comparison of the x.y.z part; a pre-release sorts below its release. Returns -1, 0 or 1.
-export function compareVersions(a, b) {
-  const split = (v) => {
-    const [core, pre] = String(v).split("+")[0].split("-", 2);
-    return { nums: core.split(".").map((n) => Number(n) || 0), pre };
-  };
-  const x = split(a);
-  const y = split(b);
-  for (let i = 0; i < 3; i++) {
-    const d = (x.nums[i] || 0) - (y.nums[i] || 0);
-    if (d !== 0) return d < 0 ? -1 : 1;
-  }
-  if (x.pre === y.pre) return 0;
-  if (x.pre === undefined) return 1;
-  if (y.pre === undefined) return -1;
-  return x.pre < y.pre ? -1 : 1;
-}
-
-// How a package stands against `host.plugins.list()` entries ({ id, name, versions, active }).
-export function statusOf(pkg, installed) {
-  const entry = installed.find((p) => p.id === pkg.id);
-  if (!entry || !entry.versions || entry.versions.length === 0) return { kind: "notInstalled" };
-  if (entry.versions.includes(pkg.version)) return { kind: "installed", version: pkg.version };
-  const newest = entry.versions.reduce((m, v) => (compareVersions(v, m) > 0 ? v : m), entry.versions[0]);
-  if (compareVersions(pkg.version, newest) > 0) return { kind: "update", version: entry.active || newest };
-  return { kind: "installed", version: entry.active || newest };
-}
+// A package file's name: `<id>-<version>.odplugin` (D456). The id may contain "-"; the version starts with a digit.
+export const PACKAGE_FILE = /^([a-z0-9][a-z0-9._-]*?)-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.odplugin$/i;
 
 function isNotFound(err) {
   return !!err && err.code === "notFound";
 }
-
-// Untrusted text from a manifest or a folder name: only strings, no control or bidi-control characters, cut to `max`
-// characters (code points). Anything else counts as missing ("").
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-export function clean(value, max) {
-  if (typeof value !== "string") return "";
-  return Array.from(value.replace(UNSAFE, "").trim()).slice(0, max).join("");
-}
-
-// A package file's name: `<id>-<version>.odplugin` (D456). The id may contain "-"; the version starts with a digit.
-export const PACKAGE_FILE = /^([a-z0-9][a-z0-9._-]*?)-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.odplugin$/i;
 
 // Visible entries of a folder, sorted by name: { dirs, files }.
 async function listEntries(ctx, path) {
@@ -268,7 +221,7 @@ async function cached(ctx, roots) {
   return { entries, truncated, capped };
 }
 
-async function load(ctx, rescan) {
+export async function loadLocal(ctx, rescan) {
   const roots = await ctx.host.files.roots();
   if (roots.length === 0) return { roots, truncated: false, capped: false, rows: [] };
   const installed = await ctx.host.plugins.list();
@@ -282,92 +235,3 @@ async function load(ctx, rescan) {
   return { roots, truncated: found.truncated, rows, capped: found.capped };
 }
 
-/* ---------------------------------------------------------------- plugin */
-
-export default {
-  activate(host) {
-    host.trees.handle("market", {
-      async children(ctx, parentKey) {
-        if (parentKey) return { nodes: [] };
-        return {
-          nodes: [{ key: "local", label: tr(ctx, "node.market"), icon: "store", expandable: false, target: "node:org.onedesk.market:market/local" }],
-        };
-      },
-      async path(ctx, key) {
-        return [key];
-      },
-    });
-
-    host.pages.handle("browse", {
-      async render(ctx) {
-        const head = { title: tr(ctx, "tree.market"), icon: "store" };
-        const state = await load(ctx);
-        if (state.roots.length === 0) {
-          return {
-            ...head,
-            view: [
-              { type: "text", id: "empty", text: tr(ctx, "empty.title") },
-              { type: "text", id: "hint", text: tr(ctx, "empty.hint"), tone: "muted" },
-            ],
-          };
-        }
-        const view = [];
-        if (state.rows.length === 0) {
-          view.push({ type: "text", id: "none", text: tr(ctx, "none.found"), tone: "muted" });
-        } else {
-          view.push({
-            type: "table",
-            id: "packages",
-            columns: [
-              { key: "name", label: tr(ctx, "col.name") },
-              { key: "version", label: tr(ctx, "col.version") },
-              { key: "description", label: tr(ctx, "col.description") },
-              { key: "status", label: tr(ctx, "col.status") },
-            ],
-            rows: state.rows.map((r) => [r.name, r.version, r.description, r.status]),
-            // A row is picked by clicking it (D474); "Install" installs the picked one.
-            rowKeys: state.rows.map((r) => r.folder),
-            selectParam: PICK,
-          });
-        }
-        if (state.truncated || state.capped) view.push({ type: "text", id: "capped", text: tr(ctx, state.truncated ? "truncated" : "capped", { max: state.truncated ? MAX_PROBES : MAX_PACKAGES }), tone: "muted" });
-        return { ...head, view };
-      },
-
-      async onEvent(ctx, event) {
-        if (event === "refresh") {
-          await load(ctx, true);
-          return { message: tr(ctx, "message.refreshed") };
-        }
-        if (event !== "install") throw new Error(`unknown event ${event}`);
-        // The pick is the row selected in the table: view state of the page (never part of the draft), in `ctx.params`.
-        const folder = ctx.params && typeof ctx.params[PICK] === "string" ? ctx.params[PICK] : "";
-        if (!folder) return { message: tr(ctx, "message.nothing") };
-        // A row that needs no installing is answered here; anything else goes to the framework, which checks the folder itself.
-        const row = (await load(ctx)).rows.find((r) => r.folder === folder);
-        if (row && !row.installable) return { message: tr(ctx, "message.notInstallable", { name: row.name, status: row.status }) };
-        let res;
-        try {
-          res = await ctx.host.plugins.requestInstall({ folder });
-        } catch (err) {
-          if (err && err.code === "conflict") {
-            const reason = err.params && err.params.reason;
-            if (reason === "cooldown") return { message: tr(ctx, "message.cooldown", { seconds: (err.params && err.params.seconds) || "" }) };
-            return { message: tr(ctx, "message.pending") };
-          }
-          throw err;
-        }
-        switch (res.outcome) {
-          case "installed":
-            return { params: { [PICK]: "" }, message: tr(ctx, "message.installed", { name: res.id || "", version: res.version || "" }) };
-          case "declined":
-            return { message: tr(ctx, "message.declined") };
-          case "expired":
-            return { message: tr(ctx, "message.expired") };
-          default:
-            return { message: res.reason ? tr(ctx, "message.failed", { reason: res.reason }) : tr(ctx, "message.failedNoReason") };
-        }
-      },
-    });
-  },
-};

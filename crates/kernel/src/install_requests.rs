@@ -110,7 +110,8 @@ impl Inner {
     /// The folder must be one the plugin can read: granted to it, its package, its `plugin-data`.
     /// D461: a plugin package FILE there (`.odplugin`, or `.zip`) is accepted too; the main process unpacks it
     /// before the usual inspection, and the user still confirms what is inside.
-    fn request_folder(&self, plugin: &Plugin, raw: &str) -> KResult<PathBuf> {
+    /// Stage 3: the same places, for any file (a resource package to import).
+    fn request_path(&self, plugin: &Plugin, raw: &str) -> KResult<PathBuf> {
         let path = Path::new(raw);
         if !path.is_absolute() {
             return Err(invalid("notAbsolute"));
@@ -124,6 +125,11 @@ impl Inner {
         if !inside {
             return Err(outside_grant(raw));
         }
+        Ok(real)
+    }
+
+    fn request_folder(&self, plugin: &Plugin, raw: &str) -> KResult<PathBuf> {
+        let real = self.request_path(plugin, raw)?;
         if !real.is_dir() && !is_package_file(&real) {
             return Err(invalid("notFolder"));
         }
@@ -137,6 +143,44 @@ impl Inner {
         }
         let raw = args.get(0).and_then(|o| o.get("folder")).and_then(Value::as_str).ok_or_else(|| invalid_params("folder"))?;
         let folder = self.request_folder(plugin, raw)?.display().to_string();
+        let source = args.get(0).and_then(|o| o.get("source")).and_then(Value::as_str).map(|s| s.chars().take(200).collect());
+        let in_grant = self.in_grant(plugin, Path::new(&folder))?;
+        self.queue_request(plugin, info, folder, source, None, in_grant).await
+    }
+
+    /// Stage 3 (§8.1): `host.packages.requestImport({ path })` — the user is asked to import the package file, with the
+    /// import confirmation they would see importing it themselves. Answered like an install request (one at a time per
+    /// plugin, the same wait after a refusal); `installed` comes back as `imported` with the root.
+    pub(crate) async fn request_import(&self, plugin: &'static Plugin, info: &CallInfo, args: &Value) -> KResult<Value> {
+        if !plugin.manifest.requires.packages_import() {
+            return Err(denied("notRequested"));
+        }
+        if info.pure || info.event || !(info.page_event || info.run_id.is_some()) {
+            return Err(denied("notInteractive"));
+        }
+        let raw = args.get(0).and_then(|o| o.get("path")).and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?;
+        let path = self.request_path(plugin, raw)?;
+        if !path.is_file() || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("odpack")) {
+            return Err(invalid("notPackage"));
+        }
+        let source = args.get(0).and_then(|o| o.get("source")).and_then(Value::as_str).map(|s| s.chars().take(200).collect());
+        let in_grant = self.in_grant(plugin, &path)?;
+        let mut out = self.queue_request(plugin, info, path.display().to_string(), source, Some("package"), in_grant).await?;
+        if out["outcome"] == "installed" {
+            out = json!({ "outcome": "imported", "root": out["root"] });
+        }
+        Ok(out)
+    }
+
+    /// Stage 3 (§8.8): whether `real` (already resolved) is inside one of the folders the user granted the plugin.
+    fn in_grant(&self, plugin: &Plugin, real: &Path) -> KResult<bool> {
+        if !plugin.manifest.requires.files {
+            return Ok(false);
+        }
+        Ok(self.folder_grants(&plugin.id)?.into_iter().filter_map(|g| PathBuf::from(g).canonicalize().ok()).any(|g| real.starts_with(&g)))
+    }
+
+    async fn queue_request(&self, plugin: &'static Plugin, info: &CallInfo, folder: String, source: Option<String>, what: Option<&str>, in_grant: bool) -> KResult<Value> {
         // D349: not again right after a refusal, failure or expiry (no loop of dialogs).
         let cooldown = self.install_requests.cooldown.lock().unwrap().unwrap_or(REQUEST_COOLDOWN);
         if let Some(at) = self.install_requests.ended.lock().unwrap().get(&plugin.id) {
@@ -153,7 +197,9 @@ impl Inner {
             plugin_name: plugin.label(&plugin.manifest.name),
             folder: folder.clone(),
             at: now_ms(),
-            source: args.get(0).and_then(|o| o.get("source")).and_then(Value::as_str).map(|s| s.chars().take(200).collect()),
+            source,
+            what: what.map(String::from),
+            in_grant: Some(in_grant),
         };
         {
             let mut l = self.install_requests.list.lock().unwrap();
@@ -198,7 +244,16 @@ impl Inner {
             InstallAnswerOutcome::Failed => "failed",
         };
         let mut out = json!({ "outcome": outcome });
+        let package = pending.req.what.as_deref() == Some("package");
         match a.outcome {
+            // Stage 3: only a copy (or a starter's root) that is really here.
+            InstallAnswerOutcome::Installed if package => {
+                let found = match &a.root {
+                    Some(r) => self.read(|c| crate::store::get(c, r))?.is_some(),
+                    None => false,
+                };
+                out = if found { json!({ "outcome": "installed", "root": a.root }) } else { json!({ "outcome": "failed", "reason": "notImported" }) };
+            }
             InstallAnswerOutcome::Installed => {
                 // Review #12: only what the registry really has; otherwise the plugin hears `failed`.
                 let found = match (&a.plugin, &a.version) {

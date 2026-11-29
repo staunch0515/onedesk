@@ -388,6 +388,10 @@ impl Inner {
     pub fn granted_hosts(&self, p: &Plugin) -> KResult<Vec<String>> {
         let Some(n) = &p.manifest.requires.network else { return Ok(vec![]) };
         let mut out = n.hosts.clone();
+        // Stage 3 (§8.6): the official release place, for the plugins that fetch packages for the user to import.
+        if p.manifest.requires.packages_import() {
+            out.extend(self.cfg.official_listing.as_deref().and_then(host_port_of));
+        }
         if n.from_resources {
             for k in &p.manifest.contributes.kinds {
                 let fields: Vec<&String> = k.fields.iter().filter(|(_, f)| f.grants.as_deref() == Some("network")).map(|(n, _)| n).collect();

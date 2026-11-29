@@ -21,4 +21,14 @@ at: number,
 /**
  * D487 §37: where the files come from, in the requester's words (e.g. the program book's name); shown as is.
  */
-source?: string, };
+source?: string, 
+/**
+ * Stage 3 (§8.1): `package` — the request is to import the resource package file `folder` (the interface shows its
+ * import confirmation); absent: to install a plugin.
+ */
+what?: string, 
+/**
+ * Stage 3 (§8.8): the file is in a folder the user granted (not one the plugin downloaded into its own folder). Only
+ * then may a plugin that comes with OneDesk ask for an unsigned package.
+ */
+inGrant?: boolean, };

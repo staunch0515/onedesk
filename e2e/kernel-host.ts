@@ -35,6 +35,24 @@ export function allPlugins(): string {
   return dir;
 }
 
+let bundled: string | null = null;
+/**
+ * Stage 3: only what OneDesk bundles (plugins/), so the external official plugins (plugins-external/) are what they are
+ * for a user — packages to install, not built-in ones (`builtinPlugin` would refuse their new versions). Pair it with
+ * `{ official: "none" }`: no official publisher, so the unsigned `org.onedesk.*` test packages are not refused as
+ * `prefixOwner` (the real ones are signed in the OneDesk organisation's name, whose key tests never have).
+ */
+export function bundledPlugins(): string {
+  if (bundled) return bundled;
+  const dir = path.join(ROOT, "test-results", `bundled-plugins-${process.pid}`);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const r = PLUGIN_ROOTS[0]!;
+  for (const n of readdirSync(r)) if (!n.startsWith(".") && !n.startsWith("_") && existsSync(path.join(r, n, "manifest.json"))) symlinkSync(path.join(r, n), path.join(dir, n));
+  bundled = dir;
+  return dir;
+}
+
 export type Host = { proc: ChildProcess; port: number; token: string; dataDir: string };
 
 async function freePort(): Promise<number> {
@@ -49,10 +67,11 @@ async function freePort(): Promise<number> {
 }
 
 /** `pluginsDir`: e.g. the copy from `FakeTools.preparePlugins` (fake ssh/docker). `env`: extra environment for the devhost (e.g. ONEDESK_PLUGIN_IDLE_MS); the secret store is always the in-memory one. */
-export async function startHost(dataDir: string, env: Record<string, string> = {}, pluginsDir: string = allPlugins()): Promise<Host> {
+/** `opts.official: "none"`: no official publisher (see `bundledPlugins`). */
+export async function startHost(dataDir: string, env: Record<string, string> = {}, pluginsDir: string = allPlugins(), opts: { official?: "none" } = {}): Promise<Host> {
   const port = await freePort();
   const token = randomBytes(16).toString("hex");
-  const proc = spawn(DEVHOST, ["--data-dir", dataDir, "--port", String(port), "--token", token, "--plugins", pluginsDir], {
+  const proc = spawn(DEVHOST, ["--data-dir", dataDir, "--port", String(port), "--token", token, "--plugins", pluginsDir, ...(opts.official ? ["--official", opts.official] : [])], {
     cwd: ROOT,
     env: { ...process.env, ...env, ONEDESK_DATA_DIR: dataDir, ONEDESK_SECRET_STORE: "memory" }, // never the real keychain
     stdio: ["ignore", "pipe", "pipe"],

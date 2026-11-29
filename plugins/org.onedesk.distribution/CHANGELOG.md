@@ -1,0 +1,6 @@
+# org.onedesk.distribution
+
+## 0.1.0 (stage 3)
+
+- First version: release lists (发行目录), subscriptions (订阅) and the market (市场), which takes over the local plugin
+  market `org.onedesk.market` (插-30). See `docs/blueprint/stages/3-distribution.md`.

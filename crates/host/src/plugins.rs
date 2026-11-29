@@ -60,11 +60,36 @@ pub fn bundled_dir_or(dev: Option<PathBuf>) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// Stage 3 (§7.1): the file next to the built-in packages naming versions that came with OneDesk before and no longer
+/// do (`[{ "id", "versions": [...] }]`): those versions are taken out of the plugins folder, so a plugin OneDesk
+/// replaced (the local market by the release plugin) does not stay behind as if the user had installed it. Only the
+/// versions named: one the user installed from a package themselves stays.
+pub const RETIRED_FILE: &str = "retired.json";
+
+fn remove_retired(src_root: &Path, plugin_root: &Path) {
+    let Ok(text) = std::fs::read_to_string(src_root.join(RETIRED_FILE)) else { return };
+    let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(&text) else { return };
+    for item in list {
+        let Some(id) = item["id"].as_str().filter(|i| safe_segment(i)) else { continue };
+        for v in item["versions"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).filter(|v| safe_segment(v)) {
+            let dir = plugin_root.join(id).join(v);
+            if dir.is_dir() && std::fs::remove_dir_all(&dir).is_ok() {
+                eprintln!("onedesk-host: {id} {v} no longer comes with OneDesk; taken out");
+            }
+        }
+        let parent = plugin_root.join(id);
+        if parent.is_dir() && std::fs::read_dir(&parent).map(|mut d| d.all(|e| e.is_ok_and(|e| onedesk_kernel::util::is_junk_name(&e.file_name())))).unwrap_or(false) {
+            let _ = std::fs::remove_dir_all(&parent);
+        }
+    }
+}
+
 pub fn install_builtin(src_root: &Path, plugin_root: &Path) -> io::Result<Builtin> {
     let mut out = Builtin::default();
     if !src_root.is_dir() {
         return Ok(out);
     }
+    remove_retired(src_root, plugin_root);
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(src_root)?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
     dirs.sort();
     for dir in dirs {
@@ -147,6 +172,23 @@ mod tests {
         package(&src, "org.x.alpha", "0.1.0", "b");
         assert_eq!(install_builtin(&src, &dst).unwrap().copied.len(), 1);
         assert_eq!(std::fs::read_to_string(dst.join("org.x.alpha/0.1.0/main.js")).unwrap(), "b");
+    }
+
+    #[test]
+    fn versions_that_no_longer_come_with_onedesk_are_taken_out_and_others_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        package(&src, "org.x.new", "0.1.0", "a");
+        for v in ["0.1.0", "0.1.1", "0.2.0"] {
+            std::fs::create_dir_all(dst.join("org.x.old").join(v)).unwrap();
+        }
+        std::fs::create_dir_all(dst.join("org.x.gone").join("0.1.0")).unwrap();
+        std::fs::write(src.join(RETIRED_FILE), r#"[{ "id": "org.x.old", "versions": ["0.1.0", "0.1.1"] }, { "id": "org.x.gone", "versions": ["0.1.0"] }, { "id": "..", "versions": ["x"] }]"#).unwrap();
+        install_builtin(&src, &dst).unwrap();
+        assert!(!dst.join("org.x.old/0.1.0").exists() && !dst.join("org.x.old/0.1.1").exists());
+        assert!(dst.join("org.x.old/0.2.0").is_dir(), "a version the user installed stays");
+        assert!(!dst.join("org.x.gone").exists());
+        assert!(dst.join("org.x.new/0.1.0").is_dir());
     }
 
     #[test]

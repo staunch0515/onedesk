@@ -32,6 +32,8 @@ struct Args {
     /// Stage 2: the identity folder, and the official publisher's root fingerprint.
     identity: Option<PathBuf>,
     official: Option<String>,
+    /// Stage 3: the official release place.
+    official_listing: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -42,6 +44,7 @@ fn parse_args() -> Result<Args, String> {
     let mut ai_client = None;
     let mut identity = None;
     let mut official = None;
+    let mut official_listing = None;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         if a == "--builtin" {
@@ -60,6 +63,10 @@ fn parse_args() -> Result<Args, String> {
             identity = Some(PathBuf::from(it.next().ok_or("--identity needs a value")?));
             continue;
         }
+        if a == "--official-listing" {
+            official_listing = Some(it.next().ok_or("--official-listing needs a value")?);
+            continue;
+        }
         if a == "--official" {
             official = Some(it.next().ok_or("--official needs a value")?);
             continue;
@@ -73,8 +80,8 @@ fn parse_args() -> Result<Args, String> {
         *slot = Some(PathBuf::from(it.next().ok_or_else(|| format!("{a} needs a value"))?));
     }
     match (workspace, plugins, socket) {
-        (Some(workspace), Some(plugins), Some(socket)) => Ok(Args { workspace, plugins, socket, builtin, ai_client, identity, official }),
-        _ => Err("usage: onedesk-worker --workspace <dir> --plugins <dir> --socket <path> [--builtin <id>@<version>]… [--ai-client <name>] [--identity <dir>] [--official <fingerprint>]".into()),
+        (Some(workspace), Some(plugins), Some(socket)) => Ok(Args { workspace, plugins, socket, builtin, ai_client, identity, official, official_listing }),
+        _ => Err("usage: onedesk-worker --workspace <dir> --plugins <dir> --socket <path> [--builtin <id>@<version>]… [--ai-client <name>] [--identity <dir>] [--official <fingerprint>] [--official-listing <url>]".into()),
     }
 }
 
@@ -112,7 +119,7 @@ fn main() -> ExitCode {
         Err(e) => return fail(format!("runtime: {e}")),
     };
     rt.block_on(async move {
-        let mut cfg = KernelConfig { builtin: args.builtin.clone(), plugin_idle: plugin_idle(), ai_only: args.ai_client.clone(), identity_dir: args.identity.clone(), official: args.official.clone(), ..KernelConfig::default() };
+        let mut cfg = KernelConfig { builtin: args.builtin.clone(), plugin_idle: plugin_idle(), ai_only: args.ai_client.clone(), identity_dir: args.identity.clone(), official: args.official.clone(), official_listing: args.official_listing.clone(), ..KernelConfig::default() };
         test_hooks(&mut cfg, |k| std::env::var(k).ok());
         // Round 9: listen before opening the workspace. With thousands of plugin packages opening
         // takes seconds; the main process may connect meanwhile (the connection waits in the

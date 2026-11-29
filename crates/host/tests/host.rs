@@ -1161,19 +1161,23 @@ async fn an_unsigned_package_another_plugin_asks_for_is_refused_unless_a_builtin
     let tmp = tempfile::tempdir().unwrap();
     let host = start(tmp.path()).await;
     let ws = tmp.path().join("data/workspaces/default");
-    let req = |id: &str, plugin: &str, folder: &Path| json!({ "id": id, "plugin": plugin, "pluginName": "P", "folder": folder, "at": 0 });
+    let req = |id: &str, plugin: &str, folder: &Path, in_grant: bool| json!({ "id": id, "plugin": plugin, "pluginName": "P", "folder": folder, "at": 0, "inGrant": in_grant });
     let a = signed_package(tmp.path(), "org.test.asked", "1.0.0", None);
     let b = signed_package(tmp.path(), "org.test.asked2", "1.0.0", None);
-    std::fs::write(ws.join("install-requests.json"), json!([req("r1", "org.test.other", &a), req("r2", "org.test.alpha", &b)]).to_string()).unwrap();
+    let d = signed_package(tmp.path(), "org.test.asked4", "1.0.0", None);
+    std::fs::write(ws.join("install-requests.json"), json!([req("r1", "org.test.other", &a, true), req("r2", "org.test.alpha", &b, true), req("r4", "org.test.alpha", &d, false)]).to_string()).unwrap();
     let e = install(&host, &a, None, Some("r1")).await.unwrap_err();
     assert_eq!(reason(&e), "unsignedRequest");
     assert!(!installed(tmp.path(), "org.test.asked", "1.0.0"));
-    // The built-in plugin (the market) asking: allowed, like the user's own.
+    // The built-in plugin (the market) asking for a package in a folder the user granted: allowed, like the user's own.
     install(&host, &b, None, Some("r2")).await.unwrap();
+    // Stage 3 (§8.8): what it downloaded into its own folder must be signed, even when a built-in plugin asks.
+    let e = install(&host, &d, None, Some("r4")).await.unwrap_err();
+    assert_eq!(reason(&e), "unsignedRequest");
     // Signed: any plugin may ask.
     let k = Key::new(4);
     let c = signed_package(tmp.path(), "org.test.asked3", "1.0.0", Some(&k));
-    std::fs::write(ws.join("install-requests.json"), json!([req("r3", "org.test.other", &c)]).to_string()).unwrap();
+    std::fs::write(ws.join("install-requests.json"), json!([req("r3", "org.test.other", &c, false)]).to_string()).unwrap();
     install(&host, &c, Some(&k), Some("r3")).await.unwrap();
     host.shutdown().await;
 }

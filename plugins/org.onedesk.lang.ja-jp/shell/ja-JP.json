@@ -1432,5 +1432,14 @@
   "package.rotated": "発行者 {publisher} は鍵を変更しました。古い鍵で署名された証明があります。",
   "package.rotatedKnow": "了解しました。今後この本は新しい鍵だけを認めます。",
   "kernel.error.invalid.rotated": "発行者が鍵を変更しました。確認してから取り込んでください。",
-  "kernel.error.invalid.prefixOwner": "この ID のグループは別の発行者のものです。"
+  "kernel.error.invalid.prefixOwner": "この ID のグループは別の発行者のものです。",
+  "package.refused.inCopy": "その一部はすでに「{title}」のコピーにあります。全体とこの部分は、どちらか一方しか持てません。",
+  "package.requestedBy": "{requester} がこの取り込みを求めています。",
+  "package.note": "この版で変わったこと",
+  "package.missing": "このコンピュータにない（または古い）プラグインを使います。インストールするまで、そのページには必要なものが表示されます：",
+  "package.starter": "ひな形",
+  "package.starterNote": "自分のものとして取り込みます：新しい ID の新しい一冊で、自由に変更できます。後でもう一度取ると、別の一冊になります。",
+  "kernel.permission.packages.import": "リソースパッケージの取り込みを求める（毎回あなたが確認）",
+  "kernel.permission.packages.publishAny": "クリックしたときに、選んだ任意のリソースをパッケージとして発行する",
+  "kernel.permission.packages.listing": "クリックしたときに、あなたの ID でフォルダの配布リストに署名する"
 }

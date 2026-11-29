@@ -36,6 +36,8 @@ export const OWN_ROLES = {
   figures: { role: "figures", part: "front", single: true, container: false, numbering: "none" },
   // D487 §21
   colophon: { role: "colophon", part: "front", single: true, container: false, numbering: "none" },
+  // Stage 3 (书-23)
+  errata: { role: "errata", part: "back", single: true, container: false, numbering: "none" },
   // D487 §31
   conventions: { role: "conventions", part: "front", single: true, container: false, numbering: "none" },
 };

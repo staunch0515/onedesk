@@ -15,7 +15,7 @@ OneDesk 的所有功能都是插件。内核只认识**资源、插件、视图*
 
 ## 生命周期
 
-**开发**：在 `plugins-external/<id>/`（官方插件）或自己的文件夹（第三方）里写 `manifest.json`、`main.js`、`locales/`；`plugins/` 只放随应用打包的最小一组内置插件。**测试**：同目录写 `main.test.ts`，用 `plugins/_testing/view-check.ts` 的假宿主和视图校验，绝不连真实服务；需要看真实效果时用 devhost + 临时数据目录。**检查**：`pnpm plugin:check <插件目录>` 校验布局、清单、语言文件、无 CSS/TSX/HTML、架构规则，并跑该插件的测试。**打包**：`pnpm plugin:pack <插件目录>` 先检查，再生成 `dist/plugins/<id>-<version>.odplugin`（zip，清单在根目录，不含测试和 `._*`/`.DS_Store`/链接，≤ 200 MB）。**安装**：在应用里“安装插件…”选这个文件，或由市场插件 `org.onedesk.market` 从用户授权的文件夹列出并安装；用户确认权限后放进数据目录。**升级**：发一个版本号更高的包，用 `upgradesFrom` 声明能接管哪些旧版本的数据，必要时写 `migrate`；确认过权限的新版本自动接管，用户可以撤销或切回旧版本，删除的版本移到 `plugins/.removed/`。**发布**：按 acceptance.md 验收通过后分发 `.odplugin` 文件，并在 `CHANGELOG.md` 写明变化。
+**开发**：在 `plugins-external/<id>/`（官方插件）或自己的文件夹（第三方）里写 `manifest.json`、`main.js`、`locales/`；`plugins/` 只放随应用打包的最小一组内置插件。**测试**：同目录写 `main.test.ts`，用 `plugins/_testing/view-check.ts` 的假宿主和视图校验，绝不连真实服务；需要看真实效果时用 devhost + 临时数据目录。**检查**：`pnpm plugin:check <插件目录>` 校验布局、清单、语言文件、无 CSS/TSX/HTML、架构规则，并跑该插件的测试。**打包**：`pnpm plugin:pack <插件目录>` 先检查，再生成 `dist/plugins/<id>-<version>.odplugin`（zip，清单在根目录，不含测试和 `._*`/`.DS_Store`/链接，≤ 200 MB）。**安装**：在应用里“安装插件…”选这个文件，或在左边“市场”（发行插件 `org.onedesk.distribution`，阶段 3）里从订阅的发行处、用户授权的文件夹取来安装；用户确认权限后放进数据目录。**升级**：发一个版本号更高的包，用 `upgradesFrom` 声明能接管哪些旧版本的数据，必要时写 `migrate`；确认过权限的新版本自动接管，用户可以撤销或切回旧版本，删除的版本移到 `plugins/.removed/`。**发布**：按 acceptance.md 验收通过后，把签了名的 `.odplugin` 放进一个能放文件的地方（网站、GitHub、共享文件夹），在“发行目录”页上生成发行清单（阶段 3），并在 `CHANGELOG.md` 写明变化。
 
 ## 规则的来源
 

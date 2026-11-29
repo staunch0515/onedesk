@@ -48,6 +48,10 @@ pub struct PackRow {
     pub tags: Vec<String>,
     #[serde(default)]
     pub body: JsonMap,
+    /// Stage 3: what each `[[name]]` in the body pointed to when it was published (name → id), so the reader's copy
+    /// links to the same resources instead of finding them by name again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,6 +118,15 @@ pub struct PackageFile {
     /// A letter's or a reply's own part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter: Option<LetterMeta>,
+    /// Stage 3 (书-18): the plugins its kinds belong to, as the publisher had them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<crate::releases::Requirement>,
+    /// Stage 3 (书-24): the reader gets one of their own (new ids, to change), not a read-only copy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starter: bool,
+    /// Stage 3 (书-23): what changed in this edition, in the publisher's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<String>,
 }
 
 /// A package as read.
@@ -378,11 +391,14 @@ mod tests {
             printing: 1,
             variant: "student".into(),
             published_at: 5,
-            resources: vec![PackRow { id: "r".into(), kind: "k".into(), parent: None, pos: 0, name: "n".into(), description: String::new(), tags: vec![], body }],
+            resources: vec![PackRow { id: "r".into(), kind: "k".into(), parent: None, pos: 0, name: "n".into(), description: String::new(), tags: vec![], body, links: Default::default() }],
             sealed: vec![],
             publisher_key: None,
             signature: None,
             letter: None,
+            requires: vec![],
+            starter: false,
+            changed: None,
         }
     }
 
@@ -434,7 +450,8 @@ mod tests {
     fn an_unknown_key_signed_in_is_ignored_and_the_signature_holds() {
         let k = TestSigner::new(2);
         let mut v = serde_json::to_value(pkg()).unwrap();
-        v["requires"] = serde_json::json!([{ "plugin": "org.example.x", "version": ">=1" }]);
+        // (Stage 3 made `requires` a known key; nothing wrote it before, so the unknown key here has another name.)
+        v["laterKey"] = serde_json::json!([{ "plugin": "org.example.x", "version": ">=1" }]);
         let json = serde_json::to_vec(&v).unwrap();
         let mut e = vec![Entry::new(PACKAGE_JSON, json), Entry::new(format!("blobs/{}", blob().0), blob().1)];
         let files: Vec<(&str, &[u8])> = e.iter().map(|x| (x.name.as_str(), x.data.as_slice())).collect();

@@ -15,6 +15,7 @@ import { embedFigures, renderFigures } from "./figures.js";
 import { aiCheck, aiContents, aiPage, aiRefs } from "./ai.js";
 import { checkAction, embedConventions, onConventionsCreated, proposeAction, renderConventions } from "./conventions.js";
 import { colophonEvent, embedColophon, printAction, publishAction, renderColophon, reprintAction } from "./colophon.js";
+import { embedErrata, renderErrata } from "./errata.js";
 
 const NONE = { type: "none" };
 
@@ -32,6 +33,7 @@ export default {
     host.kinds.handle("figures", { embed: embedFigures });
     // D487 §21
     host.kinds.handle("colophon", { embed: embedColophon });
+    host.kinds.handle("errata", { embed: embedErrata });
     // D487 §31
     host.kinds.handle("conventions", { embed: embedConventions });
 
@@ -51,6 +53,7 @@ export default {
     host.pages.handle("index", { render: renderIndex });
     host.pages.handle("figures", { render: renderFigures });
     host.pages.handle("colophon", { render: renderColophon, onEvent: colophonEvent });
+    host.pages.handle("errata", { render: renderErrata });
     host.pages.handle("conventions", {
       render: (ctx) => renderConventions(ctx, renderText),
       onEvent(ctx, event) {

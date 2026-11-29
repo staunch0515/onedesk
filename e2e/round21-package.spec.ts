@@ -17,7 +17,7 @@ test.setTimeout(60_000);
 
 const HELLO = "com.example.hello";
 const HELLO_DIR = path.join(ROOT, "e2e/fixtures/market/com.example.hello/0.1.0");
-const MARKET_ID = "org.onedesk.market";
+const MARKET_ID = "org.onedesk.distribution"; // stage 3: the local market is part of the release plugin (插-30)
 
 let host: Host;
 let base: string;
@@ -75,17 +75,17 @@ test("the market lists a package file from an authorized folder and installs it 
   await bare(page);
   await call(page, "plugin.grantFolder", { plugin: MARKET_ID, path: pkgs });
   await openKernel(page, host);
-  await sideTab(page, "Plugin market").click();
-  await page.locator("[data-tree-key]", { hasText: "Local packages" }).first().dblclick();
+  await sideTab(page, "Market").click();
+  await page.locator("[data-tree-key]", { hasText: "All" }).first().dblclick();
   const row = page.getByRole("row", { name: new RegExp(HELLO) });
   await expect(row).toContainText("Not installed");
   await expect(row).toContainText(`${HELLO}-0.1.0.odplugin`);
   // the package is picked by clicking its row in the list (D474)
   await row.click();
   await expect(row).toHaveClass(/od-grid__row--selected/);
-  await page.getByRole("button", { name: "Install", exact: true }).click();
+  await page.getByRole("button", { name: "Get", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("Plugin market");
+  await expect(dialog).toContainText("Releases");
   await expect(dialog).toContainText("Hello"); // the name from inside the package, not the file name
   await shot(page, "market-package-dialog");
   await dialog.getByRole("button", { name: "Install", exact: true }).click();

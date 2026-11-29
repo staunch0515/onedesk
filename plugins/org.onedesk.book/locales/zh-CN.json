@@ -222,5 +222,22 @@
   "conv.fixComment": "按凡例替换的用字：",
   "conv.proposalMade": "已提出修改：{count} 页待审",
   "ai.tool.check": "一本书里用了凡例说“不用”的字的地方：页、行、原文、那个字和应该用的字。可以用 propose 提出修改。",
-  "ai.role.conventions": "凡例：这本书怎么写——编排、用字、符号。先读它；写的和改的都要合它。"
+  "ai.role.conventions": "凡例：这本书怎么写——编排、用字、符号。先读它；写的和改的都要合它。",
+  "kind.errata": "勘误表",
+  "kind.errata.new": "勘误表",
+  "errata.alone": "勘误表放在书里：把它放进一本书。",
+  "errata.ofEdition": "第 {edition} 版的勘误",
+  "errata.changed": "改过：{names}",
+  "errata.added": "新加：{names}",
+  "errata.removed": "删掉：{names}",
+  "errata.sep": "、",
+  "errata.first": "这本书还没发布过：勘误表列出一版到下一版改了什么。",
+  "errata.next": "到目前为止，第 {edition} 版会改的",
+  "errata.nothing": "上一版以后没改什么。",
+  "errata.none": "这一次印刷没有勘误。",
+  "field.errataNote": "给读者的说明",
+  "field.errataNote.hint": "读者更新副本时和改动列表一起看到。",
+  "field.starter": "发成样本",
+  "field.starter.hint": "读者得到一本自己的、能改的书（像空白账本），不是只读副本。对以后发布的新版有效。",
+  "colophon.fromStarter": "由 {publisher} 的样本做成，第 {edition} 版第 {printing} 次印刷。"
 }

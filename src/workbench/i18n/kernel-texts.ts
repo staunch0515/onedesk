@@ -480,6 +480,9 @@ export const PERMISSIONS: Table = {
   "secrets.plaintext": "kernel.permission.secrets.plaintext",
   "programs": "kernel.permission.programs",
   "plugins": "kernel.permission.plugins",
+  "packages.import": "kernel.permission.packages.import",
+  "packages.publishAny": "kernel.permission.packages.publishAny",
+  "packages.listing": "kernel.permission.packages.listing",
   "pages": "kernel.permission.pages",
   "uses": "kernel.permission.uses",
 };

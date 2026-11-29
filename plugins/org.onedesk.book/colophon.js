@@ -4,6 +4,7 @@
 // `edition: "teacher"` go only into the teacher's. Publishing itself is the kernel's (a subtree, K9): the colophon only
 // says what to print, and keeps the record.
 
+import { noteFor } from "./errata.js";
 import { full, teacherOnly } from "./roles.js";
 import { BOOK, freePath, safeName } from "./toc.js";
 import { say } from "./words.js";
@@ -62,6 +63,8 @@ export async function renderColophon(ctx) {
     view.push(...(await face(ctx, c, book)));
     return { view, readOnly: true };
   }
+  // Stage 3 (书-24): a book made from someone's starter says whose (it is the reader's own now).
+  if (c && c.starter) view.push({ type: "text", id: "starter", text: say(ctx, "colophon.fromStarter", { publisher: c.starter.publisherName || "—", edition: c.starter.edition, printing: c.starter.printing }), tone: "muted" });
   view.push(...(await face(ctx, c, book)));
   const edition = Number.isInteger(body.edition) ? body.edition : 0;
   view.push({
@@ -80,6 +83,7 @@ export async function renderColophon(ctx) {
       { name: "isbn", label: ctx.t("field.isbn"), kind: "text", bind: "body.isbn" },
       { name: "note", label: ctx.t("field.editionNote"), kind: "longtext", bind: "body.note" },
       { name: "split", label: ctx.t("field.split"), kind: "boolean", bind: "body.split", hint: ctx.t("field.split.hint") },
+      { name: "starter", label: ctx.t("field.starter"), kind: "boolean", bind: "body.starter", hint: ctx.t("field.starter.hint") },
       ...(editions.length > 0
         ? [{ name: "reprintEdition", label: ctx.t("field.reprintEdition"), kind: "enum", param: true, options: editions.map((e) => ({ value: String(e), label: say(ctx, "colophon.editionN", { edition: e }) })) }]
         : []),
@@ -177,11 +181,16 @@ async function print(ctx, { book, edition, printing, variants, reveal, keep, not
   const exclude = c.body && c.body.split === false ? [] : await teacherOnly(ctx, book.id);
   const at = Date.now();
   const written = [];
+  // Stage 3: a new edition goes as a book or as a starter (书-24) as the page says now, with what the errata says
+  // changed (书-23); a reprint goes as its edition first went.
+  const first = historyOf(c.body).find((h) => h.edition === edition);
+  const starter = keep ? c.body.starter === true : !!(first && first.starter);
+  const changed = keep ? await noteFor(ctx, book, edition) : (first && typeof first.changed === "string" ? first.changed : "");
   for (const [i, v] of variants.entries()) {
     const path = await freePath(ctx, folder, `${safeName(book.name)}-${edition}.${printing}-${say(ctx, `colophon.${v}`)}`, ".odpack");
-    const opts = { edition, printing, variant: v, exclude: v === "student" ? exclude : [], reveal: v === "student" ? reveal || {} : {}, path };
+    const opts = { edition, printing, variant: v, exclude: v === "student" ? exclude : [], reveal: v === "student" ? reveal || {} : {}, path, starter, ...(changed ? { changed } : {}) };
     const r = await ctx.host.packages[keep && i === 0 ? "publish" : "reprint"](book.id, opts);
-    written.push({ edition, printing, variant: v, at, path: r.path, note: note || "" });
+    written.push({ edition, printing, variant: v, at, path: r.path, note: note || "", ...(starter ? { starter: true } : {}), ...(changed ? { changed } : {}) });
   }
   const history = [...historyOf(c.body), ...written].slice(-MAX_HISTORY);
   const changes = { "body.history": history };

@@ -1,0 +1,34 @@
+// Releases (发行和订阅, stage 3, docs/blueprint/stages/3-distribution.md; 插-27 to 插-34): a publisher's listing page
+// makes a signed release list for a folder anyone can reach; a reader's subscription page checks it, brings its files
+// here and asks the framework to install or import them; the market shows all of it in one place, with the official
+// release place and the plugin packages in authorized folders (the local market it replaces, 插-30).
+// Sandbox rules: no console, timers or fetch; everything goes through ctx.host.
+
+import { generateAction, listingEvent, renderListing } from "./listing.js";
+import { checkAllAction, marketEvent, officialState, renderMarket } from "./market.js";
+import { checkAction, renderSubscription, subscriptionEvent } from "./subscription.js";
+import { PLUGIN, newerApp, tr } from "./shared.js";
+
+export default {
+  activate(host) {
+    host.trees.handle("market", {
+      async children(ctx, parentKey) {
+        if (parentKey) return { nodes: [] };
+        const official = await officialState(ctx);
+        const app = official && newerApp(official.list, official.appVersion);
+        return {
+          nodes: [{ key: "all", label: tr(ctx, "node.market"), icon: "store", expandable: false, target: `node:${PLUGIN}:market/all`, ...(app ? { badge: tr(ctx, "badge.newApp") } : {}) }],
+        };
+      },
+      async path(ctx, key) {
+        return [key];
+      },
+    });
+    host.pages.handle("browse", { render: renderMarket, onEvent: marketEvent });
+    host.pages.handle("listing", { render: renderListing, onEvent: listingEvent });
+    host.pages.handle("subscription", { render: renderSubscription, onEvent: subscriptionEvent });
+    host.actions.handle("generate", generateAction);
+    host.actions.handle("check", checkAction);
+    host.actions.handle("checkAll", checkAllAction);
+  },
+};

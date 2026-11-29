@@ -550,6 +550,7 @@ export default {
 | `"runs": true` | `host.runs.call` 运行别的资源（D487 §25，K14） | `runs` |
 | `"code": true` | `host.code.run` 在一个空沙箱里运行一组文件（D487 §37，K21）：纯计算，那里没有任何宿主接口 | `code` |
 | `"plugins": { "install": true }` | `host.plugins.list`、请用户安装其他插件。只允许 `install` 一个键（否则 `badPlugins`） | `plugins` |
+| `"packages": { "import": true, "publishAny": true, "listing": true }`（阶段 3） | `import`：`host.packages.requestImport` 请用户导入资源包；`publishAny`：发布任何资源（不只是自己的类型），只在用户点了的地方；`listing`：`host.listing.write` 用用户的身份签发行清单，只在用户点了的地方。只认这三个键 | `packages.import`、`packages.publishAny`、`packages.listing` |
 | `uses: [...]`（顶层） | 调用这些接口 | `uses:<接口>` |
 | 动作 `kinds` 里写别的插件的 kind | 读那种资源、给它加动作（需对方 `exports`） | `resources:<全名>` |
 | kind 借用别的插件的页面 | 那个插件的代码能读这种资源 | `pages:<全名>` |
@@ -595,7 +596,7 @@ export default {
 | 方法 | 说明 |
 |---|---|
 | `roots()` | 已授权的文件夹 |
-| `list(path, opts?)`、`stat(path)`、`readText(path)`、`find(path, query, opts?)` | 读 |
+| `list(path, opts?)`、`stat(path, { sha256? })`、`readText(path)`、`find(path, query, opts?)` | 读；`stat` 带 `{ sha256: true }` 时多给文件的 SHA-256（阶段 3：核对发行清单列的文件） |
 | `writeText(path, text, { basis?, executable?, conflict? })` | 写；返回 `{ basis, path, skipped }`。`basis` 是文件内容的 SHA-256（64 位小写十六进制，阶段 1 起；以前是“16 位十六进制-长度”）：升级前拿到、升级后才交回的旧写法会被当作“文件变了”拒绝一次（`conflict`），重新读一遍即可。插件只把它当作不透明的文字 |
 | `mkdir(path, { recursive? })`、`copy(from, to, opts)`、`move(from, to, opts)`、`trash(path)`、`remove(path)` | 改；事件处理函数里不能用 |
 | `open(path)`、`reveal(path)` | 用系统打开/在访达中显示；只限授权文件夹 |
@@ -620,7 +621,7 @@ export default {
 
 **transfer**（仅运行中）
 
-- `download({ url, to, overwrite?, timeoutMs?, onProgress? })`：网址 → 文件（需 network；`to` 是相对路径 = 自己的数据文件夹，或授权文件夹里的绝对路径，后者需 `files`）。
+- `download({ url, to, overwrite?, timeoutMs?, onProgress? })`：网址 → 文件（需 network；`to` 是相对路径 = 自己的数据文件夹，或授权文件夹里的绝对路径，后者需 `files`）。结果 `{ status, headers, bytes, path, sha256 }`（`sha256`：写下的内容的 SHA-256，阶段 3）。
 - `upload({ from, url, method?: "POST"\|"PUT"\|"PATCH", … })`：文件 → 网址。
 - `capture({ program, args?, to, … })`：把程序输出写进文件（需 programs）。
 - 默认时限 10 分钟，最长 2 小时；等待时间不计入动作预算。
@@ -655,7 +656,7 @@ export default {
 
 **events**：`on(name, handler)`，只在 `activate` 里注册（§5.8）。
 
-**plugins**（需 `requires.plugins.install`）：`list()`；`requestInstall({ folder, source? })` 只在页面事件或运行中（`notInteractive`），文件夹必须在本插件可读的范围内；阶段 1（D-5）：代为请求安装的包**必须签名**（没签名的由用户在确认框里看到拒绝原因 `unsignedRequest`；随应用安装的插件市场除外），签名规则同安装（下面 §9）；被拒后 30 秒内再请求 `conflict/cooldown`；`source`（≤ 200 字）是文件从哪里来，原样显示在确认对话框上（如“程序书《单位换算》”，D487 §37）。
+**plugins**（需 `requires.plugins.install`）：`list()`；`requestInstall({ folder, source? })` 只在页面事件或运行中（`notInteractive`），文件夹必须在本插件可读的范围内；阶段 1（D-5）：代为请求安装的包**必须签名**（没签名的由用户在确认框里看到拒绝原因 `unsignedRequest`；阶段 3：随应用安装的插件请求**用户授权的文件夹里**的包可以没签名，下载到自己数据文件夹里的必须签名），签名规则同安装（下面 §9）；被拒后 30 秒内再请求 `conflict/cooldown`；`source`（≤ 200 字）是文件从哪里来，原样显示在确认对话框上（如“程序书《单位换算》”，D487 §37）。
 
 **plugins.check / plugins.build**（D487 §37，K20）：`check(files)`（不需要权限，只计算）——`files` 是 `{ 路径: 文字 }`（最多 200 个、共 4 MB；路径相对、只用字母数字和 `. _ -`）→ `{ ok, id?, version?, problems: [{ file, field, code }] }`：清单用安装时同一套检查（原因码相同，如 `badVersion`），再查 `main` 在不在（`mainMissing`）、语言文件是不是“键 → 文字”（`localeMissing`、`badLocale`）、键齐不齐（`missingKey`），还有 `noManifest`、`badJson`、`badPath`、`tooLarge`。`build(files, { path })`（要 `requires.files`，写到授权的文件夹；不能在事件处理函数里）→ `{ path, id, version, bytes }`：检查通过（否则 `invalid/badPlugin`）后写出 `.odplugin`（条目排序、没有时间，同样的文件得到同样的字节），用工作区身份签名，包里多一个 `signature.json`（写法见书的规范 §15.4）；没有身份 `invalid/noIdentity`；审计 `plugin.build`。参考 `org.onedesk.program`。
 
@@ -671,6 +672,9 @@ export default {
 | `openExternal(url)` | 用系统打开 http/https/mailto（≤ 2048 字）；只在运行中或页面事件里（`notInteractive`），每次调用最多 5 次（`tooMany`） |
 
 **packages**（D487 §21，K9；要 `requires.files`，只能在运行里，根必须是本插件的类型）：`publish(root, { edition, printing, variant, exclude?, reveal?, path })` 把 `root` 和下面的整棵子树（加上用到的图片）存成第 `edition` 版的存档（每版只存一次，再存是 `conflict/exists`），再印成一个资源包文件（`.odpack`）写到授权文件夹的 `path` → `{ path, resources }`；`reprint(root, 同样的选项)` 从那一版的存档印（没存过是 `notFound/edition`）。`variant` 是 `teacher`（整棵）或 `student`（不带 `exclude` 里的资源和它们下面的；保留字段按类型的 `seal` 处理，`reveal: { 资源: [字段] }` 的原样带上）。用户用“导入资源包”导入，得到只读副本（`Resource.copy` 说明来源和版次；改、往里加、删一部分、拖出都是 `denied/readOnlyCopy`）。参考 `org.onedesk.book` 的 `colophon.js`。
+- **阶段 3（D520、D521）**：`publish/reprint` 的选项多 `starter?: boolean`（发成样本，书-24：读者得到自己的、能改的一份，编号全部重新分配）和 `changed?: string`（这一版改了什么，书-23，≤ 4000 字，导入确认框里显示）；结果多 `requires`（这个包需要的插件：类型所属的插件、版本、出版者的根，书-18，内核自己算）。正文里 `[[名字]]` 发布时连到的编号随包带上，导入后连到同一个资源。`changes(root, { since })` → `[{ id, name, kind, change: "added"|"removed"|"changed" }]`：这棵子树现在和第 `since` 版存档相比（勘误表用它）。`requestImport({ path, source? })`（要 `requires.packages.import`，只在页面事件或运行里）：请用户导入一个资源包文件（在授权文件夹或自己的数据文件夹里），用户看到的是平常的导入确认框；结果 `{ outcome: "imported", root }`、`declined`、`expired`、`failed`，被拒后 30 秒内再请求 `conflict/cooldown`，同一时间一个（`conflict/pendingRequest`）。有 `requires.packages.publishAny` 的插件可以发布**任何**资源（不只是自己的类型），但只能在用户点了的页面事件或页面上的运行里（`notInteractive`）。参考 `org.onedesk.distribution` 的 `listing.js`。
+
+**listing**（阶段 3，D519、D520；发行清单 `releases.json`）：`write({ folder, title, description?, as?, withdrawn?, serial?, app? })`（要 `requires.packages.listing`，只在用户点了的页面事件或运行里）——内核看授权文件夹 `folder` 里的资源包和插件包，只列签名人是 `as`（空：用户本人；或用户能代表的单位的根指纹）的那些，用本机签名写 `folder/releases.json` → `{ path, serial, items, skipped: [{ file, reason }] }`（`reason`：`unsigned`、`otherSigner`、`badPackage`、`badSignature`、`withdrawn`、`badName`）；`serial` 只增不减；`withdrawn: [{ file, reason, at }]` 列出撤回的，它们不再列在清单里；`app: { version, platform, minOS, page? }` 写一个 OneDesk 新版本的项目。`read({ path, root? })`——验一个已经在本机的清单（签名不对、格式太新都抛错）→ `{ list, signer, relation }`，`relation` 是签名人和 `root`（读者确认过的出版者）的关系：`same`、`rotated`（有换钥声明）、`other`。`official()` → `{ url, root, appVersion }`：官方发行处的地址、官方出版者、当前 OneDesk 的版本（没有官方发行处时 `url` 为 `null`）。`identities()` → 可以签清单的名义：用户本人和他能代表发布的单位。参考 `org.onedesk.distribution`。
 
 **sealed**（D487 §21，K10；只对本插件类型的资源）：`check(resource, field, writing)` → `true`/`false`，没有指纹时 `null`；`open(resource, field)` → 钥匙串里的原文，没有时 `null`。页面、嵌入里也能用（只读）。
 

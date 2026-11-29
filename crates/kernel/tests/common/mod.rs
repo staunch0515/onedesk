@@ -42,6 +42,7 @@ pub fn test_config() -> KernelConfig {
         ai_only: None,
         identity_dir: None,
         official: None,
+        official_listing: None,
     }
 }
 

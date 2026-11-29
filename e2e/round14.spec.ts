@@ -290,7 +290,7 @@ test("D5 setup: one of every type, with something to look at", async ({ page }) 
   await call(page, "tree.move", { tree: "resources", key: note, target: seeded.composite, position: "inside", locale: "en-US" });
   await create(page, COLLECTION, { name: "Everything for work", "body.tags": "work" });
   await call(page, "params.set", { node: (await roots(page, "env"))[0]!.key, name: "team", value: "design" });
-  await call(page, "plugin.grantFolder", { plugin: "org.onedesk.market", path: path.join(ROOT, "e2e/fixtures/market") });
+  await call(page, "plugin.grantFolder", { plugin: "org.onedesk.distribution", path: path.join(ROOT, "e2e/fixtures/market") });
   await create(page, "org.onedesk.sample:query", { name: "Sample query" });
 });
 
@@ -342,9 +342,9 @@ const PARTS: { name: string; run: (c: Ctx, theme: "light" | "dark") => Promise<v
   {
     name: "market-files-env",
     run: async ({ page, snap, open }) => {
-      await showTree(page, "Plugin market");
-      await page.locator("[data-tree-key]", { hasText: "Local packages" }).first().dblclick();
-      await expect(page.getByRole("button", { name: "Install", exact: true })).toBeVisible({ timeout: 20_000 });
+      await showTree(page, "Market");
+      await page.locator("[data-tree-key]", { hasText: "All" }).first().dblclick();
+      await expect(page.getByRole("button", { name: "Get", exact: true })).toBeVisible({ timeout: 20_000 });
       await snap("market");
       await showTree(page, "Files");
       await expect(page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: "Files", exact: true })).toHaveAttribute("aria-pressed", "true");

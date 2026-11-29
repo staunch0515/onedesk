@@ -40,6 +40,19 @@ export default {
 };
 "#;
 
+const ACT: &str = r#"
+export default { activate(host) {
+  host.commands.handle("probe", probe);
+  host.actions.handle("act", async (ctx, input) => {
+    const [cap, op] = String(input.method).split(".");
+    let out;
+    try { const r = await ctx.host[cap][op](...(input.args || [])); out = { ok: r === undefined ? null : r }; }
+    catch (e) { out = { error: e.code || String(e), params: e.params || {} }; }
+    return { output: { type: "text", text: JSON.stringify(out) } };
+  });
+} };
+"#;
+
 fn write_pkg(root: &Path, id: &str, extra: Value, contributes: Value, main: &str) {
     let pkg = root.join(id).join("0.1.0");
     std::fs::create_dir_all(&pkg).unwrap();
@@ -67,18 +80,21 @@ fn plugins(dir: &Path) -> PathBuf {
                 { "id": "shelf", "label": "shelf", "icon": "box", "tree": "resources", "draggable": true, "accepts": ["*"] },
                 { "id": "q", "label": "q", "icon": "box", "tree": "resources", "draggable": true,
                   "fields": { "answer": { "type": "text", "withheld": true }, "note": { "type": "longtext", "withheld": true },
-                              "image": { "type": "attachment", "accept": ["image"] } } }
+                              "image": { "type": "attachment", "accept": ["image"] } } },
+                { "id": "page", "label": "page", "icon": "box", "tree": "resources", "draggable": true,
+                  "fields": { "text": { "type": "longtext", "refs": true } } }
             ],
             "commands": [probe]
         }),
         PUB,
     );
+    // Stage 3: may ask to import, publish anything, sign release lists; `act` calls the host in a run (the user acting).
     write_pkg(
         &root,
         "test.other",
-        json!({ "requires": { "resources": true, "files": true } }),
-        json!({ "commands": [probe] }),
-        "export default { activate(host) { host.commands.handle(\"probe\", probe); } };",
+        json!({ "requires": { "resources": true, "files": true, "packages": { "import": true, "publishAny": true, "listing": true } } }),
+        json!({ "commands": [probe], "actions": [{ "id": "act", "label": "act", "output": "text" }] }),
+        ACT,
     );
     root
 }
@@ -271,8 +287,9 @@ async fn a_published_edition_is_kept_and_variants_drop_what_they_should() {
     // An edition never kept; not one's own kind; no files permission; not in a granted folder.
     let e = publish(&t, "reprint", &root, json!({ "edition": 9, "printing": 1, "variant": "student", "path": file(&t, "nine.odpack") })).await;
     assert_eq!(e["params"]["what"], "edition", "{e}");
+    // (`test.other` may publish any resource since stage 3, but only where the user acts: not from a command.)
     let e = t.c.probe("test.other", "packages.publish", json!([root, { "edition": 2, "printing": 1, "variant": "student", "path": file(&t, "o.odpack") }])).await;
-    assert_eq!(e["params"]["reason"], "foreignKind", "{e}");
+    assert_eq!(e["params"]["reason"], "notInteractive", "{e}");
     let outside = t.env.path().join("elsewhere.odpack").display().to_string();
     let e = publish(
         &t,
@@ -832,4 +849,192 @@ async fn a_failed_publishing_keeps_no_edition() {
     assert!(ok["error"].is_null(), "{ok}");
     let e = publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "student", "exclude": [x], "path": file(&t, "twice.odpack") })).await;
     assert_eq!(e["error"], "conflict", "{e}");
+}
+
+/* ------------------------------------------------------------------ stage 3: distribution */
+
+/// `host.<method>(...args)` in a run of `test.other`'s action (the user acting), its result as `{ ok }` / `{ error }`.
+async fn act(s: &Side, method: &str, args: Value) -> Value {
+    let run = s.c.ok("run.start", json!({ "action": "test.other:act", "target": "core:none", "tabId": "t", "input": { "method": method, "args": args } })).await;
+    for _ in 0..500 {
+        let r = s.c.ok("run.get", json!({ "id": run })).await;
+        if r["status"] != "running" {
+            return serde_json::from_str(r["output"]["text"].as_str().unwrap_or_else(|| panic!("no text output: {r}"))).unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("run did not end");
+}
+
+async fn grant_other(s: &Side) {
+    s.c.ok("plugin.grantFolder", json!({ "plugin": "test.other", "path": s.out.display().to_string() })).await;
+}
+
+/// 书-18 and the references (todo, stage 3): a package says which plugins its kinds belong to, and what each `[[name]]`
+/// pointed to; the reader's copy links to the same resource even when a namesake is already there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_says_which_plugins_it_needs_and_where_its_links_pointed() {
+    let (t, s, _p) = two().await;
+    let root = create(&t.c, "test.pub:shelf", None, json!({ "name": "Book" })).await;
+    let q1 = create(&t.c, "test.pub:q", Some(&root), json!({ "name": "Q1", "body.answer": "1" })).await;
+    let page = create(&t.c, "test.pub:page", Some(&root), json!({ "name": "Intro", "body.text": "see [[Q1]]" })).await;
+    let r = publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "teacher", "path": file(&t, "b1.odpack") })).await;
+    assert_eq!(r["ok"]["requires"], json!([{ "id": "test.pub", "version": "0.1.0" }]), "{r}");
+    let pkg = onedesk_kernel::packages::read_package(&std::fs::read(t.out.join("b1.odpack")).unwrap()).unwrap().pkg;
+    assert_eq!(pkg.resources.iter().find(|r| r.id == page).unwrap().links.get("Q1"), Some(&q1));
+    // The reader already has something called Q1: the copy still points to the publisher's Q1.
+    let namesake = create(&s.c, "test.pub:q", None, json!({ "name": "Q1" })).await;
+    let info = s.c.ok("package.inspect", json!({ "path": file(&t, "b1.odpack") })).await;
+    assert_eq!((info["requires"].clone(), info["missing"].clone()), (json!([{ "id": "test.pub", "version": "0.1.0" }]), Value::Null), "{info}");
+    s.c.ok("package.import", json!({ "path": file(&t, "b1.odpack") })).await;
+    let target: String = db(&s).query_row("SELECT target_id FROM refs WHERE source_id = ?1", [&page], |r| r.get(0)).unwrap();
+    assert_eq!(target, q1);
+    assert_ne!(target, namesake);
+    // A plugin this computer lacks, or has only an older version of.
+    rewrite(&file(&t, "b1.odpack"), &file(&t, "b1-more.odpack"), |p| {
+        p.requires.push(onedesk_formats::releases::Requirement { id: "x.none".into(), version: "1.0.0".into(), root: None });
+        p.requires.push(onedesk_formats::releases::Requirement { id: "test.pub".into(), version: "0.2.0".into(), root: None });
+    }, Sign::Drop);
+    let info = s.c.ok("package.inspect", json!({ "path": file(&t, "b1-more.odpack") })).await;
+    assert_eq!(info["missing"], json!([{ "id": "x.none", "version": "1.0.0" }, { "id": "test.pub", "version": "0.2.0" }]), "{info}");
+}
+
+/// 书-24: a starter is the reader's own — new ids (links follow), can be changed, says where it came from; another
+/// import of it is another one, not an update.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_starter_gets_ids_of_its_own_and_another_import_is_another_one() {
+    let (t, s, _p) = two().await;
+    let root = create(&t.c, "test.pub:shelf", None, json!({ "name": "Ledger" })).await;
+    let q1 = create(&t.c, "test.pub:q", Some(&root), json!({ "name": "Q1", "body.answer": "1" })).await;
+    create(&t.c, "test.pub:page", Some(&root), json!({ "name": "Intro", "body.text": "see [[Q1]]" })).await;
+    publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "teacher", "starter": true, "changed": "first", "path": file(&t, "l1.odpack") })).await;
+    let info = s.c.ok("package.inspect", json!({ "path": file(&t, "l1.odpack") })).await;
+    assert_eq!((info["starter"].clone(), info["refused"].clone(), info["changed"].clone(), info["update"].clone()), (json!(true), Value::Null, json!("first"), json!(false)), "{info}");
+    let r = s.c.ok("package.import", json!({ "path": file(&t, "l1.odpack") })).await;
+    let mine = r["root"].as_str().unwrap().to_string();
+    assert_ne!(mine, root);
+    let res = s.c.ok("resource.get", json!({ "id": mine })).await;
+    assert_eq!((res["readOnly"].clone(), res["starter"]["variant"].clone(), res["starter"]["edition"].clone(), res["starter"]["publisherName"].clone()), (json!(false), json!("starter"), json!(1), json!("Side")), "{res}");
+    assert!(res["copy"].is_null());
+    // Its own ids everywhere, links included; nothing of the publisher's ids is here.
+    let ids: Vec<String> = db(&s).prepare("SELECT id FROM resources WHERE origin = 'starter'").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+    assert_eq!(ids.len(), 3);
+    assert!(!ids.contains(&q1) && !ids.contains(&root));
+    let target: String = db(&s).query_row("SELECT target_id FROM refs WHERE target_id IS NOT NULL", [], |r| r.get(0)).unwrap();
+    assert!(ids.contains(&target));
+    // The reader changes it as their own.
+    s.c.ok("page.save", json!({ "target": format!("resource:{mine}"), "changes": { "name": "My ledger" } })).await;
+    // Again: another one, named with its edition.
+    let again = s.c.ok("package.import", json!({ "path": file(&t, "l1.odpack") })).await;
+    assert_ne!(again["root"], json!(mine));
+    let res = s.c.ok("resource.get", json!({ "id": again["root"] })).await;
+    assert_eq!(res["name"], "Ledger (1)");
+}
+
+/// 书-30, stage 3 §0.2: a page published alone and the whole book are two publications with the same ids; the reader
+/// holds one of them, and is told which copy has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_already_in_a_copy_is_not_imported_again_alone() {
+    let (t, s, _p) = two().await;
+    let (root, q1, _q2, _x, _blob) = book(&t).await;
+    publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "teacher", "path": file(&t, "whole.odpack") })).await;
+    publish(&t, "publish", &q1, json!({ "edition": 1, "printing": 1, "variant": "teacher", "path": file(&t, "alone.odpack") })).await;
+    s.c.ok("package.import", json!({ "path": file(&t, "whole.odpack") })).await;
+    let info = s.c.ok("package.inspect", json!({ "path": file(&t, "alone.odpack") })).await;
+    assert_eq!((info["refused"].clone(), info["inCopy"].clone()), (json!("taken"), json!("Math")), "{info}");
+}
+
+/// 书-23 (§8.7): what changed since an edition was kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_changed_since_an_edition() {
+    let (t, _s, _p) = two().await;
+    let (root, _q1, q2, _x, _blob) = book(&t).await;
+    publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "teacher", "path": file(&t, "e1.odpack") })).await;
+    t.c.ok("page.save", json!({ "target": format!("resource:{q2}"), "changes": { "body.answer": "changed" } })).await;
+    let added = create(&t.c, "test.pub:q", Some(&root), json!({ "name": "Q3" })).await;
+    let r = t.c.probe("test.pub", "packages.changes", json!([root, { "since": 1 }])).await;
+    let list = r["ok"].as_array().unwrap_or_else(|| panic!("{r}"));
+    let of = |id: &str| list.iter().find(|c| c["id"] == id).map(|c| c["change"].clone());
+    assert_eq!((of(&q2), of(&added), list.len()), (Some(json!("changed")), Some(json!("added")), 2), "{r}");
+    let e = t.c.probe("test.pub", "packages.changes", json!([root, { "since": 2 }])).await;
+    assert_eq!(e["error"], "notFound");
+}
+
+/// §8.1, §8.3: asking the user to import, and publishing another plugin's resource, each need their permission and the
+/// user acting (a run, not a command); an import request is answered like an install request.
+#[tokio::test(flavor = "multi_thread")]
+async fn import_requests_and_publishing_any_resource_need_their_permission_and_the_user() {
+    let (t, s, _p) = two().await;
+    let (root, _q1, _q2, _x, _blob) = book(&t).await;
+    grant_other(&t).await;
+    grant_other(&s).await;
+    // Another plugin's resource: not without `publishAny`, not from a command, yes from a run.
+    let e = t.c.probe("test.pub", "packages.requestImport", json!([{ "path": file(&t, "x.odpack") }])).await;
+    assert_eq!(e["params"]["reason"], "notRequested", "{e}");
+    let e = t.c.probe("test.other", "packages.publish", json!([root, { "edition": 1, "printing": 1, "variant": "teacher", "path": file(&t, "o.odpack") }])).await;
+    assert_eq!(e["params"]["reason"], "notInteractive", "{e}");
+    let r = act(&t, "packages.publish", json!([root, { "edition": 1, "printing": 1, "variant": "teacher", "path": file(&t, "o.odpack") }])).await;
+    assert!(r["ok"]["path"].is_string(), "{r}");
+    std::fs::copy(t.out.join("o.odpack"), s.out.join("o.odpack")).unwrap();
+    let e = s.c.probe("test.other", "packages.requestImport", json!([{ "path": file(&s, "o.odpack") }])).await;
+    assert_eq!(e["params"]["reason"], "notInteractive", "{e}");
+    // From a run: the request waits for the user, who imports it and answers with the root.
+    s.env.kernel.set_install_request_cooldown(std::time::Duration::ZERO);
+    let run = s.c.ok("run.start", json!({ "action": "test.other:act", "target": "core:none", "tabId": "t", "input": { "method": "packages.requestImport", "args": [{ "path": file(&s, "o.odpack") }] } })).await;
+    let req = loop {
+        let l = s.c.ok("plugin.installRequests", json!({})).await;
+        if let Some(r) = l.as_array().unwrap().first() {
+            break r.clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+    assert_eq!((req["what"].clone(), req["inGrant"].clone()), (json!("package"), json!(true)), "{req}");
+    let imported = s.c.ok("package.import", json!({ "path": req["folder"] })).await;
+    s.c.ok("plugin.answerInstallRequest", json!({ "id": req["id"], "outcome": "installed", "root": imported["root"] })).await;
+    let done = loop {
+        let r = s.c.ok("run.get", json!({ "id": run })).await;
+        if r["status"] != "running" {
+            break serde_json::from_str::<Value>(r["output"]["text"].as_str().unwrap()).unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert_eq!(done["ok"], json!({ "outcome": "imported", "root": root }), "{done}");
+}
+
+/// §6, §8.4: a release list lists what in the folder is signed in that name, skips the rest, grows its serial, carries
+/// what was withdrawn; read back, it says how its signer stands to the publisher a reader confirmed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_list_lists_what_is_signed_in_that_name() {
+    let (t, _s, _p) = two().await;
+    let (root, _q1, _q2, x, _blob) = book(&t).await;
+    grant_other(&t).await;
+    publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "student", "exclude": [x], "path": file(&t, "math-1.1-student.odpack") })).await;
+    rewrite(&file(&t, "math-1.1-student.odpack"), &file(&t, "unsigned.odpack"), |_| {}, Sign::Drop);
+    std::fs::write(t.out.join("notes.txt"), "not a package").unwrap();
+    let folder = t.out.display().to_string();
+    let e = t.c.probe("test.other", "listing.write", json!([{ "folder": folder, "title": "Mine" }])).await;
+    assert_eq!(e["params"]["reason"], "notInteractive", "{e}");
+    let w = act(&t, "listing.write", json!([{ "folder": folder, "title": "Mine", "app": { "version": "9.9.9", "platform": "macos", "minOS": "11.3" } }])).await;
+    assert_eq!((w["ok"]["serial"].clone(), w["ok"]["items"].clone()), (json!(1), json!(2)), "{w}");
+    assert_eq!(w["ok"]["skipped"], json!([{ "file": "unsigned.odpack", "reason": "unsigned" }]), "{w}");
+    let path = t.out.join("releases.json").display().to_string();
+    let r = act(&t, "listing.read", json!([{ "path": path }])).await;
+    let me = r["ok"]["signer"]["fingerprint"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    assert_eq!(r["ok"]["list"]["items"][0]["type"], "copy", "{r}");
+    assert_eq!(r["ok"]["list"]["items"][0]["requires"], json!([{ "id": "test.pub", "version": "0.1.0" }]));
+    assert_eq!(r["ok"]["list"]["publisher"]["root"], json!(me));
+    let r = act(&t, "listing.read", json!([{ "path": path, "root": me }])).await;
+    assert_eq!(r["ok"]["relation"], "same");
+    let r = act(&t, "listing.read", json!([{ "path": path, "root": "AAAA" }])).await;
+    assert_eq!(r["ok"]["relation"], "other");
+    // Withdrawn: no longer listed; the serial grows.
+    let w = act(&t, "listing.write", json!([{ "folder": folder, "title": "Mine", "withdrawn": [{ "file": "math-1.1-student.odpack", "reason": "wrong", "at": 1 }] }])).await;
+    assert_eq!((w["ok"]["serial"].clone(), w["ok"]["items"].clone()), (json!(2), json!(0)), "{w}");
+    let r = act(&t, "listing.read", json!([{ "path": path }])).await;
+    assert_eq!(r["ok"]["list"]["withdrawn"][0]["reason"], "wrong");
+    // One byte changed: refused.
+    let text = std::fs::read_to_string(&path).unwrap().replace("\\\"serial\\\":2", "\\\"serial\\\":9");
+    std::fs::write(&path, text).unwrap();
+    let e = act(&t, "listing.read", json!([{ "path": path }])).await;
+    assert_eq!(e["params"]["reason"], "badSignature", "{e}");
 }

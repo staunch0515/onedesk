@@ -28,4 +28,6 @@ for dir in plugins/*/; do
     cp "$f" "$out/$f"
   done)
 done
+# Stage 3: the versions that no longer come with OneDesk (the main process takes them out of the plugins folder).
+[ -f plugins/retired.json ] && cp plugins/retired.json "$tgt/bundle-inputs/plugins/retired.json"
 echo "bundle inputs ready ($profile, $triple)"

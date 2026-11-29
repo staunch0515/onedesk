@@ -12,4 +12,8 @@ plugin?: string, version?: string,
 /**
  * `failed`: the reason code.
  */
-reason?: string, };
+reason?: string, 
+/**
+ * Stage 3: a package import request answered `installed`: the root of what was imported.
+ */
+root?: string, };

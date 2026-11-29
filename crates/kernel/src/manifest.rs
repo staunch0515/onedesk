@@ -225,9 +225,39 @@ pub struct Requires {
     /// Checked by hand (`badPlugins`).
     #[serde(default)]
     pub plugins: Option<serde_json::Value>,
+    /// Stage 3: resource packages beyond the plugin's own kinds and release lists (each a permission of its own).
+    #[serde(default)]
+    pub packages: Option<PackagesReq>,
+}
+
+/// Stage 3: `requires.packages`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackagesReq {
+    /// `host.packages.requestImport`: may ask the user to import a package (they confirm it as when they import one).
+    #[serde(default)]
+    pub import: bool,
+    /// `host.packages.publish/reprint` of any resource, not only of its own kinds — only where the user acted.
+    #[serde(default)]
+    pub publish_any: bool,
+    /// `host.listing.write`: may have the user's identity sign a release list of a folder, where the user acted.
+    #[serde(default)]
+    pub listing: bool,
 }
 
 impl Requires {
+    /// Stage 3: `requires.packages.import`.
+    pub fn packages_import(&self) -> bool {
+        self.packages.as_ref().is_some_and(|p| p.import)
+    }
+    /// Stage 3: `requires.packages.publishAny`.
+    pub fn packages_publish_any(&self) -> bool {
+        self.packages.as_ref().is_some_and(|p| p.publish_any)
+    }
+    /// Stage 3: `requires.packages.listing`.
+    pub fn packages_listing(&self) -> bool {
+        self.packages.as_ref().is_some_and(|p| p.listing)
+    }
     /// `requires.plugins.install: true`.
     pub fn plugins_install(&self) -> bool {
         self.plugins.as_ref().and_then(|v| v.get("install")).and_then(serde_json::Value::as_bool) == Some(true)
@@ -640,6 +670,11 @@ pub const PERM_RUNS: &str = "runs";
 /// D487 §37 (K21): the permission id of `requires.code: true`.
 pub const PERM_CODE: &str = "code";
 
+/// Stage 3: the permission ids of `requires.packages`.
+pub const PERM_PACKAGES_IMPORT: &str = "packages.import";
+pub const PERM_PACKAGES_PUBLISH_ANY: &str = "packages.publishAny";
+pub const PERM_PACKAGES_LISTING: &str = "packages.listing";
+
 /// One permission atom; a version's permission set is a set of these (D299).
 pub fn permission_atoms(m: &Manifest) -> BTreeSet<String> {
     let mut a = BTreeSet::new();
@@ -691,6 +726,16 @@ pub fn permission_atoms(m: &Manifest) -> BTreeSet<String> {
     }
     if r.plugins_install() {
         a.insert("plugins".to_string());
+    }
+    // Stage 3: asking to import, publishing anything, signing release lists.
+    if r.packages_import() {
+        a.insert(PERM_PACKAGES_IMPORT.to_string());
+    }
+    if r.packages_publish_any() {
+        a.insert(PERM_PACKAGES_PUBLISH_ANY.to_string());
+    }
+    if r.packages_listing() {
+        a.insert(PERM_PACKAGES_LISTING.to_string());
     }
     // Review #5 (D444): using an interface lets it read the implementers' connections and call them.
     for u in &m.uses {

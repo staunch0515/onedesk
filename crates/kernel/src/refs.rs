@@ -382,6 +382,34 @@ pub fn ref_id(v: &Value) -> Option<&str> {
     v.get("ref").and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
+/// Stage 3: a package's `links` (what each `[[name]]` pointed to where it was published) as the references of `row`,
+/// for the targets that are here; `update` then keeps them instead of finding the names again. Fields that already
+/// have references (an update of a copy) are left as they are.
+pub fn seed(conn: &Connection, rule: &KindRule, row: &Row, links: &std::collections::BTreeMap<String, String>) -> rusqlite::Result<()> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    let have = rows_of(conn, &row.id)?;
+    for key in &rule.text_refs {
+        let field = format!("body.{key}");
+        if have.iter().any(|r| r.field == field) {
+            continue;
+        }
+        let text = row.body.get(key).and_then(Value::as_str).unwrap_or_default();
+        let mut rows = Vec::new();
+        for (i, m) in marks(text).into_iter().enumerate() {
+            let Some(t) = links.get(&m.text) else { continue };
+            if store::get_any(conn, t)?.is_some_and(|r| referenceable(&r)) {
+                rows.push(RefRow { field: field.clone(), seq: i as i64, text: m.text, target: Some(t.clone()), ever: true });
+            }
+        }
+        if !rows.is_empty() {
+            replace(conn, &row.id, &field, &rows)?;
+        }
+    }
+    Ok(())
+}
+
 /// Recomputes the references of `row` in the fields that `changed` lists (`None` = all declared).
 /// A `[[text]]` that was there before with a target that still exists keeps that target (references
 /// are by id, D323); others are resolved by name. Returns every target id before and after.

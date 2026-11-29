@@ -22,6 +22,10 @@ location: Array<string>, favorite: boolean, deleted: boolean, readOnly: boolean,
  */
 copy?: CopyInfo, 
 /**
+ * Stage 3 (书-24): made from a starter — whose, which edition and printing (`variant` is `starter`; `title` empty).
+ */
+starter?: CopyInfo, 
+/**
  * D487 §23 (K6): the stamps on it, in order (its content is fixed while there is one).
  */
 stamps?: Array<StampInfo>, 

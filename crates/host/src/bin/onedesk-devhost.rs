@@ -1,6 +1,7 @@
-//! `onedesk-devhost --data-dir <dir> --port <port> --token <token> [--plugins <dir>]`
+//! `onedesk-devhost --data-dir <dir> --port <port> --token <token> [--plugins <dir>] [--official none]`
 //! Headless host for interface checks (D266): WebSocket on 127.0.0.1 only. Prints `READY`
-//! on stdout when it accepts connections.
+//! on stdout when it accepts connections. `--official none`: no official publisher at all (stage 3: interface checks
+//! that install the external official plugins as packages, unsigned, the way a user without them would).
 
 use std::path::PathBuf;
 
@@ -26,7 +27,7 @@ async fn main() {
         let default = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
         default.is_dir().then_some(default)
     });
-    let cfg = HostConfig { data_dir: PathBuf::from(data_dir), worker_bin: resolve_worker_bin(), builtin_plugins: builtin, secrets: None, official: None, registry: None };
+    let cfg = HostConfig { data_dir: PathBuf::from(data_dir), worker_bin: resolve_worker_bin(), builtin_plugins: builtin, secrets: None, official: arg(&args, "--official").map(|o| if o == "none" { onedesk_host::official::NONE.to_string() } else { o }), registry: None };
     let host = match Host::start(cfg).await {
         Ok(h) => h,
         Err(e) => {

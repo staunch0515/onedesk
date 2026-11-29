@@ -24,8 +24,8 @@ const FIX = path.join(ROOT, "e2e/fixtures/plugins");
 const MARKET = path.join(ROOT, "e2e/fixtures/market");
 const KEEPER = "com.example.keeper";
 const TRANSFER = "com.example.transfer";
-const MARKET_ID = "org.onedesk.market";
-const MARKET_TARGET = "node:org.onedesk.market:market/local";
+const MARKET_ID = "org.onedesk.distribution"; // stage 3: the local market is part of the release plugin (插-30)
+const MARKET_TARGET = "node:org.onedesk.distribution:market/all";
 const ENV = { ONEDESK_PLUGIN_IDLE_MS: "2000" };
 
 let host: Host;
@@ -385,20 +385,21 @@ test("market: packages that cannot be installed are listed as unavailable and In
   await call(page, "plugin.grantFolder", { plugin: MARKET_ID, path: market });
   const resolved = await call<{ view: { type: string; rows?: string[][]; fields?: { name: string; options?: { value: string; label: string }[] }[] }[] }>(page, "page.resolve", { target: MARKET_TARGET });
   const rows = resolved.view.find((n) => n.type === "table")!.rows!;
-  const status = (name: string) => rows.find((r) => r[0]!.includes(name))?.[3];
+  // Stage 3: the market's columns are name, type, version, where it is from, status (the reason follows "Unavailable").
+  const status = (name: string) => rows.find((r) => r[0]!.includes(name))?.[4];
   expect(status("Hello")).toBe("Not installed");
-  for (const n of ["wrong-id", "wrong-version", "no-main"]) expect(status(n), n).toBe("Unavailable");
+  for (const n of ["wrong-id", "wrong-version", "no-main"]) expect(status(n), n).toMatch(/^Unavailable · /);
   // every row is picked by its folder (D474); Install refuses the unavailable ones (below)
   const table = resolved.view.find((n) => n.type === "table") as unknown as { rowKeys: string[]; selectParam: string };
   expect(table.selectParam).toBe("view.pick");
-  expect(table.rowKeys).toContain(path.join(market, "com.example.hello/0.1.0"));
+  expect(table.rowKeys).toContain(`local|${path.join(market, "com.example.hello/0.1.0")}`);
   await openKernel(page, host);
-  await showTree(page, "Plugin market");
-  await page.locator("[data-tree-key]", { hasText: "Local packages" }).first().dblclick();
+  await showTree(page, "Market");
+  await page.locator("[data-tree-key]", { hasText: "All" }).first().dblclick();
   await expect(page.getByRole("row", { name: /wrong-id/ })).toContainText("Unavailable");
   // an unavailable package can be picked, but Install says there is nothing to install
   await page.getByRole("row", { name: /wrong-id/ }).click();
-  await page.getByRole("button", { name: "Install", exact: true }).click();
+  await page.getByRole("button", { name: "Get", exact: true }).click();
   await expect(page.getByText(/Nothing to install/).first()).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await shot(page, "market-unavailable");

@@ -23,8 +23,8 @@ const MARKET = path.join(ROOT, "e2e/fixtures/market");
 const TRANSFER = "com.example.transfer";
 const BOARD = "com.example.board";
 const EXTRA = "com.example.board-extra";
-const MARKET_ID = "org.onedesk.market";
-const MARKET_TARGET = "node:org.onedesk.market:market/local";
+const MARKET_ID = "org.onedesk.distribution"; // stage 3: the local market is part of the release plugin (插-30)
+const MARKET_TARGET = "node:org.onedesk.distribution:market/all";
 const MB = 1024 * 1024;
 
 let host: Host;
@@ -404,21 +404,21 @@ test("market: choosing a package shows no “Unsaved”, installing clears the c
   await bare(page);
   await call(page, "plugin.grantFolder", { plugin: MARKET_ID, path: MARKET });
   await openKernel(page, host);
-  await showTree(page, "Plugin market");
-  await page.locator("[data-tree-key]", { hasText: "Local packages" }).first().dblclick();
+  await showTree(page, "Market");
+  await page.locator("[data-tree-key]", { hasText: "All" }).first().dblclick();
   await page.getByRole("row", { name: /Hello/ }).click();
   await expect(page.getByRole("row", { name: /Hello/ })).toHaveClass(/od-grid__row--selected/);
   await expect(page.getByText("Unsaved", { exact: true })).toHaveCount(0);
   await shot(page, "market-picked");
-  await page.getByRole("button", { name: "Install", exact: true }).click();
+  await page.getByRole("button", { name: "Get", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("Plugin market");
+  await expect(dialog).toContainText("Releases");
   await dialog.getByRole("button", { name: "Install", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("row", { name: /Hello/ })).toContainText("Installed 0.1.0");
   await expect(page.getByRole("row", { name: /Hello/ })).not.toHaveClass(/od-grid__row--selected/);
   await expect(page.getByText("Unsaved", { exact: true })).toHaveCount(0);
   // the event itself gets the parameter in the page context (protocol level)
-  const e = await refused(page, "page.event", { target: MARKET_TARGET, event: "install", context: { params: { "view.pick": path.join(base, "elsewhere") }, locale: "en-US" } });
+  const e = await refused(page, "page.event", { target: MARKET_TARGET, event: "get", context: { params: { "view.pick": `local|${path.join(base, "elsewhere")}` }, locale: "en-US" } });
   expect(e.code).toBe("denied");
 });

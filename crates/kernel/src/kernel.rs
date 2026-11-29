@@ -65,6 +65,9 @@ pub struct KernelConfig {
     /// Stage 2 (身-24, 插-19): the official publisher's root fingerprint (from the card built into the main process);
     /// the prefixes of the plugins that come with OneDesk are its. `None`: no official identity yet.
     pub official: Option<String>,
+    /// Stage 3 (§8.6): the official release place (a URL of the folder holding `releases.json`). Plugins that may ask to
+    /// import (`packages.import`) may reach its host; `host.listing.official()` gives it.
+    pub official_listing: Option<String>,
 }
 
 /// Round 17 (X18): what `files.open` (`reveal: false`) and `files.reveal` (`true`) call.
@@ -130,6 +133,7 @@ impl Default for KernelConfig {
             ai_only: None,
             identity_dir: None,
             official: None,
+            official_listing: None,
         }
     }
 }
@@ -957,6 +961,7 @@ impl Inner {
             rev: r.rev,
             plugin_version: r.plugin_version.clone(),
             copy: if r.origin == crate::packages::ORIGIN_COPY { self.copy_info(r.origin_ref.as_deref())? } else { None },
+            starter: if r.origin == crate::packages::ORIGIN_STARTER { self.starter_info(r.origin_ref.as_deref()) } else { None },
             stamps: self.stamps_of(&r.id)?,
             stamp_log: self.stamp_log_of(&r.id)?,
             created_at: r.created_at,

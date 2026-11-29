@@ -17,7 +17,7 @@ test.describe.configure({ mode: "serial" });
 test.setTimeout(150_000);
 
 const HELLO_DIR = path.join(ROOT, "e2e/fixtures/market/com.example.hello/0.1.0");
-const MARKET_ID = "org.onedesk.market";
+const MARKET_ID = "org.onedesk.distribution"; // stage 3: the local market is part of the release plugin (插-30)
 
 let host: Host;
 let base: string;
@@ -73,7 +73,7 @@ const sideTab = (page: Page, name: string) => page.getByRole("navigation", { nam
 async function openDialogFor(page: Page, id: string) {
   const row = page.getByRole("row", { name: new RegExp(id) });
   await row.click();
-  await page.getByRole("button", { name: "Install", exact: true }).click();
+  await page.getByRole("button", { name: "Get", exact: true }).click();
   return page.getByRole("dialog");
 }
 
@@ -81,8 +81,8 @@ test("the confirmation names the signer, refuses a changed package, and marks an
   await page.goto("/workbench.html?reset&quiet");
   await call(page, "plugin.grantFolder", { plugin: MARKET_ID, path: pkgs });
   await openKernel(page, host);
-  await sideTab(page, "Plugin market").click();
-  await page.locator("[data-tree-key]", { hasText: "Local packages" }).first().dblclick();
+  await sideTab(page, "Market").click();
+  await page.locator("[data-tree-key]", { hasText: "All" }).first().dblclick();
 
   // Signed by a publisher nobody here knows: its own name, the fingerprint to compare, the first of this publisher.
   let dialog = await openDialogFor(page, "com.example.signed");

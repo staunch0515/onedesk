@@ -25,8 +25,8 @@ const HELLO_DIR = path.join(MARKET, "com.example.hello/0.1.0");
 const TOOLS = "com.example.note-tools";
 const NOTE_ID = "org.onedesk.note";
 const NOTE = "org.onedesk.note:note";
-const MARKET_ID = "org.onedesk.market";
-const MARKET_TARGET = "node:org.onedesk.market:market/local";
+const MARKET_ID = "org.onedesk.distribution"; // stage 3: the local market is part of the release plugin (插-30)
+const MARKET_TARGET = "node:org.onedesk.distribution:market/all";
 
 let host: Host;
 let base: string;
@@ -98,7 +98,7 @@ async function untilRequest(page: Page): Promise<InstallRequest> {
 }
 /** Starts the market's install event; resolves when the request has been answered. */
 const marketInstall = (page: Page, folder: string) =>
-  call<{ message?: unknown; changes?: Record<string, unknown> }>(page, "page.event", { target: MARKET_TARGET, event: "install", context: { params: { "view.pick": folder }, locale: "en-US" } });
+  call<{ message?: unknown; changes?: Record<string, unknown> }>(page, "page.event", { target: MARKET_TARGET, event: "get", context: { params: { "view.pick": `local|${folder}` }, locale: "en-US" } });
 
 const setEnabled = (page: Page, plugin: string, enabled: boolean) => call(page, "plugin.setEnabled", { plugin, enabled });
 type Node = { key: string; label: string };
@@ -117,16 +117,17 @@ const pageActions = async (page: Page, id: string) => (await call<{ actions: { i
 const sideTab = (page: Page, name: string) => page.getByRole("navigation", { name: "Views" }).getByRole("button", { name, exact: true });
 async function openMarketPage(page: Page) {
   await openKernel(page, host);
-  await sideTab(page, "Plugin market").click();
-  await page.locator("[data-tree-key]", { hasText: "Local packages" }).first().dblclick();
+  await sideTab(page, "Market").click();
+  await page.locator("[data-tree-key]", { hasText: "All" }).first().dblclick();
 }
 
 /* ------------------------------------------------------------------ the market page */
 
 test("market page without an authorized folder explains how to start", async ({ page }) => {
   await openMarketPage(page);
-  await expect(page.getByText("No folder authorized yet.")).toBeVisible();
-  await expect(page.getByText("Use “Grant a folder…” in the toolbar")).toBeVisible();
+  // Stage 3: the market (release plugin) says there is nothing to get yet, and how to start.
+  await expect(page.getByText("Nothing to get yet.")).toBeVisible();
+  await expect(page.getByText(/grant a folder that holds plugin packages/)).toBeVisible();
   await shot(page, "market-empty");
 });
 
@@ -158,7 +159,7 @@ test("a folder outside what the market can read is refused (outsideGrant) and no
   await bare(page);
   const outside = path.join(base, "elsewhere");
   mkdirSync(outside, { recursive: true });
-  const err = await refused(page, "page.event", { target: MARKET_TARGET, event: "install", context: { params: { "view.pick": outside } } });
+  const err = await refused(page, "page.event", { target: MARKET_TARGET, event: "get", context: { params: { "view.pick": `local|${outside}` } } });
   expect(err).toMatchObject({ code: "denied" });
   expect(JSON.stringify(err)).toContain("outsideGrant");
   expect(await requests(page)).toEqual([]);
@@ -168,14 +169,14 @@ test("a folder outside what the market can read is refused (outsideGrant) and no
 
 async function pickAndInstall(page: Page, label: RegExp) {
   await page.getByRole("row", { name: label }).first().click();
-  await page.getByRole("button", { name: "Install", exact: true }).click();
+  await page.getByRole("button", { name: "Get", exact: true }).click();
 }
 
 test("install from the market: confirming installs it, the list says Installed, the plugin shows in the tree", async ({ page }) => {
   await openMarketPage(page);
   await pickAndInstall(page, /Hello/);
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("Plugin market");
+  await expect(dialog).toContainText("Releases");
   await dialog.getByRole("button", { name: "Install", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect.poll(() => installed(page, HELLO)).toBe(true);
@@ -215,7 +216,7 @@ test("install from the market: the framework's dialog names the market; cancel i
   await openMarketPage(page);
   await pickAndInstall(page, /Hello/);
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("Plugin market");
+  await expect(dialog).toContainText("Releases");
   await shot(page, "market-install-dialog");
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toHaveCount(0);

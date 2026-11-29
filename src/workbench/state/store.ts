@@ -77,7 +77,7 @@ export type TransferState =
   | { stage: "import-path" }
   | { stage: "import-preview"; folder: string; preview: ImportPreview }
   | { stage: "package-path" }
-  | { stage: "package-preview"; path: string; info: PackageInfo }
+  | { stage: "package-preview"; path: string; info: PackageInfo; request?: { id: string; name: Label } }
   | { stage: "letter-preview"; path: string; info: LetterInfo };
 
 /**

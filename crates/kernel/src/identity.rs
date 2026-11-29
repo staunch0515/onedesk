@@ -42,6 +42,14 @@ pub fn id_error(e: IdError) -> ProtocolError {
 
 /* ------------------------------------------------------------------ the pipeline's checks */
 
+impl Inner {
+    /// Stage 3: the name a contact has here, by fingerprint.
+    pub(crate) fn contact_name(&self, fp: &str) -> Option<String> {
+        let id = self.read(|c| contact_with(c, fp)).ok().flatten()?;
+        self.read(|c| store::get(c, &id)).ok().flatten().map(|r| r.name)
+    }
+}
+
 fn contact_with(conn: &Connection, fp: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT id FROM resources WHERE kind = ?1 AND deleted_at IS NULL AND json_extract(body, '$.fingerprint') = ?2",

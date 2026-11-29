@@ -43,6 +43,53 @@ pub struct PackagePlan {
     /// The active version of the plugin of each kind there is in this workspace.
     pub versions: HashMap<String, Option<String>>,
     pub blobs: Vec<BlobInfo>,
+    /// Stage 3 (书-24): a starter's rows, with new ids: `origin_ref` of all of them (`<publisher root>/<root>/<edition>.<printing>`).
+    pub starter_of: Option<String>,
+}
+
+/// `origin` of a starter's rows (stage 3, 书-24): the reader's own, with where it came from.
+pub const ORIGIN_STARTER: &str = "starter";
+
+/// Stage 3 (书-24): a starter with ids of its own — every id, everywhere it appears (parents, fields that hold an id,
+/// links, withheld fields), replaced by a new one.
+fn renumber(pkg: &mut PackageFile) {
+    let map: HashMap<String, String> = pkg.resources.iter().map(|r| (r.id.clone(), new_id())).collect();
+    fn walk(v: &mut Value, map: &HashMap<String, String>) {
+        match v {
+            Value::String(s) => {
+                if let Some(n) = map.get(s.as_str()) {
+                    *s = n.clone();
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(|x| walk(x, map)),
+            Value::Object(o) => o.values_mut().for_each(|x| walk(x, map)),
+            _ => {}
+        }
+    }
+    for r in pkg.resources.iter_mut() {
+        r.id = map[&r.id].clone();
+        if let Some(p) = r.parent.as_mut() {
+            if let Some(n) = map.get(p.as_str()) {
+                *p = n.clone();
+            }
+        }
+        for v in r.body.values_mut() {
+            walk(v, &map);
+        }
+        for t in r.links.values_mut() {
+            if let Some(n) = map.get(t.as_str()) {
+                *t = n.clone();
+            }
+        }
+    }
+    for s in pkg.sealed.iter_mut() {
+        if let Some(n) = map.get(&s.resource) {
+            s.resource = n.clone();
+        }
+    }
+    if let Some(n) = map.get(&pkg.root) {
+        pkg.root = n.clone();
+    }
 }
 
 /// The fingerprint of an accepted writing.
@@ -66,6 +113,19 @@ pub fn read_package(bytes: &[u8]) -> KResult<ReadPackage> {
 /// A package file of the newest format, signed by `signer` (none: the publisher's own archive).
 pub fn write_package(pkg: &PackageFile, blobs: &[(String, Vec<u8>)], signer: Option<&dyn onedesk_formats::seal::Sealer>) -> KResult<Vec<u8>> {
     onedesk_formats::package::write(pkg, blobs, signer).map_err(format_error)
+}
+
+/// Stage 3: the user is acting — a page event, or an action run from a page — and no AI client or other plugin is
+/// in between.
+pub(crate) fn user_acting(info: &CallInfo) -> bool {
+    !info.pure && !info.event && !info.ai && info.callers.is_empty() && (info.page_event || info.run_id.is_some())
+}
+
+/// Stage 3: what each `[[name]]` of `id` points to now (name → id), for a package to carry.
+fn links_of(c: &Connection, id: &str) -> rusqlite::Result<std::collections::BTreeMap<String, String>> {
+    let mut st = c.prepare_cached("SELECT text, target_id FROM refs WHERE source_id = ?1 AND target_id IS NOT NULL")?;
+    let v = st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    v.collect()
 }
 
 /// A signature that may not be taken: refused like the file itself (`badSignature`; `tooNew` with what it needs).
@@ -98,6 +158,16 @@ impl Inner {
         })
     }
 
+    /// Stage 3 (书-24): where a starter came from (`<publisher root>/<root>/<edition>.<printing>`); the publisher's name
+    /// as the contacts have it.
+    pub(crate) fn starter_info(&self, origin_ref: Option<&str>) -> Option<CopyInfo> {
+        let mut parts = origin_ref?.rsplitn(3, '/');
+        let (ed, _root, who) = (parts.next()?, parts.next()?, parts.next()?);
+        let (edition, printing) = ed.split_once('.')?;
+        let publisher_name = self.contact_name(who).unwrap_or_default();
+        Some(CopyInfo { title: String::new(), publisher_name, edition: edition.parse().ok()?, printing: printing.parse().ok()?, variant: ORIGIN_STARTER.into() })
+    }
+
     /// The subtree below (and with) `root` as it is now, with the blobs it uses.
     fn snapshot(&self, root: &Row) -> KResult<(Vec<PackRow>, Entries)> {
         let mut rows = vec![root.clone()];
@@ -121,6 +191,7 @@ impl Inner {
                 description: r.description.clone(),
                 tags: r.tags.clone(),
                 body: r.body.clone(),
+                links: self.read(|c| links_of(c, &r.id))?,
             });
         }
         let ids: Vec<String> = out.iter().map(|r| r.id.clone()).collect();
@@ -146,11 +217,17 @@ impl Inner {
         op: &str,
         args: &Value,
     ) -> KResult<Value> {
-        if op != "publish" && op != "reprint" {
-            return Err(err_p(
-                ErrorCode::UnknownMethod,
-                &[("method", &format!("packages.{op}"))],
-            ));
+        match op {
+            "publish" | "reprint" => {}
+            // Stage 3: ask the user to import a package (§8.1); what changed since an edition (§8.7).
+            "requestImport" => return self.request_import(plugin, info, args).await,
+            "changes" => return self.package_changes(plugin, args),
+            _ => {
+                return Err(err_p(
+                    ErrorCode::UnknownMethod,
+                    &[("method", &format!("packages.{op}"))],
+                ))
+            }
         }
         if info.event || info.pure {
             return Err(denied("notInRun"));
@@ -192,13 +269,29 @@ impl Inner {
         let reveal: HashMap<String, Vec<String>> =
             serde_json::from_value(o.get("reveal").cloned().unwrap_or(json!({})))
                 .map_err(|_| invalid_params("reveal"))?;
+        // Stage 3 (书-24, 书-23): one of the reader's own; what changed in this edition.
+        let starter = match o.get("starter") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(invalid_params("starter")),
+        };
+        let changed = match o.get("changed") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(n)) if n.chars().count() <= onedesk_formats::releases::MAX_CHANGED => Some(n.trim().to_string()).filter(|n| !n.is_empty()),
+            Some(_) => return Err(invalid_params("changed")),
+        };
         let root = self
             .read(|c| store::get(c, root_id))?
             .ok_or_else(|| not_found("resource"))?;
-        // A plugin publishes what it owns (the subtree below may hold anything).
-        if crate::manifest::Registry::split(&root.kind).map(|(p, _)| p) != Some(plugin.id.as_str())
-        {
-            return Err(denied("foreignKind"));
+        // A plugin publishes what it owns (the subtree below may hold anything); stage 3 (§8.3): one asking for
+        // `packages.publishAny` publishes any resource, only where the user acted (a page event or a page's action).
+        if crate::manifest::Registry::split(&root.kind).map(|(p, _)| p) != Some(plugin.id.as_str()) {
+            if !plugin.manifest.requires.packages_publish_any() {
+                return Err(denied("foreignKind"));
+            }
+            if !user_acting(info) {
+                return Err(denied("notInteractive"));
+            }
         }
         if root.origin == ORIGIN_COPY {
             return Err(denied("readOnlyCopy"));
@@ -225,6 +318,9 @@ impl Inner {
                 publisher_key: None,
                 signature: None,
                 letter: None,
+                requires: vec![],
+                starter: false,
+                changed: None,
             };
             Some(write_package(&pkg, &blobs, None)?)
         } else {
@@ -258,6 +354,10 @@ impl Inner {
             v.collect()
         })?;
         let blobs: Vec<(String, Vec<u8>)> = blobs.into_iter().filter(|(h, _)| used.contains(h) || variant == "teacher").collect();
+        // Stage 3 (书-18): the plugins its kinds belong to; a starter (书-24); what changed (书-23).
+        pkg.requires = self.requires_of(&pkg.resources);
+        pkg.starter = starter;
+        pkg.changed = changed;
         // D487 §33 (K18): signed by the publisher's identity (stage 1: `signature.json`, over the bytes as they are).
         let who = self.sealer(None, "publish")?;
         pkg.publisher_name = onedesk_formats::seal::Sealer::name(&who);
@@ -269,6 +369,7 @@ impl Inner {
             .ok_or_else(|| internal("kernel stopped"))?;
         let actor = plugin.actor();
         let count = pkg.resources.len();
+        let requires = serde_json::to_value(&pkg.requires).unwrap_or(Value::Null);
         let (path, len) = tokio::task::spawn_blocking(move || -> KResult<(String, usize)> {
             let mut part = crate::files::part_file(&grants, &raw, false)?;
             let shown = crate::files::resolve(&grants, &raw)?.display().to_string();
@@ -287,7 +388,74 @@ impl Inner {
         }
         me.execute(actor, Command::Audit { op: "package.publish".into(), object: path.clone(), summary: json!({ "root": root.id, "edition": edition, "printing": printing, "variant": variant, "bytes": len }) })
             .await?;
-        Ok(json!({ "path": path, "resources": count }))
+        Ok(json!({ "path": path, "resources": count, "requires": requires }))
+    }
+
+    /// Stage 3 (§8.7, 书-23): `host.packages.changes(root, { since })` — the subtree below `root` as it is now against
+    /// edition `since` as it was kept: `[{ id, name, kind, change }]`, `change` one of `added`, `removed`, `changed`
+    /// (name, text, place; not times). Of the plugin's own kinds, or any with `packages.publishAny`.
+    pub(crate) fn package_changes(&self, plugin: &'static Plugin, args: &Value) -> KResult<Value> {
+        let root_id = args.get(0).and_then(Value::as_str).ok_or_else(|| invalid_params("root must be a string"))?;
+        let since = args.get(1).and_then(|o| o.get("since")).and_then(Value::as_u64).filter(|e| *e >= 1).ok_or_else(|| invalid_params("since"))? as u32;
+        let root = self.read(|c| store::get(c, root_id))?.ok_or_else(|| not_found("resource"))?;
+        if crate::manifest::Registry::split(&root.kind).map(|(p, _)| p) != Some(plugin.id.as_str()) && !plugin.manifest.requires.packages_publish_any() {
+            return Err(denied("foreignKind"));
+        }
+        let bytes = std::fs::read(self.archive_path(&root.id, since)).map_err(|_| err_p(ErrorCode::NotFound, &[("what", "edition")]))?;
+        let then = read_package(&bytes)?.pkg.resources;
+        let (now, _) = self.snapshot(&root)?;
+        let before: HashMap<&str, &PackRow> = then.iter().map(|r| (r.id.as_str(), r)).collect();
+        let after: HashSet<&str> = now.iter().map(|r| r.id.as_str()).collect();
+        let mut out = Vec::new();
+        for r in &now {
+            let change = match before.get(r.id.as_str()) {
+                None => "added",
+                Some(b) if b.name != r.name || b.body != r.body || b.parent != r.parent || b.pos != r.pos || b.description != r.description || b.tags != r.tags => "changed",
+                Some(_) => continue,
+            };
+            out.push(json!({ "id": r.id, "name": r.name, "kind": r.kind, "change": change }));
+        }
+        for r in &then {
+            if !after.contains(r.id.as_str()) {
+                out.push(json!({ "id": r.id, "name": r.name, "kind": r.kind, "change": "removed" }));
+            }
+        }
+        Ok(Value::Array(out))
+    }
+
+    /// Stage 3 (书-18): the plugins the kinds of `rows` belong to, at the version active here, with their publisher's
+    /// root when they are signed. The kernel's own kinds need none.
+    pub(crate) fn requires_of(&self, rows: &[PackRow]) -> Vec<onedesk_formats::releases::Requirement> {
+        let mut seen = std::collections::BTreeMap::new();
+        for r in rows {
+            let Some((p, _)) = self.registry.kind(&r.kind) else { continue };
+            seen.entry(p.id.clone()).or_insert_with(|| onedesk_formats::releases::Requirement {
+                id: p.id.clone(),
+                version: p.version.clone(),
+                root: match &p.signing {
+                    onedesk_formats::Signing::Valid { fingerprint, .. } => Some(fingerprint.clone()),
+                    _ => None,
+                },
+            });
+        }
+        seen.into_values().collect()
+    }
+
+    /// Stage 3 (书-18): of what a package needs, the plugins this computer lacks or has only older versions of.
+    pub(crate) fn missing_plugins(&self, requires: &[onedesk_formats::releases::Requirement]) -> Vec<onedesk_formats::releases::Requirement> {
+        requires
+            .iter()
+            .filter(|r| {
+                let want = semver::Version::parse(&r.version).ok();
+                let have = self.registry.active_version(&r.id).and_then(|v| semver::Version::parse(&v).ok());
+                match (want, have) {
+                    (_, None) => true,
+                    (Some(w), Some(h)) => h < w,
+                    (None, Some(_)) => false,
+                }
+            })
+            .cloned()
+            .collect()
     }
 
     /// Withheld fields as a student's edition (or a letter) carries them: revealed ones stay; sealed ones go as
@@ -400,9 +568,15 @@ impl Inner {
         // Format 2: the key of `signature.json`; format 1: `publisherKey` (the same column of `copies` either way, so a
         // copy imported from format 1 is brought up to date by the same publisher's format 2).
         let signature = !matches!(read.signing, onedesk_formats::Signing::Invalid { .. });
+        // Stage 3 (书-30): something of it is already here and not as this copy (a page published alone and the
+        // whole book: the reader holds one of the two).
+        let holder = if pkg.starter { None } else { self.holder_of(pkg)? };
 
         let refused = if !signature {
             Some("badSignature")
+        } else if pkg.starter {
+            // Stage 3 (书-24): new ids, the reader's own — no copy to update, nothing to clash with.
+            None
         } else if pkg.publisher == self.ws.id || pkg.publisher_key.as_deref().is_some_and(|k| self.is_mine(k)) {
             Some("ownPackage")
         } else if match (&known_key, &pkg.publisher_key) {
@@ -418,15 +592,22 @@ impl Inner {
             .is_some_and(|c| (pkg.edition, pkg.printing) <= (c.edition, c.printing))
         {
             Some("notNewer")
-        } else if current.is_none()
+        } else if (current.is_none()
             && earlier.is_some_and(|r| {
                 r.origin != ORIGIN_COPY || r.origin_ref.as_deref() != Some(pkg.root.as_str())
-            })
+            }))
+            || holder.is_some()
         {
             Some("taken")
         } else {
             None
         };
+        let (current, rotated) = if pkg.starter { (None, None) } else { (current, match (&known_key, &pkg.publisher_key) {
+            (Some(k), Some(p)) if k != p && rotated_from(&read.signing, k) => Some(true),
+            _ => None,
+        }) };
+        let requires: Vec<PackageRequirement> = pkg.requires.iter().map(|r| PackageRequirement { id: r.id.clone(), version: r.version.clone(), root: r.root.clone() }).collect();
+        let missing: Vec<PackageRequirement> = self.missing_plugins(&pkg.requires).into_iter().map(|r| PackageRequirement { id: r.id, version: r.version, root: r.root }).collect();
         Ok(PackageInfo {
             title: pkg.title.clone(),
             publisher_name: pkg.publisher_name.clone(),
@@ -438,12 +619,33 @@ impl Inner {
             update: current.is_some(),
             current,
             refused: refused.map(String::from),
-            rotated: match (&known_key, &pkg.publisher_key) {
-                (Some(k), Some(p)) if k != p && rotated_from(&read.signing, k) => Some(true),
-                _ => None,
-            },
+            rotated,
             signature: Some(read.signing.status().into()),
             publisher_identity: if signature { self.signed_by_signing(&read.signing, &pkg.publisher_name) } else { None },
+            requires: (!requires.is_empty()).then_some(requires),
+            missing: (!missing.is_empty()).then_some(missing),
+            starter: pkg.starter.then_some(true),
+            changed: pkg.changed.clone(),
+            in_copy: holder.flatten(),
+        })
+    }
+
+    /// Stage 3 (书-30): whether a resource of `pkg` is already here other than as part of this copy: `Some(title of the
+    /// copy that holds it)`, `Some(None)` when it is not in a copy.
+    fn holder_of(&self, pkg: &PackageFile) -> KResult<Option<Option<String>>> {
+        self.read(|c| {
+            for r in &pkg.resources {
+                let Some(row) = store::get_any(c, &r.id)? else { continue };
+                if row.origin == ORIGIN_COPY && row.origin_ref.as_deref() == Some(pkg.root.as_str()) {
+                    continue;
+                }
+                if row.origin == ORIGIN_COPY {
+                    let title: Option<String> = c.query_row("SELECT title FROM copies WHERE root_id = ?1", [row.origin_ref.as_deref().unwrap_or_default()], |x| x.get(0)).optional()?;
+                    return Ok(Some(title));
+                }
+                return Ok(Some(None));
+            }
+            Ok(None)
         })
     }
 
@@ -491,6 +693,26 @@ impl Inner {
             let v = self.registry.kind(&r.kind).map(|(p, _)| p.version.clone());
             versions.insert(r.kind.clone(), v);
         }
+        // Stage 3 (书-24): a starter gets ids of its own; another one from the same source says which edition it is.
+        let mut pkg = pkg;
+        let starter_of = if pkg.starter {
+            let who = read.signing.public_key().and_then(crate::identity::fingerprint).unwrap_or_else(|| pkg.publisher.clone());
+            let source = format!("{who}/{}", pkg.root);
+            let earlier: i64 = self.read(|c| c.query_row("SELECT COUNT(*) FROM resources WHERE origin = ?1 AND origin_ref LIKE ?2 AND deleted_at IS NULL", params![ORIGIN_STARTER, format!("{source}/%")], |r| r.get(0)))?;
+            let at = format!("{source}/{}.{}", pkg.edition, pkg.printing);
+            let old_root = pkg.root.clone();
+            renumber(&mut pkg);
+            if earlier > 0 {
+                let edition = pkg.edition;
+                if let Some(r) = pkg.resources.iter_mut().find(|r| r.parent.is_none()) {
+                    r.name = format!("{} ({edition})", r.name);
+                }
+            }
+            let _ = old_root;
+            Some(at)
+        } else {
+            None
+        };
         let sealed = pkg.sealed.clone();
         let root = pkg.root.clone();
         let publisher = (pkg.publisher_key.clone(), pkg.publisher_name.clone());
@@ -501,6 +723,7 @@ impl Inner {
                     pkg,
                     versions,
                     blobs: infos,
+                    starter_of,
                 })),
             )
             .await?;
@@ -761,8 +984,8 @@ impl Tx<'_> {
                             description: r.description.clone(),
                             tags: r.tags.clone(),
                             body: r.body.clone(),
-                            origin: ORIGIN_COPY.into(),
-                            origin_ref: Some(pkg.root.clone()),
+                            origin: if plan.starter_of.is_some() { ORIGIN_STARTER.into() } else { ORIGIN_COPY.into() },
+                            origin_ref: Some(plan.starter_of.clone().unwrap_or_else(|| pkg.root.clone())),
                             state: "ok".into(),
                             rev: 1,
                             created_at: self.at,
@@ -785,8 +1008,13 @@ impl Tx<'_> {
             }
             pending = rest;
         }
-        // References and the files it uses, once every row is in.
+        // References and the files it uses, once every row is in: first what the package says each pointed to (stage 3),
+        // then by name for the rest.
+        let links: HashMap<&str, &std::collections::BTreeMap<String, String>> = pkg.resources.iter().map(|r| (r.id.as_str(), &r.links)).collect();
         for row in &rows {
+            if let (Some(rule), Some(l)) = (self.rules.get(&row.kind), links.get(row.id.as_str())) {
+                crate::refs::seed(self.tx, rule, row, l).map_err(crate::pipeline::db_err)?;
+            }
             self.refs_after(row, None)?;
             self.connect_name(row)?;
         }
@@ -821,7 +1049,8 @@ impl Tx<'_> {
                 )
                 .map_err(crate::pipeline::db_err)?;
         }
-        self.tx
+        // A starter is the reader's own: no copy to follow.
+        if plan.starter_of.is_none() { self.tx
             .execute(
                 "INSERT INTO copies (root_id, publisher, publisher_name, title, edition, printing, variant, published_at, imported_at, publisher_key) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
                  ON CONFLICT(root_id) DO UPDATE SET publisher_name = excluded.publisher_name, title = excluded.title, edition = excluded.edition,
@@ -829,7 +1058,7 @@ impl Tx<'_> {
                  publisher_key = COALESCE(excluded.publisher_key, copies.publisher_key)",
                 params![pkg.root, pkg.publisher, pkg.publisher_name, pkg.title, pkg.edition, pkg.printing, pkg.variant, pkg.published_at, self.at, pkg.publisher_key],
             )
-            .map_err(crate::pipeline::db_err)?;
+            .map_err(crate::pipeline::db_err)?; }
         self.audit("package.import", &pkg.root, &json!({ "title": pkg.title, "edition": pkg.edition, "printing": pkg.printing, "variant": pkg.variant, "created": created, "updated": updated, "removed": removed }))?;
         Ok(Outcome {
             id: Some(pkg.root.clone()),

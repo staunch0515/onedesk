@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Badge, Banner, Button, Checkbox, Dialog, FormField, Input, Pane, Select, Text, useToast } from "../../design";
+import { Badge, Banner, Button, Checkbox, Dialog, FormField, Input, Pane, Select, Text, TextBlock, useToast } from "../../design";
 import { useI18n } from "../i18n";
 import type { ProtocolClient } from "../protocol";
 import type { LetterInfo } from "../protocol/client";
@@ -129,7 +129,7 @@ function uniqueName(name: string): string {
 /** The dialogs of the export, import and CSV export flows (browser mode asks for paths; the preview is always shown). */
 export function TransferDialogs() {
   const { client, store, actions } = useWorkbench();
-  const { t, error, dateTime } = useI18n();
+  const { t, tx, error, dateTime } = useI18n();
   const { toast } = useToast();
   const transfer = useUi((s) => s.transfer);
   const exportCsv = useUi((s) => s.exportCsv);
@@ -137,7 +137,15 @@ export function TransferDialogs() {
   const [busy, setBusy] = useState(false);
   const [knowRotated, setKnowRotated] = useState(false);
 
+  // Stage 3 (§8.1): an import a plugin asked for is answered when its dialog ends — imported, failed or cancelled.
+  const answerRequest = (outcome: "installed" | "declined" | "failed", extra: { root?: string; reason?: string } = {}) => {
+    const shown = store.get().transfer;
+    if (shown?.stage !== "package-preview" || !shown.request) return;
+    store.set({ transfer: { ...shown, request: undefined } });
+    void client.plugin.answerInstallRequest?.({ id: shown.request.id, outcome, ...extra }).catch(() => undefined);
+  };
   const close = () => {
+    answerRequest("declined");
     store.set({ transfer: null, exportCsv: null });
     setPath("");
   };
@@ -305,7 +313,14 @@ export function TransferDialogs() {
               onClick={() =>
                 void run(async () => {
                   if (transfer?.stage !== "package-preview" || !client.workspace.packageImport) return;
-                  const result = await client.workspace.packageImport(transfer.path, transfer.info.rotated ? transfer.info.publisherIdentity?.fingerprint : undefined);
+                  let result;
+                  try {
+                    result = await client.workspace.packageImport(transfer.path, transfer.info.rotated ? transfer.info.publisherIdentity?.fingerprint : undefined);
+                  } catch (e) {
+                    answerRequest("failed", { reason: kernelErrorCode(e)?.params.reason ?? kernelErrorCode(e)?.code ?? "internal" });
+                    throw e;
+                  }
+                  answerRequest("installed", { root: result.root });
                   toast({ tone: "success", title: t("package.importDone", { title: transfer.info.title, created: result.created, updated: result.updated, removed: result.removed }) });
                   close();
                   const res = await client.resource.get(result.root);
@@ -320,7 +335,20 @@ export function TransferDialogs() {
       >
         {pkg && (
           <Pane gap="md">
-            {pkg.refused && <Banner tone="danger">{refusedText(t, pkg.refused)}</Banner>}
+            {pkg.refused && <Banner tone="danger">{pkg.refused === "taken" && pkg.inCopy ? t("package.refused.inCopy", { title: pkg.inCopy }) : refusedText(t, pkg.refused)}</Banner>}
+            {transfer?.stage === "package-preview" && transfer.request && <Text size="sm" tone="muted">{t("package.requestedBy", { requester: tx(transfer.request.name) })}</Text>}
+            {/* Stage 3 (书-23): what changed in this edition, in the publisher's words. */}
+            {pkg.changed && (
+              <Banner tone="info" title={t("package.note")}>
+                <TextBlock>{pkg.changed}</TextBlock>
+              </Banner>
+            )}
+            {/* Stage 3 (书-18): the plugins it needs that this computer lacks; it still comes in. */}
+            {pkg.missing && pkg.missing.length > 0 && (
+              <Banner tone="warning" title={t("package.missing")}>
+                <Text size="sm">{pkg.missing.map((m) => `${m.id} ${m.version}`).join(", ")}</Text>
+              </Banner>
+            )}
             {/* Stage 2 (身-14): the publisher changed keys, with a proof from the old one. */}
             {pkg.rotated && (
               <Banner tone="warning" title={t("package.rotated", { publisher: pkg.publisherName })}>
@@ -330,6 +358,7 @@ export function TransferDialogs() {
             <Pane direction="row" gap="xs" align="center" wrap>
               <Badge tone="neutral" icon="book-open">{t("package.edition", { edition: pkg.edition, printing: pkg.printing })}</Badge>
               <Badge tone="neutral">{t(pkg.variant === "teacher" ? "package.variant.teacher" : "package.variant.student")}</Badge>
+              {pkg.starter && <Badge tone="info" icon="notebook-pen">{t("package.starter")}</Badge>}
               <Text size="sm" tone="muted">{t("package.from", { publisher: pkg.publisherName, at: dateTime(pkg.publishedAt) })}</Text>
             </Pane>
             {/* D487 §33: who signed it, and whether that identity was checked. */}
@@ -346,7 +375,7 @@ export function TransferDialogs() {
             ) : null}
             <Text size="sm">{t("package.count", { resources: pkg.resources })}</Text>
             {pkg.current && <Text size="sm">{t("package.current", { edition: pkg.current.edition, printing: pkg.current.printing })}</Text>}
-            <Text size="sm" tone="muted">{t(pkg.update ? "package.updateNote" : "package.readOnlyNote")}</Text>
+            <Text size="sm" tone="muted">{t(pkg.starter ? "package.starterNote" : pkg.update ? "package.updateNote" : "package.readOnlyNote")}</Text>
           </Pane>
         )}
       </Dialog>

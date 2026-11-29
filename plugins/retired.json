@@ -1,0 +1,3 @@
+[
+  { "id": "org.onedesk.market", "versions": ["0.1.0", "0.1.1"], "replacedBy": "org.onedesk.distribution", "since": "stage 3 (2026-11-29)" }
+]

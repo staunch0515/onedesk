@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.book",
-  "version": "0.1.2",
-  "upgradesFrom": ">=0.1.0, <0.1.2",
+  "version": "0.1.3",
+  "upgradesFrom": ">=0.1.0, <0.1.3",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -39,7 +39,8 @@
         "index",
         "figures",
         "colophon",
-        "conventions"
+        "conventions",
+        "errata"
       ]
     }
   },
@@ -267,7 +268,23 @@
           "note": "",
           "split": true,
           "edition": 0,
-          "history": []
+          "history": [],
+          "starter": false
+        },
+        "draggable": true,
+        "accepts": [],
+        "embed": true
+      },
+      {
+        "id": "errata",
+        "label": "kind.errata",
+        "icon": "list-checks",
+        "tree": "resources",
+        "page": "errata",
+        "newName": "kind.errata.new",
+        "defaults": {
+          "note": "",
+          "printed": null
         },
         "draggable": true,
         "accepts": [],
@@ -516,6 +533,23 @@
         ]
       },
       {
+        "id": "errata",
+        "recompute": true,
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      },
+      {
         "id": "conventions",
         "recompute": true,
         "actions": [
@@ -712,7 +746,10 @@
         "reference",
         "index",
         "figures",
-        "colophon", "conventions"]
+        "colophon",
+        "errata",
+        "conventions"
+      ]
     },
     "locales": {
       "en-US": "locales/en-US.json",

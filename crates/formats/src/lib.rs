@@ -24,7 +24,8 @@ pub mod recovery;
 pub mod seal;
 pub mod sigfile;
 pub mod zip;
-// Kept for later stages: `releases` (stage 3, the release list), `sync` (stage 4, the parts of a sync box).
+pub mod releases;
+// Kept for a later stage: `sync` (stage 4, the parts of a sync box).
 
 pub use error::{FormatError, Reason};
 pub use sigfile::Signing;

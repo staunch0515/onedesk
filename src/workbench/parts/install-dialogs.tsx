@@ -63,9 +63,22 @@ function useInstallRequests() {
   );
 
   const pump = useCallback(async () => {
-    while (!active.current && queue.current.length > 0 && !store.get().install && client.app) {
+    while (!active.current && queue.current.length > 0 && !store.get().install && !store.get().transfer && client.app) {
       const next = queue.current.shift()!;
       active.current = next.id;
+      // Stage 3 (§8.1): a request to import a resource package — the import confirmation, as for a file the user chose;
+      // that dialog answers the request.
+      if (next.what === "package") {
+        try {
+          const info = await client.workspace.packageInspect?.(next.folder);
+          if (!info) throw new Error("internal");
+          if (active.current !== next.id) return;
+          store.set({ transfer: { stage: "package-preview", path: next.folder, info, request: { id: next.id, name: next.pluginName } } });
+        } catch (e) {
+          await answer({ id: next.id, outcome: "failed", reason: failureReason(e) });
+        }
+        continue;
+      }
       try {
         const preview = await client.app.inspectPlugin(next.folder, next.id);
         if (active.current !== next.id) return;
@@ -84,8 +97,10 @@ function useInstallRequests() {
     for (const r of list) if (!answered.current.has(r.id) && r.id !== active.current && !queue.current.some((q) => q.id === r.id)) queue.current.push(r);
     // The request on screen ended elsewhere (expired, or its plugin was disabled): drop its dialog.
     const shown = store.get().install;
+    const shownImport = store.get().transfer;
     if (active.current && !ids.has(active.current)) {
       if (shown?.stage === "preview" && shown.request?.id === active.current) store.set({ install: null });
+      if (shownImport?.stage === "package-preview" && shownImport.request?.id === active.current) store.set({ transfer: null });
       active.current = null;
     }
     await pump();

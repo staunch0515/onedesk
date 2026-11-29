@@ -53,6 +53,7 @@ pub mod identity;
 pub mod person;
 mod person_rpc;
 pub mod letters;
+mod listing;
 pub mod policy;
 pub mod proposals;
 pub mod publishers;

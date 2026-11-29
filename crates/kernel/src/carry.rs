@@ -275,6 +275,8 @@ impl Inner {
             let stop = Progress::stopped(stream);
             tokio::pin!(stop);
             let mut n: u64 = 0;
+            // Stage 3: the SHA-256 of what was written, so a caller can check a file a list describes (L6).
+            let mut hash = <sha2::Sha256 as sha2::Digest>::new();
             loop {
                 let chunk = tokio::select! {
                     c = tokio::time::timeout_at(deadline, resp.chunk()) => c.map_err(|_| timed_out())?.map_err(crate::network::read_error)?,
@@ -284,6 +286,7 @@ impl Inner {
                 for part in c.chunks(CHUNK) {
                     file.write_all(part).await.map_err(internal)?;
                 }
+                sha2::Digest::update(&mut hash, &c);
                 n += c.len() as u64;
                 progress.tick(n);
             }
@@ -292,7 +295,7 @@ impl Inner {
             drop(file);
             part.commit(overwrite)?;
             summary["bytes"] = json!(n);
-            json!({ "status": status, "headers": headers, "bytes": n, "path": path })
+            json!({ "status": status, "headers": headers, "bytes": n, "path": path, "sha256": onedesk_formats::keys::hex(&sha2::Digest::finalize(hash)) })
         };
         // §7.5: a substituted secret never comes back (e.g. echoed in a header).
         crate::secrets::scrub(&mut out, &sent.used);

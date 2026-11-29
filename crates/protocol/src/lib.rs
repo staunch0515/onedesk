@@ -436,6 +436,10 @@ pub struct Resource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub copy: Option<CopyInfo>,
+    /// Stage 3 (书-24): made from a starter — whose, which edition and printing (`variant` is `starter`; `title` empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub starter: Option<CopyInfo>,
     /// D487 §23 (K6): the stamps on it, in order (its content is fixed while there is one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -2544,6 +2548,26 @@ pub struct PackageInfo {
     pub publisher_identity: Option<SignedBy>,
     /// Stage 2 (身-14): the publisher of the copy here changed keys, with a proof; importing takes `acceptRoot`.
     pub rotated: Option<bool>,
+    /// Stage 3 (书-18): the plugins it needs, and of those the ones this computer lacks (or has only older versions of).
+    pub requires: Option<Vec<PackageRequirement>>,
+    pub missing: Option<Vec<PackageRequirement>>,
+    /// Stage 3 (书-24): importing it gives the user one of their own (new ids, to change), not a read-only copy.
+    pub starter: Option<bool>,
+    /// Stage 3 (书-23): what changed in this edition, in the publisher's words.
+    pub changed: Option<String>,
+    /// Stage 3 (书-30): `taken` because some of it is already here as part of another copy: that copy's title.
+    pub in_copy: Option<String>,
+}
+
+/// Stage 3 (书-18): a plugin a package needs — this version or a newer one; `root`: its publisher, when signed.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct PackageRequirement {
+    pub id: String,
+    pub version: String,
+    pub root: Option<String>,
 }
 
 /// D487 §21 (K9): what an import did.
@@ -3388,6 +3412,16 @@ pub struct InstallRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub source: Option<String>,
+    /// Stage 3 (§8.1): `package` — the request is to import the resource package file `folder` (the interface shows its
+    /// import confirmation); absent: to install a plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub what: Option<String>,
+    /// Stage 3 (§8.8): the file is in a folder the user granted (not one the plugin downloaded into its own folder). Only
+    /// then may a plugin that comes with OneDesk ask for an unsigned package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub in_grant: Option<bool>,
 }
 
 /// How the user's side ended an install request.
@@ -3413,6 +3447,8 @@ pub struct InstallAnswerParams {
     pub version: Option<String>,
     /// `failed`: the reason code.
     pub reason: Option<String>,
+    /// Stage 3: a package import request answered `installed`: the root of what was imported.
+    pub root: Option<String>,
 }
 
 /* ================================================================== round 11 (D379–D383)

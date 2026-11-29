@@ -222,5 +222,22 @@
   "conv.fixComment": "Words replaced as the conventions say:",
   "conv.proposalMade": "Proposal made: {count} pages to review",
   "ai.tool.check": "The places in a book that use a word its conventions say not to use: page, line, passage, the word and what to use. Propose changes for them with propose.",
-  "ai.role.conventions": "The conventions: how this book is written — its arrangement, the words to use, the symbols. Read it first; keep to it when writing or proposing changes."
+  "ai.role.conventions": "The conventions: how this book is written — its arrangement, the words to use, the symbols. Read it first; keep to it when writing or proposing changes.",
+  "kind.errata": "Errata",
+  "kind.errata.new": "Errata",
+  "errata.alone": "Errata belong in a book: put them into one.",
+  "errata.ofEdition": "Corrected in edition {edition}",
+  "errata.changed": "Changed: {names}",
+  "errata.added": "Added: {names}",
+  "errata.removed": "Removed: {names}",
+  "errata.sep": ", ",
+  "errata.first": "The book has not been published yet: the errata list what changes from one edition to the next.",
+  "errata.next": "So far for edition {edition}",
+  "errata.nothing": "Nothing changed since the last edition.",
+  "errata.none": "No corrections in this printing.",
+  "field.errataNote": "A note for readers",
+  "field.errataNote.hint": "Shown with the list when they update their copy.",
+  "field.starter": "Publish as a starter",
+  "field.starter.hint": "Readers get a book of their own to change (like a blank ledger), not a read-only copy. Applies to new editions.",
+  "colophon.fromStarter": "Made from {publisher}'s starter, edition {edition}, printing {printing}."
 }

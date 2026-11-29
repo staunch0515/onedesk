@@ -312,7 +312,7 @@ impl Inner {
             }
             root_row.kind = full;
         }
-        let mut resources = vec![PackRow { id: root_row.id.clone(), kind: root_row.kind.clone(), parent: None, pos: 0, name: root_row.name.clone(), description: root_row.description.clone(), tags: root_row.tags.clone(), body: root_row.body.clone() }];
+        let mut resources = vec![PackRow { id: root_row.id.clone(), kind: root_row.kind.clone(), parent: None, pos: 0, name: root_row.name.clone(), description: root_row.description.clone(), tags: root_row.tags.clone(), body: root_row.body.clone(), links: Default::default() }];
         let mut blobs: crate::packages::Entries = Vec::new();
         let mut seen: HashSet<String> = HashSet::from([root_row.id.clone()]);
         for (i, id) in pages.iter().enumerate() {
@@ -336,7 +336,7 @@ impl Inner {
         }
         let id = self.read(|c| letter_by_resource(c, &root.id))?.filter(|l| l.dir == "out").map(|l| l.id).unwrap_or_else(new_id);
         // Withheld fields as a student's edition has them, fingerprinted for the ids the letter gives.
-        let mut held = PackageFile { format: onedesk_formats::package::WRITE_FORMAT, publisher: String::new(), publisher_name: String::new(), root: root_row.id.clone(), title: String::new(), edition: 1, printing: 1, variant: "letter".into(), published_at: 0, resources, sealed: vec![], publisher_key: None, signature: None, letter: None };
+        let mut held = PackageFile { format: onedesk_formats::package::WRITE_FORMAT, publisher: String::new(), publisher_name: String::new(), root: root_row.id.clone(), title: String::new(), edition: 1, printing: 1, variant: "letter".into(), published_at: 0, resources, sealed: vec![], publisher_key: None, signature: None, letter: None, requires: vec![], starter: false, changed: None };
         let lid = id.clone();
         self.withhold_as(&mut held, &HashMap::new(), &move |x: &str| local_id(&lid, x)).await;
         let (resources, sealed) = (held.resources, held.sealed);
@@ -363,6 +363,9 @@ impl Inner {
             publisher_key: None,
             signature: None,
             letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map }),
+            requires: vec![],
+            starter: false,
+            changed: None,
         };
         Ok((pkg, blobs))
     }
@@ -396,6 +399,9 @@ impl Inner {
             publisher_key: None,
             signature: None,
             letter: Some(LetterMeta { id: new_id(), subject: letter.subject.clone(), in_reply_to: Some(letter.id.clone()), reply: Some(reply), ..Default::default() }),
+            requires: vec![],
+            starter: false,
+            changed: None,
         };
         Ok((pkg, vec![]))
     }

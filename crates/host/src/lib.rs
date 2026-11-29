@@ -239,6 +239,10 @@ async fn spawn_worker_once(cfg: &HostConfig, shared: &Shared) -> Result<Started,
     if let Some(o) = official::root(cfg.official.as_deref()) {
         command.arg("--official").arg(o);
     }
+    // Stage 3 (§8.6): where the official release list is.
+    if let Some(l) = official::listing(cfg.official.as_deref()) {
+        command.arg("--official-listing").arg(l);
+    }
     let mut child = command
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
@@ -768,9 +772,12 @@ impl Host {
             None => Source::Local,
             Some(r) => {
                 let list = self.forward(client, "plugin.installRequests", json!({})).await.unwrap_or(Value::Null);
-                let requester = list.as_array().into_iter().flatten().find(|q| q["id"].as_str() == Some(r.as_str())).and_then(|q| q["plugin"].as_str()).map(str::to_string);
-                match requester {
-                    Some(p) => Source::Request { builtin: ids.contains(&p) },
+                let request = list.as_array().into_iter().flatten().find(|q| q["id"].as_str() == Some(r.as_str()));
+                // Stage 3 (§8.8): a plugin that comes with OneDesk may ask for an unsigned package only from a folder
+                // the user granted it (the user clicked install in the market); what it downloaded must be signed.
+                let in_grant = request.is_some_and(|q| q["inGrant"].as_bool() == Some(true));
+                match request.and_then(|q| q["plugin"].as_str()).map(str::to_string) {
+                    Some(p) => Source::Request { builtin: ids.contains(&p) && in_grant },
                     None => Source::Local,
                 }
             }

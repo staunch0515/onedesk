@@ -188,6 +188,8 @@ impl Inner {
             // D487 §21 (K9, K10): a subtree published; withheld fields checked against fingerprints, or opened.
             "packages" => self.host_packages(plugin, info, op, &args).await,
             "sealed" => self.host_sealed(plugin, op, &args),
+            // Stage 3 (§8.4): release lists written for a folder, and read.
+            "listing" => self.host_listing(plugin, info, op, &args).await,
             // D487 §35 (K19): letters sent and replied.
             "letters" => self.host_letters(plugin, info, op, &args).await,
             // D487 §29 (K16): a proposal of changes, in the user's act — a run, a command, a page event; never an
@@ -620,7 +622,17 @@ impl Inner {
             }
             "stat" => {
                 let p = arg_str(args, 0, "path")?;
-                blocking(Box::new(move || crate::files::stat(&grants, &p))).await
+                // Stage 3: `{ sha256: true }` adds the file's SHA-256 (to check one a release list describes).
+                let with_hash = arg(args, 1).get("sha256").and_then(Value::as_bool) == Some(true);
+                blocking(Box::new(move || {
+                    let mut v = crate::files::stat(&grants, &p)?;
+                    if with_hash && v.get("dir").and_then(Value::as_bool) != Some(true) {
+                        let real = crate::files::resolve(&grants, &p)?;
+                        v["sha256"] = json!(crate::util::sha256_file(&real).map_err(internal)?);
+                    }
+                    Ok(v)
+                }))
+                .await
             }
             "readText" => {
                 let p = arg_str(args, 0, "path")?;

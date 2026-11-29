@@ -1,0 +1,90 @@
+{
+  "id": "org.onedesk.distribution",
+  "version": "0.1.0",
+  "apiVersion": "2",
+  "name": "plugin.name",
+  "description": "plugin.description",
+  "icon": "store",
+  "main": "main.js",
+  "requires": {
+    "files": true,
+    "resources": true,
+    "network": { "hosts": [], "fromResources": true },
+    "plugins": { "install": true },
+    "packages": { "import": true, "publishAny": true, "listing": true }
+  },
+  "contributes": {
+    "kinds": [
+      {
+        "id": "listing",
+        "label": "kind.listing",
+        "icon": "library-big",
+        "tree": "resources",
+        "page": "listing",
+        "newName": "kind.listing.new",
+        "defaults": { "folder": "", "title": "", "description": "", "as": "", "appVersion": "", "appPage": "", "serial": 0, "items": [], "withdrawn": [], "result": null },
+        "draggable": true,
+        "accepts": []
+      },
+      {
+        "id": "subscription",
+        "label": "kind.subscription",
+        "icon": "rss",
+        "tree": "resources",
+        "page": "subscription",
+        "newName": "kind.subscription.new",
+        "fields": { "address": { "type": "text", "grants": "network" } },
+        "defaults": { "address": "", "root": "", "name": "", "serial": 0, "listSha": "", "checkedAt": 0, "list": null, "pending": null, "error": "", "files": {} },
+        "draggable": true,
+        "accepts": []
+      }
+    ],
+    "pages": [
+      {
+        "id": "browse",
+        "recompute": true,
+        "usesEnv": false,
+        "actions": [
+          { "id": "get", "role": "event", "label": "action.get", "icon": "download", "primary": true },
+          { "id": "checkAll", "role": "run", "action": "checkAll", "label": "action.check", "icon": "refresh-cw" },
+          { "id": "refresh", "role": "event", "label": "action.rescan", "icon": "folder-sync" }
+        ]
+      },
+      {
+        "id": "listing",
+        "actions": [
+          { "id": "generate", "role": "run", "action": "generate", "label": "action.generate", "icon": "file-signature" },
+          { "id": "add", "role": "event", "label": "action.add", "icon": "plus" },
+          { "id": "save", "role": "save", "label": "action.save", "icon": "save", "primary": true, "shortcut": ["Mod", "S"] }
+        ],
+        "resultTabs": [{ "id": "out", "type": "output", "label": "tab.result", "icon": "file-text" }]
+      },
+      {
+        "id": "subscription",
+        "actions": [
+          { "id": "check", "role": "run", "action": "check", "label": "action.check", "icon": "refresh-cw" },
+          { "id": "get", "role": "event", "label": "action.get", "icon": "download" },
+          { "id": "trust", "role": "event", "label": "action.trust", "icon": "badge-check" },
+          { "id": "save", "role": "save", "label": "action.save", "icon": "save", "primary": true, "shortcut": ["Mod", "S"] }
+        ],
+        "resultTabs": [{ "id": "out", "type": "output", "label": "tab.result", "icon": "file-text" }]
+      }
+    ],
+    "actions": [
+      { "id": "generate", "label": "action.generate", "icon": "file-signature", "kinds": ["listing"], "output": "text", "saveFirst": true },
+      { "id": "check", "label": "action.check", "icon": "refresh-cw", "kinds": ["subscription"], "output": "text", "saveFirst": true },
+      { "id": "checkAll", "label": "action.check", "icon": "refresh-cw", "output": "text" }
+    ],
+    "trees": [
+      {
+        "id": "market",
+        "label": "tree.market",
+        "icon": "store",
+        "source": "provided",
+        "page": "browse",
+        "toolbar": ["plugin.grantFolder"]
+      }
+    ],
+    "locales": { "en-US": "locales/en-US.json", "zh-CN": "locales/zh-CN.json", "ja-JP": "locales/ja-JP.json" }
+  }
+}

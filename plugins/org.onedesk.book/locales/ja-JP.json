@@ -222,5 +222,22 @@
   "conv.fixComment": "凡例に従って置き換えた用字：",
   "conv.proposalMade": "変更を提案しました：{count} ページが審査待ち",
   "ai.tool.check": "本の中で凡例が「使わない」とする字を使っている箇所：ページ、行、原文、その字と使うべき字。propose で変更を提案できます。",
-  "ai.role.conventions": "凡例：この本の書き方（構成、用字、記号）。まずこれを読み、書くときも変更を提案するときも従ってください。"
+  "ai.role.conventions": "凡例：この本の書き方（構成、用字、記号）。まずこれを読み、書くときも変更を提案するときも従ってください。",
+  "kind.errata": "正誤表",
+  "kind.errata.new": "正誤表",
+  "errata.alone": "正誤表は本の中に置きます：本に入れてください。",
+  "errata.ofEdition": "第 {edition} 版の正誤",
+  "errata.changed": "変更：{names}",
+  "errata.added": "追加：{names}",
+  "errata.removed": "削除：{names}",
+  "errata.sep": "、",
+  "errata.first": "この本はまだ発行されていません：正誤表は版ごとの変更を示します。",
+  "errata.next": "第 {edition} 版でここまでに変わるもの",
+  "errata.nothing": "前の版から変わったものはありません。",
+  "errata.none": "この刷に正誤はありません。",
+  "field.errataNote": "読者への説明",
+  "field.errataNote.hint": "コピーを更新するときに一覧と一緒に表示されます。",
+  "field.starter": "ひな形として発行",
+  "field.starter.hint": "読者は読み取り専用のコピーではなく、変更できる自分の本（白紙の帳簿のように）を受け取ります。以後の新しい版に適用されます。",
+  "colophon.fromStarter": "{publisher} のひな形（第 {edition} 版 第 {printing} 刷）から作成。"
 }

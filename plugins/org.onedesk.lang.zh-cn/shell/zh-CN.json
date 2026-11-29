@@ -1432,5 +1432,14 @@
   "package.rotated": "出版者 {publisher} 换了钥匙，有旧钥匙签的证明。",
   "package.rotatedKnow": "我知道了。以后这本书只认新钥匙。",
   "kernel.error.invalid.rotated": "出版者换了钥匙：先确认你知道，才能导入。",
-  "kernel.error.invalid.prefixOwner": "这一组插件编号属于另一个出版者。"
+  "kernel.error.invalid.prefixOwner": "这一组插件编号属于另一个出版者。",
+  "package.refused.inCopy": "其中一部分已经在“{title}”的副本里了。整本和这一部分只能有一份。",
+  "package.requestedBy": "{requester} 请你导入它。",
+  "package.note": "这一版改了什么",
+  "package.missing": "它用到这台电脑上没有（或者版本较旧）的插件；装上之前，这些页会写明需要什么：",
+  "package.starter": "样本",
+  "package.starterNote": "导入后是你自己的：一本新的，编号也是新的，可以随便改。以后再取一次，会另得一本。",
+  "kernel.permission.packages.import": "请你导入资源包（每次由你确认）",
+  "kernel.permission.packages.publishAny": "在你点按钮时，把你选的任何资源发布成资源包",
+  "kernel.permission.packages.listing": "在你点按钮时，用你的身份给一个文件夹签发行清单"
 }

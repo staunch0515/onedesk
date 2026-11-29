@@ -86,6 +86,7 @@ export type * from "./OutputColumn";
 export type * from "./PackageImportResult";
 export type * from "./PackageInfo";
 export type * from "./PackagePathParams";
+export type * from "./PackageRequirement";
 export type * from "./PageApply";
 export type * from "./PageContext";
 export type * from "./PageDescriptor";
