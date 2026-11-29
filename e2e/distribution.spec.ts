@@ -111,6 +111,13 @@ test("the publisher publishes a book and a note, and has the release list signed
   await page.getByRole("treeitem", { name: "Press releases", exact: true }).click();
   await expect(page.getByText(/Release list no\. 1 made with 2 item/).first()).toBeVisible();
   await shot(page, "listing");
+  // Under the form, the files in the folder: a table as tall as its rows, not squeezed away (stage 3 用过).
+  const offered = page.getByRole("row", { name: /Errand-1\.1\.odpack/ });
+  await offered.scrollIntoViewIfNeeded();
+  expect((await offered.boundingBox())?.height ?? 0).toBeGreaterThan(10);
+  await expect(offered).toBeInViewport();
+  await expect(offered).toContainText("Offered");
+  await shot(page, "listing-files");
 });
 
 let sub = "";

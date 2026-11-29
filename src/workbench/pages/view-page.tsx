@@ -605,6 +605,9 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
     );
   };
 
+  // Several pieces under one another (text, tables) on a page that scrolls: each table is as tall as its rows, instead of
+  // being squeezed to nothing when the page is taller than the window.
+  const compactTables = Boolean(conversation) || descriptor.view.filter((n) => n.type !== "form").length > 1;
   const hasFill = descriptor.view.some((n) => (n.type === "form" && n.fields.some((f) => f.fill)) || (n.type === "text" && n.mono) || n.type === "table");
   const renderForm = (node: Extract<ViewNode, { type: "form" }>) => {
     // Several forms on one page, one of them filling the rest: the others keep their own height instead of being squeezed into each other.
@@ -738,7 +741,7 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
       {conflictBar}
       {descriptor.runId && <RunHeader runId={descriptor.runId} />}
       <Pane grow scroll={!hasFill || descriptor.view.length > 1}>
-        {descriptor.view.map((node) => (node.type === "form" ? renderForm(node) : node.type === "flow" ? renderFlow(node) : <ViewNodes key={node.id} nodes={[node]} onRowAction={(event, row) => void rowEvent(event, row)} params={tab.params} onSelectRow={setParam} onParam={setParam} onSend={sendFrom} busy={isRunning} compactTables={Boolean(conversation)} />))}
+        {descriptor.view.map((node) => (node.type === "form" ? renderForm(node) : node.type === "flow" ? renderFlow(node) : <ViewNodes key={node.id} nodes={[node]} onRowAction={(event, row) => void rowEvent(event, row)} params={tab.params} onSelectRow={setParam} onParam={setParam} onSend={sendFrom} busy={isRunning} compactTables={compactTables} />))}
         {/* D470: the workspace configuration adds a parameter right here, under its parameters; no dialog. */}
         {isConfig && (
           <Pane pad="md">
