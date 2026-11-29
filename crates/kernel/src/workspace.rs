@@ -36,6 +36,9 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("0020_letters", include_str!("../migrations/0020_letters.sql")),
     ("0021_default_names", include_str!("../migrations/0021_default_names.sql")),
     ("0022_owner", include_str!("../migrations/0022_owner.sql")),
+    // Stage 4 (docs/blueprint/stages/4-sync-base.md §15).
+    ("0023_revisions_body_at", include_str!("../migrations/0023_revisions_body_at.sql")),
+    ("0024_search_plain_delete", include_str!("../migrations/0024_search_plain_delete.sql")),
 ];
 
 /// `workspace.json`: what can be known about a workspace without opening its database. The kernel writes it
@@ -95,7 +98,13 @@ pub struct Workspace {
     pub dir: PathBuf,
     pub id: String,
     pub name: String,
+    /// The day's startup snapshot when it runs after opening (stage 4 §17.1); `None` once waited for or when it
+    /// was taken before migrations.
+    backup: std::sync::Mutex<Option<BackupThread>>,
 }
+
+/// The thread taking the startup snapshot after opening.
+type BackupThread = std::thread::JoinHandle<Result<Option<PathBuf>, String>>;
 
 /// Largest `workspace.json` the kernel reads (the real one is well under 1 KiB).
 pub const MAX_INFO_BYTES: u64 = 64 * 1024;
@@ -168,9 +177,15 @@ impl Workspace {
     /// Returns the workspace and the writable connection (the caller hands it to the writer).
     pub fn open(dir: &Path) -> Result<(Workspace, Connection), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        // D280: before migrations touch it. A failed snapshot must not keep the workspace closed (#9).
-        if let Err(e) = snapshot(dir, crate::util::now_ms()) {
-            eprintln!("onedesk: startup snapshot of {} failed: {e}", dir.display());
+        // D280: a migration is pending → the copy is taken now, before migrations touch the database, because it is
+        // the only way back. Otherwise it runs after opening on its own connection (stage 4 §17.1): opening does not
+        // wait for it. A failed snapshot must not keep the workspace closed (#9).
+        let db = dir.join(DB_FILE);
+        let in_background = db.exists() && !pending_migrations(&db);
+        if !in_background {
+            if let Err(e) = snapshot(dir, crate::util::now_ms()) {
+                eprintln!("onedesk: startup snapshot of {} failed: {e}", dir.display());
+            }
         }
         let mut conn = Connection::open(dir.join(DB_FILE)).map_err(|e| format!("open db: {e}"))?;
         conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| format!("wal: {e}"))?;
@@ -198,13 +213,29 @@ impl Workspace {
         std::fs::write(&tmp, serde_json::to_vec_pretty(&info).expect("serializes"))
             .and_then(|_| std::fs::rename(&tmp, dir.join(INFO_FILE)))
             .map_err(|e| format!("write workspace.json: {e}"))?;
-        Ok((Workspace { dir: dir.to_path_buf(), id, name }, conn))
+        let backup = in_background.then(|| {
+            let dir = dir.to_path_buf();
+            std::thread::spawn(move || {
+                let made = snapshot(&dir, crate::util::now_ms());
+                if let Err(e) = &made {
+                    eprintln!("onedesk: startup snapshot of {} failed: {e}", dir.display());
+                }
+                made
+            })
+        });
+        Ok((Workspace { dir: dir.to_path_buf(), id, name, backup: std::sync::Mutex::new(backup) }, conn))
     }
 
     /// The current name: `workspace.json` is re-read because the main process renames a workspace by rewriting
     /// that file while its worker runs (round 13 review #10). Falls back to the name read at opening.
     pub fn current_name(&self) -> String {
         read_info(&self.dir).map(|f| f.name).unwrap_or_else(|| self.name.clone())
+    }
+
+    /// Waits for the startup snapshot running after opening, if any (tests, and closing tidily).
+    pub fn wait_backup(&self) -> Option<Result<Option<PathBuf>, String>> {
+        let handle = self.backup.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        Some(handle.join().unwrap_or_else(|_| Err("snapshot thread panicked".into())))
     }
 
     pub fn open_reader(&self) -> Result<Connection, String> {
@@ -235,6 +266,11 @@ fn pending_migrations(db: &Path) -> bool {
     v.and_then(|v| v.parse::<usize>().ok()).is_none_or(|v| v < MIGRATIONS.len())
 }
 pub const BACKUPS_KEPT: usize = 7;
+/// All startup snapshots together stay under this many times the database (stage 4 §0.2); the newest is always kept.
+pub const BACKUPS_MAX_TIMES_DB: u64 = 3;
+/// A copy being written; renamed to its real name when complete. One left behind (the app was closed during the
+/// copy) is deleted at the next snapshot.
+const PART_SUFFIX: &str = ".part";
 
 /// `YYYY-MM-DD-HHMMSS` (UTC) of a millisecond timestamp.
 pub fn stamp(ms: i64) -> String {
@@ -254,41 +290,62 @@ pub fn stamp(ms: i64) -> String {
 }
 
 /// Startup snapshot (D280): copies an existing `workspace.db` to `backups/<stamp>.db` with
-/// `VACUUM INTO` (a consistent online copy), at most once per day, keeping the newest 7.
+/// `VACUUM INTO` (a consistent online copy, also while the writer works: WAL), at most once per day, keeping the
+/// newest 7 and at most [`BACKUPS_MAX_TIMES_DB`] times the database in all (stage 4 §0.2).
 pub fn snapshot(dir: &Path, now: i64) -> Result<Option<PathBuf>, String> {
     let db = dir.join(DB_FILE);
     if !db.exists() {
         return Ok(None);
     }
     let backups = dir.join(BACKUPS_DIR);
-    std::fs::create_dir_all(&backups).map_err(|e| e.to_string())?;
+    // Not `create_dir_all`: a copy still running when its workspace folder went away must not make it again.
+    match std::fs::create_dir(&backups) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.to_string()),
+        _ => {}
+    }
     let name = format!("{}.db", stamp(now));
     let today = &name[..10];
     // Only files this function made (#10): a user's own files in `backups/` are left alone.
-    let mut existing: Vec<String> = std::fs::read_dir(&backups)
+    let names: Vec<String> = std::fs::read_dir(&backups)
         .map_err(|e| e.to_string())?
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| is_snapshot_name(n))
         .collect();
+    for n in &names {
+        if n.strip_suffix(PART_SUFFIX).and_then(|b| b.strip_prefix('.')).is_some_and(is_snapshot_name) {
+            let _ = std::fs::remove_file(backups.join(n));
+        }
+    }
+    let mut existing: Vec<String> = names.into_iter().filter(|n| is_snapshot_name(n)).collect();
     // #15: a migration is about to run — always keep a copy of the database before it.
     let pending = pending_migrations(&db);
     let made = if existing.iter().any(|n| n.starts_with(today)) && !pending {
         None
     } else {
         let target = backups.join(&name);
-        if target.exists() {
-            let _ = std::fs::remove_file(&target);
-        }
+        let part = backups.join(format!(".{name}{PART_SUFFIX}"));
+        let _ = std::fs::remove_file(&part);
         let conn = Connection::open(&db).map_err(|e| e.to_string())?;
-        conn.execute("VACUUM INTO ?1", [target.display().to_string()]).map_err(|e| e.to_string())?;
-        existing.push(name);
+        conn.execute("VACUUM INTO ?1", [part.display().to_string()]).map_err(|e| e.to_string())?;
+        drop(conn);
+        std::fs::rename(&part, &target).map_err(|e| e.to_string())?;
+        if !existing.contains(&name) {
+            existing.push(name);
+        }
         Some(target)
     };
     existing.sort();
-    let excess = existing.len().saturating_sub(BACKUPS_KEPT);
-    for old in &existing[..excess] {
+    let size = |n: &String| std::fs::metadata(backups.join(n)).map(|m| m.len()).unwrap_or(0);
+    let limit = std::fs::metadata(&db).map(|m| m.len()).unwrap_or(0).saturating_mul(BACKUPS_MAX_TIMES_DB);
+    let mut total: u64 = existing.iter().map(size).sum();
+    let mut kept = existing.len();
+    for old in &existing {
+        if kept <= 1 || (kept <= BACKUPS_KEPT && total <= limit) {
+            break;
+        }
+        total = total.saturating_sub(size(old));
         let _ = std::fs::remove_file(backups.join(old));
+        kept -= 1;
     }
     Ok(made)
 }
@@ -474,7 +531,8 @@ mod tests {
         // `backups` is a file: the snapshot fails, the workspace opens anyway.
         std::fs::write(ws.join(BACKUPS_DIR), b"not a folder").unwrap();
         assert!(snapshot(ws, 1_763_200_000_000).is_err());
-        drop(Workspace::open(ws).unwrap());
+        let (w, _c) = Workspace::open(ws).unwrap();
+        assert!(w.wait_backup().expect("taken after opening").is_err());
         std::fs::remove_file(ws.join(BACKUPS_DIR)).unwrap();
         let backups = ws.join(BACKUPS_DIR);
         std::fs::create_dir_all(&backups).unwrap();
@@ -486,6 +544,66 @@ mod tests {
         assert!(backups.join("my-own.db").exists());
         let ours = std::fs::read_dir(&backups).unwrap().filter(|e| is_snapshot_name(&e.as_ref().unwrap().file_name().to_string_lossy())).count();
         assert_eq!(ours, BACKUPS_KEPT);
+    }
+
+    #[test]
+    fn opening_does_not_wait_for_the_snapshot_and_a_half_copy_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let (first, conn) = Workspace::open(ws).unwrap();
+        assert!(first.wait_backup().is_none(), "a new workspace has nothing to copy");
+        drop(conn);
+        let backups = ws.join(BACKUPS_DIR);
+        std::fs::create_dir_all(&backups).unwrap();
+        let half = backups.join(".2020-01-01-000000.db.part");
+        std::fs::write(&half, b"half").unwrap();
+        // Writing goes on while the copy runs.
+        let (w, conn) = Workspace::open(ws).unwrap();
+        conn.execute("INSERT INTO meta (key, value) VALUES ('probe', 'after')", []).unwrap();
+        let made = w.wait_backup().expect("runs after opening").unwrap().expect("today's copy");
+        assert!(made.exists());
+        assert!(!half.exists(), "the half copy left by a closed app is deleted");
+        assert!(w.wait_backup().is_none());
+        let names: Vec<String> =
+            std::fs::read_dir(&backups).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.iter().all(|n| !n.ends_with(PART_SUFFIX)), "{names:?}");
+    }
+
+    #[test]
+    fn snapshots_stay_under_three_times_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        drop(Workspace::open(ws).unwrap());
+        let db_len = std::fs::metadata(ws.join(DB_FILE)).unwrap().len() as usize;
+        let backups = ws.join(BACKUPS_DIR);
+        std::fs::create_dir_all(&backups).unwrap();
+        for i in 1..=4 {
+            std::fs::write(backups.join(format!("2020-01-0{i}-000000.db")), vec![0u8; db_len]).unwrap();
+        }
+        snapshot(ws, 1_763_200_000_000).unwrap().expect("today's copy");
+        let mut names: Vec<String> = std::fs::read_dir(&backups)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| is_snapshot_name(n))
+            .collect();
+        names.sort();
+        let total: u64 = names.iter().map(|n| std::fs::metadata(backups.join(n)).unwrap().len()).sum();
+        assert!(total <= db_len as u64 * BACKUPS_MAX_TIMES_DB, "{names:?} {total}");
+        assert_eq!(names.last().unwrap(), "2025-11-15-094640.db", "the newest is kept");
+        assert!(!names.contains(&"2020-01-01-000000.db".to_string()), "the oldest go first");
+        // A database bigger than the limit alone: the newest copy is still kept.
+        for n in &names[..names.len() - 1] {
+            std::fs::remove_file(backups.join(n)).unwrap();
+        }
+        std::fs::write(backups.join("2020-02-01-000000.db"), vec![0u8; db_len * 4]).unwrap();
+        snapshot(ws, 1_763_300_000_000).unwrap().expect("next day's copy");
+        let left: Vec<String> = std::fs::read_dir(&backups)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| is_snapshot_name(n))
+            .collect();
+        assert!(left.contains(&"2025-11-16-133320.db".to_string()), "{left:?}");
+        assert!(!left.contains(&"2020-02-01-000000.db".to_string()), "{left:?}");
     }
 
     #[test]
@@ -536,10 +654,14 @@ mod tests {
         }
         tx.execute("INSERT INTO meta (key, value) VALUES ('schema_version', '3')", []).unwrap();
         tx.execute("INSERT INTO search (rowid, name, text) VALUES (7, 'Kept', 'body')", []).unwrap();
+        tx.execute_batch(MIGRATIONS[3].1).unwrap();
         tx.commit().unwrap();
-        migrate(&mut conn).unwrap();
         let v: i64 = conn.query_row("SELECT v FROM search_config WHERE k = 'secure-delete'", [], |r| r.get(0)).unwrap();
         assert_eq!(v, 1);
+        migrate(&mut conn).unwrap();
+        // Migration 0024 turns it off again (stage 4 §17.2).
+        let v: i64 = conn.query_row("SELECT v FROM search_config WHERE k = 'secure-delete'", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 0);
         let name: String = conn.query_row("SELECT name FROM search WHERE rowid = 7", [], |r| r.get(0)).unwrap();
         assert_eq!(name, "Kept");
     }

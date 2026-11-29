@@ -541,7 +541,7 @@ impl Writer {
         }
         let tx = self.conn.transaction().map_err(db_err)?;
         let mut out = {
-            let mut cx = Tx { tx: &tx, actor, rules: &rules, at: now_ms(), touched: Default::default(), indexed: Default::default(), source: Default::default() };
+            let mut cx = Tx { tx: &tx, actor, rules: &rules, at: now_ms(), touched: Default::default(), source: Default::default() };
             // D327: `protection.readonly` of the workspace configuration refuses every content write.
             if blocked_by_readonly(&cmd) {
                 crate::policy::check(&tx, crate::policy::READONLY, None)?;
@@ -759,15 +759,8 @@ impl Writer {
                 Command::UiSet { .. } => unreachable!("handled above"),
             };
             let touched = std::mem::take(&mut *cx.touched.borrow_mut());
-            let bulk = cx.indexed.get() >= BULK_INDEX;
-            (out, touched, bulk)
+            (out, touched)
         };
-        if out.2 {
-            // See `Tx::index`: one merge drops the entries deleted without scrubbing, then
-            // scrubbing is back on for the next transaction.
-            tx.execute("INSERT INTO search (search) VALUES ('optimize')", []).map_err(db_err)?;
-            tx.execute("INSERT INTO search (search, rank) VALUES ('secure-delete', 1)", []).map_err(db_err)?;
-        }
         let ids: BTreeSet<&String> = out.0.rows.iter().map(|r| &r.id).collect();
         out.0.touched = out.1.into_iter().filter(|t| !ids.contains(t)).collect();
         let out = out.0;
@@ -866,15 +859,9 @@ pub(crate) struct Tx<'a> {
     pub at: i64,
     /// Resources whose references changed besides the rows of the outcome.
     pub touched: std::cell::RefCell<BTreeSet<String>>,
-    /// Search rows rewritten in this transaction (see `index`).
-    pub indexed: std::cell::Cell<usize>,
     /// D487 §29: what the revisions written now come from (`proposal:<id>`), kept in `revisions.commit_ref`.
     pub source: std::cell::RefCell<Option<String>>,
 }
-
-/// Search rows rewritten in one transaction after which old entries are no longer scrubbed one by
-/// one (see `Tx::index`).
-const BULK_INDEX: usize = 256;
 
 impl Tx<'_> {
     /// Recomputes the references of `row` in the fields that changed (`None` = all), §10.
@@ -992,23 +979,29 @@ impl Tx<'_> {
         self.index(r)
     }
 
-    /// Keeps the search text of `r` in step with the row, in the same transaction (D277).
+    /// Keeps the search text of `r` in step with the row, in the same transaction (D277). The entry is rewritten
+    /// only when its name or text really changed (stage 4 §17.2): moving a page, or changing what search does not
+    /// see, leaves the index alone. Old entries are only marked deleted (migration 0024); permanent deletion merges
+    /// the index (`optimize`), which drops them from the file (D283).
     fn index(&self, r: &Row) -> KResult<()> {
-        // A scrubbing delete (D283, migration 0004) walks the whole entry list of every trigram of
-        // the old text, and rows of one kind share most of theirs: rewriting n of them one by one
-        // took n² (round 16, a batch of 1500 renames). From the BULK_INDEX-th row on, old entries are
-        // only marked deleted; `transact` merges the index once before commit (as purge does), which
-        // drops them, and turns scrubbing back on.
-        let n = self.indexed.get() + 1;
-        self.indexed.set(n);
-        if n == BULK_INDEX {
-            self.tx.execute("INSERT INTO search (search, rank) VALUES ('secure-delete', 0)", []).map_err(db_err)?;
-        }
         // The search row shares the resource's rowid (migration 0003): no table scans.
         let rowid: i64 = self.tx.prepare_cached("SELECT rowid FROM resources WHERE id = ?1").map_err(db_err)?.query_row([&r.id], |x| x.get(0)).map_err(db_err)?;
-        self.tx.prepare_cached("DELETE FROM search WHERE rowid = ?1").map_err(db_err)?.execute([rowid]).map_err(db_err)?;
-        if r.deleted_at.is_none() && r.tree.as_deref() != Some(TREE_PLUGIN_STATE) {
-            self.tx.prepare_cached("INSERT INTO search (rowid, name, text) VALUES (?1, ?2, ?3)").map_err(db_err)?.execute(params![rowid, r.name, search_text(r)])
+        let wanted = (r.deleted_at.is_none() && r.tree.as_deref() != Some(TREE_PLUGIN_STATE)).then(|| (r.name.clone(), search_text(r)));
+        let current: Option<(String, String)> = self
+            .tx
+            .prepare_cached("SELECT name, text FROM search WHERE rowid = ?1")
+            .map_err(db_err)?
+            .query_row([rowid], |x| Ok((x.get(0)?, x.get(1)?)))
+            .optional()
+            .map_err(db_err)?;
+        if current == wanted {
+            return Ok(());
+        }
+        if current.is_some() {
+            self.tx.prepare_cached("DELETE FROM search WHERE rowid = ?1").map_err(db_err)?.execute([rowid]).map_err(db_err)?;
+        }
+        if let Some((name, text)) = wanted {
+            self.tx.prepare_cached("INSERT INTO search (rowid, name, text) VALUES (?1, ?2, ?3)").map_err(db_err)?.execute(params![rowid, name, text])
                 .map_err(db_err)?;
         }
         Ok(())
@@ -1041,17 +1034,26 @@ impl Tx<'_> {
     }
 
     pub(crate) fn revision_from(&self, r: &Row, op: &str, fields: &[String], restored_from: Option<&str>) -> KResult<()> {
-        self.tx.prepare_cached("INSERT INTO revisions (resource_id, rev, at, actor, op, fields, snapshot, restored_from, commit_ref)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)").map_err(db_err)?.execute(params![
+        // Stage 4 §17.3: the body is stored only when it changed; otherwise `body_at` points at the one that has it.
+        let body_at = crate::history::unchanged_body_at(self.tx, r, fields).map_err(db_err)?;
+        let mut snapshot = serde_json::to_value(r).expect("json");
+        if body_at.is_some() {
+            if let Some(o) = snapshot.as_object_mut() {
+                o.remove("body");
+            }
+        }
+        self.tx.prepare_cached("INSERT INTO revisions (resource_id, rev, at, actor, op, fields, snapshot, restored_from, commit_ref, body_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)").map_err(db_err)?.execute(params![
                     r.id,
                     r.rev,
                     self.at,
                     self.actor.as_text(),
                     op,
                     serde_json::to_string(fields).expect("json"),
-                    serde_json::to_string(r).expect("json"),
+                    snapshot.to_string(),
                     restored_from,
-                    self.source.borrow().as_deref()
+                    self.source.borrow().as_deref(),
+                    body_at
                 ],
             )
             .map_err(db_err)?;
@@ -1292,13 +1294,7 @@ impl Tx<'_> {
     /// tags, top-level `body.*`, by comparing the stored snapshot), plus the `params.*` recorded
     /// after it. `None` when that revision is no longer in the history: every field counts as changed.
     fn changed_since(&self, row: &Row, basis: i64) -> KResult<Option<BTreeSet<String>>> {
-        let snap: Option<String> = self
-            .tx
-            .prepare_cached("SELECT snapshot FROM revisions WHERE resource_id = ?1 AND rev = ?2")
-            .map_err(db_err)?
-            .query_row(params![row.id, basis], |r| r.get(0))
-            .optional()
-            .map_err(db_err)?;
+        let snap: Option<String> = crate::history::snapshot_at(self.tx, &row.id, basis).map_err(db_err)?;
         let Some(old) = snap.and_then(|s| serde_json::from_str::<Row>(&s).ok()) else {
             return Ok(None);
         };
@@ -2013,10 +2009,9 @@ impl Tx<'_> {
                 modified.push(json!({ "id": row.id, "name": row.name }));
                 continue;
             }
-            let snap: String = self
-                .tx
-                .query_row("SELECT snapshot FROM revisions WHERE resource_id = ?1 AND rev = ?2", params![id, old_rev], |r| r.get(0))
-                .map_err(db_err)?;
+            let snap: String = crate::history::snapshot_at(self.tx, &id, old_rev)
+                .map_err(db_err)?
+                .ok_or_else(|| db_err(rusqlite::Error::QueryReturnedNoRows))?;
             if rows.is_empty() {
                 // D327 / review #9: refused only when the undo really rewrites resources.
                 crate::policy::check(self.tx, crate::policy::READONLY, None)?;

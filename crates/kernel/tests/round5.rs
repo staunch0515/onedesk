@@ -330,7 +330,8 @@ async fn migration_0008_rebuilds_references_of_existing_resources() {
                             ALTER TABLE stamps DROP COLUMN signer_key; ALTER TABLE stamps DROP COLUMN signer_name;
                             ALTER TABLE stamps DROP COLUMN content_hash; ALTER TABLE stamps DROP COLUMN signature;
                             ALTER TABLE copies DROP COLUMN publisher_key; DROP TABLE identity;
-                            ALTER TABLE stamps DROP COLUMN seal; DROP TABLE owner;").unwrap();
+                            ALTER TABLE stamps DROP COLUMN seal; DROP TABLE owner;
+                            ALTER TABLE revisions DROP COLUMN body_at;").unwrap();
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
     let k = onedesk_kernel::Kernel::open(&ws, &plugins, config_for(&plugins)).unwrap();

@@ -605,8 +605,10 @@ impl Inner {
             return Err(not_found("resource"));
         }
         let found: Option<(i64, String, String)> = self.read(|c| {
-            c.query_row("SELECT at, actor, snapshot FROM revisions WHERE resource_id = ?1 AND rev = ?2", params![id, rev], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .optional()
+            let found: Option<(i64, String, String, Option<i64>)> = c
+                .query_row("SELECT at, actor, snapshot, body_at FROM revisions WHERE resource_id = ?1 AND rev = ?2", params![id, rev], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .optional()?;
+            found.map(|(at, actor, snap, body_at)| Ok((at, actor, crate::history::with_body(c, id, snap, body_at)?))).transpose()
         })?;
         let (at, actor, snap) = found.ok_or_else(|| not_found("revision"))?;
         let old: Row = serde_json::from_str(&snap).map_err(internal)?;

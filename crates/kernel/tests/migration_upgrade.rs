@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use common::{config_for, fixtures, open_exact, Client, Env};
 use onedesk_kernel::workspace::{Workspace, DB_FILE, MIGRATIONS};
 use rusqlite::types::Value as Sql;
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use sample_db::{sample_database, Sample, V_1_1_0, V_1_1_0_LAST, WORKSPACE_ID, WORKSPACE_NAME};
 use serde_json::{json, Value};
 
@@ -583,6 +583,48 @@ async fn migration_0021_names_the_starting_environment_and_configuration_by_a_ke
     assert!(kids.contains(&"Default".to_string()), "{kids:?}");
     let hits: i64 = db.query_row("SELECT COUNT(*) FROM search WHERE search MATCH 'name:\"env.default\"'", [], |r| r.get(0)).unwrap();
     assert_eq!(hits, 1, "the search index has the new name");
+}
+
+/// 0023 (stage 4 §17.3): old revisions keep their whole snapshots (`body_at` empty); a later save that does not change
+/// the body points at the last old one; old versions still read whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0023_keeps_old_snapshots_and_new_saves_point_at_them() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let (s, c, db) = (&u.s, &u.c, u.db());
+    let empty: i64 = db.query_row("SELECT COUNT(*) FROM revisions WHERE body_at IS NOT NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(empty, 0);
+    let before = c.ok("resource.history", json!({ "id": s.item_query })).await;
+    let old = c.ok("resource.get", json!({ "id": s.item_query })).await;
+    let rev = old["rev"].as_i64().unwrap();
+    c.ok("page.save", json!({ "target": format!("resource:{}", s.item_query), "changes": { "name": "改名以后" } })).await;
+    let at: Option<i64> = db.query_row("SELECT body_at FROM revisions WHERE resource_id = ?1 AND rev = ?2", params![s.item_query, rev + 1], |r| r.get(0)).unwrap();
+    assert_eq!(at, Some(rev), "points at the last old revision");
+    let now = c.ok("resource.at", json!({ "id": s.item_query, "rev": rev + 1 })).await;
+    assert_eq!(now["body"], old["body"]);
+    let after = c.ok("resource.history", json!({ "id": s.item_query })).await;
+    assert_eq!(after.as_array().unwrap().len(), before.as_array().unwrap().len() + 1, "only the rename is new");
+    assert_eq!(after[0]["field"], "name");
+}
+
+/// 0024 (stage 4 §17.2): saves no longer scrub the search index; the old entries are found no more, and a permanent
+/// deletion still leaves nothing of an old resource in the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0024_turns_off_scrubbing_and_purge_still_leaves_nothing() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let (s, c, db) = (&u.s, &u.c, u.db());
+    let v: i64 = db.query_row("SELECT v FROM search_config WHERE k = 'secure-delete'", [], |r| r.get(0)).unwrap();
+    assert_eq!(v, 0);
+    let marker = "Wq8upgradeMarkerZz";
+    c.ok("page.save", json!({ "target": format!("resource:{}", s.item_refund), "changes": { "body.text": marker } })).await;
+    c.ok("page.save", json!({ "target": format!("resource:{}", s.item_refund), "changes": { "body.text": "以后的" } })).await;
+    assert_eq!(c.ok("search.query", json!({ "text": marker })).await, json!([]));
+    c.ok("resource.delete", json!({ "id": s.item_refund })).await;
+    c.ok("resource.purge", json!({ "id": s.item_refund })).await;
+    let dir = u.env.kernel.db_path().parent().unwrap().to_path_buf();
+    for f in [DB_FILE, "workspace.db-wal"] {
+        let bytes = std::fs::read(dir.join(f)).unwrap_or_default();
+        assert!(!bytes.windows(marker.len()).any(|w| w == marker.as_bytes()), "{marker} still in {f}");
+    }
 }
 
 /* ------------------------------------------------------------------ every version, with data */

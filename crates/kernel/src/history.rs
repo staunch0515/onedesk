@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use onedesk_protocol::*;
-use rusqlite::params;
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::kernel::Inner;
@@ -12,6 +12,54 @@ use crate::params as P;
 use crate::pipeline::{Actor, Changes, Command, ParamChange};
 use crate::store::{self, Row, TREE_PLUGIN_STATE};
 use crate::util::*;
+
+/// Stage 4 §17.3 (migration 0023): a revision that did not change the body stores its snapshot without it, and
+/// `body_at` names the revision whose snapshot holds it. Every reader of a snapshot goes through here.
+pub(crate) fn snapshot_at(c: &Connection, id: &str, rev: i64) -> rusqlite::Result<Option<String>> {
+    let found: Option<(String, Option<i64>)> = c
+        .prepare_cached("SELECT snapshot, body_at FROM revisions WHERE resource_id = ?1 AND rev = ?2")?
+        .query_row(params![id, rev], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    found.map(|(snap, body_at)| with_body(c, id, snap, body_at)).transpose()
+}
+
+/// `snap` with the body put back from revision `body_at` (unchanged when it is `None`).
+pub(crate) fn with_body(c: &Connection, id: &str, snap: String, body_at: Option<i64>) -> rusqlite::Result<String> {
+    let Some(at) = body_at else { return Ok(snap) };
+    let mut v: Value = serde_json::from_str(&snap).unwrap_or(Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.insert("body".into(), body_of(c, id, at)?);
+    }
+    Ok(v.to_string())
+}
+
+/// The body stored in revision `rev` (an empty object when there is none).
+fn body_of(c: &Connection, id: &str, rev: i64) -> rusqlite::Result<Value> {
+    let body: Option<String> = c
+        .prepare_cached("SELECT json_extract(snapshot, '$.body') FROM revisions WHERE resource_id = ?1 AND rev = ?2")?
+        .query_row(params![id, rev], |r| r.get(0))
+        .optional()?
+        .flatten();
+    Ok(body.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_else(|| Value::Object(Default::default())))
+}
+
+/// For a new revision of `r`: the revision whose stored body equals `r.body`, when the last revision's body is it
+/// (`None` = store the body). `fields` are the changed fields; a change of the body or parameters skips the check.
+pub(crate) fn unchanged_body_at(c: &Connection, r: &Row, fields: &[String]) -> rusqlite::Result<Option<i64>> {
+    let touches_body = |f: &String| f == "*" || f == "body" || f.starts_with("body.") || f.starts_with("params");
+    if fields.is_empty() || fields.iter().any(touches_body) {
+        return Ok(None);
+    }
+    let last: Option<(i64, Option<i64>)> = c
+        .prepare_cached("SELECT rev, body_at FROM revisions WHERE resource_id = ?1 AND rev < ?2 ORDER BY rev DESC LIMIT 1")?
+        .query_row(params![r.id, r.rev], |x| Ok((x.get(0)?, x.get(1)?)))
+        .optional()?;
+    let Some((rev, body_at)) = last else { return Ok(None) };
+    let holder = body_at.unwrap_or(rev);
+    let stored = body_of(c, &r.id, holder)?;
+    let mine = serde_json::to_value(&r.body).unwrap_or(Value::Null);
+    Ok((stored == mine).then_some(holder))
+}
 
 /// Text form of a snapshot value for history (objects as compact JSON).
 fn text(v: Option<&Value>) -> String {
@@ -56,20 +104,39 @@ impl Inner {
         if row.tree.as_deref() == Some(TREE_PLUGIN_STATE) {
             return Err(not_found("resource"));
         }
-        type Rev = (i64, i64, String, String, String, Option<String>, Option<String>);
+        type Rev = (i64, i64, String, String, String, Option<String>, Option<String>, Option<i64>);
         let revs: Vec<Rev> = self.read(|c| {
             let mut st = c.prepare_cached(
-                "SELECT rev, at, actor, op, snapshot, restored_from, commit_ref FROM revisions WHERE resource_id = ?1 ORDER BY rev",
+                "SELECT rev, at, actor, op, snapshot, restored_from, commit_ref, body_at FROM revisions WHERE resource_id = ?1 ORDER BY rev",
             )?;
-            let rows = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?;
+            let rows = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?;
             rows.collect()
         })?;
+        // §17.3: the last revision that stores a body (the ones after it that did not change it point at it).
+        let mut last_body: Option<(i64, Value)> = None;
         let mut out = Vec::new();
         let mut prev: BTreeMap<String, String> = BTreeMap::new();
-        for (rev, at, actor, op, snap, restored_from, commit_ref) in revs {
+        for (rev, at, actor, op, snap, restored_from, commit_ref, body_at) in revs {
             // D487 §29: an accepted item of a proposal.
             let proposal = self.history_proposal(commit_ref.as_deref());
-            let cur = fields_of(&serde_json::from_str(&snap).unwrap_or(Value::Null));
+            let mut snap: Value = serde_json::from_str(&snap).unwrap_or(Value::Null);
+            match body_at {
+                None => {
+                    if let Some(b) = snap.get("body") {
+                        last_body = Some((rev, b.clone()));
+                    }
+                }
+                Some(at) => {
+                    let body = match &last_body {
+                        Some((r, b)) if *r == at => b.clone(),
+                        _ => self.read(|c| body_of(c, id, at))?,
+                    };
+                    if let Some(o) = snap.as_object_mut() {
+                        o.insert("body".into(), body);
+                    }
+                }
+            }
+            let cur = fields_of(&snap);
             let keys: BTreeSet<&String> = prev.keys().chain(cur.keys()).collect();
             let mut changed: Vec<(String, String, String)> = keys
                 .into_iter()
@@ -112,13 +179,14 @@ impl Inner {
         // The snapshot before that revision; a field restored from before creation is emptied.
         let before: Value = self
             .read(|c| {
-                c.query_row(
-                    "SELECT snapshot FROM revisions WHERE resource_id = ?1 AND rev < ?2 ORDER BY rev DESC LIMIT 1",
-                    params![id, rev],
-                    |r| r.get::<_, String>(0),
-                )
-                .map(Some)
-                .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+                let found: Option<(String, Option<i64>)> = c
+                    .query_row(
+                        "SELECT snapshot, body_at FROM revisions WHERE resource_id = ?1 AND rev < ?2 ORDER BY rev DESC LIMIT 1",
+                        params![id, rev],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                found.map(|(snap, body_at)| with_body(c, id, snap, body_at)).transpose()
             })?
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or(Value::Null);

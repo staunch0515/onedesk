@@ -452,6 +452,12 @@ impl Kernel {
     pub fn db_path(&self) -> PathBuf {
         self.inner.ws.dir.join(crate::workspace::DB_FILE)
     }
+
+    /// Waits for the day's startup snapshot when it runs after opening (stage 4 §17.1); `false` when none was
+    /// running. For tests and measurements.
+    pub fn wait_startup_backup(&self) -> bool {
+        self.inner.ws.wait_backup().is_some()
+    }
 }
 
 impl Inner {

@@ -587,6 +587,78 @@ async fn purge_leaves_no_trace_in_the_database_or_wal_files() {
     }
 }
 
+/// Stage 4 §17.2: saves only mark old search entries deleted (migration 0024); a page saved 50 times and then
+/// purged leaves none of its versions in the database or WAL files (D283).
+#[tokio::test(flavor = "multi_thread")]
+async fn purge_after_fifty_saves_leaves_no_version_in_the_files() {
+    let (env, c) = setup().await;
+    let marker = |i: usize| format!("Zk{i:02}versionMarkerQv");
+    let id = item(&c, "Fifty", &marker(99)).await;
+    for i in 0..50 {
+        c.ok("page.save", json!({ "target": format!("resource:{id}"), "changes": { "body.text": format!("{} {}", marker(i), "pad ".repeat(100)) } })).await;
+    }
+    let hits = c.ok("search.query", json!({ "text": marker(49) })).await;
+    assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
+    assert_eq!(c.ok("search.query", json!({ "text": marker(10) })).await, json!([]), "only the current text is found");
+    c.ok("resource.delete", json!({ "id": id })).await;
+    c.ok("resource.purge", json!({ "id": id })).await;
+    let dir = env.kernel.db_path().parent().unwrap().to_path_buf();
+    for f in ["workspace.db", "workspace.db-wal"] {
+        let bytes = std::fs::read(dir.join(f)).unwrap_or_default();
+        for i in (0..50).chain([99]) {
+            let m = marker(i);
+            assert!(!bytes.windows(m.len()).any(|w| w == m.as_bytes()), "{m} still in {f}");
+        }
+    }
+}
+
+/// Stage 4 §17.2: the search entry is rewritten only when its name or text changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn moving_a_page_does_not_rewrite_its_search_entry() {
+    let (env, c) = setup().await;
+    let id = item(&c, "Mover", &"long text ".repeat(500)).await;
+    let g = c.ok("tree.createGroup", json!({ "tree": "resources", "name": "G" })).await;
+    let segments = || -> (i64, i64) { db(&env).query_row("SELECT count(*), coalesce(sum(length(block)), 0) FROM search_data", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap() };
+    let before = segments();
+    c.ok("tree.move", json!({ "tree": "resources", "key": id, "target": g["key"], "position": "inside" })).await;
+    assert_eq!(segments(), before, "a move leaves the index alone");
+    c.ok("page.save", json!({ "target": format!("resource:{id}"), "changes": { "name": "Moved" } })).await;
+    assert_ne!(segments(), before, "a rename rewrites it");
+    let hits = c.ok("search.query", json!({ "text": "Moved" })).await;
+    assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
+}
+
+/// Stage 4 §17.3 (migration 0023): a save that does not change the body stores no copy of it; every reader still
+/// sees the whole snapshot (history, `resource.at`, restore).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_without_body_changes_stores_no_body_and_readers_see_it_whole() {
+    let (env, c) = setup().await;
+    let long = "long body text ".repeat(400);
+    let id = item(&c, "Keeper", &long).await;
+    c.ok("page.save", json!({ "target": format!("resource:{id}"), "changes": { "name": "Keeper 2" } })).await;
+    c.ok("page.save", json!({ "target": format!("resource:{id}"), "changes": { "description": "about it" } })).await;
+    c.ok("page.save", json!({ "target": format!("resource:{id}"), "changes": { "body.text": "short now" } })).await;
+    c.ok("page.save", json!({ "target": format!("resource:{id}"), "changes": { "name": "Keeper 3" } })).await;
+    let rows: Vec<(i64, Option<i64>, bool)> = {
+        let conn = db(&env);
+        let mut st = conn.prepare("SELECT rev, body_at, json_extract(snapshot, '$.body') IS NOT NULL FROM revisions WHERE resource_id = ?1 ORDER BY rev").unwrap();
+        st.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|r| r.unwrap()).collect()
+    };
+    assert_eq!(rows, vec![(1, None, true), (2, Some(1), false), (3, Some(1), false), (4, None, true), (5, Some(4), false)]);
+    // Reading a version whose body is stored elsewhere.
+    let at = c.ok("resource.at", json!({ "id": id, "rev": 3 })).await;
+    assert_eq!((at["description"].as_str(), at["body"]["text"].as_str()), (Some("about it"), Some(long.as_str())), "{at}");
+    // History: the body change is one entry, from the long text to the short one; renames do not show body changes.
+    let h = c.ok("resource.history", json!({ "id": id })).await;
+    let body: Vec<&Value> = h.as_array().unwrap().iter().filter(|e| e["field"] == "body.text" && e["op"] != "create").collect();
+    assert_eq!(body.len(), 1, "one body change after creating");
+    assert_eq!((body[0]["before"].as_str(), body[0]["after"].as_str()), (Some(long.as_str()), Some("short now")));
+    // Restoring the body from before that change.
+    c.ok("resource.restore", json!({ "id": id, "entryId": body[0]["id"] })).await;
+    let r = c.ok("resource.get", json!({ "id": id })).await;
+    assert_eq!(r["body"]["text"].as_str(), Some(long.as_str()));
+}
+
 /// D472: an own parameter is renamed with its value and type in one change; the parent's value of the old name shows again.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_own_parameter_is_renamed_with_its_value_and_type() {

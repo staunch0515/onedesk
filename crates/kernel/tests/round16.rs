@@ -772,6 +772,7 @@ async fn e2e_upsert_of_a_named_batch_is_linear() {
     let conn = rusqlite::Connection::open(env.kernel.db_path()).unwrap();
     let old: i64 = conn.query_row("SELECT count(*) FROM search WHERE name MATCH '\"4999.sql\"'", [], |r| r.get(0)).unwrap();
     assert_eq!(old, 0);
+    // Stage 4 §17.2 (migration 0024): saves only mark old entries deleted; permanent deletion merges the index.
     let scrub: i64 = conn.query_row("SELECT v FROM search_config WHERE k = 'secure-delete'", [], |r| r.get(0)).unwrap();
-    assert_eq!(scrub, 1, "scrubbing is back on");
+    assert_eq!(scrub, 0);
 }

@@ -713,6 +713,7 @@ async fn measure(home: &Path) -> Value {
     /* ---- opening: closed → the first answer ---- */
     let mut open_times = Vec::new();
     let mut first_open_ms = 0.0;
+    let mut backup_ms = 0.0;
     let mut open_only = Vec::new();
     for n in 0..8 {
         let t = Instant::now();
@@ -723,8 +724,14 @@ async fn measure(home: &Path) -> Value {
         c.ok("tree.children", json!({ "tree": "resources" })).await;
         let total = ms(t.elapsed());
         if n == 0 {
-            // The first opening of a day also copies the database into `backups/` (D280).
+            // The first opening of a day also copies the database into `backups/` (D280); since stage 4 the copy
+            // runs after opening (§17.1), so the opening itself is in `toFirstAnswer` and this is the copy.
             first_open_ms = total;
+            open_times.push(total);
+            open_only.push(ms(opened));
+            let b = Instant::now();
+            k.wait_startup_backup();
+            backup_ms = ms(b.elapsed());
         } else {
             open_times.push(total);
             open_only.push(ms(opened));
@@ -814,7 +821,7 @@ async fn measure(home: &Path) -> Value {
     kernel.shutdown();
     json!({
         "backupsBytesAfterFirstReopen": backups_bytes,
-        "open": { "firstOfDayWithSnapshotMs": round3(first_open_ms), "toFirstAnswer": summary(&open_times), "kernelOpenOnly": summary(&open_only) },
+        "open": { "firstOfDayWithSnapshotMs": round3(first_open_ms), "backgroundSnapshotMs": round3(backup_ms), "toFirstAnswer": summary(&open_times), "kernelOpenOnly": summary(&open_only) },
         "shape": shape,
         "measured": times.json(),
         "purges": purges,

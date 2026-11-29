@@ -535,16 +535,23 @@ impl Inner {
                 for (r, _) in &rows {
                     refs.insert(r.id.clone(), crate::refs::rows_of(c, &r.id)?);
                 }
-                let mut st = c.prepare("SELECT resource_id, rev, at, actor, op, fields, snapshot, restored_from FROM revisions ORDER BY resource_id, rev")?;
-                let revs: Vec<Value> = st
+                let mut st = c.prepare("SELECT resource_id, rev, at, actor, op, fields, snapshot, restored_from, body_at FROM revisions ORDER BY resource_id, rev")?;
+                let raw: Vec<(Value, String, String, Option<i64>)> = st
                     .query_map([], |r| {
-                        Ok(json!({ "resourceId": r.get::<_, String>(0)?, "rev": r.get::<_, i64>(1)?, "at": r.get::<_, i64>(2)?,
+                        let id = r.get::<_, String>(0)?;
+                        Ok((json!({ "resourceId": id, "rev": r.get::<_, i64>(1)?, "at": r.get::<_, i64>(2)?,
                                    "actor": r.get::<_, String>(3)?, "op": r.get::<_, String>(4)?,
-                                   "fields": parse_json_text(&r.get::<_, String>(5)?), "snapshot": parse_json_text(&r.get::<_, String>(6)?),
-                                   "restoredFrom": r.get::<_, Option<String>>(7)? }))
+                                   "fields": parse_json_text(&r.get::<_, String>(5)?),
+                                   "restoredFrom": r.get::<_, Option<String>>(7)? }), id, r.get::<_, String>(6)?, r.get::<_, Option<i64>>(8)?))
                     })?
                     .collect::<Result<_, _>>()?;
                 drop(st);
+                // The file keeps whole snapshots (stage 4 §17.3 is how the database stores them).
+                let mut revs: Vec<Value> = Vec::with_capacity(raw.len());
+                for (mut v, id, snap, body_at) in raw {
+                    v["snapshot"] = parse_json_text(&crate::history::with_body(c, &id, snap, body_at)?);
+                    revs.push(v);
+                }
                 let mut st = c.prepare(
                     "SELECT id, seq, title, resource_id, resource_kind, plugin, action, env_name, actor, source, started_at, ended_at,
                             status, params, input, summary, error, kept, kept_name FROM runs ORDER BY seq",
