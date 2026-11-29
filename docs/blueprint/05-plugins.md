@@ -69,24 +69,34 @@
   - **订阅**（读者用，`subscription`）：记下一个地址和出版者的身份，“检查”“取来”。
   - 它们是普通的页，可以放进任何书里（书-27）。
 - **插-29〔新增〕** 取来的书和插件都走已有的确认：书走导入确认，插件走安装确认。为此内核加“导入请求”，和已有的“安装请求”一个样子（被拒后 30 秒内不能再请求）。
-- **插-30〔新增〕** 已有的本地插件市场 `org.onedesk.market`（扫描授权文件夹里的包）并入发行插件：本地文件夹就是一个没有清单的发行处。并入后只留一个入口（原-16）。
+- **插-30〔新增〕** 已有的本地插件市场 `org.onedesk.market`（扫描授权文件夹里的包）并入发行插件：本地文件夹就是一个没有清单的发行处。并入后只留一个入口（原-16）：左边的“插件市场”改名“市场”，里面有插件、书、样本（用户 2026-11-29 确认）。
+  - 并入后，随应用安装的插件代请求没签名的包，只限包在用户授权的文件夹里（用户在市场里点安装）；从网上下载来的（在插件自己的数据文件夹里）必须有签名（插-14）。阶段 1 给内置市场开的口子（D507）就此收紧。
 
 ### 5.2 发行清单
+
+细则见[阶段 3 设计](stages/3-distribution.md) §6（用户 2026-11-29 确认）。
 
 ```
 releases.json
 { format: 1,
-  title, description,
-  publisher: { name, publicKey, fingerprint },
+  signed: "<下面这份内容的 JSON 文字>",            ← 签的是这段文字的原始字节（同 D505）
+  seal: <签名块第 2 版> }
+
+signed 里：
+{ title, description,
+  publisher: { name, root },
   updatedAt, serial,
   items: [                                   ← “starter”是样本（书-24）；不叫 sample，免得和示例插件 org.onedesk.sample 混
-    { type: "book" | "starter", file, bytes, sha256, root, title, edition, printing, variant, publishedAt, requires: [插件…] },
-    { type: "plugin",          file, bytes, sha256, id, version, name: {语言: 文字}, requires: {权限摘要}, process: 是否带外部程序 },
-    { type: "app",             file, bytes, sha256, version, platform, minOS }        ← 第九章
+    { type: "copy" | "starter", file, bytes, sha256, root, title, edition, printing, variant, publishedAt, requires: [插件…], note },
+    { type: "plugin",          file, bytes, sha256, id, version, name: {语言: 文字}, depends, permissions, programs },
+    { type: "app",             version, platform, minOS, page }        ← 第 6 节；以后加 file、sha256
   ],
-  withdrawn: [ { file 或 root+edition+printing 或 id+version, reason, at } ],
-  signature }
+  withdrawn: [ { file, reason, at } ] }
 ```
+
+- `copy`、`starter` 说的是读者拿到什么（副本或样本），不是“它是不是书”：任何资源都能发（书-30）。
+- **〔已定，阶段 3〕** 清单由内核写：内核扫文件夹、算大小和 SHA-256、从包里读版本，只列签名人是这个出版者的包；插件不能让用户的身份签一份它随便写的清单。
+- **〔已定，阶段 3〕** 一个发行处只列出版者自己签的东西；包的签名人必须是清单的出版者。像书店那样代卖别人的东西，是服务器的事（第九章 §4）。
 
 对原设计的四处补充（上一轮分析提出，用户 2026-11-27 认可方向）：
 
@@ -101,7 +111,7 @@ releases.json
 
 ## 6. 应用自己的更新（新增）
 
-- **插-35〔新增〕** OneDesk 应用本身也经发行清单发布（上表的 `type: "app"`）：应用启动后按用户设置的间隔看一眼官方发行处，有新版就提示，用户同意后下载、核对签名和 SHA-256、替换。不引入另一套更新机制。
+- **插-35〔新增；阶段 3 先做提示，用户 2026-11-29 确认〕** 阶段 3 只做“有新版就提示”：官方发行处清单里的 `app` 项比当前版本新，就在市场和设置菜单里提示，点它打开下载的地方；下面说的自动下载、核对、替换，等开发者证书和公证办好再做。OneDesk 应用本身也经发行清单发布（上表的 `type: "app"`）：应用启动后按用户设置的间隔看一眼官方发行处，有新版就提示，用户同意后下载、核对签名和 SHA-256、替换。不引入另一套更新机制。
 - **插-36〔新增〕** 这之前要先办两件事：苹果开发者证书签名和公证（现在是本机自签，同事要右键打开，D452、D463）；应用的发行钥匙。两件都是运营上的事，列在第十二章。
 
 ## 7. 手册里要改的地方
