@@ -88,3 +88,16 @@ docker exec -u dev -w /src od-linux pnpm exec vite --port 1420 --strictPort
 - devhost 只听 127.0.0.1、一个口令、一个数据目录；网页版要按人分工作进程、登录、HTTPS、对外监听（总设计第十四章）。
 - 主机上的密钥保管处（见上）。
 - 新建文件的权限不能靠 umask（多人主机上更要紧）。
+
+## 线上试验另外查出的（主会话补记，2026-11-30）
+
+同一天另有一个线上会话（Ubuntu 24.04，x86_64）独立做了同样的试验，分支 `claude/admiring-bardeen-xx9vfa`，没有合进 main（改的地方和本分支基本相同，本分支在 macOS 上验证过，所以用本分支）。它多跑了全套界面测试（485 个：304 过、122 本来就跳过、7 失败），查出两件本分支没碰到的：
+
+| 问题 | 怎么处理 |
+|---|---|
+| **浏览器的“左滑后退”**：Linux 上的 Chromium 把触控板向左大幅滑动当成“后退”，页面离开 OneDesk。`html`/`body` 上已有 `overscroll-behavior: none`，仍然后退（`e2e/no-jitter.spec.ts` 三种宽度因此失败；关掉 Chromium 的 `OverscrollHistoryNavigation` 就过）。桌面版的 WKWebView 不受影响 | 网页版（阶段 4.5）必须防住，例如拦住横向滚到头的滚轮事件，或离开页面前提示；做完 `no-jitter` 要在普通 Chromium 下通过 |
+| **“对 AI 可见”开关快速连点偶发失败**：`e2e/round19.spec.ts`，点完后 15 秒内内核里的状态没变过去，4 次失败 3 次，停在不同的一下 | 先在 Mac 上单独跑几次这个文件，看是不是只有 Linux 有；像是前一次保存没回来又点了一下、这一下丢了，若是，就是界面开关的问题 |
+
+主会话的两个决定：
+- Linux 的默认数据目录用 `$XDG_DATA_HOME/onedesk`（没有就 `~/.local/share/onedesk`），调试构建照旧带 `-dev`。
+- `*.localhost` 怎么解析仍交给系统，内核不另外处理：正常的 Linux 服务器有 systemd-resolved，会解析成本机；解析不出时请求连不上，也不会放行。
