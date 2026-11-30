@@ -58,6 +58,7 @@
 | 项 | 来源 | 说明 |
 |---|---|---|
 | 浏览器的“左滑后退”会让用户离开 OneDesk：Linux 上的 Chromium 把向左大幅滚动的滚轮（触控板左滑）当成“后退”，页面退回上一页。`html`/`body` 上已有 `overscroll-behavior: none`，仍然后退。`e2e/no-jitter.spec.ts` 三种宽度因此失败；用 `--disable-features=OverscrollHistoryNavigation` 启动浏览器后连跑两遍都通过，界面布局本身没问题。桌面版的 WKWebView 不受影响 | Linux 试验（`docs/handoff/linux-trial.md`，2026-11-30） | 网页版要防住：比如拦住横向滚到头的滚轮事件，或离开页面前提示；做完后 `no-jitter` 要在普通 Chromium 下通过 |
+| `e2e/round19.spec.ts` 里资源页的“对 AI 可见”开关连续快速点几次，偶发失败：点完后等内核里的可见状态变过去，15 秒没变（`expect.poll(() => aiVisible(ids.beta))`）。单独跑 4 次失败 3 次，每次停在不同的一下（825、828、843 行），1 次全部通过 | Linux 试验（`docs/handoff/linux-trial.md`，2026-11-30） | 先在 Mac 上单独跑几次这个文件，看是不是只有 Linux 有。像是前一次保存还没回来又点了一下，这一下丢了；若是，就是界面开关的问题，不只是测试 |
 
 ### 阶段 5 和以后
 
