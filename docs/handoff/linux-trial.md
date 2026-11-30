@@ -13,7 +13,7 @@
 | 浏览器 | 容器预装的 Chromium（Playwright 1.59 的构建 1243）；项目锁定 `@playwright/test` 1.65，它要的构建 1254 没有，见第 4 步 |
 | bash | GNU bash 5.2.21（macOS 自带的是 3.2，见第 5 步） |
 
-没有安装任何系统包，也没有加任何依赖；`Cargo.lock` 没有变化。
+只装了一个系统包：`sqlite3` 命令行工具（`apt-get install sqlite3`，3.45.1），因为 `e2e/round19.spec.ts` 用它直接查审计表。没有加任何项目依赖；`Cargo.lock` 没有变化。
 
 ## 每一步的结果
 
@@ -70,7 +70,7 @@ macOS 走的都是原来的代码，只是外面加了平台条件；Linux 走�
   - 授权一个文件夹，打开里面的文本文件，改完保存，磁盘上的文件确实变了；
   - 用 `pkill -9` 杀掉工作进程：界面自己恢复，数据完好，还能继续新建。
 - 截图在 `test-results/screenshots/week1-*.png`（不入库）。看到的：`note-dirty` 是编辑器里一行 `hello from light`，标签有未保存的点，右侧信息栏写着“Not saved yet”；`after-restart` 是重启后资源树里 `Work-light` 下有 `Plan-light`，编辑器里还是那一行，保存按钮是灰的（没有未保存的改动），信息栏有修改时间和创建时间。浅色、深色两套都对。
-- 整套 e2e：见“全部 e2e”一节。
+- 整套 e2e：见“全部 e2e”一节。截图是最后单独重跑 `week1` 生成的（中间的调试运行清空过 `test-results/`）。
 
 ### 5. 检查
 
@@ -87,7 +87,21 @@ macOS 走的都是原来的代码，只是外面加了平台条件；Linux 走�
 
 ## 全部 e2e
 
-（待填）
+`pnpm exec playwright test -c <本地配置> --trace off`，485 个，一个工作线程，23 分钟：**304 通过，7 失败，122 跳过，52 没跑**。
+跳过的是测试里自己写了条件的（要 PostgreSQL 等外部服务、要真实应用窗口等），和 macOS 上一样。“没跑”的是串行文件里排在一个失败后面的用例。
+
+7 个失败逐个查过：
+
+| 用例 | 单独再跑 | 原因 |
+|---|---|---|
+| `no-jitter.spec.ts` 三种宽度 | 仍失败 | **浏览器的手势，不是界面的问题。** 测试往左大幅滚动滚轮时，Linux 上的 Chromium 把它当成“向左滑 = 后退”，页面退回到 `about:blank`，窗口各部分都没了。`html`/`body` 上已经有 `overscroll-behavior: none`，Chromium 在这种情况下仍然后退。用 `--disable-features=OverscrollHistoryNavigation` 启动浏览器后，三种宽度连跑两遍都通过。**对网页版有影响**：用户在 Chrome 里用触控板往左滑，可能会离开 OneDesk。见“只有网页版阶段才需要的” |
+| `round19.spec.ts` 总开关默认关 | 装了 `sqlite3` 后通过 | 容器里没有 `sqlite3` 命令（`spawnSync /usr/bin/sqlite3 ENOENT`） |
+| `round19.spec.ts` 后面的“对 AI 可见”开关 | 4 次里 3 次失败，失败处不同（825、828、843 行），1 次全部通过 | 连续快速点同一个开关，内核里的状态有时没跟上。**时有时无**；没有 Mac 对比，判断不了是不是 Linux 才有。记为待查 |
+| `round11.spec.ts` 欢迎页随语言变化 | 连续两次全部通过（20/20） | 全量跑的时候我正在另开浏览器调试 `no-jitter`，机器负载高，像是超时 |
+| `resource-trees.spec.ts` | 通过（4/4） | 同上，全量里是 2 分钟超时 |
+| `round6.spec.ts` 程序输出边跑边显示 | 通过（14/14） | 同上，靠时间判断的用例 |
+
+所以确定和 Linux 有关的只有 `no-jitter`（浏览器行为），另外还有一个原因不明、时有时无的开关用例。
 
 ## 还没解决的
 
@@ -95,8 +109,9 @@ macOS 走的都是原来的代码，只是外面加了平台条件；Linux 走�
 2. **Linux 上没有系统废纸篓**：`files.trash` 会被拒绝（`trashUnavailable`）。要的话可以按 freedesktop 的废纸篓规范（`~/.local/share/Trash`）实现，这次没做。
 3. **Linux 上不能签插件包**：`onedesk-plugin sign` 报 `unsupported`，因为依赖第 1 项。
 4. **`src-tauri` 在 Linux 上没编**：要 GTK/WebKitGTK。桌面版仅 macOS，所以不打算做；网页版用 devhost 那条路。
-5. 那个只有 root 才会失败的测试（`round17_trash_errors_say_what_happened`）原样留着，用普通用户跑是通过的。如果以后 CI 在容器里以 root 跑，可以考虑在 root 下跳过这一段权限检查。
-6. `*.localhost` 是否算回环地址取决于系统解析器。Linux 上没有 systemd-resolved 时解析不出来，请求会直接连不上（不会因此放行），所以不是漏洞。如果想在所有平台上都一样，可以让内核自己把 `*.localhost` 当回环地址处理（RFC 6761）。这算内核行为变更，留给主会话决定。
+5. `round19.spec.ts` 里“对 AI 可见”开关连点时有时失败（见“全部 e2e”），需要在 Mac 上跑几次对比。
+6. 那个只有 root 才会失败的测试（`round17_trash_errors_say_what_happened`）原样留着，用普通用户跑是通过的。如果以后 CI 在容器里以 root 跑，可以考虑在 root 下跳过这一段权限检查。
+7. `*.localhost` 是否算回环地址取决于系统解析器。Linux 上没有 systemd-resolved 时解析不出来，请求会直接连不上（不会因此放行），所以不是漏洞。如果想在所有平台上都一样，可以让内核自己把 `*.localhost` 当回环地址处理（RFC 6761）。这算内核行为变更，留给主会话决定。
 
 ## 只有网页版阶段才需要的
 
@@ -104,8 +119,9 @@ macOS 走的都是原来的代码，只是外面加了平台条件；Linux 走�
 - 多人登录、每人一个工作进程和数据目录的分配；
 - HTTPS / WSS；devhost 现在只听 127.0.0.1，用一次性令牌；
 - Linux 服务器上的进程管理（systemd 单元、作为普通用户运行）。在容器里以 root 跑会遇到上面那种“权限检查不起作用”的情况，正式部署不应以 root 运行；
+- 浏览器的“左滑后退”：网页版要防住它（比如在应用里拦住横向滚动到头的滚轮事件，或者离开前提示）。桌面版的 WKWebView 不会这样；
 - 1 号进程要回收孤儿进程（容器里用 `tini` 或 `--init`），否则被结束的进程组会留下僵尸。内核清理进程组的逻辑本身在 Linux 上是对的。
 
 ## 需要谁确认
 
-- 主会话：上面第 6 项（`*.localhost`）要不要改成内核自己判断；Linux 默认数据目录用 XDG 位置是否同意（接口外的行为，没有记进 decisions.md）。
+- 主会话：上面第 7 项（`*.localhost`）要不要改成内核自己判断；Linux 默认数据目录用 XDG 位置是否同意（接口外的行为，没有记进 decisions.md）。
