@@ -664,6 +664,7 @@ impl Inner {
             updated_by: String::new(),
             deleted_at: None,
             default_env: None,
+            unit_root: false,
         });
         for (k, v) in &values {
             if let Some(b) = k.strip_prefix("body.") {
@@ -746,6 +747,7 @@ impl Inner {
             updated_by: String::new(),
             deleted_at: None,
             default_env: None,
+            unit_root: false,
         };
         let mut breadcrumb = match &parent {
             Some(p) => match self.read(|c| store::get(c, p))? {

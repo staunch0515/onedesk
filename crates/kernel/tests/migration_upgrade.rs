@@ -108,6 +108,26 @@ fn expected(k: usize, mut before: BTreeMap<String, Table>, s: &Sample) -> BTreeM
             r.remove(i);
         });
     }
+    // 0026 (stage 4 §8): `visibility` was never used and is gone (`unit`, `unit_root` are new: checked on their own).
+    if k <= BEFORE_ORDER_KEYS + 1 {
+        let res = before.get_mut("resources").unwrap();
+        let i = res.cols.iter().position(|c| c == "visibility").unwrap();
+        res.cols.remove(i);
+        res.rows.iter_mut().for_each(|r| {
+            r.remove(i);
+        });
+    }
+    // From 0026 the kernel fills `unit_root` and `unit` at its first start (`migration_0026_…` checks them).
+    if k > BEFORE_ORDER_KEYS + 1 {
+        let res = before.get_mut("resources").unwrap();
+        for col in ["unit_root", "unit"] {
+            let i = res.cols.iter().position(|c| c == col).unwrap();
+            res.cols.remove(i);
+            res.rows.iter_mut().for_each(|r| {
+                r.remove(i);
+            });
+        }
+    }
     // Kernel-design §8: a run that was going when the app stopped is ended at the next start (checked on its own).
     if let Some(runs) = before.get_mut("runs") {
         runs.rows.retain(|r| r[0] != Sql::Text(s.run_running.clone()));
@@ -690,6 +710,23 @@ async fn migration_0025_keeps_every_order_and_a_move_changes_only_the_moved_page
     let l = want.pop().unwrap();
     want.insert(0, l);
     assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "resources", "parent": s.group_orders })).await), want);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0026_puts_every_old_row_in_the_workspace_unit() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let db = u.db();
+    assert!(!columns(&db, "resources").contains(&"visibility".to_string()));
+    // The sample has no kind that makes a unit (no book): everything is the workspace's, and no row is a root.
+    let units: Vec<(String, i64)> =
+        db.prepare("SELECT DISTINCT unit, unit_root FROM resources").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+    assert_eq!(units, vec![(WORKSPACE_ID.to_string(), 0)]);
+    let built: i64 = db.query_row("SELECT count(*) FROM meta WHERE key = 'units_built'", [], |r| r.get(0)).unwrap();
+    assert_eq!(built, 1);
+    // New rows get theirs as they are made.
+    let new = item(&u.c, "升级后新建", "x").await;
+    let unit: String = db.query_row("SELECT unit FROM resources WHERE id = ?1", [&new], |r| r.get(0)).unwrap();
+    assert_eq!(unit, WORKSPACE_ID);
 }
 
 /* ------------------------------------------------------------------ every version, with data */

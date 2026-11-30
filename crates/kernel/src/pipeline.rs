@@ -348,6 +348,8 @@ pub struct KindRule {
     pub ref_fields: Vec<String>,
     /// D484 §16: body keys of attachment fields (`{ "blob": … }`).
     pub attachment_fields: Vec<String>,
+    /// Stage 4 §8.1: resources of the kind are the roots of sync units.
+    pub unit: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -939,22 +941,27 @@ impl Tx<'_> {
         }
     }
 
-    /// The order key after the last live sibling under `parent` (stage 4 §11).
+    /// Stage 4 §8.1: whether a resource of `kind` made now is the root of a sync unit.
+    pub(crate) fn unit_root_of(&self, kind: &str) -> bool {
+        self.rules.get(kind).is_some_and(|r| r.unit)
+    }
+
+    /// An order key after every sibling under `parent` (stage 4 §11). Deleted siblings and the trees (ordered among
+    /// themselves) count too: the key only has to come last, and so the largest key is one index lookup instead of
+    /// a scan of the whole group (a batch of n new rows was n² row reads).
     pub(crate) fn next_ord(&self, tree: Option<&str>, parent: Option<&str>) -> KResult<String> {
         let last: Option<String> = self
             .tx
-            .query_row(
-                "SELECT MAX(ord) FROM resources WHERE tree IS ?1 AND parent_id IS ?2 AND deleted_at IS NULL AND kind <> 'core:tree'",
-                params![tree, parent],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT MAX(ord) FROM resources WHERE tree IS ?1 AND parent_id IS ?2")
+            .map_err(db_err)?
+            .query_row(params![tree, parent], |r| r.get(0))
             .map_err(db_err)?;
         Ok(order_key::after(last.as_deref()))
     }
 
     pub(crate) fn insert(&self, r: &Row) -> KResult<()> {
         self.tx.prepare_cached(&format!(
-                    "INSERT INTO resources ({}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                    "INSERT INTO resources ({}, unit) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
                     store::COLUMNS
                 )).map_err(db_err)?.execute(params![
                     r.id,
@@ -976,7 +983,9 @@ impl Tx<'_> {
                     r.updated_at,
                     r.updated_by,
                     r.deleted_at,
-                    r.default_env
+                    r.default_env,
+                    r.unit_root,
+                    crate::units::for_new(self.tx, &r.id, r.parent_id.as_deref(), r.unit_root).map_err(db_err)?
                 ],
             )
             .map_err(db_err)?;
@@ -1012,6 +1021,9 @@ impl Tx<'_> {
     }
 
     pub(crate) fn save(&self, r: &Row) -> KResult<()> {
+        // Stage 4 §8: a new parent may mean a new unit for it and what is below it.
+        let parent: Option<String> =
+            self.tx.prepare_cached("SELECT parent_id FROM resources WHERE id = ?1").map_err(db_err)?.query_row([&r.id], |x| x.get(0)).map_err(db_err)?;
         self.tx.prepare_cached("UPDATE resources SET parent_id=?2, ord=?3, name=?4, description=?5, tags=?6, body=?7, rev=?8,
                  updated_at=?9, updated_by=?10, deleted_at=?11, plugin_version=?12, default_env=?13 WHERE id=?1").map_err(db_err)?.execute(params![
                     r.id,
@@ -1030,6 +1042,9 @@ impl Tx<'_> {
                 ],
             )
             .map_err(db_err)?;
+        if parent != r.parent_id {
+            crate::units::replace_subtree(self.tx, &r.id).map_err(db_err)?;
+        }
         self.index(r)
     }
 
@@ -1100,6 +1115,7 @@ impl Tx<'_> {
         self.check_parent(&n.kind, tree.as_deref(), n.parent.as_deref())?;
         let actor = self.actor.as_text();
         // D473: trees are numbered among themselves, the other rows without them.
+        let unit_root = self.unit_root_of(&n.kind);
         let ord = if n.kind == store::KIND_TREE {
             let last: Option<String> = self
                 .tx
@@ -1130,6 +1146,7 @@ impl Tx<'_> {
             updated_by: actor,
             deleted_at: None,
             default_env: None,
+            unit_root,
         };
         self.insert(&row)?;
         self.refs_after(&row, None)?;
@@ -1794,6 +1811,13 @@ impl Tx<'_> {
                 rows.extend(out.rows);
             }
         }
+        // Stage 4 §8: units of the rows made before migration 0026.
+        let units_built: bool =
+            self.tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'units_built')", [], |r| r.get(0)).map_err(db_err)?;
+        if !units_built {
+            crate::units::build(self.tx, self.rules).map_err(db_err)?;
+            self.tx.execute("INSERT INTO meta (key, value) VALUES ('units_built', '1')", []).map_err(db_err)?;
+        }
         // D473: the default resource tree (the top level of `resources`) has a node of its own.
         if !store::resource_trees(self.tx).map_err(db_err)?.iter().any(store::is_default_tree) {
             let mut body = JsonMap::new();
@@ -2140,6 +2164,7 @@ impl Tx<'_> {
             updated_by: actor,
             deleted_at: None,
             default_env: None,
+            unit_root: false,
         };
         self.insert(&row)?;
         self.revision(&row, "create", &["*".to_string()])?;

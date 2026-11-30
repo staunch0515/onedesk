@@ -595,7 +595,12 @@ impl Pinned {
 /// (exFAT, FAT, some network shares) cannot do that in one step (`ENOTSUP`): there it looks first, then renames.
 fn rename_excl(fd: libc::c_int, from: &std::ffi::CStr, td: libc::c_int, to: &std::ffi::CStr) -> std::io::Result<()> {
     // SAFETY: valid descriptors and C strings.
-    if unsafe { libc::renameatx_np(fd, from.as_ptr(), td, to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+    #[cfg(target_os = "macos")]
+    let r = unsafe { libc::renameatx_np(fd, from.as_ptr(), td, to.as_ptr(), libc::RENAME_EXCL) };
+    // SAFETY: as above (Linux: `renameat2` with `RENAME_NOREPLACE`, `EINVAL` where the file system cannot).
+    #[cfg(target_os = "linux")]
+    let r = unsafe { libc::renameat2(fd, from.as_ptr(), td, to.as_ptr(), libc::RENAME_NOREPLACE) };
+    if r == 0 {
         return Ok(());
     }
     let e = std::io::Error::last_os_error();
@@ -880,6 +885,7 @@ pub fn trash(grants: &[PathBuf], raw: &str, trash: Option<&Path>) -> KResult<(Pa
     }
 }
 
+#[cfg(target_os = "macos")]
 /// `NSFileManager trashItemAtURL:resultingItemURL:error:` — the way Finder does it ("Put Back"
 /// works), and it needs no access to `~/.Trash` itself (a process without Full Disk Access gets
 /// `EPERM` there, round 17 coordinator report).
@@ -893,6 +899,12 @@ fn trash_system(src: &Path) -> KResult<PathBuf> {
             Err(e) => Err(trash_error(e.code() as i64, e.localizedDescription().to_string())),
         }
     })
+}
+
+/// No system Trash the kernel knows how to use outside macOS yet (Linux).
+#[cfg(not(target_os = "macos"))]
+fn trash_system(_src: &Path) -> KResult<PathBuf> {
+    Err(invalid("trashUnavailable"))
 }
 
 /// Cocoa error codes of `trashItemAtURL:` to the kernel's (never "another volume" for a refusal).

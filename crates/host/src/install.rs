@@ -109,7 +109,7 @@ fn tmp_owner(name: &str) -> Option<i32> {
 
 fn process_alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks.
-    unsafe { libc::kill(pid, 0) == 0 || *libc::__error() == libc::EPERM }
+    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
 }
 
 /// Removes what a process that crashed left in `<plugins>/.tmp` (called once when the main process starts): every

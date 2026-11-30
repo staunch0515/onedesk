@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.runbook",
-  "version": "0.1.1",
-  "upgradesFrom": ">=0.1.0, <0.1.1",
+  "version": "0.1.2",
+  "upgradesFrom": ">=0.1.0, <0.1.2",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -90,6 +90,7 @@
       {
         "id": "logs",
         "label": "kind.logs",
+        "unit": true,
         "icon": "folder-clock",
         "tree": "records",
         "page": "logs",
