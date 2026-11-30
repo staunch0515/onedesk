@@ -19,9 +19,15 @@ export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME/.cargo=/cargo --remap
 pnpm tauri build --bundles app --config "$cfg"
 app="$tgt/release/bundle/macos/OneDesk.app"
 [ -d "$app" ] || { echo "no .app at $app" >&2; exit 1; }
+# macOS leaves `._*` companion files on non-APFS disks (exFAT, the shared target disk). Signed into the bundle they
+# make every copy fail the signature check: APFS turns them back into attributes, so the sealed files are missing.
+find "$app" -name '._*' -delete
+xattr -cr "$app"
 # Ad-hoc signature over the whole bundle (sidecars included).
 codesign --force --deep -s - "$app"
 codesign --verify --deep --strict "$app"
+left="$(find "$app" -name '._*' | wc -l | tr -d ' ')"
+[ "$left" = 0 ] || { echo "$left ._* files in the signed app" >&2; exit 1; }
 codesign -dv "$app" 2>&1 | sed 's/^/codesign: /'
 for f in Contents/MacOS/onedesk-worker Contents/MacOS/onedesk-mcp; do
   [ -x "$app/$f" ] || { echo "missing $f" >&2; exit 1; }
