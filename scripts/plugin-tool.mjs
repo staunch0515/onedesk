@@ -49,6 +49,49 @@ function kernelCheck(dir) {
   return [`清单被内核拒绝：${r.reason}${r.detail ? ` — ${r.detail}` : ""}`];
 }
 
+/** Stage 4 §19: `[major, minor, patch]` of a version, or null. */
+function semver(v) {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(v));
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+
+/** Whether `v` satisfies a range like `>=0.1.0, <0.1.4` (comparators joined by commas or spaces, all must hold). */
+function inRange(v, range) {
+  const x = semver(v);
+  if (!x || !range) return false;
+  return String(range).split(/[,\s]+/).filter(Boolean).every((c) => {
+    const m = /^(>=|<=|>|<|=)?(\d+\.\d+\.\d+)$/.exec(c);
+    if (!m) return false;
+    const d = cmp(x, semver(m[2]));
+    return { ">=": d >= 0, "<=": d <= 0, ">": d > 0, "<": d < 0, "=": d === 0, undefined: d === 0 }[m[1]];
+  });
+}
+
+/**
+ * Stage 4 §19 (stage 3 lesson): a plugin installed with the app whose version is not the one in the last release
+ * must take that release's resources over (`upgradesFrom` covering its version), or the users' resources stay on the
+ * old version and what was fixed looks unfixed.
+ */
+function upgradeProblems(dir) {
+  const plugins = join(root, "plugins") + sep;
+  if (!resolve(dir).startsWith(plugins)) return [];
+  const tags = spawnSync("git", ["tag", "--list", "v*"], { cwd: root, encoding: "utf8" }).stdout?.split("\n").filter((t) => /^v\d+\.\d+\.\d+$/.test(t)) ?? [];
+  const last = tags.sort((a, b) => cmp(semver(a.slice(1)), semver(b.slice(1)))).pop();
+  if (!last) return [];
+  const m = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+  const shown = spawnSync("git", ["show", `${last}:plugins/${relative(plugins, resolve(dir)).split(sep).join("/")}/manifest.json`], { cwd: root, encoding: "utf8" });
+  if (shown.status !== 0) return [];
+  let released;
+  try {
+    released = JSON.parse(shown.stdout).version;
+  } catch {
+    return [];
+  }
+  if (released === m.version || inRange(released, m.upgradesFrom)) return [];
+  return [`${m.id} ${m.version} 和上一个发布版 ${last} 里的 ${released} 不同，但 upgradesFrom（${m.upgradesFrom ?? "没有"}）不包括 ${released}：用户已有的资源会留在旧版本上`];
+}
+
 function check(dir, { tests = true, notes = true } = {}) {
   const rel = (p) => {
     const r = relative(process.cwd(), p);
@@ -56,7 +99,7 @@ function check(dir, { tests = true, notes = true } = {}) {
   };
   const problems = [...layoutProblems(dir, rel)];
   if (problems.length === 0) problems.push(...kernelCheck(dir));
-  problems.push(...uiProblems(dir, rel), ...archProblems(dir, rel));
+  problems.push(...uiProblems(dir, rel), ...archProblems(dir, rel), ...upgradeProblems(dir));
   if (problems.length) fail(`插件检查失败（${problems.length}）：\n- ${problems.join("\n- ")}`);
   const testFiles = walkFiles(dir).filter((f) => /\.test\.ts$/.test(f) && !f.split(sep).pop().startsWith("._"));
   if (tests) {

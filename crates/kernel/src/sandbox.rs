@@ -931,9 +931,26 @@ async fn host_call_inner(
         return Err(refused(token.reason()));
     }
     let args: Value = serde_json::from_str(&args).map_err(|e| crate::util::invalid_params(e.to_string()))?;
+    // Stage 4 §19 (L36, L41): a write handed to the writer is waited for, cancelled or not, so the plugin learns what
+    // really happened (the journal holds what was written); the cancellation takes effect at the next host call.
+    if writes(&method) {
+        return host.call(info, method, args).await;
+    }
     tokio::select! {
         r = host.call(info, method, args) => r,
         _ = token.cancelled() => Err(refused(token.reason())),
+    }
+}
+
+/// Host calls that write through the pipeline.
+fn writes(method: &str) -> bool {
+    let Some((cap, op)) = method.split_once('.') else { return false };
+    match cap {
+        "resources" => !matches!(op, "get" | "list" | "tree" | "embed" | "refs" | "children" | "path" | "find" | "byKey"),
+        "storage" => matches!(op, "set" | "remove"),
+        "proposals" => op == "create",
+        "packages" | "letters" | "listing" | "sealed" => !matches!(op, "read" | "info" | "list" | "official" | "identities" | "changes"),
+        _ => false,
     }
 }
 

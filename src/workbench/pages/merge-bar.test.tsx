@@ -78,7 +78,8 @@ describe("unsaved content changed elsewhere (D374)", () => {
     await show({ name: "A", "body.text": "theirs" }, "2");
     await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Keep mine" })));
     expect(screen.queryByText("Changed elsewhere")).toBeNull();
-    expect(store.get().merge.t1).toEqual({ conflicts: [], keep: ["body.text"] });
+    // The rev seen when choosing (stage 4 §19, L115): a change after it is a conflict again.
+    expect(store.get().merge.t1).toEqual({ conflicts: [], keep: ["body.text"], keepRev: "2" });
     expect(store.get().drafts.t1).toEqual({ "body.text": "mine" });
     expect(store.get().tabs[0]?.basis).toBe("1");
   });

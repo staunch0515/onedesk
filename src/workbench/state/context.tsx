@@ -280,7 +280,7 @@ export function WorkbenchProvider({ store, children }: { store: Store; children:
         store.set((s) => {
           const pending = s.merge[tabId];
           if (!pending) return {};
-          if (choice === "keep") return { merge: { ...s.merge, [tabId]: { conflicts: [], keep: [...new Set([...pending.keep, ...pending.conflicts])] } } };
+          if (choice === "keep") return { merge: { ...s.merge, [tabId]: { conflicts: [], keep: [...new Set([...pending.keep, ...pending.conflicts])], keepRev: basis ?? pending.keepRev } } };
           const draft = { ...(s.drafts[tabId] ?? {}) };
           for (const f of pending.conflicts) delete draft[f];
           const { [tabId]: _gone, ...merge } = s.merge;

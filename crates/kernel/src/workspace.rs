@@ -112,6 +112,8 @@ pub struct Workspace {
     /// Stage 4 §6: this copy's writer, and why it is new (`first`, `restored`, `replaced`; `None` = it was already).
     pub writer: String,
     pub writer_new: Option<&'static str>,
+    /// Stage 4 §0.4: the id of the workspace this folder was copied from (it has a new one now).
+    pub copied_from: Option<String>,
     /// The day's startup snapshot when it runs after opening (stage 4 §17.1); `None` once waited for or when it
     /// was taken before migrations.
     backup: std::sync::Mutex<Option<BackupThread>>,
@@ -153,6 +155,16 @@ pub fn read_info(dir: &Path) -> Option<WorkspaceFile> {
     Some(info).filter(|i| !i.name.is_empty())
 }
 
+/// Whether another workspace folder next to `dir`, earlier by name, has the id `id` (`dir` is a copy of it).
+fn copy_of(dir: &Path, id: &str) -> bool {
+    let (Some(parent), Some(mine)) = (dir.parent(), dir.file_name()) else { return false };
+    let Ok(rd) = std::fs::read_dir(parent) else { return false };
+    rd.filter_map(|e| e.ok())
+        .filter(|e| e.file_name().as_os_str() < mine && !e.file_name().to_string_lossy().starts_with('.'))
+        .filter(|e| e.path().is_dir() && e.path().join(DB_FILE).is_file())
+        .any(|e| read_info(&e.path()).is_some_and(|f| f.id == id))
+}
+
 /// Stage 4 §6.3: notes this copy's writer and last journal timestamp in `workspace.json`, keeping the rest of the file
 /// (the main process writes the name and the window into it). Best effort: a missed write only means a restore from a
 /// backup may go unnoticed, and a replaced database is still noticed by its writer.
@@ -163,6 +175,16 @@ pub fn write_clock(path: &Path, writer: &str, clock: &str) {
     info.clock = Some(clock.to_string());
     let tmp = dir.join(".workspace.json.clock.tmp");
     if std::fs::write(&tmp, serde_json::to_vec_pretty(&info).expect("serializes")).and_then(|_| std::fs::rename(&tmp, path)).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// Stage 4 §14.3: the name taken from another copy, written into `workspace.json` (the rest of the file kept).
+pub fn write_name(dir: &Path, name: &str) {
+    let Some(mut info) = read_info(dir) else { return };
+    info.name = name.to_string();
+    let tmp = dir.join(".workspace.json.name.tmp");
+    if std::fs::write(&tmp, serde_json::to_vec_pretty(&info).expect("serializes")).and_then(|_| std::fs::rename(&tmp, dir.join(INFO_FILE))).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
 }
@@ -224,7 +246,14 @@ impl Workspace {
             conn.query_row("SELECT value FROM meta WHERE key = 'workspace_id'", [], |r| r.get(0)).ok();
         let file = read_info(dir);
         // The database is the source of truth for the id; the file is a cache for the main process.
-        let id = db_id.or_else(|| file.as_ref().map(|f| f.id.clone())).unwrap_or_else(new_id);
+        let mut id = db_id.or_else(|| file.as_ref().map(|f| f.id.clone())).unwrap_or_else(new_id);
+        // Stage 4 §0.4, §6.3 (L142): a folder copied by hand is another workspace. The first folder (by name) with an
+        // id keeps it, as the main process lists them; this one takes a new id and a new writer.
+        let copied_from = copy_of(dir, &id).then(|| std::mem::replace(&mut id, new_id()));
+        if copied_from.is_some() {
+            conn.execute("UPDATE meta SET value = ?1 WHERE key = 'workspace_id'", [&id]).map_err(|e| e.to_string())?;
+            conn.execute("DELETE FROM meta WHERE key = 'journal.writer'", []).map_err(|e| e.to_string())?;
+        }
         conn.execute(
             "INSERT INTO meta (key, value) VALUES ('workspace_id', ?1) ON CONFLICT(key) DO NOTHING",
             [&id],
@@ -236,6 +265,9 @@ impl Workspace {
             .or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "workspace".into());
         let window = file.as_ref().and_then(|f| f.window);
+        // Stage 4 §14.3: the name kept in the database starts as the one the folder has (a rename later is passed on).
+        conn.execute("INSERT INTO meta (key, value) VALUES ('workspace.name', ?1) ON CONFLICT(key) DO NOTHING", [&name])
+            .map_err(|e| e.to_string())?;
         let opened = crate::journal::writer_on_open(
             &conn,
             file.as_ref().and_then(|f| f.writer.as_deref()),
@@ -267,7 +299,7 @@ impl Workspace {
             })
         });
         Ok((
-            Workspace { dir: dir.to_path_buf(), id, name, writer: opened.writer, writer_new: opened.new, backup: std::sync::Mutex::new(backup) },
+            Workspace { dir: dir.to_path_buf(), id, name, writer: opened.writer, writer_new: opened.new, copied_from, backup: std::sync::Mutex::new(backup) },
             conn,
         ))
     }

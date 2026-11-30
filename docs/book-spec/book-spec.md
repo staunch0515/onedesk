@@ -1985,7 +1985,7 @@ OneDesk 把对同步内容的每一次修改记成一条**流水**（阶段 4，
 | `set` | `fields`：改了的格 |
 | `place` | `parent`、`ord`、`r` |
 | `out` | `to`：移到哪个单元 |
-| `in` | `from`、`place`、`items`：这一页和它下面全部资源的完整内容（`id`、`kind`、`tree`、`unitRoot`、`pluginVersion`、`fields`、`place`、`deleted`） |
+| `in` | `from`、`place`、`items`：这一页和它下面全部资源的完整内容（`id`、`kind`、`tree`、`unitRoot`、`pluginVersion`、`fields`、`place`、`deleted`）；`items` 里每个格除了 `v`、`r`，还有 `hv`：每个头和它自己的值（`[[时间戳, 值], …]`） |
 | `delete` | `r`、`ids`（这一批有哪些，只供看） |
 | `undelete` | `r` |
 | `purge` | `ids`：永久删除的全部编号 |

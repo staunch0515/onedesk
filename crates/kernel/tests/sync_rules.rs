@@ -383,3 +383,28 @@ async fn a_rule_lifted_on_another_copy_holds_here_until_the_user_agrees() {
     settle_all(&ds).await;
     assert_same(&ds);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_reaches_the_other_copy_and_this_computers_settings_stay_here() {
+    let (ds, _) = devices(2).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    // The main process renames by rewriting workspace.json; the kernel keeps it and passes it on.
+    let file = a.kernel().db_path().parent().unwrap().join("workspace.json");
+    let mut info: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    info["name"] = json!("Renamed on a");
+    std::fs::write(&file, serde_json::to_vec(&info).unwrap()).unwrap();
+    assert_eq!(a.c.ok("workspace.info", json!({})).await["name"], "Renamed on a");
+    // The name is kept by the writer thread, which the next command waits behind.
+    let _ = make(&a.c, "page", "after the rename", None).await;
+    send(a, b).await;
+    let theirs: Value = serde_json::from_slice(&std::fs::read(b.kernel().db_path().parent().unwrap().join("workspace.json")).unwrap()).unwrap();
+    assert_eq!(theirs["name"], "Renamed on a");
+    assert_eq!(b.c.ok("workspace.info", json!({})).await["name"], "Renamed on a");
+    // The configuration's language is this computer's: no entry, and the digests still agree.
+    let config: String = a.db().query_row("SELECT id FROM resources WHERE kind = 'core:config' AND parent_id IS NULL", [], |r| r.get(0)).unwrap();
+    let before = a.kernel().journal_export(&Default::default()).unwrap().len();
+    a.c.ok("params.set", json!({ "node": config, "name": "ui.language", "value": "ja-JP", "type": "text" })).await;
+    assert_eq!(a.kernel().journal_export(&Default::default()).unwrap().len(), before);
+    settle_all(&ds).await;
+    assert_same(&ds);
+}

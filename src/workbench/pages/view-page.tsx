@@ -722,7 +722,7 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
       title={t("merge.title")}
       actions={
         <>
-          <Button size="sm" onClick={() => actions.resolveMerge(tab.id, "keep")}>
+          <Button size="sm" onClick={() => actions.resolveMerge(tab.id, "keep", descriptor.basis)}>
             {t("merge.keepMine")}
           </Button>
           <Button size="sm" onClick={() => actions.resolveMerge(tab.id, "adopt", descriptor.basis)}>

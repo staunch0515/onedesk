@@ -137,7 +137,12 @@ pub(crate) fn take_init_settings(dir: &Path, conn: &Connection) -> Option<Worksp
     // an audit history of someone other than the kernel (the startup command's own rows don't count).
     let history: Option<i64> =
         conn.query_row("SELECT count(*) FROM audit WHERE actor <> 'core'", [], |r| r.get(0)).optional().ok().flatten();
-    if made != Some(0) || history != Some(0) {
+    // Stage 4 §19 (L141): and its journal holds only what the kernel wrote at the start (the default nodes, which
+    // writer this copy is): no change of a user's, nothing taken from another copy.
+    let others = crate::journal::entries(conn).map(|v| {
+        v.iter().any(|e| e["purged"].is_null() && e["by"]["actor"] != "core" && !(e["op"] == "aux" && e["what"] == "writer"))
+    });
+    if made != Some(0) || history != Some(0) || others.unwrap_or(true) {
         eprintln!("onedesk: {} ignored: the workspace is not new", file.display());
         return None;
     }

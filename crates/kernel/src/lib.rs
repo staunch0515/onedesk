@@ -66,6 +66,7 @@ pub mod publishers;
 pub mod refs;
 pub mod sandbox;
 pub mod store;
+pub mod sync_classes;
 mod embed;
 mod ref_queries;
 mod run_export;

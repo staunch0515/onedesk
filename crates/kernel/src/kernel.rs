@@ -264,6 +264,15 @@ impl Kernel {
     /// The caller holds the workspace lock.
     pub fn open(workspace_dir: &Path, plugins_dir: &Path, cfg: KernelConfig) -> Result<Kernel, String> {
         let (ws, conn) = Workspace::open(workspace_dir)?;
+        // Stage 4 §0.4: a copied folder took a new id; its keychain entries go with it (`<id>/<name>`).
+        if let Some(old) = &ws.copied_from {
+            let store = &cfg.secrets.0;
+            for account in store.list(&format!("{old}/")).unwrap_or_default() {
+                if let (Some(rest), Ok(Some(value))) = (account.strip_prefix(&format!("{old}/")), store.get(&account)) {
+                    let _ = store.set(&format!("{}/{rest}", ws.id), &value);
+                }
+            }
+        }
         // D340: programs a previous worker left running (it was killed) end now.
         let ended = crate::process::cleanup_recorded(&ws.dir);
         if ended > 0 {
@@ -468,6 +477,11 @@ impl Kernel {
     /// waiting, refused, notices).
     pub async fn apply_journal(&self, entries: Vec<Value>) -> KResult<Value> {
         let out = self.inner.execute(Actor::Sync, crate::pipeline::Command::Apply { entries }).await?;
+        // §14.3: a name taken from another copy goes into `workspace.json` now.
+        let name: Option<String> = self.inner.read(|c| rusqlite::OptionalExtension::optional(c.query_row("SELECT value FROM meta WHERE key = 'workspace.name'", [], |r| r.get(0))))?;
+        if let Some(n) = name.filter(|n| *n != self.inner.ws.current_name()) {
+            crate::workspace::write_name(&self.inner.ws.dir, &n);
+        }
         for n in out.report.get("notices").and_then(Value::as_array).into_iter().flatten() {
             self.inner.emit("journal.notice", Some(n.clone()), None);
         }
@@ -785,7 +799,13 @@ impl Inner {
     }
 
     fn info(&self) -> WorkspaceInfo {
-        WorkspaceInfo { id: self.ws.id.clone(), name: self.ws.current_name(), startup_pages: Some(self.startup_pages()) }
+        let name = self.ws.current_name();
+        // §14.3: renamed by the main process (it rewrites `workspace.json`): kept in the database and passed on.
+        let kept: Option<String> = self.read(|c| rusqlite::OptionalExtension::optional(c.query_row("SELECT value FROM meta WHERE key = 'workspace.name'", [], |r| r.get(0)))).ok().flatten();
+        if kept.as_deref() != Some(name.as_str()) {
+            self.pipeline.submit(Actor::User, crate::pipeline::Command::WorkspaceName { name: name.clone() });
+        }
+        WorkspaceInfo { id: self.ws.id.clone(), name, startup_pages: Some(self.startup_pages()) }
     }
 
     /* ---------------------------------------------------------------- kinds and rows */

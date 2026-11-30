@@ -252,7 +252,7 @@ export interface ProtocolClient {
      * `conflict` / `stale` with `params.fields` (comma separated bind paths) and `params.rev`; the bind paths in
      * `overwrite` (the user chose "keep mine", D374) are not counted as conflicts.
      */
-    save(target: string, changes: Record<string, unknown>, basis?: string, context?: PageContext, overwrite?: string[]): Promise<PageSaveResult>;
+    save(target: string, changes: Record<string, unknown>, basis?: string, context?: PageContext, overwrite?: string[], overwriteRev?: string): Promise<PageSaveResult>;
     /** A page event with the current unsaved content (§9.3). */
     event(target: string, event: string, context: PageContext): Promise<PageEventResult>;
   };

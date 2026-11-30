@@ -273,3 +273,54 @@ async fn a_restored_or_replaced_database_gets_a_new_writer() {
     Client::in_proc(env.kernel.clone()).hello().await;
     assert!(![first, second].contains(&writer(&env)));
 }
+
+/// Stage 4 §14.5: nothing synced goes under a resource that is this computer's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_synced_resource_is_not_put_under_a_local_one() {
+    let (env, c, _) = setup().await;
+    let g = c.ok("tree.createGroup", json!({ "tree": "resources", "name": "Local folder" })).await["key"].as_str().unwrap().to_string();
+    // As a folder indexed from this computer's files is (`upsertByKey` gives it a key).
+    db(&env).execute("UPDATE resources SET external_key = '/disk/folder' WHERE id = ?1", [&g]).unwrap();
+    let e = c.call("tree.createGroup", json!({ "tree": "resources", "name": "Inside", "parent": g })).await.unwrap_err();
+    assert_eq!(e.params.get("reason").map(String::as_str), Some("localParent"), "{e:?}");
+    let other = c.ok("tree.createGroup", json!({ "tree": "resources", "name": "Synced" })).await["key"].as_str().unwrap().to_string();
+    let e = c.call("tree.move", json!({ "tree": "resources", "key": other, "target": g, "position": "inside" })).await.unwrap_err();
+    assert_eq!(e.params.get("reason").map(String::as_str), Some("localParent"), "{e:?}");
+}
+
+/// Stage 4 §0.4, §6.3 (L142): a workspace folder copied by hand is another workspace: a new id, a new writer, the
+/// keychain entries along; the first folder keeps its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copied_folder_is_another_workspace_with_its_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = tmp.path().join("workspaces");
+    let (a, b) = (dirs.join("a"), dirs.join("b"));
+    let (store, cfg) = {
+        let (handle, store) = onedesk_kernel::secrets::SecretStoreHandle::memory();
+        (store, onedesk_kernel::KernelConfig { secrets: handle, ..common::test_config() })
+    };
+    let id_a = {
+        let k = onedesk_kernel::Kernel::open(&a, &common::fixtures(), cfg.clone()).unwrap();
+        let c = Client::in_proc(std::sync::Arc::new(k));
+        c.hello().await;
+        c.ok("secrets.set", json!({ "name": "token", "value": "s3cret" })).await;
+        c.ok("workspace.info", json!({})).await["id"].as_str().unwrap().to_string()
+    };
+    common::copy_dir(&a, &b);
+    let k = onedesk_kernel::Kernel::open(&b, &common::fixtures(), cfg.clone()).unwrap();
+    let c = Client::in_proc(std::sync::Arc::new(k));
+    c.hello().await;
+    let id_b = c.ok("workspace.info", json!({})).await["id"].as_str().unwrap().to_string();
+    assert_ne!(id_a, id_b);
+    let info: Value = serde_json::from_slice(&std::fs::read(b.join("workspace.json")).unwrap()).unwrap();
+    assert_eq!(info["id"], json!(id_b));
+    let writer = |d: &std::path::Path| -> String {
+        Connection::open(d.join("workspace.db")).unwrap().query_row("SELECT value FROM meta WHERE key = 'journal.writer'", [], |r| r.get(0)).unwrap()
+    };
+    assert_ne!(writer(&a), writer(&b));
+    assert!(store.accounts().contains(&format!("{id_b}/token")), "{:?}", store.accounts());
+    drop(c);
+    // The first folder keeps its id when opened again.
+    let k = onedesk_kernel::Kernel::open(&a, &common::fixtures(), cfg).unwrap();
+    assert_eq!(k.workspace_info().id, id_a);
+}

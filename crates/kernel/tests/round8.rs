@@ -686,8 +686,9 @@ async fn secrets_are_substituted_and_scrubbed() {
     let c = &t.w.c;
     c.ok("secrets.set", json!({ "name": "tok", "value": "Transfer-Secret-9" })).await;
     let r = t.go("t.move", "download", json!({ "url": format!("{}/echo", t.base()), "to": t.at("e.txt"), "headers": { "Authorization": "Bearer {{secret:tok}}" } })).await;
-    // The server got the value; what comes back to the plugin does not carry it.
-    assert_eq!(std::fs::read_to_string(t.grant.join("e.txt")).unwrap(), "auth=Bearer Transfer-Secret-9");
+    // The server got the value (it echoes it); what comes back to the plugin does not carry it, nor does the file
+    // written (stage 4 §19, L77).
+    assert_eq!(std::fs::read_to_string(t.grant.join("e.txt")).unwrap(), "auth=Bearer ***");
     assert!(!r.to_string().contains("Transfer-Secret-9"), "{r}");
     assert_eq!(r["ok"]["headers"]["x-echo"].as_str().map(|s| s.contains("Transfer-Secret-9")), Some(false));
     std::fs::write(t.grant.join("s.txt"), "x").unwrap();

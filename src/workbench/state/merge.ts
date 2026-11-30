@@ -11,6 +11,8 @@ export interface MergeState {
   conflicts: string[];
   /** Fields the user chose "keep mine" for: sent as `overwrite` with the next save. */
   keep: string[];
+  /** The page's rev when the user chose "keep mine" (stage 4 §19, L115): what was changed after it is not overwritten. */
+  keepRev?: string;
 }
 
 export const NO_MERGE: MergeState = { conflicts: [], keep: [] };

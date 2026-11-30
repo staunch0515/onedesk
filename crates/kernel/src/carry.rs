@@ -277,18 +277,26 @@ impl Inner {
             let mut n: u64 = 0;
             // Stage 3: the SHA-256 of what was written, so a caller can check a file a list describes (L6).
             let mut hash = <sha2::Sha256 as sha2::Digest>::new();
+            // Stage 4 §19 (L77): a secret value substituted into the request does not come back in the file either.
+            let mut scrub = crate::secrets::StreamScrub::new(&sent.used);
             loop {
                 let chunk = tokio::select! {
                     c = tokio::time::timeout_at(deadline, resp.chunk()) => c.map_err(|_| timed_out())?.map_err(crate::network::read_error)?,
                     _ = &mut stop => return Err(denied("cancelled")),
                 };
                 let Some(c) = chunk else { break };
-                for part in c.chunks(CHUNK) {
+                let clean = if scrub.active() { std::borrow::Cow::Owned(scrub.push(&c)) } else { std::borrow::Cow::Borrowed(&c[..]) };
+                for part in clean.chunks(CHUNK) {
                     file.write_all(part).await.map_err(internal)?;
                 }
-                sha2::Digest::update(&mut hash, &c);
+                sha2::Digest::update(&mut hash, &clean);
                 n += c.len() as u64;
                 progress.tick(n);
+            }
+            if scrub.active() {
+                let last = scrub.finish();
+                file.write_all(&last).await.map_err(internal)?;
+                sha2::Digest::update(&mut hash, &last);
             }
             file.flush().await.map_err(internal)?;
             file.sync_all().await.map_err(internal)?;

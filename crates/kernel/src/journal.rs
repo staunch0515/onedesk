@@ -273,6 +273,10 @@ pub fn registers(r: &Row) -> BTreeMap<String, Value> {
     for (k, v) in &r.body {
         if k == crate::params::PARAMS_KEY {
             for (n, p) in v.as_object().into_iter().flatten() {
+                // §14.3: the configuration's parameters that are this computer's are not registers.
+                if r.kind == store::KIND_CONFIG && crate::sync_classes::local_param(n) {
+                    continue;
+                }
                 m.insert(format!("params.{n}"), p.clone());
             }
         } else {
@@ -321,7 +325,15 @@ fn own_deleted(c: &Connection, r: &Row) -> rusqlite::Result<bool> {
 fn whole(c: &Connection, r: &Row) -> rusqlite::Result<Value> {
     let mut fields = Map::new();
     for (k, v) in registers(r) {
-        fields.insert(k.clone(), json!({ "v": v, "r": heads(c, &r.id, &k)? }));
+        // Each head with its own value (the one on the row stands for the heads that keep none), so the copy that
+        // makes the page from this entry holds the same (a stamped page shows the stamp's value, §12.9).
+        let held: Vec<(String, Option<String>)> = c
+            .prepare_cached("SELECT ts, value FROM field_heads WHERE resource_id = ?1 AND field = ?2 ORDER BY ts")?
+            .query_map(params![r.id, k], |x| Ok((x.get(0)?, x.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let hv: Vec<Value> =
+            held.iter().map(|(t, val)| json!([t, val.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or_else(|| v.clone())])).collect();
+        fields.insert(k.clone(), json!({ "v": v, "r": heads(c, &r.id, &k)?, "hv": hv }));
     }
     Ok(json!({
         "id": r.id, "kind": r.kind, "tree": r.tree, "unitRoot": r.unit_root, "pluginVersion": r.plugin_version,
@@ -586,6 +598,10 @@ fn heads_of_write(c: &Connection, unit: &str, id: &str, op: &str, ts: &str, e: &
                 c.prepare_cached("DELETE FROM field_heads WHERE resource_id = ?1")?.execute([gone])?;
                 c.prepare_cached("DELETE FROM field_replaced WHERE resource_id = ?1")?.execute([gone])?;
             }
+        }
+        "aux" if e.get("what").and_then(Value::as_str) == Some("name") => {
+            // §14.3: the newest name holds on every copy.
+            c.prepare_cached("INSERT INTO meta (key, value) VALUES ('workspace.name_ts', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value")?.execute([ts])?;
         }
         "aux" if matches!(e.get("what").and_then(Value::as_str), Some("stamp" | "unstamp")) => {
             // §12.9: the stamp is known by this timestamp everywhere, and keeps every register's heads at this moment.

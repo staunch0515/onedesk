@@ -174,9 +174,9 @@ export function createMixedClient(kernel: KernelClient, mock: ProtocolClient): P
         // Demo pages know the demo's own environments, not the kernel's: they get none.
         return fromMock(await mock.page.resolve(target.replace(/[?&]demo=1/, ""), { ...context, envId: null }));
       },
-      async save(target, changes, basis, context, overwrite) {
+      async save(target, changes, basis, context, overwrite, overwriteRev) {
         if ((await targetOwner(target)) === "kernel") {
-          const result = await kernel.page.save(target, changes, basis, context, overwrite);
+          const result = await kernel.page.save(target, changes, basis, context, overwrite, overwriteRev);
           if (result.page.resourceId) kernelIds.add(result.page.resourceId);
           return result;
         }

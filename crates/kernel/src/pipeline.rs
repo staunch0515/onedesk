@@ -333,6 +333,9 @@ pub enum Command {
     ResolveConflict { proposal: String, accept: bool },
     /// Stage 4 §12.10: a rule another copy lifted — agreed (it is lifted here too) or not (it is put back, a write).
     ConfirmLoosen { resource: String, field: String, accept: bool },
+    /// Stage 4 §14.3: the workspace's name as this copy has it now (`workspace.json`, which the main process
+    /// rewrites on a rename): kept in the database and passed on (`aux name`) when it changed.
+    WorkspaceName { name: String },
 }
 
 /// D487 §29: one accepted item: `Create` (then put before `before`, its AI visibility that of its parent),
@@ -572,7 +575,10 @@ impl Writer {
             // D487 §33 (K18): a contact's key never changes.
             crate::identity::guard(&tx, &cmd)?;
             let out = match cmd {
-                Command::Create(n) => cx.create(n)?,
+                Command::Create(n) => {
+                    cx.not_under_local(n.parent.as_deref())?;
+                    cx.create(n)?
+                }
                 Command::Update { id, changes, basis, overwrite } => cx.update(&id, &changes, basis, &overwrite)?,
                 Command::Params { id, changes, basis, op } => cx.update_as(&id, &changes, basis, &[], "update", None, &op)?,
                 Command::Move { id, dest } => cx.move_to(&id, dest)?,
@@ -796,6 +802,19 @@ impl Writer {
                 }
                 Command::ResolveConflict { proposal, accept } => cx.resolve_conflict(&proposal, accept)?,
                 Command::ConfirmLoosen { resource, field, accept } => cx.confirm_loosen(&resource, &field, accept)?,
+                Command::WorkspaceName { name } => {
+                    let now: Option<String> =
+                        cx.tx.query_row("SELECT value FROM meta WHERE key = 'workspace.name'", [], |r| r.get(0)).optional().map_err(db_err)?;
+                    if now.as_deref() == Some(name.as_str()) {
+                        Outcome::default()
+                    } else {
+                        cx.tx
+                            .execute("INSERT INTO meta (key, value) VALUES ('workspace.name', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [&name])
+                            .map_err(db_err)?;
+                        cx.aux_workspace(None, "name", json!({ "name": name }))?;
+                        Outcome { changed: true, ..Default::default() }
+                    }
+                }
                 Command::UiSet { .. } => unreachable!("handled above"),
             };
             // Stage 4 §9.1: the journal entries of what changed, in this same transaction.
@@ -876,6 +895,7 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::Apply { .. } => ("journal.apply".into(), "journal".into()),
         Command::ResolveConflict { proposal, .. } => ("proposal.review".into(), proposal.clone()),
         Command::ConfirmLoosen { resource, .. } => ("policy.loosen".into(), resource.clone()),
+        Command::WorkspaceName { .. } => ("workspace.name".into(), "workspace".into()),
         Command::ReceiveLetter(plan) => ("letter.receive".into(), plan.root.clone()),
         Command::Letter { op, row, .. } => (op.clone(), row.resource_id.clone()),
         Command::Reply { letter, .. } => ("letter.replied".into(), letter.clone()),
@@ -1009,6 +1029,18 @@ impl Tx<'_> {
         } else {
             Err(invalid("notAccepted"))
         }
+    }
+
+    /// Stage 4 §14.5: a synced resource is never put under one of this computer's own (it would hang from nothing on
+    /// the other copies).
+    pub(crate) fn not_under_local(&self, parent: Option<&str>) -> KResult<()> {
+        let Some(p) = parent else { return Ok(()) };
+        if let Some(row) = store::get(self.tx, p).map_err(db_err)? {
+            if crate::journal::is_local(self.tx, &row).map_err(db_err)? {
+                return Err(invalid("localParent"));
+            }
+        }
+        Ok(())
     }
 
     /// Stage 4 §12.10: the user's answer to a rule another copy lifted.
@@ -1519,6 +1551,9 @@ impl Tx<'_> {
             }
         }
         self.check_parent(&row.kind, row.tree.as_deref(), parent.as_deref())?;
+        if !crate::journal::is_local(self.tx, &row).map_err(db_err)? {
+            self.not_under_local(parent.as_deref())?;
+        }
 
         // Stage 4 §11: only the moved node changes — a key between its new neighbours (同-17).
         let sibs = self.siblings(row.tree.as_deref(), parent.as_deref(), id)?;
@@ -1952,6 +1987,24 @@ impl Tx<'_> {
                 })?;
                 rows.extend(out.rows);
             }
+        }
+        // Stage 4 §14.5: synced resources under this computer's own ones, once (expected: none).
+        let checked: bool =
+            self.tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'local_parents_checked')", [], |r| r.get(0)).map_err(db_err)?;
+        if !checked {
+            let n: i64 = self
+                .tx
+                .query_row(
+                    "SELECT count(*) FROM resources c JOIN resources p ON p.id = c.parent_id
+                     WHERE c.external_key IS NULL AND c.tree IS NOT ?1 AND (p.external_key IS NOT NULL OR p.tree IS ?1)",
+                    [TREE_PLUGIN_STATE],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?;
+            if n > 0 {
+                self.audit("sync.localParent", "resources", &json!({ "count": n }))?;
+            }
+            self.tx.execute("INSERT INTO meta (key, value) VALUES ('local_parents_checked', '1')", []).map_err(db_err)?;
         }
         // Stage 4 §8: units of the rows made before migration 0026.
         let units_built: bool =

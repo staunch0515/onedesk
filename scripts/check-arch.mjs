@@ -149,6 +149,18 @@ for (const crate of ["host", "kernel", "worker", "mcp", "protocol"]) {
   }
 }
 
+// ---- 3c: stage 4 §14 (同-20): every table a migration makes says what it is for sync (crates/kernel/src/sync_classes.rs).
+{
+  const classes = readFileSync(join(root, "crates/kernel/src/sync_classes.rs"), "utf8");
+  const listed = new Set([...classes.matchAll(/^\s*\("([a-z0-9_]+)",\s*Class::/gm)].map((m) => m[1]));
+  for (const f of walk(join(root, "crates/kernel/migrations"), /\.sql$/)) {
+    const sql = readFileSync(f, "utf8").replace(/--.*$/gm, "");
+    for (const m of sql.matchAll(/CREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_]+)/gi)) {
+      if (!listed.has(m[1].toLowerCase())) errors.push(`${rel(f)}: 表 ${m[1]} 没有写进 crates/kernel/src/sync_classes.rs（阶段 4 §14：新表要写明归哪一类）`);
+    }
+  }
+}
+
 // ---- 4: plugin packages
 let pluginFiles = 0;
 for (const p of plugins) {

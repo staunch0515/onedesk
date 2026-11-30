@@ -912,8 +912,19 @@ impl Inner {
                     Some(b) => Some(b.parse::<i64>().map_err(|_| invalid_params("basis is not a rev"))?),
                     None => None,
                 };
+                // Stage 4 §19 (L115): “keep mine” covers what the user saw; a field changed again after it is not covered.
+                let mut overwrite = p.overwrite.clone().unwrap_or_default();
+                if let Some(seen) = p.overwrite_rev.as_deref() {
+                    let seen = seen.parse::<i64>().map_err(|_| invalid_params("overwriteRev is not a rev"))?;
+                    let later: Vec<String> = self.read(|c| {
+                        let mut st = c.prepare_cached("SELECT fields FROM revisions WHERE resource_id = ?1 AND rev > ?2")?;
+                        let v: Vec<String> = st.query_map(rusqlite::params![id, seen], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                        Ok(v.iter().flat_map(|f| serde_json::from_str::<Vec<String>>(f).unwrap_or_default()).collect())
+                    })?;
+                    overwrite.retain(|f| !later.iter().any(|l| l == f || l == "*" || (f.starts_with("body.") && l == "body")));
+                }
                 if !changes.is_empty() {
-                    self.execute(Actor::User, Command::Update { id: id.clone(), changes, basis, overwrite: p.overwrite.clone().unwrap_or_default() }).await?;
+                    self.execute(Actor::User, Command::Update { id: id.clone(), changes, basis, overwrite }).await?;
                 }
                 self.write_secrets(pending).await?;
                 let cx = PageContext { draft: None, ..cx };

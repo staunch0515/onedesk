@@ -307,11 +307,21 @@ pub fn resolve(conn: &Connection, name: &str, source: &Row) -> rusqlite::Result<
     pick(conn, cands, source)
 }
 
-/// Live, referenceable resources with exactly this name.
+/// Live, referenceable resources with exactly this name. Stage 4 §14.4: the synced ones when there are any, so every
+/// copy resolves a name alike; this computer's own rows only when no synced one has the name (another copy shows the
+/// reference as missing). Never the conflict proposals, which carry the name of what they change.
 pub fn named(conn: &Connection, name: &str) -> rusqlite::Result<Vec<Row>> {
     let mut st = conn.prepare_cached(&format!("SELECT {} FROM resources WHERE name = ?1 AND deleted_at IS NULL", store::COLUMNS))?;
     let all: Vec<Row> = st.query_map([name], store::from_row)?.collect::<Result<Vec<_>, _>>()?;
-    Ok(all.into_iter().filter(referenceable).collect())
+    let (mut synced, mut local) = (Vec::new(), Vec::new());
+    for r in all.into_iter().filter(referenceable).filter(|r| !crate::conflicts::is_conflict(r)) {
+        if crate::journal::is_local(conn, &r)? {
+            local.push(r);
+        } else {
+            synced.push(r);
+        }
+    }
+    Ok(if synced.is_empty() { local } else { synced })
 }
 
 /// D322: among several, the ones under the source's parent first, then the one nearest the top of the tree.

@@ -277,6 +277,90 @@ pub fn scrub(v: &mut Value, values: &[String]) {
     }
 }
 
+/// Stage 4 §19 (L77): the same for bytes that go into a file piece by piece (a download): every secret value that was
+/// substituted into the request becomes `***`, also when it falls across two pieces (the end of each piece is held
+/// back until the next one, or `finish`).
+pub struct StreamScrub {
+    values: Vec<Vec<u8>>,
+    held: Vec<u8>,
+}
+
+impl StreamScrub {
+    pub fn new(values: &[String]) -> StreamScrub {
+        let values: Vec<Vec<u8>> = values.iter().filter(|v| v.len() >= 3).map(|v| v.as_bytes().to_vec()).collect();
+        StreamScrub { values, held: Vec::new() }
+    }
+
+    /// Whether there is anything to scrub at all.
+    pub fn active(&self) -> bool {
+        !self.values.is_empty()
+    }
+
+    fn replace(&self, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len());
+        let mut i = 0;
+        'outer: while i < data.len() {
+            for v in &self.values {
+                if data[i..].starts_with(v) {
+                    out.extend_from_slice(b"***");
+                    i += v.len();
+                    continue 'outer;
+                }
+            }
+            out.push(data[i]);
+            i += 1;
+        }
+        out
+    }
+
+    /// The next piece: what can be written now (up to where a secret value may be starting).
+    pub fn push(&mut self, piece: &[u8]) -> Vec<u8> {
+        self.held.extend_from_slice(piece);
+        let mut out = Vec::with_capacity(self.held.len());
+        let mut i = 0;
+        while i < self.held.len() {
+            let rest = &self.held[i..];
+            if let Some(v) = self.values.iter().find(|v| rest.starts_with(v)) {
+                out.extend_from_slice(b"***");
+                i += v.len();
+            } else if self.values.iter().any(|v| v.len() > rest.len() && v.starts_with(rest)) {
+                break;
+            } else {
+                out.push(self.held[i]);
+                i += 1;
+            }
+        }
+        self.held.drain(..i);
+        out
+    }
+
+    /// The last bytes.
+    pub fn finish(&mut self) -> Vec<u8> {
+        let out = self.replace(&self.held);
+        self.held.clear();
+        out
+    }
+}
+
+#[cfg(test)]
+mod stream_scrub_tests {
+    use super::StreamScrub;
+
+    #[test]
+    fn a_value_across_two_pieces_is_scrubbed() {
+        let mut s = StreamScrub::new(&["topsecret".to_string()]);
+        let mut out = s.push(b"before tops");
+        out.extend(s.push(b"ecret after, topsecret again"));
+        out.extend(s.finish());
+        assert_eq!(String::from_utf8(out).unwrap(), "before *** after, *** again");
+        let mut none = StreamScrub::new(&[]);
+        assert!(!none.active());
+        let mut out = none.push(b"plain");
+        out.extend(none.finish());
+        assert_eq!(out, b"plain");
+    }
+}
+
 impl Inner {
     fn account(&self, name: &str) -> String {
         format!("{}/{name}", self.ws.id)

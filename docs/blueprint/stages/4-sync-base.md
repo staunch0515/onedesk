@@ -754,6 +754,26 @@ cargo check -p onedesk-kernel --target x86_64-unknown-linux-gnu --no-default-fea
 | 被取消的搬运不写审计（L83） | 取消也写一条审计（`stopped`），和别的被取消的运行一样 |
 | `plugin:check` 对随应用安装的插件升了版本却没写 `upgradesFrom` 不报警 | `plugin:check` 加检查：`plugins/` 下的插件版本高于上一个正式发布版（读 git 标签里那一版的清单）而 `upgradesFrom` 不覆盖它时报错。这一阶段改了书、练习、流程三个插件的版本（§8.1），正好用上 |
 
+### 19.1 结果（第 8 步，2026-11-30）
+
+| 待办 | 结果 |
+|---|---|
+| `overwrite` 不绑定修改序号（L115） | `page.save` 加可选的 `overwriteRev`：只覆盖到这一版为止；外壳在用户点“保留我的”时记下当时的 `basis`（`MergeState.keepRev`），保存时带上。不带的照旧 |
+| 宿主的写调用遇到取消（L36、L41） | 沙箱对会写的宿主调用（`resources.*` 的写、`storage.set/remove`、`proposals.create`、发行和来件的写）不再随取消中途放弃，等写线程的真实结果交给插件；取消在下一次宿主调用时生效 |
+| 初始设置（L141） | 库里有任何不是内核启动时写的流水（用户的修改、从别的副本采用的）就不采用 |
+| 复制出来的工作区（L142） | 内核打开时看同一个文件夹里的兄弟：名字排在前面的文件夹有同一个工作区编号，这一个就是复制出来的：换新的工作区编号和本库号，钥匙串里 `<旧编号>/…` 的条目复制到新编号下。主进程照旧把后一个列成待处理，打开以后它就有了自己的编号 |
+| 改名（L142） | 名字存进库（`meta.workspace.name`），`aux name` 传给别的副本，取时间戳最新的；外壳经主进程改名时，内核在下一次 `workspace.info` 发现文件里的名字变了，记下并传出；收到别的副本的名字时当场重写 `workspace.json` |
+| 搬运写进文件的密钥值（L77） | 下载时把代入请求的密钥值在写进文件的字节里换成 `***`（跨两块也换）；SHA-256 按写进去的算。被取消的搬运本来就写一条 `cancelled` 的审计（D368，L83），不用改 |
+| `plugin:check` 的 `upgradesFrom` | 加检查：`plugins/` 下的插件版本和最近的发布版标签（`v1.1.0`）里的不同，而 `upgradesFrom` 不包括那一版，报错。新检查马上发现 AI 插件 0.2.2 不接管 1.1.0 带的 0.1.0：放宽成 `>=0.1.0`，发 0.2.3（0.1.0 的正文 0.2.x 照样能读） |
+
+### 14.6 第 8 步的做法（2026-11-30）
+
+- 归类清单是 `crates/kernel/src/sync_classes.rs` 的 `TABLES`，`pnpm lint`（`check-arch.mjs` 3c）和单元测试都查“迁移里每个 `CREATE TABLE` 都在清单里”。
+- 本机的配置参数清单 `LOCAL_PARAMS`（`ui.language`、`mcp.*`）：`journal::registers` 对配置节点跳过它们，所以不进流水、不进摘要。
+- 同步的资源不能放在本机的资源下面：`Command::Create`（插件和用户的新建）和移动检查（`invalid/localParent`）；`upsertByKey` 的新建照旧可以（它们自己也是本机的）。第一次打开时查一遍，有就记审计 `sync.localParent`。
+- §14.4 名字解析：有同步的候选就只在同步的里面挑（最后按编号），没有才用本机的；冲突提案不参与。
+- 审计的新操作名：`workspace.name`、`journal.apply`、`policy.loosen`、`sync.localParent`（外壳文字和两个语言插件：中文 0.1.5、日文 0.1.20）。
+
 ---
 
 ## 20. 接口变更、文档和依赖

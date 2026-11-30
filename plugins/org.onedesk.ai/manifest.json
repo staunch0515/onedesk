@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.ai",
-  "version": "0.2.2",
-  "upgradesFrom": ">=0.2.0, <0.2.2",
+  "version": "0.2.3",
+  "upgradesFrom": ">=0.1.0, <0.2.3",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",

@@ -1011,6 +1011,9 @@ pub struct PageSaveParams {
     /// Bind paths the user chose to keep their own value for although they changed after `basis`
     /// (“keep mine”, D374): they are written and never count as a conflict.
     pub overwrite: Option<Vec<String>>,
+    /// Stage 4 §19 (L115): the rev the user saw when choosing “keep mine”: `overwrite` covers only the changes up to
+    /// it; one made after it is a conflict again. Absent: up to `basis`'s revision as before.
+    pub overwrite_rev: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

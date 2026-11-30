@@ -555,10 +555,27 @@ fn create(cx: &Tx<'_>, id: &str, body: &Map<String, Value>, ts: &str, item: Opti
             .execute(params![id, json!({ "parent": place.get("parent"), "ord": row.ord }).to_string()])
             .map_err(db_err)?;
     }
-    // An `in` item carries each register's heads at the sender: the newest stands for them until they arrive.
+    // An `in` item carries each register's heads at the sender, each with its value.
     if let Some(item) = item {
         for (f, w) in &fields {
-            if let Some(h) = list(w.get("r")).into_iter().filter(|h| h != "0").max() {
+            let shown = w.get("v").cloned().unwrap_or(Value::Null);
+            let hv: Vec<(String, Value)> = w
+                .get("hv")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1).cloned().unwrap_or(Value::Null))))
+                .collect();
+            if !hv.is_empty() {
+                let single = hv.len() == 1 && hv[0].1 == shown && f != "deleted";
+                for (t, v) in &hv {
+                    let stored = (!single).then(|| v.to_string());
+                    c.prepare_cached("INSERT OR IGNORE INTO field_heads (resource_id, field, ts, value) VALUES (?1, ?2, ?3, ?4)")
+                        .map_err(db_err)?
+                        .execute(params![id, f, t, stored])
+                        .map_err(db_err)?;
+                }
+            } else if let Some(h) = list(w.get("r")).into_iter().filter(|h| h != "0").max() {
                 c.prepare_cached("INSERT OR IGNORE INTO field_heads (resource_id, field, ts, value) VALUES (?1, ?2, ?3, NULL)")
                     .map_err(db_err)?
                     .execute(params![id, f, h])
@@ -660,6 +677,15 @@ fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
                 params![s("writer"), s("device"), cx.at],
             )
             .map_err(db_err)?;
+        }
+        "name" => {
+            // §14.3: the newest name holds; the kernel writes it into `workspace.json` once taken.
+            let mine: Option<String> = c.query_row("SELECT value FROM meta WHERE key = 'workspace.name_ts'", [], |r| r.get(0)).optional().map_err(db_err)?;
+            if let Some(n) = s("name").filter(|_| mine.as_deref().is_none_or(|m| e.ts.as_str() > m)) {
+                for (k, v) in [("workspace.name", n.as_str()), ("workspace.name_ts", e.ts.as_str())] {
+                    c.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![k, v]).map_err(db_err)?;
+                }
+            }
         }
         "favorite" => {
             if let (Some(id), Some(on)) = (s("id"), d.get("on").and_then(Value::as_bool)) {

@@ -25,7 +25,7 @@ export async function saveTab(client: ProtocolClient, store: Store, tabId: strin
   const overwrite = isNew ? [] : (pending?.keep ?? []).filter((f) => f in draft);
   let page;
   try {
-    ({ page } = await client.page.save(tab.target, draft, isNew ? undefined : tab.basis, undefined, overwrite.length > 0 ? overwrite : undefined));
+    ({ page } = await client.page.save(tab.target, draft, isNew ? undefined : tab.basis, undefined, overwrite.length > 0 ? overwrite : undefined, overwrite.length > 0 ? pending?.keepRev : undefined));
   } catch (error) {
     const stale = staleFields(error);
     if (stale) markStale(store, tabId, stale.fields.filter((f) => f in draft));
