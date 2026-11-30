@@ -317,6 +317,7 @@ impl Tx<'_> {
                 updated_by: actor.clone(),
                 deleted_at: None,
                 default_env: None,
+                unit_root: self.unit_root_of(&it.kind),
             };
             self.insert(&row)?;
             if let Some(k) = &it.external_key {
@@ -527,7 +528,7 @@ impl Inner {
                 // D473: the default resource tree's own node stays with its workspace (its contents
                 // are the top level); the other trees go with their contents.
                 let rows: Vec<(Row, Option<String>)> = st
-                    .query_map([TREE_PLUGIN_STATE], |r| Ok((store::from_row(r)?, r.get(20)?)))?
+                    .query_map([TREE_PLUGIN_STATE], |r| Ok((store::from_row(r)?, r.get(21)?)))?
                     .filter(|x| x.as_ref().map_or(true, |(r, _)| !store::is_default_tree(r)))
                     .collect::<Result<_, _>>()?;
                 drop(st);
@@ -939,6 +940,7 @@ impl Inner {
                     updated_by: r.updated_by.clone(),
                     deleted_at: None,
                     default_env: None,
+                    unit_root: false,
                 });
             }
         }

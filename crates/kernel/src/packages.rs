@@ -1014,6 +1014,7 @@ impl Tx<'_> {
                             updated_by: actor.clone(),
                             deleted_at: None,
                             default_env: None,
+                            unit_root: self.unit_root_of(&r.kind),
                         };
                         self.insert(&row)?;
                         self.revision(&row, "import", &["*".to_string()])?;

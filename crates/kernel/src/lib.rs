@@ -49,6 +49,7 @@ pub mod network;
 pub mod secrets;
 mod versions;
 pub mod order_key;
+pub mod units;
 pub mod pipeline;
 pub mod identity;
 pub mod person;

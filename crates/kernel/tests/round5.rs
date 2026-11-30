@@ -334,7 +334,10 @@ async fn migration_0008_rebuilds_references_of_existing_resources() {
                             ALTER TABLE revisions DROP COLUMN body_at;
                             DROP INDEX resources_tree_parent_ord; ALTER TABLE resources DROP COLUMN ord;
                             ALTER TABLE resources ADD COLUMN pos INTEGER NOT NULL DEFAULT 0;
-                            CREATE INDEX resources_tree_parent ON resources (tree, parent_id, pos);").unwrap();
+                            CREATE INDEX resources_tree_parent ON resources (tree, parent_id, pos);
+                            DROP INDEX resources_unit; ALTER TABLE resources DROP COLUMN unit; ALTER TABLE resources DROP COLUMN unit_root;
+                            ALTER TABLE resources ADD COLUMN visibility TEXT NOT NULL DEFAULT 'normal';
+                            DELETE FROM meta WHERE key = 'units_built';").unwrap();
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
     let k = onedesk_kernel::Kernel::open(&ws, &plugins, config_for(&plugins)).unwrap();

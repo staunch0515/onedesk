@@ -550,6 +550,9 @@ pub struct KindDecl {
     /// D487 §35 (K19): resources of this kind take letters (a received letter is put under one).
     #[serde(default)]
     pub letters: bool,
+    /// Stage 4 §8.1 (同-5): a resource of this kind is the root of a sync unit (a book and what is in it).
+    #[serde(default)]
+    pub unit: bool,
 }
 
 impl KindDecl {
@@ -1131,6 +1134,10 @@ pub fn parse_package(dir: &Path, bytes: &[u8], check_folder: bool) -> Result<Plu
         // D487 §13: so does `place`.
         if k.place && k.tree.is_none() {
             return Err(reject(dir, "placeWithoutTree", format!("kind {}", k.id)));
+        }
+        // Stage 4 §8.1: a unit holds other resources.
+        if k.unit && k.accepts.is_empty() {
+            return Err(reject(dir, "unitWithoutChildren", format!("kind {}", k.id)));
         }
         for x in &k.menu {
             if !has_cmd(x) {
@@ -2081,6 +2088,8 @@ impl Registry {
                         text_refs,
                         ref_fields,
                         attachment_fields,
+                        // Any installed version that makes it a unit root does (the roots are fixed when made).
+                        unit: k.unit || m.get(&p.full(&k.id)).is_some_and(|prev| prev.unit),
                     },
                 );
             }
@@ -2317,6 +2326,9 @@ mod tests {
         assert_eq!(reason(with(good(), &["contributes", "kinds", "0", "tree"], json!("disk"))), "unknownTree", "provided tree cannot hold kinds");
         assert_eq!(reason(with(good(), &["contributes", "kinds", "0", "menu"], json!(["nope"]))), "unknownCommand");
         assert_eq!(reason(with(good(), &["contributes", "kinds", "0", "accepts"], json!(["nope"]))), "unknownKind");
+        // Stage 4 §8.1: a unit root holds other resources.
+        let leaf = with(good(), &["contributes", "kinds", "0", "accepts"], json!([]));
+        assert_eq!(reason(with(leaf, &["contributes", "kinds", "0", "unit"], json!(true))), "unitWithoutChildren");
         assert_eq!(reason(with(good(), &["contributes", "trees", "0", "toolbar"], json!(["nope"]))), "unknownCommand");
         assert_eq!(reason(with(good(), &["contributes", "trees", "0", "page"], json!("nope"))), "unknownPage");
         assert_eq!(reason(with(good(), &["contributes", "menus", "new"], json!(["nope"]))), "unknownKind");

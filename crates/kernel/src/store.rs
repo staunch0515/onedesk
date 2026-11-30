@@ -87,10 +87,13 @@ pub struct Row {
     /// D473: the environment pages of this node (and below it) open in; `None` = the place above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_env: Option<String>,
+    /// Stage 4 §8.1: the resource is the root of a sync unit — set when it is made, from its kind, never changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unit_root: bool,
 }
 
 pub const COLUMNS: &str = "id, kind, plugin_version, tree, parent_id, ord, name, description, tags, body, origin, \
-     origin_ref, state, rev, created_at, created_by, updated_at, updated_by, deleted_at, default_env";
+     origin_ref, state, rev, created_at, created_by, updated_at, updated_by, deleted_at, default_env, unit_root";
 
 fn parse_json<T: for<'de> Deserialize<'de> + Default>(s: String) -> T {
     serde_json::from_str(&s).unwrap_or_default()
@@ -118,6 +121,7 @@ pub fn from_row(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
         updated_by: r.get(17)?,
         deleted_at: r.get(18)?,
         default_env: r.get(19)?,
+        unit_root: r.get::<_, Option<i64>>(20)?.unwrap_or(0) != 0,
     })
 }
 
