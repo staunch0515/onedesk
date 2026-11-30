@@ -278,6 +278,15 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
     if k >= 27 {
         fill_journal(&conn, &s);
     }
+    if k >= 28 {
+        // 0028 (stage 4 §10, §13): a register changed on two devices, a write replaced before it arrived, a tombstone,
+        // a loosened rule waiting.
+        conn.execute("INSERT INTO field_heads (resource_id, field, ts, value) VALUES (?1, 'name', '019fd5e544000001-77aa00bb11cc22dd', '\"旧名\"')", [&s.item_refund]).unwrap();
+        conn.execute("INSERT INTO field_heads (resource_id, field, ts, value) VALUES (?1, 'name', '019fd5e544000002-5a3c9e01d2b4f687', NULL)", [&s.item_refund]).unwrap();
+        conn.execute("INSERT INTO field_replaced (resource_id, field, ts) VALUES (?1, 'description', '019fd5e544000003-77aa00bb11cc22dd')", [&s.item_refund]).unwrap();
+        conn.execute("INSERT INTO purged (id, ts, unit) VALUES ('0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f', '019fd5e544000004-5a3c9e01d2b4f687', ?1)", [WORKSPACE_ID]).unwrap();
+        conn.execute("INSERT INTO pending_loosen (resource_id, field, ts, strict) VALUES (?1, 'body.text', '019fd5e544000005-77aa00bb11cc22dd', 'readonly')", [&s.item_refund]).unwrap();
+    }
     s
 }
 

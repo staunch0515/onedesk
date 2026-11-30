@@ -11,8 +11,12 @@
 //!
 //! The registers (格) of a resource: `name`, `description`, `tags`, `defaultEnv`, `pluginVersion`, `body.<key>` for each
 //! top-level key of the body but the parameters, `params.<name>`; its place (parent and order key) and its deletion are
-//! kept apart. Each written register is `{ "v": value, "r": [replaced heads] }`; the heads come with step 6 (§10), so
-//! `r` is empty until then.
+//! kept apart (registers `place` and `deleted`). Each written register is `{ "v": value, "r": [replaced heads] }`.
+//!
+//! **Heads** (§10.1, `field_heads`): the writes on a register no later write replaced; none stored = the opening
+//! balance `"0"` (what was there before the journal, and what a resource was made with). A local write replaces the
+//! head shown (the newest) of a text register, and every head of any other register (§12.3). The deletion register
+//! keeps its value with its head; `deleted_at` / `delete_batch` are worked out from it ([`derive_deleted`], §13.1).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -309,11 +313,96 @@ fn own_deleted(c: &Connection, r: &Row) -> rusqlite::Result<bool> {
 
 /// The whole content of a resource (an `in` entry's item).
 fn whole(c: &Connection, r: &Row) -> rusqlite::Result<Value> {
-    let fields: Map<String, Value> = registers(r).iter().map(|(k, v)| (k.clone(), written(v))).collect();
+    let mut fields = Map::new();
+    for (k, v) in registers(r) {
+        fields.insert(k.clone(), json!({ "v": v, "r": heads(c, &r.id, &k)? }));
+    }
     Ok(json!({
         "id": r.id, "kind": r.kind, "tree": r.tree, "unitRoot": r.unit_root, "pluginVersion": r.plugin_version,
         "fields": fields, "place": { "parent": r.parent_id, "ord": r.ord }, "deleted": own_deleted(c, r)?,
     }))
+}
+
+/* ------------------------------------------------------------------ heads */
+
+/// The heads of a register, oldest first (`["0"]` when none is stored).
+pub fn heads(c: &Connection, id: &str, field: &str) -> rusqlite::Result<Vec<String>> {
+    let v: Vec<String> = c
+        .prepare_cached("SELECT ts FROM field_heads WHERE resource_id = ?1 AND field = ?2 ORDER BY ts")?
+        .query_map(params![id, field], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(if v.is_empty() { vec!["0".to_string()] } else { v })
+}
+
+/// Every head of every register of a resource (a stamp keeps them: §12.9).
+fn all_heads(c: &Connection, r: &Row) -> rusqlite::Result<Map<String, Value>> {
+    let mut out = Map::new();
+    for k in registers(r).keys().map(String::as_str).chain(["place", "deleted"]) {
+        out.insert(k.to_string(), json!(heads(c, &r.id, k)?));
+    }
+    Ok(out)
+}
+
+/// Whether a register is text (§12.3): a local write then replaces only the head shown, so another device's
+/// unseen change of it stays a head (a proposal in step 7) instead of being lost.
+fn is_text(field: &str, value: &Value) -> bool {
+    matches!(field, "name" | "description" | "tags") || (field.starts_with("body.") && value.is_string())
+}
+
+/// A local write at `ts` on a register: replaces the newest head (text) or all of them; returns what it replaced.
+/// `value` is kept with the head only for the deletion register (the others' value is the row's).
+fn write_head(c: &Connection, id: &str, field: &str, ts: &str, text: bool, value: Option<&Value>) -> rusqlite::Result<Vec<String>> {
+    let now = heads(c, id, field)?;
+    let replaced: Vec<String> = if text { now.last().cloned().into_iter().collect() } else { now };
+    let mut del = c.prepare_cached("DELETE FROM field_heads WHERE resource_id = ?1 AND field = ?2 AND ts = ?3")?;
+    for t in &replaced {
+        del.execute(params![id, field, t])?;
+    }
+    c.prepare_cached("INSERT INTO field_heads (resource_id, field, ts, value) VALUES (?1, ?2, ?3, ?4)")?
+        .execute(params![id, field, ts, value.map(Value::to_string)])?;
+    Ok(replaced)
+}
+
+/// The value of a resource's own deletion register: `Some((at, batch))` when it was put in the trash itself.
+fn own_deletion(c: &Connection, id: &str) -> rusqlite::Result<Option<(i64, String)>> {
+    let v: Option<Option<String>> = c
+        .prepare_cached("SELECT value FROM field_heads WHERE resource_id = ?1 AND field = 'deleted' ORDER BY ts DESC LIMIT 1")?
+        .query_row([id], |r| r.get(0))
+        .optional()?;
+    let v: Value = v.flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+    Ok(v.get("at").and_then(Value::as_i64).map(|at| (at, v.get("batch").and_then(Value::as_str).unwrap_or_default().to_string())))
+}
+
+/// §13.1: `deleted_at` / `delete_batch` of `root` and everything below it, from the deletion registers: a resource is
+/// in the trash when it or a resource above it was put there, with the time and batch of the nearest such one.
+/// Returns how many rows it changed (none after a local delete or restore: they write the same).
+pub fn derive_deleted(c: &Connection, root: &str) -> rusqlite::Result<usize> {
+    let mut above: Option<(i64, String)> = None;
+    if let Some(r) = store::get_any(c, root)? {
+        for a in store::ancestors(c, &r)?.iter().rev() {
+            if let Some(d) = own_deletion(c, &a.id)? {
+                above = Some(d);
+                break;
+            }
+        }
+    }
+    let mut set = c.prepare_cached(
+        "UPDATE resources SET deleted_at = ?2, delete_batch = ?3 WHERE id = ?1 AND (deleted_at IS NOT ?2 OR delete_batch IS NOT ?3)",
+    )?;
+    let mut kids = c.prepare_cached("SELECT id FROM resources WHERE parent_id = ?1")?;
+    let mut n = 0;
+    let mut stack = vec![(root.to_string(), above)];
+    let mut seen = std::collections::HashSet::new();
+    while let Some((id, inherited)) = stack.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let state = own_deletion(c, &id)?.or(inherited);
+        n += set.execute(params![id, state.as_ref().map(|s| s.0), state.as_ref().map(|s| s.1.clone())])?;
+        let children: Vec<String> = kids.query_map([&id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        stack.extend(children.into_iter().map(|k| (k, state.clone())));
+    }
+    Ok(n)
 }
 
 /// One entry to append: (unit, resource, op, content).
@@ -445,6 +534,64 @@ fn by_of(actor: &Actor, device: &str, via: Option<&str>) -> Value {
     by
 }
 
+/// What a local write does to the heads (§10.1), and the `r` it carries: the heads it replaced.
+fn heads_of_write(c: &Connection, unit: &str, id: &str, op: &str, ts: &str, e: &mut Map<String, Value>) -> rusqlite::Result<()> {
+    match op {
+        "set" => {
+            if let Some(Value::Object(fields)) = e.get_mut("fields") {
+                for (k, w) in fields.iter_mut() {
+                    let text = is_text(k, &w["v"]);
+                    w["r"] = json!(write_head(c, id, k, ts, text, None)?);
+                }
+            }
+        }
+        "place" | "in" => {
+            e.insert("r".into(), json!(write_head(c, id, "place", ts, false, None)?));
+        }
+        "delete" | "undelete" => {
+            let value = if op == "delete" {
+                let (at, batch): (Option<i64>, Option<String>) =
+                    c.prepare_cached("SELECT deleted_at, delete_batch FROM resources WHERE id = ?1")?.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                json!({ "at": at, "batch": batch })
+            } else {
+                Value::Null
+            };
+            e.insert("r".into(), json!(write_head(c, id, "deleted", ts, false, Some(&value))?));
+            derive_deleted(c, id)?;
+        }
+        "purge" => {
+            // §13.2: a tombstone each; their heads go with them.
+            let ids: Vec<String> = e.get("ids").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+            for gone in &ids {
+                c.prepare_cached("INSERT OR REPLACE INTO purged (id, ts, unit) VALUES (?1, ?2, ?3)")?.execute(params![gone, ts, unit])?;
+                c.prepare_cached("DELETE FROM field_heads WHERE resource_id = ?1")?.execute([gone])?;
+                c.prepare_cached("DELETE FROM field_replaced WHERE resource_id = ?1")?.execute([gone])?;
+            }
+        }
+        "aux" if matches!(e.get("what").and_then(Value::as_str), Some("stamp" | "unstamp")) => {
+            // §12.9: the stamp is known by this timestamp everywhere, and keeps every register's heads at this moment.
+            let pending = e["data"].get("pending").and_then(Value::as_str).map(String::from);
+            if let Some(p) = &pending {
+                c.prepare_cached("UPDATE stamps SET ts = ?3 WHERE resource_id = ?1 AND ts = ?2")?.execute(params![id, p, ts])?;
+                c.prepare_cached("UPDATE stamp_log SET ts = ?3 WHERE resource_id = ?1 AND ts = ?2")?.execute(params![id, p, ts])?;
+            }
+            let heads = match (e.get("what").and_then(Value::as_str), store::get_any(c, id)?) {
+                (Some("stamp"), Some(r)) => Some(Value::Object(all_heads(c, &r)?)),
+                _ => None,
+            };
+            if let Some(Value::Object(d)) = e.get_mut("data") {
+                d.remove("pending");
+                d.insert("ts".into(), json!(ts));
+                if let Some(h) = heads {
+                    d.insert("heads".into(), h);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append(c: &Connection, st: &mut State, unit: &str, rid: Option<&str>, op: &str, body: Map<String, Value>, by: &Value, commit: &str, at: i64) -> KResult<()> {
     let last: Option<(i64, String)> = c
@@ -456,6 +603,9 @@ fn append(c: &Connection, st: &mut State, unit: &str, rid: Option<&str>, op: &st
     let (seq, prev) = last.map(|(s, h)| (s + 1, h)).unwrap_or((1, String::new()));
     let ts = st.clock.tick(at.max(0) as u64);
     let mut e = body;
+    if let Some(id) = rid {
+        heads_of_write(c, unit, id, op, &ts, &mut e).map_err(db_err)?;
+    }
     e.insert("f".into(), json!(fmt::FORMAT));
     e.insert("unit".into(), json!(unit));
     e.insert("w".into(), json!(st.writer));

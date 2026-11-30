@@ -42,6 +42,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("0025_order_keys", include_str!("../migrations/0025_order_keys.sql")),
     ("0026_units", include_str!("../migrations/0026_units.sql")),
     ("0027_journal", include_str!("../migrations/0027_journal.sql")),
+    ("0028_field_heads", include_str!("../migrations/0028_field_heads.sql")),
 ];
 
 /// `workspace.json`: what can be known about a workspace without opening its database. The kernel writes it

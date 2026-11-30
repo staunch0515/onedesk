@@ -88,7 +88,7 @@ impl Inner {
     pub(crate) fn stamps_of(&self, id: &str) -> KResult<Option<Vec<StampInfo>>> {
         type Raw = (String, String, i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
         let raw: Vec<Raw> = self.read(|c| {
-            let mut st = c.prepare_cached("SELECT label, signer, at, signer_key, signer_name, content_hash, signature, seal FROM stamps WHERE resource_id = ?1 ORDER BY seq")?;
+            let mut st = c.prepare_cached("SELECT label, signer, at, signer_key, signer_name, content_hash, signature, seal FROM stamps WHERE resource_id = ?1 ORDER BY ts, seq")?;
             let v = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?;
             v.collect()
         })?;
@@ -267,14 +267,17 @@ impl Tx<'_> {
             }
         }
         let at = sig.map(|s| s.at).unwrap_or(self.at);
+        // Stage 4 §2 item 11: stamps are told apart by a timestamp; the journal entry of this stamp gives it (until
+        // then it has a stand-in, replaced in the same transaction).
+        let pending = format!("pending-{}", count + 1);
         self.tx
             .execute(
-                "INSERT INTO stamps (resource_id, seq, label, signer, at, actor, signer_key, signer_name, content_hash, signature, seal) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![id, count + 1, label, signer, at, actor, sig.map(|s| &s.key), sig.map(|s| &s.name), sig.map(|s| &s.hash), sig.map(|s| s.signature.as_str()).filter(|s| !s.is_empty()), sig.and_then(|s| s.seal.as_ref())],
+                "INSERT INTO stamps (resource_id, ts, seq, label, signer, at, actor, signer_key, signer_name, content_hash, signature, seal) VALUES (?1, ?12, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![id, count + 1, label, signer, at, actor, sig.map(|s| &s.key), sig.map(|s| &s.name), sig.map(|s| &s.hash), sig.map(|s| s.signature.as_str()).filter(|s| !s.is_empty()), sig.and_then(|s| s.seal.as_ref()), pending],
             )
             .map_err(crate::pipeline::db_err)?;
         self.tx
-            .execute("INSERT INTO stamp_log (resource_id, action, label, signer, rev, at, actor) VALUES (?1, 'stamp', ?2, ?3, ?4, ?5, ?6)", params![id, label, signer, row.rev, self.at, actor])
+            .execute("INSERT INTO stamp_log (resource_id, action, label, signer, rev, at, actor, ts) VALUES (?1, 'stamp', ?2, ?3, ?4, ?5, ?6, ?7)", params![id, label, signer, row.rev, self.at, actor, pending])
             .map_err(crate::pipeline::db_err)?;
         // Stage 4 §9.3: the stamp travels with the resource's unit (and the frozen results when it is the first).
         let frozen_now: Vec<Value> = if count == 0 { frozen.iter().map(|(k, v)| json!({ "key": k, "result": v })).collect() } else { vec![] };
@@ -282,7 +285,7 @@ impl Tx<'_> {
             "seq": count + 1, "label": label, "signer": signer, "at": at, "actor": actor,
             "signerKey": sig.map(|s| &s.key), "signerName": sig.map(|s| &s.name), "contentHash": sig.map(|s| &s.hash),
             "signature": sig.map(|s| s.signature.as_str()).filter(|s| !s.is_empty()), "seal": sig.and_then(|s| s.seal.as_ref()),
-            "frozen": frozen_now,
+            "frozen": frozen_now, "pending": pending,
         }))?;
         self.audit("resource.stamp", id, &json!({ "label": label, "signer": signer, "rev": row.rev }))?;
         Ok(Outcome { id: Some(id.to_string()), changed: true, rows: vec![row], ..Default::default() })
@@ -297,9 +300,9 @@ impl Tx<'_> {
         self.tx.execute("DELETE FROM frozen WHERE resource_id = ?1", [id]).map_err(crate::pipeline::db_err)?;
         let actor = self.actor.as_text();
         self.tx
-            .execute("INSERT INTO stamp_log (resource_id, action, reason, rev, at, actor) VALUES (?1, 'unstamp', ?2, ?3, ?4, ?5)", params![id, reason, row.rev, self.at, actor])
+            .execute("INSERT INTO stamp_log (resource_id, action, reason, rev, at, actor, ts) VALUES (?1, 'unstamp', ?2, ?3, ?4, ?5, 'pending-unstamp')", params![id, reason, row.rev, self.at, actor])
             .map_err(crate::pipeline::db_err)?;
-        self.aux_of(id, "unstamp", json!({ "reason": reason }))?;
+        self.aux_of(id, "unstamp", json!({ "reason": reason, "pending": "pending-unstamp" }))?;
         self.audit("resource.unstamp", id, &json!({ "reason": reason, "stamps": n, "rev": row.rev }))?;
         Ok(Outcome { id: Some(id.to_string()), changed: true, rows: vec![row], ..Default::default() })
     }

@@ -555,9 +555,10 @@ async fn migration_0018_adds_empty_stamp_tables() {
     let (s, db) = (&u.s, u.db());
     assert_eq!((count(&db, "stamps"), count(&db, "stamp_log"), count(&db, "frozen")), (0, 0, 0));
     // With the columns 0018 gave them (0019's stay empty: an unsigned stamp).
-    db.execute("INSERT INTO stamps (resource_id, seq, label, signer, at, actor) VALUES (?1, 1, '已评审', '李雷', 1, 'user')", [s.note_review.as_str()]).unwrap();
-    db.execute("INSERT INTO stamps (resource_id, seq, label, signer, at, actor) VALUES (?1, 2, '已归档', '王芳', 2, 'user')", [s.note_review.as_str()]).unwrap();
-    assert!(db.execute("INSERT INTO stamps (resource_id, seq, label, signer, at, actor) VALUES (?1, 2, 'x', 'y', 3, 'user')", [s.note_review.as_str()]).is_err());
+    // From 0028 (stage 4 §2 item 11) a stamp is told apart by its timestamp, not its number.
+    db.execute("INSERT INTO stamps (resource_id, ts, seq, label, signer, at, actor) VALUES (?1, 't1', 1, '已评审', '李雷', 1, 'user')", [s.note_review.as_str()]).unwrap();
+    db.execute("INSERT INTO stamps (resource_id, ts, seq, label, signer, at, actor) VALUES (?1, 't2', 2, '已归档', '王芳', 2, 'user')", [s.note_review.as_str()]).unwrap();
+    assert!(db.execute("INSERT INTO stamps (resource_id, ts, seq, label, signer, at, actor) VALUES (?1, 't2', 2, 'x', 'y', 3, 'user')", [s.note_review.as_str()]).is_err());
     db.execute("INSERT INTO stamp_log (resource_id, action, label, signer, rev, at, actor) VALUES (?1, 'stamp', '已评审', '李雷', 1, 1, 'user')", [s.note_review.as_str()]).unwrap();
     db.execute("INSERT INTO stamp_log (resource_id, action, reason, rev, at, actor) VALUES (?1, 'remove', '盖错了', 1, 2, 'user')", [s.note_review.as_str()]).unwrap();
     let ids: Vec<i64> = db.prepare("SELECT id FROM stamp_log ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
@@ -758,6 +759,32 @@ async fn migration_0027_starts_an_empty_journal_and_the_next_change_opens_the_ch
     // The first entry of this writer in the workspace unit has no `prev`.
     let first = after.iter().find(|e| e["unit"] == WORKSPACE_ID && e["n"] == 1).unwrap();
     assert_eq!(first["prev"], "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0028_keeps_the_trash_and_the_stamps_in_their_order() {
+    // Version 22: stamps signed by a device, deleted rows in batches.
+    let u = upgrade_sample(22).await;
+    let db = u.db();
+    for t in ["field_heads", "field_replaced", "purged", "pending_loosen"] {
+        assert!(has_table(&db, t), "{t}");
+    }
+    // Each stamp is told apart by a timestamp from its time and number, in the old order.
+    let stamps: Vec<(String, i64, i64)> =
+        db.prepare("SELECT ts, seq, at FROM stamps ORDER BY resource_id, ts").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
+    assert!(!stamps.is_empty());
+    for (ts, seq, at) in &stamps {
+        assert_eq!(ts, &format!("{at:012x}{seq:04x}-0"));
+    }
+    // The trash: one deletion register per batch root, and working the trash out from them changes nothing.
+    let deleted: i64 = db.query_row("SELECT count(*) FROM resources WHERE deleted_at IS NOT NULL", [], |r| r.get(0)).unwrap();
+    assert!(deleted > 0, "the sample has deleted rows");
+    let roots: Vec<String> = db.prepare("SELECT id FROM resources WHERE parent_id IS NULL").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    for r in roots {
+        assert_eq!(onedesk_kernel::journal::derive_deleted(&db, &r).unwrap(), 0, "{r}");
+    }
+    let registers: i64 = db.query_row("SELECT count(*) FROM field_heads WHERE field = 'deleted' AND ts = '0'", [], |r| r.get(0)).unwrap();
+    assert!(registers > 0 && registers <= deleted);
 }
 
 /* ------------------------------------------------------------------ every version, with data */

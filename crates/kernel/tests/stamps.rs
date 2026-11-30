@@ -112,7 +112,7 @@ fn embed(id: &str, within: Option<&str>, inline: bool, params: Option<&str>) -> 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stamp_fixes_the_content_and_keeps_what_references_showed() {
-    let (_env, c) = world().await;
+    let (env, c) = world().await;
     let card = create(&c, "test.paper:card", None, json!({ "name": "Card", "body.text": "first", "body.n": 1 })).await;
     let paper = create(&c, "test.paper:paper", None, json!({ "name": "Paper", "body.text": "![[Card]] and [[=Card | a=1]]" })).await;
     assert_eq!(event(&c, &paper, "sign", json!({})).await, "ok");
@@ -140,6 +140,23 @@ async fn a_stamp_fixes_the_content_and_keeps_what_references_showed() {
     // A second stamp adds a signer; what was kept stays.
     assert_eq!(event(&c, &paper, "sign2", json!({})).await, "ok");
     assert_eq!(c.ok("resource.get", json!({ "id": paper })).await["stamps"].as_array().unwrap().len(), 2);
+    // Stage 4 §2 item 11, §12.9: each stamp is known by the timestamp of its journal entry, which carries the heads
+    // of every register at that moment.
+    {
+        let db = rusqlite::Connection::open(env.kernel.db_path()).unwrap();
+        let ts: Vec<String> =
+            db.prepare("SELECT ts FROM stamps WHERE resource_id = ?1 ORDER BY ts").unwrap().query_map([&paper], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(ts.len(), 2);
+        assert!(ts.iter().all(|t| onedesk_kernel::journal::parse_ts(t).is_some() && t.contains('-')), "{ts:?}");
+        let stamped: Vec<Value> = onedesk_kernel::journal::entries(&db)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e["op"] == "aux" && e["what"] == "stamp" && e["id"] == paper.as_str())
+            .collect();
+        assert_eq!(stamped.iter().map(|e| e["data"]["ts"].as_str().unwrap().to_string()).collect::<Vec<_>>(), ts);
+        assert!(stamped[0]["data"]["heads"]["name"].as_array().is_some_and(|h| !h.is_empty()), "{}", stamped[0]);
+        assert!(stamped[0]["data"].get("pending").is_none());
+    }
     assert_eq!(c.ok("resource.embed", embed(&card, Some(&paper), false, None)).await["view"][0]["text"], "first");
     // Taking the stamps off needs a reason; then it is live and writable again.
     assert_eq!(event(&c, &paper, "revise", json!({})).await, "invalid/noReason");

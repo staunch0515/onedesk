@@ -89,7 +89,8 @@ async fn each_change_writes_the_entries_it_should_and_only_the_changed_registers
     c.ok("page.save", json!({ "target": format!("resource:{id}"), "changes": { "name": "Second" } })).await;
     let set = since(&env, n);
     assert_eq!(ops(&set), vec!["set"]);
-    assert_eq!(set[0]["fields"], json!({ "name": { "v": "Second", "r": [] } }));
+    // It replaces the head shown: the name the item was made with (the opening balance "0").
+    assert_eq!(set[0]["fields"], json!({ "name": { "v": "Second", "r": ["0"] } }));
 
     // A save that changes nothing writes nothing.
     let n = entries(&env).len();

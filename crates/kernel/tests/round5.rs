@@ -339,7 +339,9 @@ async fn migration_0008_rebuilds_references_of_existing_resources() {
                             ALTER TABLE resources ADD COLUMN visibility TEXT NOT NULL DEFAULT 'normal';
                             DELETE FROM meta WHERE key = 'units_built';
                             DROP TABLE journal; DROP TABLE journal_seen; DROP TABLE journal_waiting; DROP TABLE writers;
-                            CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL);").unwrap();
+                            CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL);
+                            DROP TABLE field_heads; DROP TABLE field_replaced; DROP TABLE purged; DROP TABLE pending_loosen;
+                            ALTER TABLE stamp_log DROP COLUMN ts;").unwrap();
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
     let k = onedesk_kernel::Kernel::open(&ws, &plugins, config_for(&plugins)).unwrap();
