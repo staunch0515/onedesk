@@ -53,6 +53,12 @@
 | 搬运写进文件的内容不抹密钥的值；被取消的搬运不写审计 | 原 L77、L83 | 归类“什么不许离开本机”时一起核实 |
 | `plugin:check` 对随应用安装的插件升了版本却没写 `upgradesFrom` 不报警：阶段 3 用过时发行插件 0.1.1 漏写，用户已有的发行目录留在旧版上、修好的问题看起来没修好 | 阶段 3 用过（3-distribution.md §16.2） | 内置插件版本高于上一个发布版而没有覆盖它的 `upgradesFrom` 时报警 |
 
+### 阶段 4.5：网页版
+
+| 项 | 来源 | 说明 |
+|---|---|---|
+| 浏览器的“左滑后退”会让用户离开 OneDesk：Linux 上的 Chromium 把向左大幅滚动的滚轮（触控板左滑）当成“后退”，页面退回上一页。`html`/`body` 上已有 `overscroll-behavior: none`，仍然后退。`e2e/no-jitter.spec.ts` 三种宽度因此失败；用 `--disable-features=OverscrollHistoryNavigation` 启动浏览器后连跑两遍都通过，界面布局本身没问题。桌面版的 WKWebView 不受影响 | Linux 试验（`docs/handoff/linux-trial.md`，2026-11-30） | 网页版要防住：比如拦住横向滚到头的滚轮事件，或离开页面前提示；做完后 `no-jitter` 要在普通 Chromium 下通过 |
+
 ### 阶段 5 和以后
 
 | 项 | 来源 | 归到 |
