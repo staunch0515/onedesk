@@ -28,61 +28,6 @@ pub trait SecretStore: Send + Sync {
     fn list(&self, prefix: &str) -> Result<Vec<String>, String>;
 }
 
-/// The macOS keychain (generic passwords of one service).
-#[cfg(target_os = "macos")]
-pub struct KeychainStore {
-    pub service: String,
-}
-
-#[cfg(target_os = "macos")]
-impl SecretStore for KeychainStore {
-    fn get(&self, account: &str) -> Result<Option<String>, String> {
-        let e = keyring::Entry::new(&self.service, account).map_err(|e| e.to_string())?;
-        match e.get_password() {
-            Ok(v) => Ok(Some(v)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-    fn set(&self, account: &str, value: &str) -> Result<(), String> {
-        keyring::Entry::new(&self.service, account).and_then(|e| e.set_password(value)).map_err(|e| e.to_string())
-    }
-    fn delete(&self, account: &str) -> Result<(), String> {
-        let e = keyring::Entry::new(&self.service, account).map_err(|e| e.to_string())?;
-        match e.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-    fn delete_prefix(&self, prefix: &str) -> Result<usize, String> {
-        let accounts = self.accounts_with_prefix(prefix)?;
-        for a in &accounts {
-            self.delete(a)?;
-        }
-        Ok(accounts.len())
-    }
-    fn list(&self, prefix: &str) -> Result<Vec<String>, String> {
-        self.accounts_with_prefix(prefix)
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl KeychainStore {
-    /// The accounts of this service that start with `prefix` (attributes only: no secret value is read, so no prompt).
-    fn accounts_with_prefix(&self, prefix: &str) -> Result<Vec<String>, String> {
-        use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
-        /// errSecItemNotFound: nothing stored under this service.
-        const NOT_FOUND: i32 = -25300;
-        let found = ItemSearchOptions::new().class(ItemClass::generic_password()).service(&self.service).load_attributes(true).limit(Limit::All).search();
-        let results = match found {
-            Ok(r) => r,
-            Err(e) if e.code() == NOT_FOUND => return Ok(Vec::new()),
-            Err(e) => return Err(e.to_string()),
-        };
-        Ok(results.iter().filter_map(|r| r.simplify_dict()).filter_map(|d| d.get("acct").cloned()).filter(|a| a.starts_with(prefix)).collect())
-    }
-}
-
 /// In memory (tests, and `ONEDESK_SECRET_STORE=memory`). Never touches the keychain.
 #[derive(Default)]
 pub struct MemoryStore(Mutex<HashMap<String, String>>);
@@ -155,14 +100,9 @@ impl SecretStoreHandle {
     /// values stay in memory and are gone when the process ends; the web version's host brings its own store
     /// (stage 4.5, D526).
     pub fn system(service: &str) -> SecretStoreHandle {
-        #[cfg(target_os = "macos")]
-        {
-            SecretStoreHandle(Arc::new(KeychainStore { service: service.to_string() }))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = service;
-            Self::memory().0
+        match crate::platform::keychain(service) {
+            Some(store) => SecretStoreHandle(store),
+            None => Self::memory().0,
         }
     }
 }

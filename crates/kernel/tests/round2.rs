@@ -392,6 +392,7 @@ async fn search_over_ten_thousand_resources_is_fast() {
     }
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread")]
 async fn audit_list_filters_and_facets() {
     let (_env, c) = setup().await;

@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables))]
 //! Round 15 (X2, D239): an action's result as a data file the kernel reads itself, and transfer
 //! file ends in the plugin's own folder. Plugins are generated into a temporary folder; the only
 //! programs run are the system's `sh` and `seq`.
@@ -81,6 +82,7 @@ fn own(env: &Env) -> std::path::PathBuf {
     ws.unwrap_or_else(|| env.kernel.db_path().parent().unwrap().to_path_buf()).join("plugin-data").join("t.data")
 }
 
+#[cfg(all(feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_captured_csv_becomes_the_table_without_a_files_grant() {
     let (env, c) = world().await;
@@ -99,6 +101,7 @@ async fn a_captured_csv_becomes_the_table_without_a_files_grant() {
     assert!(!own(&env).join("tmp/r.csv").exists());
 }
 
+#[cfg(all(feature = "files", feature = "process", feature = "transfer"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_long_result_is_cut_in_the_run_and_exported_whole() {
     let (env, c) = world().await;
@@ -132,6 +135,7 @@ async fn a_long_result_is_cut_in_the_run_and_exported_whole() {
     }
 }
 
+#[cfg(all(feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn text_from_a_file_and_refused_paths() {
     let (env, c) = world().await;
@@ -175,6 +179,7 @@ async fn a_plugin_reads_a_workspace_configuration_value() {
     assert_eq!((v["found"].as_bool(), v["value"].as_str()), (Some(true), Some("r-123")), "{v}");
 }
 
+#[cfg(all(feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn small_paged_tables_read_from_the_run_and_ref_fields_list_their_kinds() {
     let (_env, c) = world().await;

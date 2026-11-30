@@ -92,6 +92,11 @@ pub struct Row {
     pub unit_root: bool,
 }
 
+/// `origin` of a read-only copy's rows (their `origin_ref` is the copy's root, D487 §21).
+pub const ORIGIN_COPY: &str = "subscribed";
+/// `origin` of a starter's rows (stage 3, 书-24): the reader's own, with where it came from.
+pub const ORIGIN_STARTER: &str = "starter";
+
 pub const COLUMNS: &str = "id, kind, plugin_version, tree, parent_id, ord, name, description, tags, body, origin, \
      origin_ref, state, rev, created_at, created_by, updated_at, updated_by, deleted_at, default_env, unit_root";
 

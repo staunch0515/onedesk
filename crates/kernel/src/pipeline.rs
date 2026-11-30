@@ -294,8 +294,10 @@ pub enum Command {
     /// A plugin's key-value storage, per plugin and version (D286); not audited.
     Storage { plugin: String, version: String, key: String, value: Option<String> },
     /// Round 5 (§3.5): everything of one import, in one transaction.
+    #[cfg(feature = "transfer")]
     Import(Box<crate::workspace_transfer::ImportPlan>),
     /// D487 §21 (K9): a read-only copy made or updated, in one transaction.
+    #[cfg(feature = "packages")]
     ImportPackage(Box<crate::packages::PackagePlan>),
     /// D487 §23 (K6): a stamp put on (`frozen`: what its references show, kept with the first one).
     Stamp { id: String, label: String, signer: String, frozen: Vec<(String, String)>, sig: Option<crate::stamps::StampSig> },
@@ -316,10 +318,13 @@ pub enum Command {
     /// Stage 2 (身-8): the workspace's owner, a person's root.
     Owner { root: String, root_key: String },
     /// D487 §35 (K19): a letter received (its root, its pages as copies, its row), in one transaction.
+    #[cfg(feature = "letters")]
     ReceiveLetter(Box<crate::letters::LetterPlan>),
     /// D487 §35 (K19): a letter sent (its row); audited as `op` with the file written.
+    #[cfg(feature = "letters")]
     Letter { row: Box<crate::letters::LetterRow>, op: String, path: String },
     /// D487 §35 (K19): a reply taken (the last one of each recipient).
+    #[cfg(feature = "letters")]
     Reply { letter: String, from_key: String, from_name: String, payload: Value },
     /// Round 16: resources of one kind by external key, in one transaction; `others_missing`
     /// marks the kind's keyed resources not in `items` as missing (§3.3 `state`).
@@ -567,7 +572,7 @@ impl Writer {
                 crate::policy::check(&tx, crate::policy::READONLY, None)?;
             }
             // D487 §21 (K9): a read-only copy is written only by its import.
-            crate::packages::guard_copy(&tx, &cmd)?;
+            crate::copies::guard_copy(&tx, &cmd)?;
             // D487 §23 (K6): a stamped resource's content stays as it is.
             crate::stamps::guard(&tx, &cmd)?;
             // D487 §29 (K16): a proposal is written only as one, and changed only by its review.
@@ -727,7 +732,9 @@ impl Writer {
                     .map_err(db_err)?;
                     Outcome { changed: true, ..Default::default() }
                 }
+                #[cfg(feature = "transfer")]
                 Command::Import(plan) => cx.import(*plan)?,
+                #[cfg(feature = "packages")]
                 Command::ImportPackage(plan) => cx.import_package(*plan)?,
                 Command::Stamp { id, label, signer, frozen, sig } => cx.stamp(&id, &label, &signer, &frozen, sig.as_ref())?,
                 Command::Unstamp { id, reason } => cx.unstamp(&id, &reason)?,
@@ -765,13 +772,16 @@ impl Writer {
                 Command::Upsert { kind, items, others_missing } => cx.upsert(&kind, items, others_missing)?,
                 Command::Propose(n) => cx.propose(n)?,
                 Command::Review { proposal, steps, body, summary } => cx.review(&proposal, steps, body, &summary)?,
+                #[cfg(feature = "letters")]
                 Command::ReceiveLetter(plan) => cx.receive_letter(*plan)?,
+                #[cfg(feature = "letters")]
                 Command::Letter { row, op, path } => {
                     crate::letters::write_letter(cx.tx, &row).map_err(db_err)?;
                     cx.aux_of(&row.resource_id, "letter", crate::letters::letter_json(&row))?;
                     cx.audit(&op, &row.resource_id, &json!({ "letter": row.id, "to": row.to.len(), "pages": row.pages.len(), "path": path }))?;
                     Outcome { changed: true, ..Default::default() }
                 }
+                #[cfg(feature = "letters")]
                 Command::Reply { letter, from_key, from_name, payload } => {
                     crate::letters::write_reply(cx.tx, &letter, &from_key, &from_name, &payload, cx.at).map_err(db_err)?;
                     let data = json!({ "letter": letter, "fromKey": from_key, "fromName": from_name, "at": cx.at, "payload": payload });
@@ -885,7 +895,9 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::UndoUpgrade { batch, .. } => ("plugin.undoUpgrade".into(), batch.clone()),
         Command::SecretName { name, present, .. } => ((if *present { "secrets.set" } else { "secrets.delete" }).into(), name.clone()),
         Command::CountedAudit { op, object, .. } => (op.clone(), object.clone()),
+        #[cfg(feature = "transfer")]
         Command::Import(plan) => ("workspace.import".into(), plan.source.clone()),
+        #[cfg(feature = "packages")]
         Command::ImportPackage(plan) => ("package.import".into(), plan.pkg.root.clone()),
         Command::Stamp { id, .. } => ("resource.stamp".into(), id.clone()),
         Command::Unstamp { id, .. } => ("resource.unstamp".into(), id.clone()),
@@ -896,8 +908,11 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::ResolveConflict { proposal, .. } => ("proposal.review".into(), proposal.clone()),
         Command::ConfirmLoosen { resource, .. } => ("policy.loosen".into(), resource.clone()),
         Command::WorkspaceName { .. } => ("workspace.name".into(), "workspace".into()),
+        #[cfg(feature = "letters")]
         Command::ReceiveLetter(plan) => ("letter.receive".into(), plan.root.clone()),
+        #[cfg(feature = "letters")]
         Command::Letter { op, row, .. } => (op.clone(), row.resource_id.clone()),
+        #[cfg(feature = "letters")]
         Command::Reply { letter, .. } => ("letter.replied".into(), letter.clone()),
         Command::RebuildRefs => ("refs.rebuild".into(), String::new()),
         Command::SyncRefDecls => ("refs.sync".into(), String::new()),
@@ -924,10 +939,12 @@ fn blocked_by_readonly(cmd: &Command) -> bool {
         | Command::RunInsert(_)
         | Command::Storage { .. }
         | Command::Upsert { .. }
-        | Command::Import(_)
-        | Command::ImportPackage(_)
         | Command::Stamp { .. }
         | Command::Unstamp { .. } => true,
+        #[cfg(feature = "transfer")]
+        Command::Import(_) => true,
+        #[cfg(feature = "packages")]
+        Command::ImportPackage(_) => true,
         Command::Upgrade { items, .. } => !items.is_empty(),
         // Review #9: an empty save writes nothing; an undo that restores nothing is checked in place.
         Command::Update { changes, .. } => !changes.is_empty() && !changes.params_only(),
@@ -2381,7 +2398,7 @@ impl Tx<'_> {
                 if blocked_by_readonly(&step.cmd) {
                     crate::policy::check(self.tx, crate::policy::READONLY, None)?;
                 }
-                crate::packages::guard_copy(self.tx, &step.cmd)?;
+                crate::copies::guard_copy(self.tx, &step.cmd)?;
                 crate::stamps::guard(self.tx, &step.cmd)?;
                 crate::proposals::guard(self.tx, &step.cmd)?;
                 let o = match step.cmd {

@@ -16,7 +16,6 @@
 //! - `onProgress({ bytes, total? })`: at most every 100 ms, through the same polled stream as
 //!   `process.run`'s `onOutput` (see the sandbox bootstrap).
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,69 +32,12 @@ use crate::process::Stream;
 use crate::sandbox::CallInfo;
 use crate::util::*;
 
-pub const DEFAULT_TIMEOUT_MS: u64 = 600_000;
+pub(crate) use crate::process::{Progress, Sink, PROGRESS_EVERY};
+pub const DEFAULT_TIMEOUT_MS: u64 = crate::process::CAPTURE_DEFAULT_TIMEOUT_MS;
 /// Round 17: two hours, as `process.run`.
-pub const MAX_TIMEOUT_MS: u64 = 7_200_000;
-/// `onProgress` is called at most this often.
-pub const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+pub const MAX_TIMEOUT_MS: u64 = crate::process::CAPTURE_MAX_TIMEOUT_MS;
 /// Methods that send a body (`upload`).
 pub const UPLOAD_METHODS: &[&str] = &["POST", "PUT", "PATCH"];
-
-/// Progress reports to the plugin's `onProgress` pump (if it gave one).
-pub(crate) struct Progress {
-    stream: Option<Arc<Stream>>,
-    last: Option<Instant>,
-    total: Option<u64>,
-}
-
-impl Progress {
-    fn new(stream: Option<Arc<Stream>>, total: Option<u64>) -> Progress {
-        Progress { stream, last: None, total }
-    }
-
-    fn tick(&mut self, bytes: u64) {
-        let Some(st) = &self.stream else { return };
-        if self.last.is_some_and(|l| l.elapsed() < PROGRESS_EVERY) {
-            return;
-        }
-        self.last = Some(Instant::now());
-        let mut v = json!({ "bytes": bytes });
-        if let Some(t) = self.total {
-            v["total"] = json!(t);
-        }
-        st.push(v);
-    }
-
-    /// Ends when the plugin's `onProgress` failed (it asked to stop).
-    async fn stopped(stream: Option<Arc<Stream>>) {
-        match stream {
-            Some(s) => s.stopped().await,
-            None => std::future::pending().await,
-        }
-    }
-}
-
-/// Where `capture` puts the program's standard output (see `Inner::process_run`).
-pub struct Sink {
-    file: tokio::fs::File,
-    bytes: u64,
-    progress: Progress,
-}
-
-impl Sink {
-    pub(crate) async fn write(&mut self, b: &[u8]) -> KResult<()> {
-        for c in b.chunks(CHUNK) {
-            self.file.write_all(c).await.map_err(internal)?;
-        }
-        self.bytes += b.len() as u64;
-        self.progress.tick(self.bytes);
-        Ok(())
-    }
-
-    pub(crate) fn stop_stream(&self) -> Option<Arc<Stream>> {
-        self.progress.stream.clone()
-    }
-}
 
 /// Closes the progress stream however the call ends, so the plugin's pump finishes.
 struct CloseOnDrop(Option<Arc<Stream>>);
@@ -220,35 +162,6 @@ impl Inner {
         }
     }
 
-    /// A transfer's file end and the folders it may be in (round 15, X2): a relative path is in
-    /// the plugin's own folder (`plugin-data/<id>/`, §7.5: no grant needed, nobody else's); an
-    /// absolute path is either there too or follows exactly `files`' rules (the capability asked
-    /// for, folders granted, nothing inside the data folder). Never the own `bin/` (review #13).
-    /// Returns the absolute path to use.
-    pub(crate) fn transfer_end(&self, p: &Plugin, raw: &str) -> KResult<(Vec<PathBuf>, String)> {
-        let own = self.plugin_data_dir(&p.id)?.canonicalize().map_err(internal)?;
-        let abs = if std::path::Path::new(raw).is_absolute() { raw.to_string() } else { own.join(raw).display().to_string() };
-        let own_dir = own.clone();
-        let mine = vec![own];
-        match crate::files::resolve(&mine, &abs) {
-            // Review #13: never the plugin's own programs (`bin/`).
-            Ok(real) if in_own_bin(&own_dir, &real) => return Err(denied("ownPrograms")),
-            Ok(_) => return Ok((mine, abs)),
-            // Relative paths never leave the own folder.
-            Err(e) if !std::path::Path::new(raw).is_absolute() => return Err(e),
-            Err(_) => {}
-        }
-        if !p.manifest.requires.files {
-            return Err(denied("notRequested"));
-        }
-        let grants: Vec<PathBuf> = self.folder_grants(&p.id)?.into_iter().map(PathBuf::from).collect();
-        if let Ok(real) = crate::files::resolve(&grants, &abs) {
-            if self.data_roots().iter().any(|d| real.starts_with(d)) {
-                return Err(denied("insideDataDir"));
-            }
-        }
-        Ok((grants, abs))
-    }
 
     async fn download(&self, p: &'static Plugin, info: &CallInfo, o: &Value, stream: Option<Arc<Stream>>) -> KResult<Done> {
         let m = options(o)?;
@@ -385,11 +298,3 @@ impl Inner {
     }
 }
 
-/// Whether `real` (resolved) is inside the plugin folder's `bin/`, whatever the letter case: the
-/// file system is case-insensitive, so `BIN/x` is the same file (round 16 review #16).
-pub(crate) fn in_own_bin(own: &std::path::Path, real: &std::path::Path) -> bool {
-    real.strip_prefix(own)
-        .ok()
-        .and_then(|rest| rest.components().next())
-        .is_some_and(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("bin"))
-}

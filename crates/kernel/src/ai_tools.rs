@@ -18,13 +18,8 @@ use crate::sandbox::CallInfo;
 use crate::store::{self, Row};
 use crate::util::*;
 
-pub const P_ENABLED: &str = "mcp.enabled";
-pub const P_RATE: &str = "mcp.rate_per_minute";
-pub const P_MAX_ROWS: &str = "mcp.max_rows";
-pub const P_FREE_QUERY: &str = "mcp.allow_free_query";
-pub const P_ENV: &str = "mcp.env";
-/// D487 §29: whether an AI client may propose changes (it never writes them; off until the user turns it on).
-pub const P_PROPOSE: &str = "mcp.allow_proposals";
+// The configuration parameters an AI client is governed by are named in the core (`policy`), which lists them.
+pub use crate::policy::{MCP_ENABLED as P_ENABLED, MCP_ENV as P_ENV, MCP_FREE_QUERY as P_FREE_QUERY, MCP_MAX_ROWS as P_MAX_ROWS, MCP_PROPOSE as P_PROPOSE, MCP_RATE as P_RATE};
 /// Most nodes of one `tree` page.
 const TREE_PAGE: usize = 500;
 
@@ -112,12 +107,7 @@ fn label_en(l: &Label) -> String {
     }
 }
 
-pub(crate) fn cut_chars(s: &str, n: usize) -> (String, bool) {
-    if s.chars().count() <= n {
-        return (s.to_string(), false);
-    }
-    (s.chars().take(n).collect(), true)
-}
+pub(crate) use crate::util::cut_chars;
 
 fn secretish(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
@@ -467,27 +457,6 @@ impl Inner {
             env_name,
             tools: self.mcp_tool_list(&p).len() as u32,
         })
-    }
-
-    /// `resource.setAiVisible` (the user's).
-    pub(crate) async fn set_ai_visible(&self, p: SetAiVisibleParams) -> KResult<SetAiVisibleResult> {
-        let row = self.live_row(&p.id)?;
-        if self.hidden_tree(&row) || !self.in_stored_tree(&row) {
-            return Err(not_found("resource"));
-        }
-        let mut ids = vec![row.id.clone()];
-        if p.with_children == Some(true) {
-            let mut todo = vec![row.id.clone()];
-            while let Some(id) = todo.pop() {
-                let kids = self.read(|c| store::children(c, row.tree.as_deref().unwrap_or(""), Some(&id), 0, u32::MAX))?;
-                for k in kids {
-                    ids.push(k.id.clone());
-                    todo.push(k.id);
-                }
-            }
-        }
-        let out = self.execute(Actor::User, Command::AiVisible { ids, visible: p.visible }).await?;
-        Ok(SetAiVisibleResult { changed: out.rows.len() as u32 })
     }
 
     /* ---------------------------------------------------------------- the gate */
@@ -891,7 +860,7 @@ impl Inner {
         Ok(self.result(
             json!({ "id": row.id, "kind": row.kind, "kindLabel": label_en(&meta.label), "name": row.name, "description": row.description,
                     "tags": row.tags, "rev": row.rev, "parent": row.parent_id, "location": location, "fields": fields, "refs": refs,
-                    "stamped": self.stamped(&row.id).unwrap_or(false), "stamps": self.stamps_of(&row.id).ok().flatten(), "readOnlyCopy": row.origin == crate::packages::ORIGIN_COPY }),
+                    "stamped": self.stamped(&row.id).unwrap_or(false), "stamps": self.stamps_of(&row.id).ok().flatten(), "readOnlyCopy": row.origin == crate::store::ORIGIN_COPY }),
             cut,
             None,
         ))

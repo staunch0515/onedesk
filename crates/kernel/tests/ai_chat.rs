@@ -199,6 +199,7 @@ async fn the_last_result_of_a_resource_in_an_environment() {
     assert_eq!(r["params"]["reason"], "notAssistProvider", "{r}");
 }
 
+#[cfg(feature = "mcp")]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_provider_uses_the_mcp_tools_without_the_mcp_switch_and_only_on_what_ai_may_see() {
     let (_env, c) = world().await;

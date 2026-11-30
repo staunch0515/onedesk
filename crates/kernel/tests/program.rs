@@ -1,6 +1,7 @@
 //! D487 §37 (docs/redesign/book.md, K20, K21): a set of files checked as a plugin and built into a signed package, and a
 //! set of files run in an empty sandbox — through the host interface, by a generic test plugin (the kernel knows no
 //! program book). Temporary folders and an in-memory keychain only.
+#![cfg(feature = "plugin-dev")]
 
 mod common;
 

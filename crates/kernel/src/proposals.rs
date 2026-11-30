@@ -226,7 +226,7 @@ impl Inner {
                         None => None,
                     };
                     if let Some(pr) = &parent_row {
-                        if pr.origin == crate::packages::ORIGIN_COPY {
+                        if pr.origin == crate::store::ORIGIN_COPY {
                             return Err(item_err("proposalCopy", i));
                         }
                     }
@@ -295,7 +295,7 @@ impl Inner {
 
     /// Stamped (K6) or in a read-only copy (K9): no proposal changes it.
     fn proposal_fixed(&self, row: &Row, i: usize) -> KResult<()> {
-        if row.origin == crate::packages::ORIGIN_COPY {
+        if row.origin == crate::store::ORIGIN_COPY {
             return Err(item_err("proposalCopy", i));
         }
         if self.stamped(&row.id)? {
@@ -483,7 +483,7 @@ impl Inner {
         body.insert("items".into(), Value::Array(items));
         body.insert("reviewedBy".into(), json!(self.who().map(|w| Actor::Person { who: w }).unwrap_or(Actor::User).as_text()));
         if let Some(n) = p.comment.as_ref().map(|n| n.trim()).filter(|n| !n.is_empty()) {
-            let (n, _) = crate::ai_tools::cut_chars(n, MAX_COMMENT);
+            let (n, _) = crate::util::cut_chars(n, MAX_COMMENT);
             body.insert("reviewComment".into(), json!(n));
         }
         let summary = json!({ "proposer": proposer, "accepted": accepted, "rejected": rejected, "void": void });

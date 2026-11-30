@@ -2,6 +2,7 @@
 //! Every path is made absolute, normalized and has its symlinks resolved *before* it is compared
 //! with the grants, component by component (so `/a/b` does not cover `/a/bc`).
 
+use crate::platform::sys;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
@@ -149,10 +150,10 @@ fn open_dir_nofollow(dir: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let flags = sys::O_RDONLY | sys::O_DIRECTORY | sys::O_NOFOLLOW | sys::O_CLOEXEC;
     let root = CString::new("/").expect("no nul");
     // SAFETY: plain syscall with a valid C string; the result is checked before use.
-    let fd = unsafe { libc::open(root.as_ptr(), flags) };
+    let fd = unsafe { sys::open(root.as_ptr(), flags) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -166,7 +167,7 @@ fn open_dir_nofollow(dir: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
         };
         let cname = CString::new(name.as_bytes()).map_err(std::io::Error::other)?;
         // SAFETY: as above; `cur` is a valid directory descriptor.
-        let next = unsafe { libc::openat(cur.as_raw_fd(), cname.as_ptr(), flags) };
+        let next = unsafe { sys::openat(cur.as_raw_fd(), cname.as_ptr(), flags) };
         if next < 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -255,12 +256,12 @@ fn write_text_full(
     let cname = cstr(&name).map_err(internal)?;
     // Mode of the existing target (not following a link that may have appeared there).
     // SAFETY: zeroed `stat` is a valid out-parameter; `d` and `cname` are valid.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    let exists = unsafe { libc::fstatat(d, cname.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } == 0;
+    let mut st: sys::stat = unsafe { std::mem::zeroed() };
+    let exists = unsafe { sys::fstatat(d, cname.as_ptr(), &mut st, sys::AT_SYMLINK_NOFOLLOW) } == 0;
     if let Some(b) = basis {
         let current = if exists {
             // SAFETY: valid descriptor and C string; result checked.
-            let fd = unsafe { libc::openat(d, cname.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+            let fd = unsafe { sys::openat(d, cname.as_ptr(), sys::O_RDONLY | sys::O_NOFOLLOW | sys::O_CLOEXEC) };
             if fd < 0 {
                 None
             } else {
@@ -277,7 +278,7 @@ fn write_text_full(
         }
     }
     let tmp = cstr(&format!(".{name}.onedesk-{}.tmp", crate::util::new_id())).map_err(internal)?;
-    let mut mode = if exists && (st.st_mode & libc::S_IFMT) == libc::S_IFREG { st.st_mode & 0o7777 } else { 0o644 };
+    let mut mode = if exists && (st.st_mode & sys::S_IFMT) == sys::S_IFREG { st.st_mode & 0o7777 } else { 0o644 };
     if executable {
         // Execute where there is read.
         mode |= (mode & 0o444) >> 2;
@@ -285,11 +286,11 @@ fn write_text_full(
     let res = (|| -> std::io::Result<()> {
         // SAFETY: valid descriptor and C string; result checked.
         let fd = unsafe {
-            libc::openat(
+            sys::openat(
                 d,
                 tmp.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                libc::c_uint::from(mode),
+                sys::O_WRONLY | sys::O_CREAT | sys::O_EXCL | sys::O_NOFOLLOW | sys::O_CLOEXEC,
+                sys::c_uint::from(mode),
             )
         };
         if fd < 0 {
@@ -300,21 +301,21 @@ fn write_text_full(
         if executable {
             // Exactly that mode, whatever the umask.
             // SAFETY: valid descriptor we own.
-            if unsafe { libc::fchmod(f.as_raw_fd(), mode) } != 0 {
+            if unsafe { sys::fchmod(f.as_raw_fd(), mode) } != 0 {
                 return Err(std::io::Error::last_os_error());
             }
         }
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         // SAFETY: both names are relative to the same pinned folder.
-        if unsafe { libc::renameat(d, tmp.as_ptr(), d, cname.as_ptr()) } != 0 {
+        if unsafe { sys::renameat(d, tmp.as_ptr(), d, cname.as_ptr()) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
         Ok(())
     })();
     if let Err(e) = res {
         // SAFETY: valid descriptor and C string.
-        unsafe { libc::unlinkat(d, tmp.as_ptr(), 0) };
+        unsafe { sys::unlinkat(d, tmp.as_ptr(), 0) };
         return Err(internal(e));
     }
     Ok((p, crate::util::sha256_hex(text.as_bytes())))
@@ -347,20 +348,20 @@ pub fn part_file(grants: &[PathBuf], raw: &str, overwrite: bool) -> KResult<Part
     let d = dirfd.as_raw_fd();
     let cname = cstr(&name).map_err(internal)?;
     // SAFETY: zeroed `stat` is a valid out-parameter; `d` and `cname` are valid.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    let exists = unsafe { libc::fstatat(d, cname.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } == 0;
+    let mut st: sys::stat = unsafe { std::mem::zeroed() };
+    let exists = unsafe { sys::fstatat(d, cname.as_ptr(), &mut st, sys::AT_SYMLINK_NOFOLLOW) } == 0;
     if exists && !overwrite {
         return Err(err_p(ErrorCode::Conflict, &[("reason", "exists")]));
     }
-    if exists && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+    if exists && (st.st_mode & sys::S_IFMT) == sys::S_IFDIR {
         return Err(invalid("notFile"));
     }
     // Review #6: an overwritten file keeps its permissions (like `writeText`).
-    let mode = if exists && (st.st_mode & libc::S_IFMT) == libc::S_IFREG { st.st_mode & 0o7777 } else { 0o644 };
+    let mode = if exists && (st.st_mode & sys::S_IFMT) == sys::S_IFREG { st.st_mode & 0o7777 } else { 0o644 };
     let tmp = cstr(&format!(".{name}.part-{}", crate::util::new_id())).map_err(internal)?;
     // SAFETY: valid descriptor and C string; result checked.
     let fd = unsafe {
-        libc::openat(d, tmp.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, libc::c_uint::from(mode))
+        sys::openat(d, tmp.as_ptr(), sys::O_WRONLY | sys::O_CREAT | sys::O_EXCL | sys::O_NOFOLLOW | sys::O_CLOEXEC, sys::c_uint::from(mode))
     };
     if fd < 0 {
         return Err(internal(std::io::Error::last_os_error()));
@@ -370,7 +371,7 @@ pub fn part_file(grants: &[PathBuf], raw: &str, overwrite: bool) -> KResult<Part
     let part = PartFile { dir: dirfd, name: cname, tmp, path: p, file: Some(file), done: false };
     // Exactly that mode, whatever the process umask.
     // SAFETY: valid descriptor we own.
-    if unsafe { libc::fchmod(part.file.as_ref().expect("just opened").as_raw_fd(), mode) } != 0 {
+    if unsafe { sys::fchmod(part.file.as_ref().expect("just opened").as_raw_fd(), mode) } != 0 {
         return Err(internal(std::io::Error::last_os_error()));
     }
     Ok(part)
@@ -389,7 +390,7 @@ impl PartFile {
         let d = self.dir.as_raw_fd();
         // SAFETY: both names are relative to the same pinned folder.
         let r = if overwrite {
-            match unsafe { libc::renameat(d, self.tmp.as_ptr(), d, self.name.as_ptr()) } {
+            match unsafe { sys::renameat(d, self.tmp.as_ptr(), d, self.name.as_ptr()) } {
                 0 => Ok(()),
                 _ => Err(std::io::Error::last_os_error()),
             }
@@ -397,7 +398,7 @@ impl PartFile {
             rename_excl(d, &self.tmp, d, &self.name)
         };
         if let Err(e) = r {
-            return Err(if e.raw_os_error() == Some(libc::EEXIST) { err_p(ErrorCode::Conflict, &[("reason", "exists")]) } else { internal(e) });
+            return Err(if e.raw_os_error() == Some(sys::EEXIST) { err_p(ErrorCode::Conflict, &[("reason", "exists")]) } else { internal(e) });
         }
         self.done = true;
         Ok(())
@@ -409,7 +410,7 @@ impl Drop for PartFile {
         if !self.done {
             use std::os::fd::AsRawFd;
             // SAFETY: valid descriptor and C string.
-            unsafe { libc::unlinkat(self.dir.as_raw_fd(), self.tmp.as_ptr(), 0) };
+            unsafe { sys::unlinkat(self.dir.as_raw_fd(), self.tmp.as_ptr(), 0) };
         }
     }
 }
@@ -426,12 +427,12 @@ pub fn open_source(grants: &[PathBuf], raw: &str) -> KResult<(PathBuf, std::fs::
     let dirfd = open_dir_nofollow(dir).map_err(|_| outside_grant(raw))?;
     let cname = cstr(&name).map_err(internal)?;
     // SAFETY: valid descriptor and C string; result checked.
-    let fd = unsafe { libc::openat(dirfd.as_raw_fd(), cname.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK) };
+    let fd = unsafe { sys::openat(dirfd.as_raw_fd(), cname.as_ptr(), sys::O_RDONLY | sys::O_NOFOLLOW | sys::O_CLOEXEC | sys::O_NONBLOCK) };
     if fd < 0 {
         let e = std::io::Error::last_os_error();
         return Err(match e.raw_os_error() {
-            Some(libc::ENOENT) => not_found("path"),
-            Some(libc::ELOOP) => outside_grant(raw),
+            Some(sys::ENOENT) => not_found("path"),
+            Some(sys::ELOOP) => outside_grant(raw),
             _ => internal(e),
         });
     }
@@ -561,18 +562,18 @@ impl Pinned {
         let parent = p.parent().ok_or_else(|| invalid_params("path"))?;
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| invalid_params("path"))?;
         let dir = open_dir_nofollow(parent).map_err(|e| match e.raw_os_error() {
-            Some(libc::ENOENT) => not_found("path"),
+            Some(sys::ENOENT) => not_found("path"),
             _ => outside_grant(&p.display().to_string()),
         })?;
         Ok(Pinned { dir, name: cstr(&name).map_err(internal)?, path: p.to_path_buf() })
     }
 
     /// `lstat` of the entry (not following a link).
-    fn stat(&self) -> Option<libc::stat> {
+    fn stat(&self) -> Option<sys::stat> {
         use std::os::fd::AsRawFd;
         // SAFETY: zeroed `stat` is a valid out-parameter; descriptor and name are valid.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        (unsafe { libc::fstatat(self.dir.as_raw_fd(), self.name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } == 0).then_some(st)
+        let mut st: sys::stat = unsafe { std::mem::zeroed() };
+        (unsafe { sys::fstatat(self.dir.as_raw_fd(), self.name.as_ptr(), &mut st, sys::AT_SYMLINK_NOFOLLOW) } == 0).then_some(st)
     }
 
     /// Renames onto `to`; `excl`: fails with `EEXIST` if something is there (review #10).
@@ -582,7 +583,7 @@ impl Pinned {
             return rename_excl(self.dir.as_raw_fd(), &self.name, to.dir.as_raw_fd(), &to.name);
         }
         // SAFETY: valid descriptors and C strings.
-        let r = unsafe { libc::renameat(self.dir.as_raw_fd(), self.name.as_ptr(), to.dir.as_raw_fd(), to.name.as_ptr()) };
+        let r = unsafe { sys::renameat(self.dir.as_raw_fd(), self.name.as_ptr(), to.dir.as_raw_fd(), to.name.as_ptr()) };
         if r == 0 {
             Ok(())
         } else {
@@ -593,32 +594,27 @@ impl Pinned {
 
 /// Renames `from` (in folder `fd`) to `to` (in folder `td`), failing with `EEXIST` if something is there. Some volumes
 /// (exFAT, FAT, some network shares) cannot do that in one step (`ENOTSUP`): there it looks first, then renames.
-fn rename_excl(fd: libc::c_int, from: &std::ffi::CStr, td: libc::c_int, to: &std::ffi::CStr) -> std::io::Result<()> {
-    // SAFETY: valid descriptors and C strings.
-    #[cfg(target_os = "macos")]
-    let r = unsafe { libc::renameatx_np(fd, from.as_ptr(), td, to.as_ptr(), libc::RENAME_EXCL) };
-    // SAFETY: as above (Linux: `renameat2` with `RENAME_NOREPLACE`, `EINVAL` where the file system cannot).
-    #[cfg(target_os = "linux")]
-    let r = unsafe { libc::renameat2(fd, from.as_ptr(), td, to.as_ptr(), libc::RENAME_NOREPLACE) };
+fn rename_excl(fd: sys::c_int, from: &std::ffi::CStr, td: sys::c_int, to: &std::ffi::CStr) -> std::io::Result<()> {
+    let r = crate::platform::rename_noreplace(fd, from, td, to);
     if r == 0 {
         return Ok(());
     }
     let e = std::io::Error::last_os_error();
     match e.raw_os_error() {
-        Some(libc::ENOTSUP) | Some(libc::EINVAL) => rename_checked(fd, from, td, to),
+        Some(sys::ENOTSUP) | Some(sys::EINVAL) => rename_checked(fd, from, td, to),
         _ => Err(e),
     }
 }
 
 /// `rename_excl` where the volume cannot refuse an existing target itself: look, then rename.
-fn rename_checked(fd: libc::c_int, from: &std::ffi::CStr, td: libc::c_int, to: &std::ffi::CStr) -> std::io::Result<()> {
+fn rename_checked(fd: sys::c_int, from: &std::ffi::CStr, td: sys::c_int, to: &std::ffi::CStr) -> std::io::Result<()> {
     // SAFETY: zeroed `stat` is a valid out-parameter; descriptors and names are valid.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatat(td, to.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } == 0 {
-        return Err(std::io::Error::from_raw_os_error(libc::EEXIST));
+    let mut st: sys::stat = unsafe { std::mem::zeroed() };
+    if unsafe { sys::fstatat(td, to.as_ptr(), &mut st, sys::AT_SYMLINK_NOFOLLOW) } == 0 {
+        return Err(std::io::Error::from_raw_os_error(sys::EEXIST));
     }
     // SAFETY: valid descriptors and C strings.
-    if unsafe { libc::renameat(fd, from.as_ptr(), td, to.as_ptr()) } == 0 {
+    if unsafe { sys::renameat(fd, from.as_ptr(), td, to.as_ptr()) } == 0 {
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
@@ -644,19 +640,19 @@ fn copy_pinned(src: &Pinned, dst: &Pinned) -> std::io::Result<()> {
     use std::os::fd::{AsRawFd, FromRawFd};
     let st = src.stat().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
     let (sd, dd) = (src.dir.as_raw_fd(), dst.dir.as_raw_fd());
-    match st.st_mode & libc::S_IFMT {
-        libc::S_IFLNK => {
+    match st.st_mode & sys::S_IFMT {
+        sys::S_IFLNK => {
             let target = std::fs::read_link(&src.path)?;
             let t = cstr(&target.to_string_lossy()).map_err(std::io::Error::other)?;
             // SAFETY: valid C strings and descriptor.
-            if unsafe { libc::symlinkat(t.as_ptr(), dd, dst.name.as_ptr()) } != 0 {
+            if unsafe { sys::symlinkat(t.as_ptr(), dd, dst.name.as_ptr()) } != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
         }
-        libc::S_IFDIR => {
+        sys::S_IFDIR => {
             // SAFETY: valid descriptor and C string.
-            if unsafe { libc::mkdirat(dd, dst.name.as_ptr(), st.st_mode & 0o7777) } != 0 {
+            if unsafe { sys::mkdirat(dd, dst.name.as_ptr(), st.st_mode & 0o7777) } != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             for e in std::fs::read_dir(&src.path)? {
@@ -665,9 +661,9 @@ fn copy_pinned(src: &Pinned, dst: &Pinned) -> std::io::Result<()> {
             }
             Ok(())
         }
-        libc::S_IFREG => {
+        sys::S_IFREG => {
             // SAFETY: valid descriptors and C strings; results checked.
-            let fi = unsafe { libc::openat(sd, src.name.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+            let fi = unsafe { sys::openat(sd, src.name.as_ptr(), sys::O_RDONLY | sys::O_NOFOLLOW | sys::O_CLOEXEC) };
             if fi < 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -675,7 +671,7 @@ fn copy_pinned(src: &Pinned, dst: &Pinned) -> std::io::Result<()> {
             let mut input = unsafe { std::fs::File::from_raw_fd(fi) };
             let mode = st.st_mode & 0o7777;
             let fo = unsafe {
-                libc::openat(dd, dst.name.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, libc::c_uint::from(mode))
+                sys::openat(dd, dst.name.as_ptr(), sys::O_WRONLY | sys::O_CREAT | sys::O_EXCL | sys::O_NOFOLLOW | sys::O_CLOEXEC, sys::c_uint::from(mode))
             };
             if fo < 0 {
                 return Err(std::io::Error::last_os_error());
@@ -684,7 +680,7 @@ fn copy_pinned(src: &Pinned, dst: &Pinned) -> std::io::Result<()> {
             let mut out = unsafe { std::fs::File::from_raw_fd(fo) };
             std::io::copy(&mut input, &mut out)?;
             // SAFETY: valid descriptor.
-            unsafe { libc::fchmod(out.as_raw_fd(), mode) };
+            unsafe { sys::fchmod(out.as_raw_fd(), mode) };
             Ok(())
         }
         _ => Err(std::io::Error::other("not a file, folder or link")),
@@ -749,7 +745,7 @@ pub fn mkdir(grants: &[PathBuf], raw: &str, recursive: bool) -> KResult<Entry> {
             p.push(n);
             let pin = Pinned::new(&p)?;
             // SAFETY: valid descriptor and C string.
-            if unsafe { libc::mkdirat(std::os::fd::AsRawFd::as_raw_fd(&pin.dir), pin.name.as_ptr(), 0o755) } != 0 {
+            if unsafe { sys::mkdirat(std::os::fd::AsRawFd::as_raw_fd(&pin.dir), pin.name.as_ptr(), 0o755) } != 0 {
                 return Err(io_err(std::io::Error::last_os_error()));
             }
         }
@@ -758,7 +754,7 @@ pub fn mkdir(grants: &[PathBuf], raw: &str, recursive: bool) -> KResult<Entry> {
         let (p, _) = resolve_entry(grants, raw)?;
         let pin = Pinned::new(&p)?;
         // SAFETY: valid descriptor and C string.
-        if unsafe { libc::mkdirat(std::os::fd::AsRawFd::as_raw_fd(&pin.dir), pin.name.as_ptr(), 0o755) } != 0 {
+        if unsafe { sys::mkdirat(std::os::fd::AsRawFd::as_raw_fd(&pin.dir), pin.name.as_ptr(), 0o755) } != 0 {
             return Err(io_err(std::io::Error::last_os_error()));
         }
         p
@@ -778,7 +774,7 @@ enum Plan {
 /// Where `copy`/`move` write, after the conflict rule.
 fn target(grants: &[PathBuf], src: &Pinned, dst: &Path, dst_root: bool, conflict: Conflict, is_move: bool) -> KResult<Plan> {
     let st = src.stat().ok_or_else(|| not_found("path"))?;
-    let src_dir = st.st_mode & libc::S_IFMT == libc::S_IFDIR;
+    let src_dir = st.st_mode & sys::S_IFMT == sys::S_IFDIR;
     if src.path == dst || (src_dir && dst.starts_with(&src.path)) {
         return Err(invalid("intoItself"));
     }
@@ -854,7 +850,7 @@ pub fn move_to(grants: &[PathBuf], from: &str, to: &str, conflict: Conflict) -> 
     };
     match sp.rename(&t, excl) {
         Ok(()) => {}
-        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+        Err(e) if e.raw_os_error() == Some(sys::EXDEV) => {
             if let Err(e) = copy_pinned(&sp, &t) {
                 if e.kind() != std::io::ErrorKind::AlreadyExists {
                     let _ = remove_any(&t.path);
@@ -863,7 +859,7 @@ pub fn move_to(grants: &[PathBuf], from: &str, to: &str, conflict: Conflict) -> 
             }
             remove_any(&src).map_err(io_err)?;
         }
-        Err(e) if e.raw_os_error() == Some(libc::EEXIST) => return Err(err_p(ErrorCode::Conflict, &[("reason", "exists")])),
+        Err(e) if e.raw_os_error() == Some(sys::EEXIST) => return Err(err_p(ErrorCode::Conflict, &[("reason", "exists")])),
         Err(e) => return Err(io_err(e)),
     }
     Ok((src, Some(t.path), dst))
@@ -880,31 +876,9 @@ pub fn trash(grants: &[PathBuf], raw: &str, trash: Option<&Path>) -> KResult<(Pa
         return Err(not_found("path"));
     }
     match trash {
-        None => trash_system(&src).map(|dst| (src, dst)),
+        None => crate::platform::trash(&src).map(|dst| (src, dst)),
         Some(t) => trash_into(&src, t).map(|dst| (src, dst)),
     }
-}
-
-#[cfg(target_os = "macos")]
-/// `NSFileManager trashItemAtURL:resultingItemURL:error:` — the way Finder does it ("Put Back"
-/// works), and it needs no access to `~/.Trash` itself (a process without Full Disk Access gets
-/// `EPERM` there, round 17 coordinator report).
-fn trash_system(src: &Path) -> KResult<PathBuf> {
-    use objc2_foundation::{NSFileManager, NSString, NSURL};
-    objc2::rc::autoreleasepool(|_| {
-        let url = NSURL::fileURLWithPath(&NSString::from_str(&src.display().to_string()));
-        let mut out: Option<objc2::rc::Retained<NSURL>> = None;
-        match NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, Some(&mut out)) {
-            Ok(()) => Ok(out.and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())).unwrap_or_default()),
-            Err(e) => Err(trash_error(e.code() as i64, e.localizedDescription().to_string())),
-        }
-    })
-}
-
-/// No system Trash the kernel knows how to use outside macOS yet (Linux).
-#[cfg(not(target_os = "macos"))]
-fn trash_system(_src: &Path) -> KResult<PathBuf> {
-    Err(invalid("trashUnavailable"))
 }
 
 /// Cocoa error codes of `trashItemAtURL:` to the kernel's (never "another volume" for a refusal).
@@ -925,7 +899,7 @@ pub fn trash_error(code: i64, text: String) -> onedesk_protocol::ProtocolError {
 /// The test Trash: a rename into `trash`. Errors say what happened: another volume is
 /// `trashUnavailable`, a folder it may not use is `denied/trashDenied`.
 fn trash_into(src: &Path, trash: &Path) -> KResult<PathBuf> {
-    let refused = |e: &std::io::Error| matches!(e.raw_os_error(), Some(libc::EPERM) | Some(libc::EACCES));
+    let refused = |e: &std::io::Error| matches!(e.raw_os_error(), Some(sys::EPERM) | Some(sys::EACCES));
     let trash = std::fs::canonicalize(trash).map_err(|e| if refused(&e) { denied("trashDenied") } else { invalid("trashUnavailable") })?;
     if !trash.is_dir() {
         return Err(invalid("trashUnavailable"));
@@ -944,10 +918,10 @@ fn trash_into(src: &Path, trash: &Path) -> KResult<PathBuf> {
         };
         match sp.rename(&dp, true) {
             Ok(()) => return Ok(dst),
-            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => return Err(invalid("trashUnavailable")),
+            Err(e) if e.raw_os_error() == Some(sys::EXDEV) => return Err(invalid("trashUnavailable")),
             Err(e) if refused(&e) => return Err(denied("trashDenied")),
             // Taken meanwhile: pick another name.
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => continue,
+            Err(e) if e.raw_os_error() == Some(sys::EEXIST) => continue,
             Err(e) => return Err(io_err(e)),
         }
     }
@@ -962,11 +936,11 @@ pub fn remove(grants: &[PathBuf], raw: &str) -> KResult<PathBuf> {
     }
     let pin = Pinned::new(&p)?;
     let st = pin.stat().ok_or_else(|| not_found("path"))?;
-    if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+    if st.st_mode & sys::S_IFMT == sys::S_IFDIR {
         std::fs::remove_dir_all(&p).map_err(io_err)?;
     } else {
         // SAFETY: valid descriptor and C string.
-        if unsafe { libc::unlinkat(std::os::fd::AsRawFd::as_raw_fd(&pin.dir), pin.name.as_ptr(), 0) } != 0 {
+        if unsafe { sys::unlinkat(std::os::fd::AsRawFd::as_raw_fd(&pin.dir), pin.name.as_ptr(), 0) } != 0 {
             return Err(io_err(std::io::Error::last_os_error()));
         }
     }
@@ -1292,7 +1266,7 @@ mod tests {
         // Someone else's file appears after the check.
         std::fs::write(s.grant.join("late.txt"), "theirs").unwrap();
         assert_eq!(copy_pinned(&src, &dst).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(src.rename(&dst, true).unwrap_err().raw_os_error(), Some(libc::EEXIST));
+        assert_eq!(src.rename(&dst, true).unwrap_err().raw_os_error(), Some(sys::EEXIST));
         assert_eq!(std::fs::read_to_string(s.grant.join("late.txt")).unwrap(), "theirs");
         assert_eq!(std::fs::read_to_string(s.grant.join("in.txt")).unwrap(), "inside");
         // A parent swapped for a link after pinning: the rename stays in the real folder.
@@ -1369,7 +1343,7 @@ mod tests {
         let d = dir.as_raw_fd();
         let (a, b, taken) = (cstr("a").unwrap(), cstr("b").unwrap(), cstr("taken").unwrap());
         let e = rename_checked(d, &a, d, &taken).unwrap_err();
-        assert_eq!(e.raw_os_error(), Some(libc::EEXIST));
+        assert_eq!(e.raw_os_error(), Some(sys::EEXIST));
         assert_eq!(std::fs::read_to_string(tmp.path().join("taken")).unwrap(), "t");
         rename_checked(d, &a, d, &b).unwrap();
         assert_eq!(std::fs::read_to_string(tmp.path().join("b")).unwrap(), "a");

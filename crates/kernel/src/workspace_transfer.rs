@@ -421,18 +421,6 @@ fn depth_first(rows: Vec<(Row, Option<String>)>) -> Vec<(Row, Option<String>)> {
 }
 
 impl Inner {
-    /// The data folder (the workspace folder, the data root above `workspaces/`, the plugins folder):
-    /// nothing is exported into it (§3.5).
-    pub(crate) fn data_roots(&self) -> Vec<PathBuf> {
-        let mut out = vec![self.ws.dir.clone(), self.registry.root().to_path_buf()];
-        if let Some(parent) = self.ws.dir.parent() {
-            if parent.file_name().is_some_and(|n| n == "workspaces") {
-                out.extend(parent.parent().map(Path::to_path_buf));
-            }
-        }
-        out.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).collect()
-    }
-
     /// An absolute path whose parent exists, outside the data folder; returns it with the parent
     /// resolved (links followed).
     pub(crate) fn outside_path(&self, raw: &str) -> KResult<PathBuf> {

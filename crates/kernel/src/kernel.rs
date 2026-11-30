@@ -84,21 +84,9 @@ impl std::fmt::Debug for Opener {
 }
 
 impl Opener {
-    /// `/usr/bin/open <path>` or `/usr/bin/open -R <path>` (the path is absolute: never an option).
+    /// The system's way of opening a file or showing it in its folder (stage 4 §16.3: the platform layer).
     pub fn system() -> Opener {
-        Opener(Arc::new(|path, reveal| {
-            let mut c = std::process::Command::new("/usr/bin/open");
-            if reveal {
-                c.arg("-R");
-            }
-            c.arg(path).env_clear().stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-            let mut child = c.spawn().map_err(|e| e.to_string())?;
-            // Reaped in the background; `open` returns at once.
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            Ok(())
-        }))
+        Opener(Arc::new(crate::platform::open_path))
     }
 
     /// Does nothing (tests that do not look).
@@ -207,6 +195,7 @@ pub(crate) struct Inner {
     /// Round 17 (D430): plugin warnings already written (each once).
     pub(crate) warned: Mutex<std::collections::HashSet<String>>,
     /// Round 19: rate-limit memory of the AI clients.
+    #[cfg(feature = "mcp")]
     pub(crate) mcp: crate::ai_tools::McpState,
     /// D484 §16: blobs each client has put and may read before any resource uses them.
     pub(crate) blob_pending: Mutex<HashMap<String, std::collections::HashSet<String>>>,
@@ -311,6 +300,7 @@ impl Kernel {
             state_queries: AtomicU64::new(0),
             languages_seen: Mutex::new(None),
             warned: Mutex::new(Default::default()),
+            #[cfg(feature = "mcp")]
             mcp: Default::default(),
             blob_pending: Default::default(),
             embed_cache: Default::default(),
@@ -383,14 +373,25 @@ impl Kernel {
     /// `request` for the actor the envelope names (`ai:<client>`; round 19). A kernel started
     /// with `ai_only` takes every request as that AI client's, whatever the envelope says.
     pub async fn request_as(&self, actor: Option<&str>, client: Option<String>, method: &str, params: Value) -> KResult<Value> {
-        let ai = match (&self.inner.cfg.ai_only, actor) {
-            (Some(name), _) => Some(crate::ai_tools::clean_client(name)),
-            (None, Some(a)) => Some(crate::ai_tools::ai_client(a)?),
-            (None, None) => None,
-        };
-        match ai {
-            Some(c) => self.inner.ai_request(&c, client, method, params).await,
-            None => self.inner.handle(client, method, params).await,
+        #[cfg(feature = "mcp")]
+        {
+            let ai = match (&self.inner.cfg.ai_only, actor) {
+                (Some(name), _) => Some(crate::ai_tools::clean_client(name)),
+                (None, Some(a)) => Some(crate::ai_tools::ai_client(a)?),
+                (None, None) => None,
+            };
+            match ai {
+                Some(c) => self.inner.ai_request(&c, client, method, params).await,
+                None => self.inner.handle(client, method, params).await,
+            }
+        }
+        // Stage 4 §16: without the AI tools module no AI client is served.
+        #[cfg(not(feature = "mcp"))]
+        {
+            if self.inner.cfg.ai_only.is_some() || actor.is_some() {
+                return Err(err_p(ErrorCode::Unsupported, &[("method", method)]));
+            }
+            self.inner.handle(client, method, params).await
         }
     }
 
@@ -549,7 +550,11 @@ impl Inner {
         };
         // Round 6 (D335): what the command does to the resources it touches.
         let change: Option<&'static str> = match &cmd {
-            Command::Create(_) | Command::Import(_) | Command::Propose(_) | Command::ReceiveLetter(_) => Some("created"),
+            Command::Create(_) | Command::Propose(_) => Some("created"),
+            #[cfg(feature = "transfer")]
+            Command::Import(_) => Some("created"),
+            #[cfg(feature = "letters")]
+            Command::ReceiveLetter(_) => Some("created"),
             // D487 §29: created, updated or deleted, per row.
             Command::Review { .. } => Some("upserted"),
             Command::Update { .. }
@@ -565,11 +570,16 @@ impl Inner {
             // Round 16: created (rev 1) or updated, per row.
             Command::Upsert { .. } => Some("upserted"),
             // D487 §21: a copy's rows made (rev 1) or brought up to date.
+            #[cfg(feature = "packages")]
             Command::ImportPackage(_) => Some("upserted"),
             _ => None,
         };
         let plugin_state = matches!(&cmd, Command::Update { .. } | Command::Create(_) | Command::Grant { .. });
-        let deletion = matches!(&cmd, Command::Delete { .. } | Command::Undelete { .. } | Command::Purge { .. } | Command::Upsert { .. } | Command::ImportPackage(_));
+        #[cfg(feature = "packages")]
+        let package = matches!(&cmd, Command::ImportPackage(_));
+        #[cfg(not(feature = "packages"))]
+        let package = false;
+        let deletion = package || matches!(&cmd, Command::Delete { .. } | Command::Undelete { .. } | Command::Purge { .. } | Command::Upsert { .. });
         let audited = !matches!(&cmd, Command::Meta { .. } | Command::UiSet { .. });
         // D307: hosts a resource grants before the change, to audit newly granted ones after it.
         // Review #10: every path that can bring an address back (restore, undelete, upgrade, undo)
@@ -612,7 +622,9 @@ impl Inner {
                     .unwrap_or_default(),
                 )
             }
+            #[cfg(feature = "transfer")]
             Command::Import(plan) => Some(plan.items.iter().filter(|i| i.update).map(|i| i.id.clone()).collect()),
+            #[cfg(feature = "packages")]
             Command::ImportPackage(plan) => Some(plan.pkg.resources.iter().map(|r| r.id.clone()).collect()),
             _ => None,
         };
@@ -688,6 +700,7 @@ impl Inner {
                 to_value(HelloResult { protocol: PROTOCOL_VERSION.into(), workspace: self.info() })
             }
             M::WORKSPACE_INFO => to_value(self.info()),
+            #[cfg(feature = "mcp")]
             onedesk_protocol::method19::MCP_STATUS => to_value(self.mcp_status()?),
             onedesk_protocol::method19::RESOURCE_SET_AI_VISIBLE => to_value(self.set_ai_visible(parse(params)?).await?),
             // Round 19: the AI's tools are for the AI actor only.
@@ -766,12 +779,14 @@ impl Inner {
                 if crate::blobs::METHODS.contains(&m) {
                     return self.handle_blobs(client, m, params).await;
                 }
+                #[cfg(feature = "packages")]
                 if crate::packages::METHODS.contains(&m) {
                     return self.handle_packages(m, params).await;
                 }
                 if crate::proposals::METHODS.contains(&m) {
                     return self.handle_proposals(m, params).await;
                 }
+                #[cfg(feature = "letters")]
                 if crate::letters::METHODS.contains(&m) {
                     return self.handle_letters(m, params).await;
                 }
@@ -1018,16 +1033,16 @@ impl Inner {
             state,
             state_reason,
             // D487 §21 (K9): a read-only copy of a published subtree.
-            origin: if r.origin == crate::packages::ORIGIN_COPY { Origin::Subscribed } else { Origin::Original },
+            origin: if r.origin == crate::store::ORIGIN_COPY { Origin::Subscribed } else { Origin::Original },
             origin_ref: r.origin_ref.clone(),
             location,
             favorite: self.read(|c| store::is_favorite(c, &r.id))?,
             deleted: r.deleted_at.is_some(),
-            read_only: r.origin == crate::packages::ORIGIN_COPY || self.stamped(&r.id)?,
+            read_only: r.origin == crate::store::ORIGIN_COPY || self.stamped(&r.id)?,
             rev: r.rev,
             plugin_version: r.plugin_version.clone(),
-            copy: if r.origin == crate::packages::ORIGIN_COPY { self.copy_info(r.origin_ref.as_deref())? } else { None },
-            starter: if r.origin == crate::packages::ORIGIN_STARTER { self.starter_info(r.origin_ref.as_deref()) } else { None },
+            copy: self.copy_of_row(r)?,
+            starter: self.starter_of_row(r),
             stamps: self.stamps_of(&r.id)?,
             stamp_log: self.stamp_log_of(&r.id)?,
             created_at: r.created_at,
@@ -1275,7 +1290,7 @@ impl Inner {
         del.separator_before = Some(true);
         menu.push(del);
         // D487 §21 (K9): a read-only copy takes nothing in; only its root moves; the root is marked with a lock.
-        let copy = r.origin == crate::packages::ORIGIN_COPY;
+        let copy = r.origin == crate::store::ORIGIN_COPY;
         let copy_root = copy && r.origin_ref.as_deref() == Some(r.id.as_str());
         Ok(TreeNode {
             key: r.id.clone(),
@@ -1883,6 +1898,30 @@ fn read_js_files(dir: &Path) -> Result<HashMap<String, String>, String> {
         }
     }
     Ok(out)
+}
+
+impl Inner {
+    /// `resource.setAiVisible` (the user's). In every build: whether the AI may see a page is the page's own setting,
+    /// kept and synced with it (stage 4 §16.2), whether or not this build has the AI's tools.
+    pub(crate) async fn set_ai_visible(&self, p: SetAiVisibleParams) -> KResult<SetAiVisibleResult> {
+        let row = self.live_row(&p.id)?;
+        if self.hidden_tree(&row) || !self.in_stored_tree(&row) {
+            return Err(not_found("resource"));
+        }
+        let mut ids = vec![row.id.clone()];
+        if p.with_children == Some(true) {
+            let mut todo = vec![row.id.clone()];
+            while let Some(id) = todo.pop() {
+                let kids = self.read(|c| crate::store::children(c, row.tree.as_deref().unwrap_or(""), Some(&id), 0, u32::MAX))?;
+                for k in kids {
+                    ids.push(k.id.clone());
+                    todo.push(k.id);
+                }
+            }
+        }
+        let out = self.execute(Actor::User, crate::pipeline::Command::AiVisible { ids, visible: p.visible }).await?;
+        Ok(SetAiVisibleResult { changed: out.rows.len() as u32 })
+    }
 }
 
 #[cfg(test)]

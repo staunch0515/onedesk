@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables))]
 //! Round 9 (docs/handoff/round9-plan.md §8): the manifest cache `plugins/.index` (D364), idle
 //! runtimes (D365), `ctx.host` valid only on its own invocation (D366), and the small fixes of
 //! §6 (D367–D368). Every plugin is generated into a temporary folder; HTTP goes to a local
@@ -651,6 +652,7 @@ async fn copy_cmd(c: &Client, id: &str) -> Value {
     serde_json::from_str(effects[0]["text"].as_str().unwrap()).unwrap()
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_kept_ctx_host_works_only_for_its_own_invocation() {
     let w = world_cfg(
@@ -766,6 +768,7 @@ async fn a_shared_promise_continues_as_the_invocation_that_settled_it() {
     assert_eq!(out(&wait_run(c, &id).await), json!("staleContext"));
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_runs_at_once_keep_their_own_progress_and_writes() {
     let w = world_cfg(|r| { pkg(r, "t.ctx", "0.1.0", ctx_manifest(), CTX_MAIN); }, |c| c.action_timeout = Duration::from_secs(20)).await;
@@ -881,6 +884,7 @@ async fn fix_world() -> F {
     F { w, port, grant, outside }
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelled_and_timed_out_transfers_are_audited() {
     let f = fix_world().await;
@@ -922,6 +926,7 @@ async fn cancelled_and_timed_out_transfers_are_audited() {
     assert!(errors.iter().all(|r| r == "error"), "{errors:?}");
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refusals_name_the_path_and_the_layer() {
     let f = fix_world().await;
@@ -961,6 +966,7 @@ async fn refusals_name_the_path_and_the_layer() {
     assert_eq!((out(&r)["params"]["layer"].as_str(), out(&r)["params"]["layerName"].as_str()), (Some(layer.as_str()), Some(layer_name.as_str())), "{r}");
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_request_names_the_host_not_the_address() {
     let f = fix_world().await;

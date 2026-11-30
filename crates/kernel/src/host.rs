@@ -62,7 +62,7 @@ pub fn external_url(raw: &str) -> KResult<String> {
     if raw.is_empty() || raw.len() > 4 * MAX_EXTERNAL_URL {
         return Err(bad());
     }
-    let u = reqwest::Url::parse(raw).map_err(|_| bad())?;
+    let u = url::Url::parse(raw).map_err(|_| bad())?;
     if u.as_str().len() > MAX_EXTERNAL_URL {
         return Err(bad());
     }
@@ -82,7 +82,7 @@ pub fn external_url(raw: &str) -> KResult<String> {
 /// The audit object of an external address: the host name (for `mailto:` the mail domain), never
 /// the path, query or the part before `@`.
 pub fn external_object(raw: &str) -> Option<String> {
-    let u = reqwest::Url::parse(raw.trim()).ok()?;
+    let u = url::Url::parse(raw.trim()).ok()?;
     if u.scheme() == "mailto" {
         let first = u.path().split(',').next().unwrap_or_default();
         let domain = first.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
@@ -186,11 +186,15 @@ impl Inner {
             // D487 §15 (K-j): sorting for a language.
             "util" if op == "collate" => self.host_collate(&args),
             // D487 §21 (K9, K10): a subtree published; withheld fields checked against fingerprints, or opened.
+            #[cfg(feature = "packages")]
             "packages" => self.host_packages(plugin, info, op, &args).await,
+            #[cfg(feature = "packages")]
             "sealed" => self.host_sealed(plugin, op, &args),
             // Stage 3 (§8.4): release lists written for a folder, and read.
+            #[cfg(feature = "listing")]
             "listing" => self.host_listing(plugin, info, op, &args).await,
             // D487 §35 (K19): letters sent and replied.
+            #[cfg(feature = "letters")]
             "letters" => self.host_letters(plugin, info, op, &args).await,
             // D487 §29 (K16): a proposal of changes, in the user's act — a run, a command, a page event; never an
             // event handler or a pure call (the user looks at it before anything is written).
@@ -207,19 +211,25 @@ impl Inner {
             }
             "resources" => self.host_resources(plugin, info, op, &args).await,
             // D487 §13 (K-g): a stored file written to a granted folder.
+            #[cfg(feature = "files")]
             "files" if op == "writeBlob" => self.host_write_blob(plugin, info, &args).await,
+            #[cfg(feature = "files")]
             "files" if ROUND17_FILES.contains(&op) => self.host_files17(plugin, info, op, &args).await,
+            #[cfg(feature = "files")]
             "files" => self.host_files(plugin, op, &args).await,
             "ui" if op == "openExternal" => self.host_open_external(plugin, info, &args).await,
             "ui" => self.host_ui(info, op, &args),
             // D336: an event handler does what a page handler does, but no network and no programs.
             "network" if op == "request" && info.event => Err(denied("notInRun")),
+            #[cfg(feature = "network")]
             "network" if op == "request" => self.host_network(plugin, info, &args).await,
             // Round 18 (X16): the pump of `onChunk` (a run only; an event handler has no run).
             "network" if op == "output" => self.stream_poll(plugin, info, &args).await,
             "network" if op == "stop" => self.stream_stop(plugin, info, &args),
             "interfaces" => self.host_interfaces(plugin, info, op, &args).await,
+            #[cfg(feature = "process")]
             "process" => self.host_process(plugin, info, op, &args).await,
+            #[cfg(feature = "network")]
             "transfer" => self.host_transfer(plugin, info, op, &args).await,
             "secrets" if op == "get" => self.host_secret_get(plugin, info, &args).await,
             "params" => self.host_params(info, op, &args),
@@ -227,8 +237,10 @@ impl Inner {
             "storage" => self.host_storage(plugin, op, &args).await,
             "settings" => self.host_settings(plugin, op, &args),
             // D487 §37 (K20): a set of files checked as a plugin, built into a signed package.
+            #[cfg(feature = "plugin-dev")]
             "plugins" if op == "check" || op == "build" => self.host_plugin_files(plugin, info, op, &args).await,
             // D487 §37 (K21): a set of files run in an empty sandbox.
+            #[cfg(feature = "plugin-dev")]
             "code" => self.host_code(plugin, info, op, &args).await,
             "plugins" => self.host_plugins(plugin, info, op, &args).await,
             "util" if op == "sleep" => {
@@ -248,12 +260,18 @@ impl Inner {
             "runs" if op == "read" => self.host_runs_read(plugin, info, &args).await,
             "runs" if op == "latest" => self.host_runs_latest(plugin, info, &args).await,
             "pages" if op == "fields" => self.host_pages_fields(plugin, info, &args).await,
+            #[cfg(feature = "mcp")]
             "tools" => self.host_tools(plugin, info, op, &args).await,
             "runs" if op == "progress" => {
                 if let Some(run) = &info.run_id {
                     self.run_progress(run, args.get(0).and_then(Value::as_f64), args.get(1).and_then(Value::as_str).map(String::from)).await;
                 }
                 Ok(Value::Null)
+            }
+            // Stage 4 §16.2 (核-7): a module this kind of device does not have.
+            #[allow(unreachable_patterns)]
+            "packages" | "sealed" | "listing" | "letters" | "files" | "network" | "process" | "transfer" | "code" | "tools" | "plugins" => {
+                Err(err_p(ErrorCode::Unsupported, &[("method", method)]))
             }
             _ => Err(err_p(ErrorCode::UnknownMethod, &[("method", method)])),
         }
@@ -270,7 +288,11 @@ impl Inner {
                     // Never the path or query of the address (D380).
                     args.get(0).and_then(Value::as_str).and_then(external_object).unwrap_or_default()
                 } else if method == "network.request" {
-                    args.get(0).and_then(|o| o.get("url")).and_then(Value::as_str).and_then(crate::network::host_of).unwrap_or_default()
+                    #[cfg(feature = "network")]
+                    let host = args.get(0).and_then(|o| o.get("url")).and_then(Value::as_str).and_then(crate::network::host_of).unwrap_or_default();
+                    #[cfg(not(feature = "network"))]
+                    let host = String::new();
+                    host
                 } else {
                     args.get(0)
                         .and_then(|a| {
@@ -569,18 +591,20 @@ impl Inner {
     /// Round 16: a relative path — or an absolute one inside it — is the plugin's own folder
     /// `plugin-data/<id>/` (no `files` grant needed, as for `transfer`); never its `bin/`.
     /// `None`: an absolute path outside it (the granted folders decide).
+    #[cfg(feature = "files")]
     fn own_files(&self, plugin: &Plugin, raw: &str) -> KResult<Option<(Vec<PathBuf>, String)>> {
         let own = self.plugin_data_dir(&plugin.id)?.canonicalize().map_err(internal)?;
         let relative = !std::path::Path::new(raw).is_absolute();
         let abs = if relative { own.join(raw).display().to_string() } else { raw.to_string() };
         match crate::files::resolve(std::slice::from_ref(&own), &abs) {
-            Ok(real) if crate::carry::in_own_bin(&own, &real) => Err(denied("ownPrograms")),
+            Ok(real) if crate::plugin_dirs::in_own_bin(&own, &real) => Err(denied("ownPrograms")),
             Ok(_) => Ok(Some((vec![own], abs))),
             Err(e) if relative => Err(e),
             Err(_) => Ok(None),
         }
     }
 
+    #[cfg(feature = "files")]
     async fn host_files(&self, plugin: &Plugin, op: &str, args: &Value) -> KResult<Value> {
         let raw0 = args.get(0).and_then(Value::as_str).filter(|_| op != "roots");
         let own = match raw0 {
@@ -687,10 +711,12 @@ impl Inner {
     /// The folders one path of a `files.*` call may be in: the plugin's own folder (relative path,
     /// or absolute inside it) or the granted folders (never anything inside the data folder).
     /// Returns them and the path made absolute.
+    #[cfg(feature = "files")]
     pub(crate) fn files_scope_pub(&self, plugin: &Plugin, raw: &str) -> KResult<(Vec<PathBuf>, String)> {
         self.files_scope(plugin, raw)
     }
 
+    #[cfg(feature = "files")]
     fn files_scope(&self, plugin: &Plugin, raw: &str) -> KResult<(Vec<PathBuf>, String)> {
         if let Some(own) = self.own_files(plugin, raw)? {
             return Ok(own);
@@ -716,6 +742,7 @@ impl Inner {
 
     /// Round 17 (X18): `files.mkdir/copy/move/trash/remove/open/reveal/find` and the granted
     /// folder list (`addRoot/replaceRoot/removeRoot`).
+    #[cfg(feature = "files")]
     async fn host_files17(&self, plugin: &Plugin, info: &CallInfo, op: &str, args: &Value) -> KResult<Value> {
         // D336: an event handler reads, it does not change files or open anything.
         if info.event && op != "find" {

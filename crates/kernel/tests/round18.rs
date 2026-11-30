@@ -220,6 +220,7 @@ fn audit(env: &Env, op: &str) -> Vec<(String, String, String, String)> {
 
 /* ------------------------------------------------------------------ X16 */
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_streamed_answer_comes_block_by_block_and_never_cuts_a_character() {
     let (env, c, port, _) = net_world(Duration::from_secs(20)).await;
@@ -243,6 +244,7 @@ async fn a_streamed_answer_comes_block_by_block_and_never_cuts_a_character() {
     assert!(!a[0].2.contains("llo"), "no content in the audit: {a:?}");
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn partial_output_shows_while_it_streams() {
     let (_env, c, port, _) = net_world(Duration::from_secs(20)).await;
@@ -263,6 +265,7 @@ async fn partial_output_shows_while_it_streams() {
     assert!(seen.len() >= 2 && seen.first().unwrap().len() < seen.last().unwrap().len(), "growing text: {seen:?}");
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_error_status_keeps_its_first_8k_and_still_goes_to_the_callback() {
     let (_env, c, port, _) = net_world(Duration::from_secs(20)).await;
@@ -278,6 +281,7 @@ async fn an_error_status_keeps_its_first_8k_and_still_goes_to_the_callback() {
 
 /// D446: a server that closes in the middle of a chunked body ends the request at once, as a
 /// network error (not as a timeout after the idle limit).
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cut_stream_ends_at_once_as_a_network_error() {
     let (_env, c, port, _) = net_world(Duration::from_secs(20)).await;
@@ -290,6 +294,7 @@ async fn a_cut_stream_ends_at_once_as_a_network_error() {
 }
 
 /// D446: the same when the connection closes before any answer (so before a status line).
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_connection_closed_before_the_answer_ends_a_stream_at_once() {
     let (_env, c, port, _) = net_world(Duration::from_secs(20)).await;
@@ -300,6 +305,7 @@ async fn a_connection_closed_before_the_answer_ends_a_stream_at_once() {
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn silence_between_two_blocks_times_out() {
     let (_env, c, port, _) = net_world(Duration::from_secs(20)).await;
@@ -313,6 +319,7 @@ async fn silence_between_two_blocks_times_out() {
     assert_eq!(o["r"]["params"]["reason"], "timeout", "{o}");
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelling_the_run_drops_the_connection_at_once() {
     let (_env, c, port, st) = net_world(Duration::from_secs(20)).await;
@@ -334,6 +341,7 @@ async fn cancelling_the_run_drops_the_connection_at_once() {
     assert_eq!(finish(&c, &id).await["status"], "cancelled");
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_callback_that_throws_ends_the_request_with_its_error() {
     let (_env, c, port, st) = net_world(Duration::from_secs(20)).await;
@@ -348,6 +356,7 @@ async fn a_callback_that_throws_ends_the_request_with_its_error() {
     panic!("the connection stayed open");
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_secret_cut_between_two_blocks_is_still_scrubbed() {
     let (_env, c, port, _) = net_world(Duration::from_secs(20)).await;
@@ -358,6 +367,7 @@ async fn a_secret_cut_between_two_blocks_is_still_scrubbed() {
     assert!(!o.to_string().contains("topsecret"), "{o}");
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn max_bytes_stops_a_stream() {
     let (_env, c, port, st) = net_world(Duration::from_secs(20)).await;
@@ -367,6 +377,7 @@ async fn max_bytes_stops_a_stream() {
     let _ = st;
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streaming_is_for_actions_and_a_long_wait_does_not_spend_the_actions_budget() {
     // Action budget 1 s; a request that waits 2.5 s with a limit over 60 s does not use it up.
@@ -1186,6 +1197,7 @@ async fn a_clicked_result_action_runs_in_the_source_runs_environment() {
     assert_eq!(l[0]["disabledReason"], "readonly", "{l}");
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_error_body_is_scrubbed_before_it_is_cut_and_encodings_go_too() {
     let (env, c, port, _) = net_world(Duration::from_secs(20)).await;

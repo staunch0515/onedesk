@@ -27,8 +27,7 @@ use crate::sandbox::CallInfo;
 use crate::store::{self, Row, TREE_RESOURCES};
 use crate::util::*;
 
-/// `origin` of a read-only copy's rows (their `origin_ref` is the copy's root).
-pub const ORIGIN_COPY: &str = "subscribed";
+pub use crate::store::{ORIGIN_COPY, ORIGIN_STARTER};
 /// The largest package file read (images included).
 pub use onedesk_formats::package::MAX_PACKAGE_BYTES;
 const SEAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -47,8 +46,6 @@ pub struct PackagePlan {
     pub starter_of: Option<String>,
 }
 
-/// `origin` of a starter's rows (stage 3, 书-24): the reader's own, with where it came from.
-pub const ORIGIN_STARTER: &str = "starter";
 
 /// Stage 3 (书-24): a starter with ids of its own — every id, everywhere it appears (parents, fields that hold an id,
 /// links, withheld fields), replaced by a new one.
@@ -823,49 +820,7 @@ impl Inner {
 pub const METHODS: &[&str] = &[method5::PACKAGE_INSPECT, method5::PACKAGE_IMPORT];
 
 /// Whether `id` is a row of a read-only copy (and not its root).
-fn in_copy(conn: &Connection, id: &str) -> KResult<Option<Row>> {
-    Ok(store::get(conn, id)
-        .map_err(crate::pipeline::db_err)?
-        .filter(|r| r.origin == ORIGIN_COPY))
-}
-
-/// D487 §21 (K9): nothing writes inside a read-only copy but its import; the whole copy may be deleted (its root).
-pub fn guard_copy(conn: &Connection, cmd: &Command) -> KResult<()> {
-    let refuse = || Err(err_p(ErrorCode::Denied, &[("reason", "readOnlyCopy")]));
-    let is_root = |r: &Row| r.origin_ref.as_deref() == Some(r.id.as_str());
-    match cmd {
-        Command::Update { id, .. } | Command::Params { id, .. } | Command::Restore { id, .. } => {
-            if in_copy(conn, id)?.is_some() {
-                return refuse();
-            }
-        }
-        Command::Create(n) => {
-            if let Some(p) = &n.parent {
-                if in_copy(conn, p)?.is_some() {
-                    return refuse();
-                }
-            }
-        }
-        Command::Move { id, dest } => {
-            if in_copy(conn, id)?.is_some_and(|r| !is_root(&r)) {
-                return refuse();
-            }
-            let target = match dest {
-                crate::pipeline::MoveDest::Inside(Some(p)) => in_copy(conn, p)?,
-                crate::pipeline::MoveDest::Before(t) | crate::pipeline::MoveDest::After(t) => {
-                    in_copy(conn, t)?.filter(|r| !is_root(r))
-                }
-                _ => None,
-            };
-            if target.is_some() {
-                return refuse();
-            }
-        }
-        Command::Delete { id } if in_copy(conn, id)?.is_some_and(|r| !is_root(&r)) => return refuse(),
-        _ => {}
-    }
-    Ok(())
-}
+pub use crate::copies::guard_copy;
 
 impl Tx<'_> {
     /// D487 §21 (K9): a read-only copy made or brought up to date in one transaction — ids kept, everything below the

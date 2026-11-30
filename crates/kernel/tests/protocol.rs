@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables))]
 //! The protocol suite: the same test function runs in-process and over a Unix socket.
 
 mod common;
@@ -142,6 +143,7 @@ async fn suite(env: &Env, c: &Client) {
     assert_eq!(bad["error"], "invalid");
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn protocol_suite_in_process() {
     let env = open(&fixtures());
@@ -149,6 +151,7 @@ async fn protocol_suite_in_process() {
     suite(&env, &c).await;
 }
 
+#[cfg(feature = "socket")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn protocol_suite_over_socket() {
     let env = open(&fixtures());

@@ -389,6 +389,7 @@ async fn an_interface_is_reached_by_any_of_its_kinds_or_by_plugin_and_outside_a_
 
 /* ------------------------------------------------------------------ K-g */
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_used_blob_is_written_to_a_granted_folder_never_over_a_file() {
     let (env, c) = world().await;

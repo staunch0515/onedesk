@@ -3,7 +3,6 @@
 //! redirects followed by hand (≤ 5, each hop checked); no loopback or link-local address unless
 //! written out explicitly; every call audited, repeated ones per run counted.
 
-use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -32,7 +31,7 @@ pub const STREAM_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Round 18 (X16): how much of an error response a streamed `request` keeps as `body`.
 pub const STREAM_KEEP: usize = 8 * 1024;
 /// The configuration / environment parameter that narrows network access (§6.3).
-pub const ALLOW_PARAM: &str = "network.allow";
+pub const ALLOW_PARAM: &str = crate::policy::NETWORK_ALLOW;
 /// D316: the methods a plugin may use.
 pub const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 /// D316: connection-level headers the host sets, never the plugin.
@@ -76,12 +75,7 @@ impl Pattern {
 }
 
 /// `host:port` of a URL (port: the given one, or the scheme's default) — what a granting field grants.
-pub fn host_port_of(url: &str) -> Option<String> {
-    let u = reqwest::Url::parse(url.trim()).ok()?;
-    let host = u.host_str()?.trim_matches(['[', ']']).to_ascii_lowercase();
-    let port = u.port_or_known_default()?;
-    Some(format!("{host}:{port}"))
-}
+pub use crate::policy::host_port_of;
 
 /// Whether some pattern of `list` matches; `explicit` = an exact (non-wildcard) entry names it.
 fn match_list(list: &[String], host: &str, port: u16) -> (bool, bool) {
@@ -92,9 +86,7 @@ fn match_list(list: &[String], host: &str, port: u16) -> (bool, bool) {
 }
 
 /// A `network.allow` value: one pattern per line (commas also separate).
-pub fn allow_list(value: &str) -> Vec<String> {
-    value.split(['\n', ',']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
-}
+pub use crate::policy::allow_list;
 
 fn local_address(ip: IpAddr) -> bool {
     match ip {
@@ -408,16 +400,6 @@ impl Inner {
             }
         }
         Ok(out)
-    }
-
-    /// Hosts a resource body grants (its kind's `"grants": "network"` fields).
-    pub fn grant_hosts_of(&self, kind: &str, version: Option<&str>, body: &JsonMap) -> BTreeSet<String> {
-        let Some((_, k)) = self.registry.kind_at(kind, version) else { return BTreeSet::new() };
-        k.fields
-            .iter()
-            .filter(|(_, f)| f.grants.as_deref() == Some("network"))
-            .filter_map(|(n, _)| body.get(n).and_then(Value::as_str).and_then(host_port_of))
-            .collect()
     }
 
     /// The `network.allow` layers in force: configuration nodes, then the call's environment chain.

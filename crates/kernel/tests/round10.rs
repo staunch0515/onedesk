@@ -596,6 +596,7 @@ export default { activate(host) {
     assert_eq!(keys, (0..20000).map(|i| format!("n{i}")).collect::<Vec<_>>());
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread")]
 async fn table_outputs_keep_up_to_10000_rows_and_export_them_all() {
     let (env, c) = setup().await;

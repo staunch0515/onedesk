@@ -488,6 +488,7 @@ async fn review4_event_changes_are_limited_to_bound_fields() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg(feature = "socket")]
 async fn review5_oversized_input_draft_and_lines_are_refused() {
     let (env, c) = setup().await;
     let j = job(&c, "").await;

@@ -190,6 +190,7 @@ async fn history_keeps_old_images_purge_lets_them_go_and_unused_ones_go_after_a_
     assert_eq!(n, 0);
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread")]
 async fn export_and_import_carry_the_files() {
     let (env, c) = world().await;

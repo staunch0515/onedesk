@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables))]
 //! Round 15 (D413): `ctx.host.actions.call` — a plugin runs an action another plugin exports, as
 //! that plugin. Every refusal has a case. Plugins are generated into a temporary folder.
 
@@ -163,6 +164,7 @@ fn audit(env: &Env, op: &str) -> Vec<(String, String, String)> {
     st.query_map([op], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|r| r.unwrap()).collect()
 }
 
+#[cfg(all(feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_exported_action_runs_as_its_owner_with_its_secrets_and_resource() {
     let (env, c) = world().await;
@@ -184,6 +186,7 @@ async fn an_exported_action_runs_as_its_owner_with_its_secrets_and_resource() {
     assert_eq!(r["ok"]["resource"], rid.as_str(), "{r}");
 }
 
+#[cfg(all(feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_data_file_answer_is_handed_to_the_caller() {
     let (_env, c) = world().await;
@@ -256,6 +259,7 @@ async fn d417_kinds_version_range_and_budget() {
     assert_eq!(r["status"], "success", "{r}");
 }
 
+#[cfg(all(feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hand_over_takes_only_regular_files_and_unused_ones_are_removed() {
     let (env, c) = world().await;

@@ -91,15 +91,19 @@ impl Inner {
                 Err(e) => Err(e),
             },
             M5::PARAMS_KNOWN => to_value(crate::policy::known()),
+            #[cfg(feature = "transfer")]
             M5::WORKSPACE_EXPORT => match parse::<WorkspaceFolderParams>(params) {
                 Ok(p) => self.export(&p.folder).await.and_then(to_value),
                 Err(e) => Err(e),
             },
+            #[cfg(feature = "transfer")]
             M5::WORKSPACE_IMPORT_PREVIEW => parse::<WorkspaceFolderParams>(params).and_then(|p| self.import_preview(&p.folder)).and_then(to_value),
+            #[cfg(feature = "transfer")]
             M5::WORKSPACE_IMPORT => match parse::<ImportParams>(params) {
                 Ok(p) => self.import(p).await.and_then(to_value),
                 Err(e) => Err(e),
             },
+            #[cfg(feature = "transfer")]
             M5::RUN_EXPORT => match parse::<RunExportParams>(params) {
                 Ok(p) => self.run_export(p).await.and_then(to_value),
                 Err(e) => Err(e),

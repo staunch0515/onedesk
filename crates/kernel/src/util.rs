@@ -130,6 +130,14 @@ pub fn sha256_file(path: &std::path::Path) -> std::io::Result<String> {
     Ok(onedesk_formats::keys::hex(&h.finalize()))
 }
 
+/// The first `n` characters of `s`, and whether it was cut.
+pub(crate) fn cut_chars(s: &str, n: usize) -> (String, bool) {
+    if s.chars().count() <= n {
+        return (s.to_string(), false);
+    }
+    (s.chars().take(n).collect(), true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,4 +183,3 @@ mod tests {
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 }
-

@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables))]
 //! Round 17 (kernel): line tones and the terminal appearance (X10), program output by lines and
 //! partial run output (X17), the new `files.*` operations and the granted-folder list (X18), and
 //! fuzzy short words in search (X6). Plugins are generated into a temporary folder; the Trash and
@@ -293,6 +294,7 @@ async fn d430_provided_nodes_carry_their_checked_menu_draggable_and_accepts() {
 
 /* ------------------------------------------------------------------ X17 */
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn x17_output_comes_back_as_lines_marked_by_stream() {
     let w = world().await;
@@ -318,6 +320,7 @@ async fn x17_output_comes_back_as_lines_marked_by_stream() {
     assert_eq!(r["error"], "invalidParams");
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn x17_line_limit_and_timeout_end_the_program_at_once_and_keep_the_lines() {
     let w = world().await;
@@ -343,6 +346,7 @@ async fn x17_line_limit_and_timeout_end_the_program_at_once_and_keep_the_lines()
     assert!(summaries.iter().any(|s| s["stopped"] == "timeout"));
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn x17_cancelling_ends_the_program_at_once() {
     let w = world().await;
@@ -361,6 +365,7 @@ async fn x17_cancelling_ends_the_program_at_once() {
     assert!(t0.elapsed() < Duration::from_secs(4));
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn x17_partial_output_is_shown_while_running_and_gone_after() {
     let w = world().await;
@@ -399,6 +404,7 @@ async fn x17_partial_output_is_shown_while_running_and_gone_after() {
 
 /* ------------------------------------------------------------------ X18 */
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn x18_mkdir_copy_move_with_name_conflicts() {
     let w = world().await;
@@ -458,6 +464,7 @@ async fn x18_mkdir_copy_move_with_name_conflicts() {
     assert_eq!(std::fs::read_to_string(w.grant.join("from-own.txt")).unwrap(), "mine");
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn x18_trash_remove_open_reveal_and_find() {
     let w = world().await;
@@ -514,6 +521,7 @@ async fn x18_trash_remove_open_reveal_and_find() {
     assert_eq!(got, "denied/notInRun");
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn x18_granted_folders_are_added_listed_replaced_and_removed_with_audit() {
     let w = world().await;
@@ -561,6 +569,7 @@ async fn x18_granted_folders_are_added_listed_replaced_and_removed_with_audit() 
     assert_eq!(revoked, vec![("t.r17".to_string(), json!({ "folder": s(&second) }))]);
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn x18_pick_folder_effects_carry_replace() {
     let w = world().await;
@@ -572,6 +581,7 @@ async fn x18_pick_folder_effects_carry_replace() {
     assert_eq!(e.payload.unwrap(), json!({ "type": "pick-folder", "plugin": "t.r17", "replace": g }));
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn x18_write_text_can_make_executables_and_handle_name_conflicts() {
     use std::os::unix::fs::PermissionsExt;
@@ -595,6 +605,7 @@ async fn x18_write_text_can_make_executables_and_handle_name_conflicts() {
 
 /* ------------------------------------------------------------------ round 17 review */
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review1_open_never_runs_anything_and_only_in_granted_folders() {
     let w = world().await;
@@ -625,6 +636,7 @@ async fn review1_open_never_runs_anything_and_only_in_granted_folders() {
     assert_eq!(log, format!("open {}\nreveal {}\n", w.p("notes.txt"), w.p("Tool.app")));
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review2_a_case_only_rename_keeps_the_file() {
     let w = world().await;
@@ -645,6 +657,7 @@ async fn review2_a_case_only_rename_keeps_the_file() {
     assert_eq!(std::fs::read_to_string(w.grant.join("Readme.txt")).unwrap(), "keep me");
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review3_overwrite_remove_and_trash_never_take_a_granted_folder() {
     let w = world().await;
@@ -669,6 +682,7 @@ async fn review3_overwrite_remove_and_trash_never_take_a_granted_folder() {
     assert!(own.join("a.txt").exists());
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review5_output_without_newlines_is_cut_into_bounded_lines() {
     let w = world().await;
@@ -680,6 +694,7 @@ async fn review5_output_without_newlines_is_cut_into_bounded_lines() {
     assert_eq!(l.iter().map(|x| x["text"].as_str().unwrap().len()).sum::<usize>(), 300_000);
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review16_multi_line_secrets_are_scrubbed_by_line_and_tone_columns_are_checked() {
     let w = world().await;

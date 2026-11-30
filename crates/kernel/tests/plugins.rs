@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables))]
 //! Sandbox limits and host-capability permissions, through the protocol.
 
 mod common;
@@ -196,6 +197,7 @@ async fn files_setup() -> (Env, Client, std::path::PathBuf, std::path::PathBuf) 
     (env, c, grant, outside)
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread")]
 async fn host_files_outside_granted_folder_is_denied() {
     let (_env, c, grant, outside) = files_setup().await;
@@ -208,6 +210,7 @@ async fn host_files_outside_granted_folder_is_denied() {
     assert_eq!(std::fs::read_to_string(outside.join("secret.txt")).unwrap(), "outside");
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread")]
 async fn host_files_dotdot_is_denied() {
     let (_env, c, grant, outside) = files_setup().await;
@@ -218,6 +221,7 @@ async fn host_files_dotdot_is_denied() {
     assert!(!outside.join("new.txt").exists());
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread")]
 async fn host_files_symlink_pointing_outside_is_denied() {
     let (_env, c, grant, outside) = files_setup().await;
@@ -227,6 +231,7 @@ async fn host_files_symlink_pointing_outside_is_denied() {
     assert_eq!(std::fs::read_to_string(outside.join("secret.txt")).unwrap(), "outside");
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread")]
 async fn host_files_same_name_prefix_is_denied() {
     let (_env, c, grant, _outside) = files_setup().await;
@@ -235,6 +240,7 @@ async fn host_files_same_name_prefix_is_denied() {
     assert_eq!(c.probe("test.alpha", "files.stat", json!([p])).await["error"], "denied");
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread")]
 async fn host_files_without_manifest_request_is_denied() {
     let (env, c) = setup().await;
@@ -245,6 +251,7 @@ async fn host_files_without_manifest_request_is_denied() {
     }
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread")]
 async fn host_file_writes_are_audited_as_the_plugin() {
     let (env, c, grant, _) = files_setup().await;
@@ -273,6 +280,7 @@ fn audit_rows(env: &Env, stmt_text: &str) -> Vec<(String, String, String)> {
     st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|r| r.unwrap()).collect()
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread")]
 async fn refused_host_calls_are_audited() {
     let (env, c, _grant, outside) = files_setup().await;
@@ -313,6 +321,7 @@ async fn plugin_commands_cannot_return_consent_effects_or_bad_targets() {
     assert_eq!(run(ok.clone()).await.unwrap(), ok);
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn file_write_finished_after_call_timeout_is_still_audited() {
     let mut cfg = test_config();

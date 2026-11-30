@@ -154,6 +154,7 @@ impl Inner {
     }
 
     /// K-g: a stored file written to a granted folder (never over an existing file).
+    #[cfg(feature = "files")]
     pub(crate) async fn host_write_blob(&self, plugin: &Plugin, info: &CallInfo, args: &Value) -> KResult<Value> {
         if info.event {
             return Err(denied("notInRun"));

@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables))]
 //! D487 §29 (docs/redesign/book.md): proposals of changes (K16), a resource at a revision (K17), and the AI tools that
 //! read a structure and propose (`tree`, `read`, `propose`, `search.within`). Temporary folders only; a generic test
 //! plugin (the kernel knows no book).
@@ -111,6 +112,7 @@ async fn shelf(c: &Client) -> (String, String, String, String) {
     (root, a, b, d)
 }
 
+#[cfg(feature = "mcp")]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ai_reads_a_structure_and_proposes_nothing_is_written_until_accepted() {
     let (_env, c) = world(AI).await;
@@ -218,6 +220,7 @@ async fn an_ai_reads_a_structure_and_proposes_nothing_is_written_until_accepted(
     assert_eq!(code(&e), "invalid/proposalClosed");
 }
 
+#[cfg(feature = "mcp")]
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_proposal_may_not_touch() {
     let (_env, c) = world(AI).await;
@@ -253,6 +256,7 @@ async fn what_a_proposal_may_not_touch() {
     assert_eq!(c.ok("proposal.count", json!({})).await["pending"], 0);
 }
 
+#[cfg(feature = "mcp")]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_switch_and_who_may_propose() {
     let (_env, c) = world(&[("mcp.enabled", "true")]).await;
@@ -281,6 +285,7 @@ async fn the_switch_and_who_may_propose() {
     assert_eq!(e.code, ErrorCode::Denied);
 }
 
+#[cfg(feature = "mcp")]
 #[tokio::test(flavor = "multi_thread")]
 async fn when_the_original_changed_since() {
     let (_env, c) = world(AI).await;

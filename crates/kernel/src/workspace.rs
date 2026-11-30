@@ -1,5 +1,6 @@
 //! Workspace folder (kernel-design §3.1): `workspace.json`, `workspace.db` (WAL), the lock.
 
+use crate::platform::sys;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -135,7 +136,7 @@ pub fn read_info(dir: &Path) -> Option<WorkspaceFile> {
     use std::os::unix::fs::OpenOptionsExt;
     let f = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(sys::O_NOFOLLOW | sys::O_NONBLOCK)
         .open(dir.join(INFO_FILE))
         .ok()?;
     // Checked on the opened file, so it cannot be swapped between the check and the read.
@@ -529,7 +530,7 @@ mod tests {
         // A FIFO with no writer does not block.
         std::fs::remove_file(&info).unwrap();
         let c = std::ffi::CString::new(info.as_os_str().as_encoded_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert_eq!(unsafe { sys::mkfifo(c.as_ptr(), 0o600) }, 0);
         assert!(read_info(&ws_dir).is_none());
         assert_eq!(ws.current_name(), ws.name);
         // Opening the workspace with such a file neither hangs nor fails; the file is replaced by a real one.

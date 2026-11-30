@@ -1,3 +1,4 @@
+#![cfg(feature = "letters")]
 //! D487 §35 (docs/redesign/book.md, K19): letters and replies between workspaces — signed, addressed, put under a kind
 //! that takes letters with ids of their own, answered only by a recipient and only to the letter sent. Temporary folders
 //! and an in-memory keychain only; a generic test plugin (the kernel knows no homework, no memo).

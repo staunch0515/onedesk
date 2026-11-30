@@ -10,6 +10,7 @@
 //!   plugin's side polls (`process.output`), see the sandbox bootstrap.
 //! - `process.allow` narrows the names per configuration node and environment (D334).
 
+use crate::platform::sys;
 use std::collections::{HashMap, VecDeque};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -32,7 +33,7 @@ use crate::util::*;
 /// D331: where system programs are looked for, in this order. PATH is never read.
 pub const SYSTEM_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/opt/homebrew/bin"];
 /// D334: the allow list of program names (configuration and environment layers).
-pub const ALLOW_PARAM: &str = "process.allow";
+pub const ALLOW_PARAM: &str = crate::policy::PROCESS_ALLOW;
 pub const MAX_ARGS: usize = 256;
 pub const MAX_ARGS_BYTES: usize = 256 * 1024;
 pub const MAX_STDIN: usize = 8 * 1024 * 1024;
@@ -54,7 +55,73 @@ pub const MAX_LINES: usize = 100_000;
 /// Round 17 review #5: a longer line (or output without newlines) is cut into lines this long.
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
 /// The plugin's own folder inside the workspace (§7.5).
-pub const PLUGIN_DATA: &str = "plugin-data";
+pub use crate::plugin_dirs::PLUGIN_DATA;
+
+/// `transfer.capture`: a program's output written to a file (the network module's transfers use the same limits).
+pub const CAPTURE_DEFAULT_TIMEOUT_MS: u64 = 600_000;
+pub const CAPTURE_MAX_TIMEOUT_MS: u64 = 7_200_000;
+/// `onProgress` is called at most this often.
+pub const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+/// Bytes written at a time.
+const SINK_CHUNK: usize = 64 * 1024;
+
+/// Progress reports to the plugin's `onProgress` pump (if it gave one). Here because transfers (network) and
+/// captures (programs) both report through the streams this module keeps (stage 4 §16).
+pub(crate) struct Progress {
+    pub(crate) stream: Option<Arc<Stream>>,
+    last: Option<std::time::Instant>,
+    total: Option<u64>,
+}
+
+impl Progress {
+    pub(crate) fn new(stream: Option<Arc<Stream>>, total: Option<u64>) -> Progress {
+        Progress { stream, last: None, total }
+    }
+
+    pub(crate) fn tick(&mut self, bytes: u64) {
+        let Some(st) = &self.stream else { return };
+        if self.last.is_some_and(|l| l.elapsed() < PROGRESS_EVERY) {
+            return;
+        }
+        self.last = Some(std::time::Instant::now());
+        let mut v = json!({ "bytes": bytes });
+        if let Some(t) = self.total {
+            v["total"] = json!(t);
+        }
+        st.push(v);
+    }
+
+    /// Ends when the plugin's `onProgress` failed (it asked to stop).
+    pub(crate) async fn stopped(stream: Option<Arc<Stream>>) {
+        match stream {
+            Some(s) => s.stopped().await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// Where `capture` puts the program's standard output (see `Inner::process_run`).
+pub struct Sink {
+    pub(crate) file: tokio::fs::File,
+    pub(crate) bytes: u64,
+    pub(crate) progress: Progress,
+}
+
+impl Sink {
+    pub(crate) async fn write(&mut self, b: &[u8]) -> KResult<()> {
+        use tokio::io::AsyncWriteExt;
+        for c in b.chunks(SINK_CHUNK) {
+            self.file.write_all(c).await.map_err(internal)?;
+        }
+        self.bytes += b.len() as u64;
+        self.progress.tick(self.bytes);
+        Ok(())
+    }
+
+    pub(crate) fn stop_stream(&self) -> Option<Arc<Stream>> {
+        self.progress.stream.clone()
+    }
+}
 
 /// Why a program is not ready (`ready()` and the matching refusals of `run()`).
 /// A policy layer that refused: (node id, node name).
@@ -93,30 +160,12 @@ impl NotReady {
 /// time is the recorded one (else the number was reused: left alone).
 pub const PROCESS_GROUPS_FILE: &str = "process-groups";
 
-/// The start time of a process (`None`: no such process).
-#[cfg(target_os = "macos")]
-pub fn start_time(pid: i32) -> Option<(i64, i64)> {
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-    // SAFETY: the buffer is a properly sized, zeroed `proc_bsdinfo`.
-    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut libc::c_void, size) };
-    (n == size).then_some((info.pbi_start_tvsec as i64, info.pbi_start_tvusec as i64))
-}
-
-/// Linux: the start time in clock ticks after boot (`/proc/<pid>/stat`, field 22), as `(ticks, 0)`. Only ever
-/// compared with a value recorded on the same system, so the unit does not matter.
-#[cfg(not(target_os = "macos"))]
-pub fn start_time(pid: i32) -> Option<(i64, i64)> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name (field 2) is in parentheses and may hold spaces: count from the last `)`.
-    let rest = &stat[stat.rfind(')')? + 1..];
-    let ticks = rest.split_whitespace().nth(19)?.parse().ok()?;
-    Some((ticks, 0))
-}
+/// The start time of a process (`None`: no such process), as the system reports it (stage 4 §16.3).
+pub use crate::platform::start_time;
 
 fn group_exists(pg: i32) -> bool {
     // SAFETY: signal 0 only checks.
-    unsafe { libc::killpg(pg, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+    unsafe { sys::killpg(pg, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(sys::EPERM) }
 }
 
 /// Ends the groups listed in a workspace's process-group file that are still ours, then empties
@@ -139,7 +188,7 @@ pub fn cleanup_recorded(workspace: &Path) -> usize {
         };
         if ours {
             // SAFETY: plain system call; checked above that the group is the recorded one.
-            unsafe { libc::killpg(pg, libc::SIGKILL) };
+            unsafe { sys::killpg(pg, sys::SIGKILL) };
             ended += 1;
         }
     }
@@ -196,14 +245,14 @@ impl Stream {
 /// SIGTERM now, SIGKILL after the grace period if the group is still listed.
 fn terminate(procs: &Arc<Procs>, pg: i32) {
     // SAFETY: plain system call on a process group id we created and still list.
-    unsafe { libc::killpg(pg, libc::SIGTERM) };
+    unsafe { sys::killpg(pg, sys::SIGTERM) };
     let procs = procs.clone();
     std::thread::spawn(move || {
         std::thread::sleep(KILL_GRACE);
         // Only if nobody (shutdown) took care of it meanwhile.
         if procs.forget_group(pg) {
             // SAFETY: as above.
-            unsafe { libc::killpg(pg, libc::SIGKILL) };
+            unsafe { sys::killpg(pg, sys::SIGKILL) };
         }
     });
 }
@@ -267,7 +316,7 @@ impl Procs {
         let mut live = self.live.lock().unwrap();
         for pg in live.keys() {
             // SAFETY: plain system call on a process group id we created.
-            unsafe { libc::killpg(*pg, libc::SIGKILL) };
+            unsafe { sys::killpg(*pg, sys::SIGKILL) };
         }
         live.clear();
         self.persist(&live);
@@ -297,7 +346,7 @@ impl Drop for Group {
         if self.finished {
             if self.procs.forget_group(pg) {
                 // SAFETY: plain system call on a process group id we created.
-                unsafe { libc::killpg(pg, libc::SIGKILL) };
+                unsafe { sys::killpg(pg, sys::SIGKILL) };
             }
             return;
         }
@@ -389,7 +438,7 @@ fn safe_entry(m: &std::fs::Metadata, me: u32) -> bool {
     let owner_ok = m.uid() == 0 || m.uid() == me;
     // Linux: a link's own mode is always 0777 and never consulted; who may change it is decided by the folder
     // holding it, which is checked as the next ancestor.
-    if cfg!(target_os = "linux") && m.file_type().is_symlink() {
+    if crate::platform::LINK_MODE_IGNORED && m.file_type().is_symlink() {
         return owner_ok;
     }
     owner_ok && m.mode() & 0o002 == 0 && (m.mode() & 0o020 == 0 || m.gid() == 0)
@@ -400,7 +449,7 @@ fn safe_entry(m: &std::fs::Metadata, me: u32) -> bool {
 pub fn safe_location(p: &Path) -> Option<PathBuf> {
     let real = std::fs::canonicalize(p).ok()?;
     // SAFETY: plain system call without arguments.
-    let me = unsafe { libc::getuid() };
+    let me = unsafe { sys::getuid() };
     let real_ok = real.ancestors().all(|a| std::fs::metadata(a).is_ok_and(|m| safe_entry(&m, me)));
     // The link itself and the folders it sits in, as written (not followed).
     let named_ok = p.ancestors().filter(|a| !a.as_os_str().is_empty()).all(|a| std::fs::symlink_metadata(a).is_ok_and(|m| safe_entry(&m, me)));
@@ -426,19 +475,19 @@ fn pick(candidates: &[PathBuf]) -> Result<PathBuf, NotReady> {
 /// Signal names for `signal` (others as `SIG<n>`).
 fn signal_name(n: i32) -> String {
     let name = match n {
-        libc::SIGHUP => "SIGHUP",
-        libc::SIGINT => "SIGINT",
-        libc::SIGQUIT => "SIGQUIT",
-        libc::SIGILL => "SIGILL",
-        libc::SIGABRT => "SIGABRT",
-        libc::SIGKILL => "SIGKILL",
-        libc::SIGSEGV => "SIGSEGV",
-        libc::SIGPIPE => "SIGPIPE",
-        libc::SIGALRM => "SIGALRM",
-        libc::SIGTERM => "SIGTERM",
-        libc::SIGBUS => "SIGBUS",
-        libc::SIGUSR1 => "SIGUSR1",
-        libc::SIGUSR2 => "SIGUSR2",
+        sys::SIGHUP => "SIGHUP",
+        sys::SIGINT => "SIGINT",
+        sys::SIGQUIT => "SIGQUIT",
+        sys::SIGILL => "SIGILL",
+        sys::SIGABRT => "SIGABRT",
+        sys::SIGKILL => "SIGKILL",
+        sys::SIGSEGV => "SIGSEGV",
+        sys::SIGPIPE => "SIGPIPE",
+        sys::SIGALRM => "SIGALRM",
+        sys::SIGTERM => "SIGTERM",
+        sys::SIGBUS => "SIGBUS",
+        sys::SIGUSR1 => "SIGUSR1",
+        sys::SIGUSR2 => "SIGUSR2",
         _ => return format!("SIG{n}"),
     };
     name.to_string()
@@ -704,15 +753,6 @@ fn parse_spec(o: &Value, default_timeout: u64, max_timeout: u64) -> KResult<Spec
 }
 
 impl Inner {
-    /// `plugin-data/<id>/` (created on first use, with `bin/` and `tmp/`).
-    pub fn plugin_data_dir(&self, plugin: &str) -> KResult<PathBuf> {
-        let d = self.ws.dir.join(PLUGIN_DATA).join(plugin);
-        for sub in ["bin", "tmp"] {
-            std::fs::create_dir_all(d.join(sub)).map_err(internal)?;
-        }
-        Ok(d)
-    }
-
     /// Where a declared program is (D331).
     fn locate(&self, p: &Plugin, name: &str) -> Result<PathBuf, NotReady> {
         let decl = p.program(name).ok_or(NotReady::UndeclaredProgram)?;
@@ -744,7 +784,7 @@ impl Inner {
         }
         for r in layers {
             if let Some(p) = crate::params::get(&r, ALLOW_PARAM) {
-                if !crate::network::allow_list(&p.value).iter().any(|n| n == name) {
+                if !crate::policy::allow_list(&p.value).iter().any(|n| n == name) {
                     return Ok(Some((r.id.clone(), r.name.clone())));
                 }
             }
@@ -758,8 +798,8 @@ impl Inner {
         let mut uppers: Vec<store::Row> = self.read(|c| store::of_kind(c, store::KIND_CONFIG)).unwrap_or_default();
         uppers.extend(ancestors.iter().cloned());
         let lists: Vec<Vec<String>> =
-            uppers.iter().filter_map(|r| crate::params::get(r, ALLOW_PARAM)).map(|p| crate::network::allow_list(&p.value)).collect();
-        crate::network::allow_list(&own.value).iter().any(|n| lists.iter().any(|l| !l.contains(n)))
+            uppers.iter().filter_map(|r| crate::params::get(r, ALLOW_PARAM)).map(|p| crate::policy::allow_list(&p.value)).collect();
+        crate::policy::allow_list(&own.value).iter().any(|n| lists.iter().any(|l| !l.contains(n)))
     }
 
     fn check_program(&self, p: &Plugin, env: Option<&str>, name: &str) -> KResult<Result<PathBuf, (NotReady, Option<Layer>)>> {
@@ -872,7 +912,7 @@ impl Inner {
         p: &'static Plugin,
         info: &CallInfo,
         o: &Value,
-        mut sink: Option<&mut crate::carry::Sink>,
+        mut sink: Option<&mut Sink>,
     ) -> KResult<Value> {
         // The stream (if any) is closed however the call ends, so the plugin's pump finishes.
         struct CloseOnDrop(Option<Arc<Stream>>);
@@ -892,7 +932,7 @@ impl Inner {
         // D332: only in a run (an action's execution), never in renders, migrate, events, commands.
         let Some(run) = info.run_id.clone() else { return Err(denied("notInRun")) };
         let spec = if sink.is_some() {
-            parse_spec(o, crate::carry::DEFAULT_TIMEOUT_MS, crate::carry::MAX_TIMEOUT_MS)?
+            parse_spec(o, CAPTURE_DEFAULT_TIMEOUT_MS, CAPTURE_MAX_TIMEOUT_MS)?
         } else {
             parse_spec(o, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)?
         };
@@ -961,7 +1001,7 @@ impl Inner {
                     *n = n.saturating_sub(1);
                 }
                 let r = match e.raw_os_error() {
-                    Some(libc::ENOENT) => NotReady::NotFound,
+                    Some(sys::ENOENT) => NotReady::NotFound,
                     _ => NotReady::NotExecutable,
                 };
                 let mut pe = Self::not_ready_error(&spec.program, r, None);
@@ -1265,7 +1305,7 @@ mod cleanup_tests {
         assert_eq!(cleanup_recorded(dir.path()), 1);
         std::thread::sleep(std::time::Duration::from_millis(200));
         // SAFETY: signal 0 only checks that the member is gone.
-        assert_ne!(unsafe { libc::kill(member, 0) }, 0, "the member must have been ended");
+        assert_ne!(unsafe { sys::kill(member, 0) }, 0, "the member must have been ended");
     }
 
     #[test]

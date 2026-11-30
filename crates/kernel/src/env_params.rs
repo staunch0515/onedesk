@@ -14,6 +14,16 @@ use crate::store::{self, Row, KIND_ENV};
 use crate::util::*;
 
 impl Inner {
+    /// Whether an allow-list parameter (hosts, programs) asks for more than the layers above allow.
+    fn restricted_by_upper(&self, name: &str, row: &store::Row, ancestors: &[store::Row]) -> bool {
+        #[cfg(feature = "network")]
+        if name == crate::policy::NETWORK_ALLOW && self.allow_restricted(row, ancestors) {
+            return true;
+        }
+        let _ = (row, ancestors);
+        name == crate::policy::PROCESS_ALLOW && self.process_allow_restricted(row, ancestors)
+    }
+
     fn param_node(&self, id: &str) -> KResult<Row> {
         let r = self.live_row(id)?;
         if !P::is_param_kind(&r.kind) {
@@ -107,10 +117,7 @@ impl Inner {
                 own: mine.is_some(),
                 inherited: inherited.as_ref().map(|(p, s)| InheritedValue { value: p.value.clone(), source_name: s.name.clone() }),
                 layers,
-                restricted: (mine.is_some()
-                    && ((name == crate::network::ALLOW_PARAM && self.allow_restricted(&row, &ancestors))
-                        || (name == crate::process::ALLOW_PARAM && self.process_allow_restricted(&row, &ancestors))))
-                    .then(|| Label::Text("restrictedByUpperLayer".into())),
+                restricted: (mine.is_some() && self.restricted_by_upper(&name, &row, &ancestors)).then(|| Label::Text("restrictedByUpperLayer".into())),
                 changed_upstream,
                 declared_by: vec![],
                 description: None,

@@ -1,10 +1,15 @@
 //! OneDesk kernel (kernel-design §3–§5, §7.4–7.5, §9, §12). No Tauri, no interface text, and no
 //! knowledge of any particular plugin: it knows resources, plugins and views.
+// Stage 4 §16: a build with fewer modules leaves helpers that only those modules use.
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables, unused_mut))]
 
 pub mod blobs;
+#[cfg(feature = "plugin-dev")]
 pub mod coderun;
+#[cfg(feature = "plugin-dev")]
 pub mod pluginbuild;
 mod calls;
+#[cfg(feature = "network")]
 mod carry;
 pub mod datafile;
 mod commands;
@@ -18,11 +23,13 @@ mod host;
 mod i18n;
 pub mod kernel;
 mod kind_children;
+#[cfg(feature = "mcp")]
 pub mod ai_tools;
 pub mod workspace_settings;
 pub mod manifest;
 mod pages;
 mod reach;
+#[cfg(feature = "packages")]
 pub mod packages;
 mod runcall;
 pub mod params;
@@ -41,10 +48,12 @@ mod interfaces;
 mod result_actions;
 mod runs;
 mod computed_trees;
+pub mod copies;
 mod page_events;
 mod palette;
 mod plugin_settings;
 mod subtree;
+#[cfg(feature = "network")]
 pub mod network;
 pub mod secrets;
 mod versions;
@@ -54,11 +63,16 @@ pub mod digest;
 pub mod journal;
 pub mod order_key;
 pub mod units;
+pub mod mcp_params;
 pub mod pipeline;
+pub mod platform;
+mod plugin_dirs;
 pub mod identity;
 pub mod person;
 mod person_rpc;
+#[cfg(feature = "letters")]
 pub mod letters;
+#[cfg(feature = "listing")]
 mod listing;
 pub mod policy;
 pub mod proposals;
@@ -69,7 +83,9 @@ pub mod store;
 pub mod sync_classes;
 mod embed;
 mod ref_queries;
+#[cfg(feature = "transfer")]
 mod run_export;
+#[cfg(feature = "transfer")]
 pub mod workspace_transfer;
 pub mod transport;
 pub mod util;

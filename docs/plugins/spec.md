@@ -562,6 +562,8 @@ export default {
 
 所有方法都返回 Promise。失败时抛出 `Error`，带 `code`（`conflict`、`denied`、`invalid`、`notFound`、`invalidParams`、`unknownMethod`、`pluginError` …）和 `params`（如 `params.reason`）。“仅运行中”= 只能在动作的执行里调用，其他地方被拒 `denied/notInRun`。
 
+不同设备上的 OneDesk 带的部分不一样（阶段 4，D535）：手机和服务器上可能没有 `files`、`process`、`network`、`packages`、`letters`、`listing`、`transfer`、`code`、`tools`、`plugins` 这几类宿主接口里的某些，调用时抛 `unsupported`。要在多种设备上用的插件，遇到 `unsupported` 就告诉用户“这台设备上不能做”，别当成出错。
+
 **resources**（自己的 kind 无需权限）
 
 | 方法 | 参数 → 返回 | 说明 |

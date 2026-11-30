@@ -20,14 +20,17 @@ sha2.workspace = true
 # system's random source through getrandom (MIT/Apache-2.0, already in Cargo.lock).
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 getrandom = "0.3"
+# Stage 4 §16: addresses checked in the core (open an external link) without the network module (MIT/Apache-2.0;
+# already in the build through reqwest).
+url = "2"
 # openat/renameat for writes pinned to an already-resolved folder (review #7)
 libc = "0.2"
 # host.network (D307): system TLS only (native-tls → Security.framework), no rustls/ring.
-reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"], optional = true }
 # Round 8: the file body of transfer.upload (64 KB chunks), through `reqwest::Body::wrap`. Both are
 # already part of the build (reqwest / hyper use them): no new package in Cargo.lock.
-http-body = "1"
-bytes = "1"
+http-body = { version = "1", optional = true }
+bytes = { version = "1", optional = true }
 # D487 §15 (K-j): sorting by language (pinyin for Chinese); Unicode-3.0, like the ICU4X parts already in the tree.
 icu_collator = { version = "2", optional = true }
 icu_locale_core = { version = "2", optional = true }
@@ -46,6 +49,24 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSError", "NSString"] }
 
 [features]
+# Stage 4 §16 (核-1 to 核-5): the kernel is a core (always there: resources, the pipeline, the journal and merging,
+# plugins in the sandbox, pages) and modules a kind of device may leave out. One package; the modules are features.
+default = ["desktop"]
+# What each kind of device has (第三章 §2.4).
+desktop = ["identity", "packages", "letters", "listing", "network", "files", "process", "plugin-dev", "mcp", "transfer", "socket"]
+phone = ["identity", "packages", "letters", "listing", "network", "files"]
+server = ["identity", "packages", "letters", "listing", "network", "files", "process", "mcp", "transfer", "socket"]
+identity = []
+packages = ["identity", "files"]
+letters = ["identity", "packages"]
+listing = ["identity", "packages"]
+network = ["dep:reqwest", "dep:http-body", "dep:bytes"]
+files = []
+process = []
+plugin-dev = ["identity"]
+mcp = []
+transfer = []
+socket = []
 # D487 §15 (K-j): sorting by language with ICU collation. Turned on by the worker (where the app's kernel runs), not by
 # the host the window links: that keeps the window's build as it is.
 collate = ["dep:icu_collator", "dep:icu_locale_core"]

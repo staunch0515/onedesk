@@ -10,6 +10,7 @@ use std::sync::Arc;
 use onedesk_protocol::*;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(feature = "socket")]
 use tokio::net::UnixStream;
 use tokio::sync::{broadcast, mpsc};
 
@@ -82,6 +83,7 @@ fn event_line(e: &EventMessage) -> String {
 
 /// Serves one connection until the peer closes it. Requests run concurrently (a slow plugin
 /// does not block the others); `hello` runs inline so nothing overtakes it.
+#[cfg(feature = "socket")]
 pub async fn serve_connection(kernel: Arc<Kernel>, stream: UnixStream) {
     let (read, mut write) = stream.into_split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();

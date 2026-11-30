@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables))]
 //! Round 6 (docs/handoff/round6-plan.md §8): external programs, events, and the small items.
 //! External programs: only the system's `/bin/echo`, `/bin/sh`, `/bin/sleep`, `/bin/cat` and
 //! scripts written here. Every test checks that no program is left running.
@@ -298,6 +299,7 @@ fn pid_alive(pid: i32) -> bool {
 
 /* ------------------------------------------------------------------ process.run */
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn declared_found_and_executable_programs_only() {
     let w = world().await;
@@ -329,6 +331,7 @@ async fn declared_found_and_executable_programs_only() {
     w.no_programs_left().await;
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_shell_and_no_inherited_environment() {
     // Set in the process the kernel runs in (the worker); the child must not see it.
@@ -354,6 +357,7 @@ async fn no_shell_and_no_inherited_environment() {
     w.no_programs_left().await;
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn secrets_in_the_environment_are_substituted_and_scrubbed() {
     let w = world().await;
@@ -378,6 +382,7 @@ async fn secrets_in_the_environment_are_substituted_and_scrubbed() {
     w.no_programs_left().await;
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn working_folder_is_the_plugins_own_or_a_granted_one() {
     let w = world().await;
@@ -405,6 +410,7 @@ async fn working_folder_is_the_plugins_own_or_a_granted_one() {
     w.no_programs_left().await;
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn output_is_truncated_and_streamed_in_order() {
     let w = world().await;
@@ -440,6 +446,7 @@ async fn output_is_truncated_and_streamed_in_order() {
     w.no_programs_left().await;
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn timeouts_and_cancellation_end_the_whole_process_group() {
     let w = world().await;
@@ -486,6 +493,7 @@ async fn timeouts_and_cancellation_end_the_whole_process_group() {
     w.no_programs_left().await;
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn at_most_four_programs_at_once_and_only_inside_a_run() {
     let w = world().await;
@@ -502,6 +510,7 @@ async fn at_most_four_programs_at_once_and_only_inside_a_run() {
     w.no_programs_left().await;
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ready_tells_the_four_reasons() {
     let w = world().await;
@@ -520,6 +529,7 @@ async fn ready_tells_the_four_reasons() {
     assert_eq!(n, 0);
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn process_allow_layers_intersect() {
     let w = world().await;
@@ -555,6 +565,7 @@ async fn process_allow_layers_intersect() {
     w.no_programs_left().await;
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_run_is_audited_and_repeats_are_counted() {
     let w = world().await;
@@ -679,6 +690,7 @@ async fn run_ended_reaches_the_plugin_of_the_action() {
     assert!(storage(c, "test.other", "log").await.is_null());
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_handlers_own_writes_are_not_delivered_back_and_programs_are_refused_there() {
     let w = world().await;
@@ -876,6 +888,7 @@ async fn references_carry_the_field_label_and_deleted_targets_list_theirs() {
     assert_eq!(inc[0]["state"], "deleted");
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutting_down_ends_running_programs() {
     let w = world().await;
@@ -910,6 +923,7 @@ async fn seq(c: &Client, list: Value) -> Vec<Value> {
     serde_json::from_str(r["output"]["text"].as_str().unwrap()).unwrap()
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review1_recorded_groups_end_only_when_they_are_still_ours() {
     use std::os::unix::process::CommandExt;
@@ -946,6 +960,7 @@ async fn review1_recorded_groups_end_only_when_they_are_still_ours() {
     other.wait().unwrap();
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review2_a_program_not_waited_for_ends_with_its_run() {
     let w = world().await;
@@ -964,6 +979,7 @@ async fn review2_a_program_not_waited_for_ends_with_its_run() {
     w.no_programs_left().await;
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review3_10_secrets_are_scrubbed_across_chunks_cuts_and_calls() {
     let w = world().await;
@@ -1066,6 +1082,7 @@ async fn review4_queues_are_bounded_and_failures_merge() {
     assert_eq!(counted(), Some((1, 5)));
 }
 
+#[cfg(all(feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review5_the_data_folder_is_never_granted_nor_reachable() {
     let w = world().await;
@@ -1099,6 +1116,7 @@ async fn review5_the_data_folder_is_never_granted_nor_reachable() {
     assert!(c.probe("test.cmd", "files.list", json!([ok.display().to_string()])).await.get("ok").is_some());
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review6_8_loader_variables_are_refused_and_bad_names_are_not_recorded() {
     let w = world().await;
@@ -1120,6 +1138,7 @@ async fn review6_8_loader_variables_are_refused_and_bad_names_are_not_recorded()
     assert_eq!(objects, vec!["echo", "echo", "echo", "echo", "", "", ""]);
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review7_migrate_gets_not_in_run_and_it_is_audited() {
     let w = world().await;
@@ -1141,6 +1160,7 @@ async fn review7_migrate_gets_not_in_run_and_it_is_audited() {
     assert_eq!(result, "failed:denied");
 }
 
+#[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review9_11_merged_rows_keep_the_last_exit_and_escaped_holders_do_not_hang() {
     let w = world().await;

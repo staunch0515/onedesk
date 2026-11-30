@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables))]
 //! Round 8 (docs/handoff/round8-plan.md §7): page parameters in the page context, `RunError.params`,
 //! SHA-256 fingerprints, `ctx.host.transfer`, and the export points `exports.trees` / `exports.pages`.
 //! Every plugin here is generated into a temporary folder; HTTP goes to a local temporary server.
@@ -182,6 +183,7 @@ async fn page_context_params_reach_render_and_events() {
 
 /* ------------------------------------------------------------------ §5 RunError.params (D360) */
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test]
 async fn run_errors_carry_the_refusals_params() {
     let w = world(|r| {
@@ -242,6 +244,7 @@ async fn install_fingerprints_are_sha256_and_confirmations_survive_reopening() {
     assert_eq!(detail(&c, "t.fs").await["load"]["state"], "loaded");
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test]
 async fn import_fingerprints_are_sha256() {
     let w = world(|r| {
@@ -502,6 +505,7 @@ async fn transfer_world() -> T {
     transfer_world_cfg(|c| c.action_timeout = Duration::from_secs(20)).await
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn download_moves_more_than_the_sandbox_holds_byte_for_byte() {
     let t = transfer_world().await;
@@ -523,6 +527,7 @@ async fn download_moves_more_than_the_sandbox_holds_byte_for_byte() {
     assert!(audit(&t.w.env, "network.request").is_empty(), "not recorded twice");
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn upload_sends_a_file_bigger_than_the_sandbox() {
     let t = transfer_world().await;
@@ -549,6 +554,7 @@ async fn upload_sends_a_file_bigger_than_the_sandbox() {
     assert_eq!((s["bytes"].as_u64(), s["status"].as_u64(), s["method"].as_str()), (Some(BIG as u64), Some(201), Some("PUT")));
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn capture_writes_a_programs_output_to_a_file() {
     let t = transfer_world().await;
@@ -573,6 +579,7 @@ async fn capture_writes_a_programs_output_to_a_file() {
     assert!(audit(&t.w.env, "process.run").is_empty(), "not recorded twice");
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn each_end_refuses_by_its_own_rules() {
     let t = transfer_world().await;
@@ -680,6 +687,7 @@ async fn each_end_refuses_by_its_own_rules() {
     assert!(caps.contains(&"ls".to_string()) && caps.contains(&"sh".to_string()), "{caps:?}");
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn secrets_are_substituted_and_scrubbed() {
     let t = transfer_world().await;
@@ -700,6 +708,7 @@ async fn secrets_are_substituted_and_scrubbed() {
     assert_eq!(r["params"]["reason"], "secretNotAllowed", "{r}");
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn non_2xx_existing_targets_and_overwrite() {
     let t = transfer_world().await;
@@ -732,6 +741,7 @@ async fn non_2xx_existing_targets_and_overwrite() {
     t.no_partials();
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn timeouts_cancellation_and_a_failing_callback_leave_no_partial_file() {
     let t = transfer_world().await;
@@ -779,6 +789,7 @@ async fn timeouts_cancellation_and_a_failing_callback_leave_no_partial_file() {
     assert!(t.listing().is_empty());
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn waiting_for_transfers_and_programs_does_not_use_the_budget() {
     // A 2 s action budget.
@@ -1065,6 +1076,7 @@ async fn a_full_name_without_depends_does_not_load() {
     assert_eq!((d["load"]["state"].as_str(), d["load"]["message"].as_str()), (Some("error"), Some("undeclaredDepend")), "{d}");
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn overlapping_waits_pause_the_budget_at_most_the_cap() {
     // D361 / review #2: a chain of overlapping `process.run` calls (each 1.5 s, one started every
@@ -1083,6 +1095,7 @@ async fn overlapping_waits_pause_the_budget_at_most_the_cap() {
     assert_eq!((r["status"].as_str(), out(&r)), (Some("success"), json!("ok")), "{r}");
 }
 
+#[cfg(all(feature = "network", feature = "files", feature = "process"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn transfer_in_migrate_is_not_in_a_run() {
     let t = transfer_world().await;

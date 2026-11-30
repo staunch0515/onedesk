@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables))]
 //! Round 4 (docs/handoff/round4-plan.md §9): install and versions, secrets, network. Uses only
 //! an in-memory secret store and a local HTTP server.
 
@@ -397,6 +398,7 @@ fn req(url: String, auth: &str) -> Value {
 
 /* ------------------------------------------------------------------ secrets */
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn secrets_are_substituted_scoped_and_never_stored_in_the_database() {
     let port = server().await;
@@ -485,6 +487,7 @@ async fn secrets_are_substituted_scoped_and_never_stored_in_the_database() {
 
 /* ------------------------------------------------------------------ network */
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn network_allow_lists_redirects_loopback_limits_and_counting() {
     let port = server().await;
@@ -547,6 +550,7 @@ async fn network_allow_lists_redirects_loopback_limits_and_counting() {
     assert_eq!(counted[0]["target"], "127.0.0.1");
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn network_request_ends_when_the_run_is_cancelled() {
     let port = server().await;
@@ -764,6 +768,7 @@ async fn review6_7_undo_stays_put_and_unconfirmed_code_never_runs() {
     assert_eq!(p["view"], json!([]), "its page code is not run");
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review8_11_redirects_drop_credentials_and_requests_are_limited() {
     let port = server().await;
@@ -889,6 +894,7 @@ async fn send(c: &Client, id: &str, url: &str, headers: &str) -> Value {
     }
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn d317_a_granted_address_grants_its_port_only() {
     let port = server().await;
@@ -910,6 +916,7 @@ async fn d317_a_granted_address_grants_its_port_only() {
     assert_eq!(r["error"]["reason"], "hostNotAllowed");
 }
 
+#[cfg(feature = "network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn d318_saved_secret_references_are_usable_draft_ones_and_plugin_writes_are_not() {
     let port = server().await;

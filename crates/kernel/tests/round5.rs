@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables))]
 //! Round 5 (docs/handoff/round5-plan.md §9): references, export and import, protection policies,
 //! known parameters, exporting a run's table. Temporary folders and the in-memory secret store only.
 
@@ -381,6 +382,7 @@ fn read_json(p: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn export_writes_readable_files_without_secrets_state_or_deleted_data() {
     let w = world().await;
@@ -431,6 +433,7 @@ async fn export_writes_readable_files_without_secrets_state_or_deleted_data() {
     assert_eq!(w.count("SELECT count(*) FROM audit WHERE op = 'workspace.export' AND result = 'ok'"), 1);
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn export_refuses_bad_folders() {
     let w = world().await;
@@ -465,6 +468,7 @@ fn write_export(dir: &Path, name: &str, resources: Value) -> PathBuf {
     f
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn export_then_import_gives_new_ids_rewired_references_and_an_import_history() {
     let w = world().await;
@@ -516,6 +520,7 @@ async fn export_then_import_gives_new_ids_rewired_references_and_an_import_histo
     assert_eq!(r["group"]["name"], "ws 2");
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn import_updates_by_external_key_skips_what_it_cannot_take_and_is_all_or_nothing() {
     let w = world().await;
@@ -586,6 +591,7 @@ async fn import_updates_by_external_key_skips_what_it_cannot_take_and_is_all_or_
 
 /* ------------------------------------------------------------------ protection policies */
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn readonly_refuses_every_content_write_and_lets_the_rest_through() {
     let w = world().await;
@@ -671,6 +677,7 @@ async fn an_environment_layer_only_affects_saves_and_runs_with_that_environment(
     assert!(c.ok("page.resolve", json!({ "target": format!("resource:{d}"), "context": { "envId": root_env } })).await.get("restrictions").is_none());
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_export_refuses_workspace_and_result_exports() {
     let w = world().await;
@@ -735,6 +742,7 @@ async fn wait_run(c: &Client, id: &str) -> Value {
     }
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn run_export_writes_rfc4180_csv_with_a_bom_and_never_overwrites() {
     let w = world().await;
@@ -787,6 +795,7 @@ fn skipped(p: &Value) -> Vec<(String, String)> {
     p["skipped"].as_array().unwrap().iter().map(|s| (s["name"].as_str().unwrap().into(), s["reason"].as_str().unwrap().into())).collect()
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review1_imported_structure_follows_the_creation_rules() {
     let w = world().await;
@@ -825,6 +834,7 @@ async fn review1_imported_structure_follows_the_creation_rules() {
     assert_eq!(w.count("SELECT count(*) FROM resources WHERE tree NOT IN ('resources')"), hidden_before + 1, "only the environment");
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review2_preview_lists_granted_hosts_and_secret_names() {
     let w = world().await;
@@ -861,6 +871,7 @@ async fn review3_saving_what_was_shown_after_a_rename_keeps_the_target() {
     assert_eq!(outgoing(c, &s).await[0].2.as_deref(), Some(t.as_str()), "not the other resource named New ({other})");
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review4_a_single_reference_to_something_not_imported_is_cleared() {
     let w = world().await;
@@ -882,6 +893,7 @@ async fn review4_a_single_reference_to_something_not_imported_is_cleared() {
     assert!(incoming(c, &local).await.is_empty());
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review5_8_limits_duplicate_ids_and_untrusted_refs() {
     let w = world().await;
@@ -1005,6 +1017,7 @@ async fn d330_a_reference_written_first_connects_when_the_name_appears() {
     assert_eq!(outgoing(c, &s2).await[0].2.as_deref(), Some(t.as_str()));
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn d330_purged_targets_stay_missing_and_namesakes_are_chosen_from_the_source() {
     let w = world().await;
@@ -1050,6 +1063,7 @@ async fn d330_purged_targets_stay_missing_and_namesakes_are_chosen_from_the_sour
     assert_eq!(outgoing(c, &w8).await[0].2.as_deref(), Some(inner.as_str()));
 }
 
+#[cfg(feature = "transfer")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn d330_imported_names_connect_waiting_references() {
     let w = world().await;

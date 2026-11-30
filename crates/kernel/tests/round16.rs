@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports, unused_variables))]
 //! Round 16 (kernel): `activation: ["workspace.opened"]` (X13), `files.*` in a plugin's own folder,
 //! `resources.upsertByKey` with the "missing" state (parity A1, A3, A4), `run.reuse` of a `new:`
 //! run (E3), a toolbar command refreshing its provided tree (X9), and a called plugin's error text
@@ -136,6 +137,7 @@ async fn of_kind(c: &Client) -> Vec<Value> {
     nodes.into_iter().filter(|n| n["kind"] == "t.cat:q").collect()
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workspace_opened_activates_and_indexes_by_external_key() {
     let w = world(&[("a.txt", "select 1"), ("b.txt", "select 2")]).await;
@@ -154,6 +156,7 @@ async fn workspace_opened_activates_and_indexes_by_external_key() {
     assert_eq!((p["ok"]["externalKey"].as_str(), p["ok"]["missing"].as_bool()), (Some(a_key.as_str()), Some(false)), "{p}");
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn upsert_commits_given_fields_only_and_marks_others_missing() {
     let w = world(&[("a.txt", "one")]).await;
@@ -245,6 +248,7 @@ async fn missing_resources_keep_their_runs() {
     // is checked through `search.query` above.
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_in_the_plugins_own_folder_need_no_grant() {
     let tmp = tempfile::tempdir().unwrap();
@@ -278,6 +282,7 @@ async fn files_in_the_plugins_own_folder_need_no_grant() {
     assert_eq!(std::fs::read_to_string(own(&env, "t.own").join("notes.txt")).unwrap(), "hello");
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn activation_values_are_checked() {
     let tmp = tempfile::tempdir().unwrap();
@@ -319,6 +324,7 @@ async fn activation_values_are_checked() {
     assert!(!f.exists(), "a disabled plugin is not activated");
 }
 
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_toolbar_command_refreshes_its_provided_tree() {
     let w = world(&[]).await;
@@ -499,6 +505,7 @@ async fn review3_upsert_audits_grants_it_brings_back() {
 
 /// Review #16, #18: the own folder — letter case of `bin/`, links out of it or into `bin/`,
 /// absolute paths with `..`.
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review16_18_own_folder_case_links_and_dotdot() {
     let tmp = tempfile::tempdir().unwrap();
@@ -551,6 +558,7 @@ fn outside_file(env: &Env) -> std::path::PathBuf {
 
 /// Review #18: `workspace.opened` — not for an unconfirmed version; no network; may take longer
 /// than an ordinary event (5 s); its own writes raise no `resource.changed` for itself.
+#[cfg(feature = "files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review18_workspace_opened_rules() {
     let tmp = tempfile::tempdir().unwrap();

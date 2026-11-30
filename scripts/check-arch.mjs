@@ -8,6 +8,7 @@
  *  2. crates/kernel must not depend on tauri.
  *  2b. crates/formats depends only on its six packages, and only it reads or writes zip files (stage 1 §3.10).
  *  3. src/workbench must not import plugins/; only main.tsx may import protocol/mock.
+ *  3d. crates/kernel/src: system calls only in platform/ (stage 4 §16.3).
  *  4. plugins/<id> and plugins-external/<id>: no imports outside the package, no browser/sandbox-absent globals
  *     (the rule itself is in plugin-rules.mjs, shared with `pnpm plugin:check`).
  */
@@ -158,6 +159,22 @@ for (const crate of ["host", "kernel", "worker", "mcp", "protocol"]) {
     for (const m of sql.matchAll(/CREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_]+)/gi)) {
       if (!listed.has(m[1].toLowerCase())) errors.push(`${rel(f)}: 表 ${m[1]} 没有写进 crates/kernel/src/sync_classes.rs（阶段 4 §14：新表要写明归哪一类）`);
     }
+  }
+}
+
+// ---- 3d: stage 4 §16.3 (核-15): the kernel calls the system only through its platform layer (crates/kernel/src/platform/),
+// so the same kernel builds for macOS, iOS and Linux. The worker's socket stays in transport.rs (the `socket` feature).
+{
+  const BANNED = [/\blibc::/, /\bobjc2/, /\bkeyring::/, /\bsecurity_framework\b/, /\/usr\/bin\/open/, /cfg!?\(\s*(?:not\(\s*)?target_os/];
+  const SOCKET = /\bUnix(?:Stream|Listener)\b/;
+  const platform = join(root, "crates/kernel/src/platform");
+  for (const f of walk(join(root, "crates/kernel/src"), /\.rs$/)) {
+    if (f.startsWith(platform + sep)) continue;
+    readFileSync(f, "utf8").split("\n").forEach((line, i) => {
+      const code = line.replace(/\/\/.*$/, "");
+      if (BANNED.some((re) => re.test(code))) errors.push(`${rel(f)}:${i + 1}: 系统调用只许在 crates/kernel/src/platform/ 里（阶段 4 §16.3）`);
+      if (SOCKET.test(code) && !f.endsWith(`${sep}transport.rs`)) errors.push(`${rel(f)}:${i + 1}: Unix 套接字只许在 transport.rs 里（阶段 4 §16.3）`);
+    });
   }
 }
 

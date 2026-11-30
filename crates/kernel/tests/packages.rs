@@ -1,6 +1,7 @@
 //! D487 §21 (docs/redesign/book.md): a subtree published as a package and kept as an edition (K9), withheld fields
 //! with fingerprints and the keychain (K10), read-only copies in another workspace. Temporary folders only; generic
 //! packages (the kernel knows no book).
+#![cfg(feature = "packages")]
 
 mod common;
 

@@ -11,6 +11,10 @@ use crate::store::{self, KIND_CONFIG, KIND_ENV};
 use crate::util::{err_p, KResult};
 
 pub const READONLY: &str = "protection.readonly";
+/// The hosts a plugin may reach / the programs it may run (the network and process modules read them; listed here).
+pub const NETWORK_ALLOW: &str = "network.allow";
+pub const PROCESS_ALLOW: &str = "process.allow";
+pub use crate::mcp_params::*;
 pub const NO_EXPORT: &str = "protection.no_export";
 pub const UI_LANGUAGE: &str = "ui.language";
 
@@ -84,18 +88,44 @@ pub fn known() -> Vec<KnownParam> {
     };
     vec![
         p(UI_LANGUAGE, ParamType::Text, PolicyMerge::Plain, &["config"]),
-        p(crate::network::ALLOW_PARAM, ParamType::List, PolicyMerge::AllowList, &["config", "env"]),
-        p(crate::process::ALLOW_PARAM, ParamType::List, PolicyMerge::AllowList, &["config", "env"]),
+        p(NETWORK_ALLOW, ParamType::List, PolicyMerge::AllowList, &["config", "env"]),
+        p(PROCESS_ALLOW, ParamType::List, PolicyMerge::AllowList, &["config", "env"]),
         p(READONLY, ParamType::Boolean, PolicyMerge::Deny, &["config", "env"]),
         p(NO_EXPORT, ParamType::Boolean, PolicyMerge::Deny, &["config", "env"]),
         // Round 19 (D448): what the kernel lets an AI client do (MCP); workspace configuration only.
-        p(crate::ai_tools::P_ENABLED, ParamType::Boolean, PolicyMerge::Plain, &["config"]),
-        p(crate::ai_tools::P_RATE, ParamType::Number, PolicyMerge::Plain, &["config"]),
-        p(crate::ai_tools::P_MAX_ROWS, ParamType::Number, PolicyMerge::Plain, &["config"]),
-        p(crate::ai_tools::P_FREE_QUERY, ParamType::Boolean, PolicyMerge::Plain, &["config"]),
-        p(crate::ai_tools::P_ENV, ParamType::Ref, PolicyMerge::Plain, &["config"]),
-        p(crate::ai_tools::P_PROPOSE, ParamType::Boolean, PolicyMerge::Plain, &["config"]),
+        p(MCP_ENABLED, ParamType::Boolean, PolicyMerge::Plain, &["config"]),
+        p(MCP_RATE, ParamType::Number, PolicyMerge::Plain, &["config"]),
+        p(MCP_MAX_ROWS, ParamType::Number, PolicyMerge::Plain, &["config"]),
+        p(MCP_FREE_QUERY, ParamType::Boolean, PolicyMerge::Plain, &["config"]),
+        p(MCP_ENV, ParamType::Ref, PolicyMerge::Plain, &["config"]),
+        p(MCP_PROPOSE, ParamType::Boolean, PolicyMerge::Plain, &["config"]),
     ]
+}
+
+/// The names in an allow-list parameter (`network.allow`, `process.allow`): one per line or separated by commas.
+pub fn allow_list(value: &str) -> Vec<String> {
+    value.split(['\n', ',']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+/// `host:port` of an address (the default port of its scheme when none is written).
+pub fn host_port_of(url: &str) -> Option<String> {
+    let u = url::Url::parse(url.trim()).ok()?;
+    let host = u.host_str()?.trim_matches(['[', ']']).to_ascii_lowercase();
+    let port = u.port_or_known_default()?;
+    Some(format!("{host}:{port}"))
+}
+
+impl crate::kernel::Inner {
+    /// Hosts a resource body grants (its kind's `"grants": "network"` fields): a permission change is audited even on a
+    /// device without the network module.
+    pub fn grant_hosts_of(&self, kind: &str, version: Option<&str>, body: &onedesk_protocol::JsonMap) -> std::collections::BTreeSet<String> {
+        let Some((_, k)) = self.registry.kind_at(kind, version) else { return Default::default() };
+        k.fields
+            .iter()
+            .filter(|(_, f)| f.grants.as_deref() == Some("network"))
+            .filter_map(|(n, _)| body.get(n).and_then(serde_json::Value::as_str).and_then(host_port_of))
+            .collect()
+    }
 }
 
 #[cfg(test)]

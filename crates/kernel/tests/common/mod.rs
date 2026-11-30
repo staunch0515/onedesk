@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use onedesk_kernel::transport::{serve_connection, InProc};
+#[cfg(feature = "socket")]
+use onedesk_kernel::transport::serve_connection;
+use onedesk_kernel::transport::InProc;
 use onedesk_kernel::{Kernel, KernelConfig, SandboxConfig};
 use onedesk_protocol::{EventMessage, ProtocolError, Request, Response, PROTOCOL_VERSION};
 use serde_json::{json, Value};
@@ -151,6 +153,7 @@ impl Client {
     }
 
     /// Serves `kernel` on a socket in a temporary folder and connects to it.
+    #[cfg(feature = "socket")]
     pub async fn socket(kernel: Arc<Kernel>, dir: &Path) -> Client {
         let path = dir.join("k.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();

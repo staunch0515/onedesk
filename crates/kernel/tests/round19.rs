@@ -1,3 +1,4 @@
+#![cfg(feature = "mcp")]
 //! Round 19 (D448): the AI actor (MCP). Every refusal, the rate limit, row and cell cuts,
 //! `ai_visible`, the audit, secrets. The plugin is generated into a temporary folder; the kernel
 //! knows none of it (names, kinds and tools are what its manifest says).
