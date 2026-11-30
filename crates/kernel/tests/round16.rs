@@ -518,10 +518,19 @@ async fn review16_18_own_folder_case_links_and_dotdot() {
     std::fs::write(mine.join("bin/tool"), "#!").unwrap();
     let why = |v: &Value| (v["error"].as_str().unwrap_or("ok").to_string(), v["params"]["reason"].as_str().unwrap_or("").to_string());
     let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+    // Other spellings of `bin` name the same folder only on a volume that ignores case (macOS's default, exFAT); on one
+    // that does not (Linux ext4) `BIN/` is another folder, which does not exist.
+    let ignores_case = mine.join("BIN").exists();
     for path in ["BIN/x", "Bin/tool", "bin/tool"] {
-        assert_eq!(why(&p("files.writeText", json!([path, "x"])).await), pair("denied", "ownPrograms"), "{path}");
+        if path.starts_with("bin/") || ignores_case {
+            assert_eq!(why(&p("files.writeText", json!([path, "x"])).await), pair("denied", "ownPrograms"), "{path}");
+        } else {
+            assert_eq!(why(&p("files.writeText", json!([path, "x"])).await).0, "notFound", "{path}");
+        }
     }
-    assert_eq!(why(&p("files.readText", json!(["BIN/tool"])).await), pair("denied", "ownPrograms"));
+    if ignores_case {
+        assert_eq!(why(&p("files.readText", json!(["BIN/tool"])).await), pair("denied", "ownPrograms"));
+    }
     // A link inside it that leads out, or into `bin/`.
     std::os::unix::fs::symlink(&outside, mine.join("out")).unwrap();
     std::os::unix::fs::symlink(mine.join("bin"), mine.join("tools")).unwrap();

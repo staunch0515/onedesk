@@ -43,8 +43,7 @@ fn sign(args: &[String]) -> ! {
     let dev = args.iter().any(|a| a == "--dev");
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let dir = opt(args, "--identity").map(PathBuf::from).unwrap_or_else(|| home.join("Library").join("Application Support").join(if dev { "onedesk-dev" } else { "onedesk" }).join(onedesk_kernel::person::FOLDER));
-    let service = if dev { "onedesk-dev" } else { "onedesk" };
-    let secrets = onedesk_kernel::secrets::SecretStoreHandle(std::sync::Arc::new(onedesk_kernel::secrets::KeychainStore { service: service.into() }));
+    let secrets = identity_secrets(dev);
     let store = onedesk_kernel::person::Store::new(dir, secrets);
     let bytes = std::fs::read(&file).unwrap_or_else(|e| report(json!({ "ok": false, "reason": "notFound", "detail": e.to_string() }), false));
     let id = onedesk_formats::zip::read(&bytes, &onedesk_formats::zip::Limits::plugin(install::MAX_PACKAGE_BYTES))
@@ -104,4 +103,17 @@ fn main() {
         Ok(v) => report(v, true),
         Err(v) => report(v, false),
     }
+}
+
+/// The identity's keys are in the macOS keychain.
+#[cfg(target_os = "macos")]
+fn identity_secrets(dev: bool) -> onedesk_kernel::secrets::SecretStoreHandle {
+    let service = if dev { "onedesk-dev" } else { "onedesk" };
+    onedesk_kernel::secrets::SecretStoreHandle(std::sync::Arc::new(onedesk_kernel::secrets::KeychainStore { service: service.into() }))
+}
+
+/// Other platforms have no persistent key store yet: signing would need an identity that outlives the process.
+#[cfg(not(target_os = "macos"))]
+fn identity_secrets(_dev: bool) -> onedesk_kernel::secrets::SecretStoreHandle {
+    report(json!({ "ok": false, "reason": "unsupported", "detail": "signing needs the macOS keychain" }), false)
 }

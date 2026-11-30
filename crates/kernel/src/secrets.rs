@@ -29,10 +29,12 @@ pub trait SecretStore: Send + Sync {
 }
 
 /// The macOS keychain (generic passwords of one service).
+#[cfg(target_os = "macos")]
 pub struct KeychainStore {
     pub service: String,
 }
 
+#[cfg(target_os = "macos")]
 impl SecretStore for KeychainStore {
     fn get(&self, account: &str) -> Result<Option<String>, String> {
         let e = keyring::Entry::new(&self.service, account).map_err(|e| e.to_string())?;
@@ -64,6 +66,7 @@ impl SecretStore for KeychainStore {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl KeychainStore {
     /// The accounts of this service that start with `prefix` (attributes only: no secret value is read, so no prompt).
     fn accounts_with_prefix(&self, prefix: &str) -> Result<Vec<String>, String> {
@@ -139,13 +142,26 @@ impl SecretStoreHandle {
         if std::env::var("ONEDESK_SECRET_STORE").is_ok_and(|v| v == "memory") {
             return Self::memory().0;
         }
-        // Stage 2 (design §19): a second OneDesk on the same Mac, standing for another computer when trying identities
-        // out, keeps its keys under its own service (`ONEDESK_KEYCHAIN_SERVICE`, set together with `ONEDESK_DATA_DIR`).
+        Self::system()
+    }
+
+    /// The macOS keychain. Stage 2 (design §19): a second OneDesk on the same Mac, standing for another computer when
+    /// trying identities out, keeps its keys under its own service (`ONEDESK_KEYCHAIN_SERVICE`, set together with
+    /// `ONEDESK_DATA_DIR`).
+    #[cfg(target_os = "macos")]
+    fn system() -> SecretStoreHandle {
         let service = match std::env::var("ONEDESK_KEYCHAIN_SERVICE").ok().filter(|v| !v.is_empty()) {
             Some(s) => s,
             None => (if cfg!(debug_assertions) { "onedesk-dev" } else { "onedesk" }).to_string(),
         };
         SecretStoreHandle(Arc::new(KeychainStore { service }))
+    }
+
+    /// Other platforms (Linux): no system store yet, so values live in memory and are gone when the process ends.
+    /// The web host's store (a passphrase-encrypted key file, design ch. 14) belongs to stage 4.5.
+    #[cfg(not(target_os = "macos"))]
+    fn system() -> SecretStoreHandle {
+        Self::memory().0
     }
 }
 

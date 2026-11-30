@@ -94,6 +94,7 @@ impl NotReady {
 pub const PROCESS_GROUPS_FILE: &str = "process-groups";
 
 /// The start time of a process (`None`: no such process).
+#[cfg(target_os = "macos")]
 pub fn start_time(pid: i32) -> Option<(i64, i64)> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
@@ -102,9 +103,26 @@ pub fn start_time(pid: i32) -> Option<(i64, i64)> {
     (n == size).then_some((info.pbi_start_tvsec as i64, info.pbi_start_tvusec as i64))
 }
 
+/// Linux: field 22 of `/proc/<pid>/stat`, the start in clock ticks after boot, as `(ticks, 0)`. Only ever compared with
+/// what this same function recorded, so the unit does not matter.
+#[cfg(target_os = "linux")]
+pub fn start_time(pid: i32) -> Option<(i64, i64)> {
+    if pid <= 0 {
+        return None;
+    }
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name (field 2) is in parentheses and may hold spaces: count from the last `)`.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let ticks = rest.split_whitespace().nth(19)?.parse().ok()?;
+    Some((ticks, 0))
+}
+
 fn group_exists(pg: i32) -> bool {
     // SAFETY: signal 0 only checks.
-    unsafe { libc::killpg(pg, 0) == 0 || *libc::__error() == libc::EPERM }
+    #[cfg(target_os = "macos")]
+    return unsafe { libc::killpg(pg, 0) == 0 || *libc::__error() == libc::EPERM };
+    #[cfg(not(target_os = "macos"))]
+    return unsafe { libc::killpg(pg, 0) == 0 } || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
 }
 
 /// Ends the groups listed in a workspace's process-group file that are still ours, then empties
@@ -385,8 +403,26 @@ pub fn safe_location(p: &Path) -> Option<PathBuf> {
     let me = unsafe { libc::getuid() };
     let real_ok = real.ancestors().all(|a| std::fs::metadata(a).is_ok_and(|m| safe_entry(&m, me)));
     // The link itself and the folders it sits in, as written (not followed).
-    let named_ok = p.ancestors().filter(|a| !a.as_os_str().is_empty()).all(|a| std::fs::symlink_metadata(a).is_ok_and(|m| safe_entry(&m, me)));
+    let named_ok = p.ancestors().filter(|a| !a.as_os_str().is_empty()).all(|a| std::fs::symlink_metadata(a).is_ok_and(|m| safe_named(&m, me)));
     (real_ok && named_ok).then_some(real)
+}
+
+/// An entry as written. On macOS a link's own mode counts (it can be changed and is checked like any entry).
+#[cfg(target_os = "macos")]
+fn safe_named(m: &std::fs::Metadata, me: u32) -> bool {
+    safe_entry(m, me)
+}
+
+/// Linux: a link's own mode is always `rwxrwxrwx` and never used for access (`/bin` itself is a link to `usr/bin` on
+/// most distributions), so only its owner counts; the folders holding it are checked as usual.
+#[cfg(not(target_os = "macos"))]
+fn safe_named(m: &std::fs::Metadata, me: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if m.file_type().is_symlink() {
+        m.uid() == 0 || m.uid() == me
+    } else {
+        safe_entry(m, me)
+    }
 }
 
 /// `pick` for `searchPaths` candidates: the first existing one, refused in an unsafe place. The
@@ -1187,7 +1223,8 @@ mod search_tests {
         }
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(safe_location(&open.join("tool")).is_none());
-        assert_eq!(safe_location(Path::new("/bin/sh")), Some(PathBuf::from("/bin/sh")));
+        // The real path: `/bin/sh` itself on macOS, e.g. `/usr/bin/dash` on Debian and Ubuntu.
+        assert_eq!(safe_location(Path::new("/bin/sh")), Some(std::fs::canonicalize("/bin/sh").unwrap()));
     }
 }
 
@@ -1245,8 +1282,21 @@ mod cleanup_tests {
         std::fs::write(dir.path().join(PROCESS_GROUPS_FILE), format!("{pg} 1 1\n")).unwrap();
         assert_eq!(cleanup_recorded(dir.path()), 1);
         std::thread::sleep(std::time::Duration::from_millis(200));
-        // SAFETY: signal 0 only checks that the member is gone.
-        assert_ne!(unsafe { libc::kill(member, 0) }, 0, "the member must have been ended");
+        assert!(ended(member), "the member must have been ended");
+    }
+
+    /// Gone, or (where the reaper of orphans has not collected it yet, as a container's first process may never do)
+    /// a zombie: it has ended either way.
+    fn ended(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks that the process is gone.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        if cfg!(target_os = "linux") {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            return stat.rfind(')').is_some_and(|i| stat[i + 1..].split_whitespace().next() == Some("Z"));
+        }
+        false
     }
 
     #[test]

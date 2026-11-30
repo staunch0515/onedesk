@@ -593,10 +593,12 @@ async fn each_end_refuses_by_its_own_rules() {
     let run_r = run(c, "t.move:net", json!({ "url": "https://example.invalid/p?q" })).await;
     assert_eq!((run_r["error"]["reason"].as_str(), run_r["error"]["params"].clone()), (Some("hostNotAllowed"), json!({ "host": "example.invalid:443" })), "{run_r}");
     // A wildcard host that resolves to a loopback address: refused unless written out (D308).
-    let r = t.go("t.move", "download", json!({ "url": format!("http://a.localhost:{}/big", t.port), "to": t.at("a") })).await;
-    assert_eq!((why(&r), r["params"]["host"].as_str()), (pair("denied", "localAddress"), Some(format!("a.localhost:{}", t.port).as_str())));
-    let r = c.probe("t.move", "network.request", json!([{ "url": format!("http://a.localhost:{}/big", t.port) }])).await;
-    assert_eq!(r["params"]["host"].as_str(), Some(format!("a.localhost:{}", t.port).as_str()));
+    if resolves_to_loopback("a.localhost") {
+        let r = t.go("t.move", "download", json!({ "url": format!("http://a.localhost:{}/big", t.port), "to": t.at("a") })).await;
+        assert_eq!((why(&r), r["params"]["host"].as_str()), (pair("denied", "localAddress"), Some(format!("a.localhost:{}", t.port).as_str())));
+        let r = c.probe("t.move", "network.request", json!([{ "url": format!("http://a.localhost:{}/big", t.port) }])).await;
+        assert_eq!(r["params"]["host"].as_str(), Some(format!("a.localhost:{}", t.port).as_str()));
+    }
     let ws_cfg = c.ok("tree.children", json!({ "tree": "config" })).await["nodes"][0]["key"].as_str().unwrap().to_string();
     c.ok("params.set", json!({ "node": ws_cfg, "name": "network.allow", "value": "api.example.com", "type": "list" })).await;
     let r = t.go("t.move", "download", json!({ "url": format!("{}/big", t.base()), "to": t.at("a") })).await;
@@ -1101,4 +1103,11 @@ async fn transfer_in_migrate_is_not_in_a_run() {
     assert_eq!((r["pluginVersion"].as_str(), r["body"]["err"].as_str()), (Some("0.2.0"), Some("denied/notInRun")), "{r}");
     let a = audit(&t.w.env, "transfer.capture");
     assert!(a.iter().any(|x| x.3 == "failed:denied"), "{a:?}");
+}
+
+/// Whether the system's resolver maps `host` to a loopback address. macOS does for any `*.localhost`; on Linux that needs
+/// systemd-resolved or an `/etc/hosts` entry, so the loopback refusal (D308) can only be seen where it does.
+fn resolves_to_loopback(host: &str) -> bool {
+    use std::net::ToSocketAddrs;
+    (host, 80).to_socket_addrs().is_ok_and(|mut a| a.any(|a| a.ip().is_loopback()))
 }

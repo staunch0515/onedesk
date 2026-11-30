@@ -500,7 +500,9 @@ async fn network_allow_lists_redirects_loopback_limits_and_counting() {
     let stay = format!("{base}/redirect?to=/ok");
     assert_eq!(c.probe("test.net", "network.request", req(stay, "x")).await["ok"]["body"], "hello auth=x");
     // A wildcard host that resolves to a loopback address: refused unless written out.
-    assert_eq!(reason(&c.probe("test.net", "network.request", req(format!("http://a.localhost:{port}/ok"), "x")).await), "localAddress");
+    if resolves_to_loopback("a.localhost") {
+        assert_eq!(reason(&c.probe("test.net", "network.request", req(format!("http://a.localhost:{port}/ok"), "x")).await), "localAddress");
+    }
     // Truncated body; timeout.
     let big = c.probe("test.net", "network.request", req(format!("{base}/big"), "x")).await;
     assert_eq!((big["ok"]["truncated"].as_bool(), big["ok"]["body"].as_str().unwrap().len()), (Some(true), 8 * 1024 * 1024));
@@ -941,4 +943,11 @@ async fn d318_saved_secret_references_are_usable_draft_ones_and_plugin_writes_ar
         let bytes = std::fs::read(dir.join(f)).unwrap_or_default();
         assert!(!bytes.windows(12).any(|x| x == b"SavedKey-123"), "value in {f}");
     }
+}
+
+/// Whether the system's resolver maps `host` to a loopback address. macOS does for any `*.localhost`; on Linux that needs
+/// systemd-resolved or an `/etc/hosts` entry, so the loopback refusal (D308) can only be seen where it does.
+fn resolves_to_loopback(host: &str) -> bool {
+    use std::net::ToSocketAddrs;
+    (host, 80).to_socket_addrs().is_ok_and(|mut a| a.any(|a| a.ip().is_loopback()))
 }
