@@ -787,6 +787,23 @@ async fn migration_0028_keeps_the_trash_and_the_stamps_in_their_order() {
     assert!(registers > 0 && registers <= deleted);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0029_fixes_what_the_existing_stamps_cover() {
+    let u = upgrade_sample(22).await;
+    let db = u.db();
+    let stamped: Vec<String> = db.prepare("SELECT DISTINCT resource_id FROM stamps").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert!(!stamped.is_empty());
+    for id in stamped {
+        let (name, text): (String, Option<String>) =
+            db.query_row("SELECT name, json_extract(body, '$.text') FROM resources WHERE id = ?1", [&id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let fixed = |f: &str| -> Option<String> { db.query_row("SELECT value FROM stamp_values WHERE resource_id = ?1 AND field = ?2", rusqlite::params![id, f], |r| r.get(0)).ok() };
+        assert_eq!(fixed("name"), Some(serde_json::to_string(&name).unwrap()));
+        if let Some(t) = text {
+            assert_eq!(fixed("body.text"), Some(serde_json::to_string(&t).unwrap()));
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ every version, with data */
 
 /// From every published version `k`, a database holding what an app of that version could have written (only the

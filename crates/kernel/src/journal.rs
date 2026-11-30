@@ -215,6 +215,8 @@ pub struct Recorder {
     purges: Vec<(String, String, Vec<String>)>,
     /// Side records: (unit, resource, what, data).
     aux: Vec<(String, Option<String>, String, Value)>,
+    /// Registers written replacing every head even when the value stays (a conflict resolved, §12.3).
+    forced: Vec<(String, String)>,
 }
 
 fn unit_col(c: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
@@ -241,6 +243,10 @@ impl Recorder {
         self.purges.push((unit, root.to_string(), ids));
     }
 
+    pub fn force(&mut self, id: &str, field: &str) {
+        self.forced.push((id.to_string(), field.to_string()));
+    }
+
     pub fn aux(&mut self, unit: String, rid: Option<&str>, what: &str, data: Value) {
         self.aux.push((unit, rid.map(String::from), what.to_string(), data));
     }
@@ -248,7 +254,7 @@ impl Recorder {
 
 /// Whether a row stays on this computer (§14.1): plugin state, and rows indexed from local files (`external_key`).
 pub(crate) fn is_local(c: &Connection, r: &Row) -> rusqlite::Result<bool> {
-    if r.tree.as_deref() == Some(store::TREE_PLUGIN_STATE) {
+    if r.tree.as_deref() == Some(store::TREE_PLUGIN_STATE) || crate::conflicts::is_conflict(r) {
         return Ok(true);
     }
     let key: Option<String> =
@@ -464,6 +470,11 @@ pub(crate) fn flush(cx: &Tx<'_>, st: &mut State) -> KResult<()> {
                         fields.insert(k.clone(), written(y));
                     }
                 }
+                for (_, k) in rec.forced.iter().filter(|(fid, _)| fid == id) {
+                    let mut w = written(b.get(k).unwrap_or(&Value::Null));
+                    w["all"] = json!(true);
+                    fields.insert(k.clone(), w);
+                }
                 if !fields.is_empty() {
                     out.push((unit.clone(), Some(id.clone()), "set", content(json!({ "fields": fields }))));
                 }
@@ -540,8 +551,15 @@ fn heads_of_write(c: &Connection, unit: &str, id: &str, op: &str, ts: &str, e: &
         "set" => {
             if let Some(Value::Object(fields)) = e.get_mut("fields") {
                 for (k, w) in fields.iter_mut() {
-                    let text = is_text(k, &w["v"]);
+                    // A resolved conflict replaces every head (§12.3); the mark is not part of the entry.
+                    let all = w.as_object_mut().and_then(|o| o.remove("all")).is_some();
+                    let text = is_text(k, &w["v"]) && !all;
                     w["r"] = json!(write_head(c, id, k, ts, text, None)?);
+                    crate::conflicts::refresh(c, id, k, crate::util::now_ms())?;
+                    // §12.10: the user here set the rule: nothing waits for an answer any more.
+                    if k.starts_with("params.protection.") {
+                        c.prepare_cached("DELETE FROM pending_loosen WHERE resource_id = ?1 AND field = ?2")?.execute(params![id, k])?;
+                    }
                 }
             }
         }
@@ -562,6 +580,7 @@ fn heads_of_write(c: &Connection, unit: &str, id: &str, op: &str, ts: &str, e: &
         "purge" => {
             // §13.2: a tombstone each; their heads go with them.
             let ids: Vec<String> = e.get("ids").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+            crate::conflicts::drop_for(c, &ids)?;
             for gone in &ids {
                 c.prepare_cached("INSERT INTO purged (id, ts, unit) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, unit = excluded.unit WHERE excluded.ts < purged.ts")?.execute(params![gone, ts, unit])?;
                 c.prepare_cached("DELETE FROM field_heads WHERE resource_id = ?1")?.execute([gone])?;

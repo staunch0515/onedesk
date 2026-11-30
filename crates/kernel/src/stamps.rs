@@ -64,7 +64,7 @@ fn frozen_of(c: &Connection, id: &str) -> rusqlite::Result<Vec<(String, String)>
     v.collect()
 }
 
-fn is_stamped(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+pub(crate) fn is_stamped(c: &Connection, id: &str) -> rusqlite::Result<bool> {
     c.query_row("SELECT EXISTS(SELECT 1 FROM stamps WHERE resource_id = ?1)", [id], |r| r.get(0))
 }
 
@@ -258,6 +258,8 @@ impl Tx<'_> {
             for (k, v) in frozen {
                 self.tx.execute("INSERT OR REPLACE INTO frozen (resource_id, key, result) VALUES (?1, ?2, ?3)", params![id, k, v]).map_err(crate::pipeline::db_err)?;
             }
+            // Stage 4 §12.9: what the stamp fixes.
+            crate::apply::fix_values(self.tx, &row).map_err(crate::pipeline::db_err)?;
         }
         // A signature is of the content as it is now: it must not have changed since it was signed.
         if let Some(s) = sig {
@@ -285,7 +287,7 @@ impl Tx<'_> {
             "seq": count + 1, "label": label, "signer": signer, "at": at, "actor": actor,
             "signerKey": sig.map(|s| &s.key), "signerName": sig.map(|s| &s.name), "contentHash": sig.map(|s| &s.hash),
             "signature": sig.map(|s| s.signature.as_str()).filter(|s| !s.is_empty()), "seal": sig.and_then(|s| s.seal.as_ref()),
-            "frozen": frozen_now, "pending": pending,
+            "frozen": frozen_now, "pending": pending, "values": crate::apply::fixed_values(self.tx, id).map_err(crate::pipeline::db_err)?,
         }))?;
         self.audit("resource.stamp", id, &json!({ "label": label, "signer": signer, "rev": row.rev }))?;
         Ok(Outcome { id: Some(id.to_string()), changed: true, rows: vec![row], ..Default::default() })
@@ -309,6 +311,8 @@ impl Tx<'_> {
             .execute("INSERT INTO stamp_log (resource_id, action, reason, rev, at, actor, ts) VALUES (?1, 'unstamp', ?2, ?3, ?4, ?5, 'pending-unstamp')", params![id, reason, row.rev, self.at, actor])
             .map_err(crate::pipeline::db_err)?;
         self.aux_of(id, "unstamp", json!({ "reason": reason, "pending": "pending-unstamp", "stamps": taken }))?;
+        // Stage 4 §12.9: the content is the newest of each register again (a change another copy made meanwhile).
+        crate::apply::unfix(self.tx, id).map_err(crate::pipeline::db_err)?;
         self.audit("resource.unstamp", id, &json!({ "reason": reason, "stamps": n, "rev": row.rev }))?;
         Ok(Outcome { id: Some(id.to_string()), changed: true, rows: vec![row], ..Default::default() })
     }

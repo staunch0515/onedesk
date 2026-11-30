@@ -287,6 +287,10 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         conn.execute("INSERT INTO purged (id, ts, unit) VALUES ('0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f', '019fd5e544000004-5a3c9e01d2b4f687', ?1)", [WORKSPACE_ID]).unwrap();
         conn.execute("INSERT INTO pending_loosen (resource_id, field, ts, strict) VALUES (?1, 'body.text', '019fd5e544000005-77aa00bb11cc22dd', 'readonly')", [&s.item_refund]).unwrap();
     }
+    if k >= 29 && !rows_in(&conn, "stamp_values") {
+        // 0029 (stage 4 §12.9): what a stamp fixed (the migration fills it for the stamps there were).
+        conn.execute("INSERT INTO stamp_values (resource_id, field, value) VALUES (?1, 'name', '\"评审过的\"')", [&s.item_refund]).unwrap();
+    }
     s
 }
 
@@ -325,6 +329,10 @@ fn fill_journal(conn: &Connection, s: &Sample) {
         params![WORKSPACE_ID, at(51, 0)],
     )
     .unwrap();
+}
+
+fn rows_in(conn: &Connection, table: &str) -> bool {
+    conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table})"), [], |r| r.get(0)).unwrap()
 }
 
 /// The last version whose `resources` has the `pos` column (0025 replaces it by order keys).

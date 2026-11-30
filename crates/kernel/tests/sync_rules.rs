@@ -258,3 +258,128 @@ async fn a_fourth_copy_given_everything_in_any_order_ends_the_same() {
         assert_pair(&ds[0], f);
     }
 }
+
+fn conflicts(d: &Device) -> Vec<String> {
+    onedesk_kernel::conflicts::all(&d.db()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_text_changed_on_two_copies_is_a_proposal_on_both_and_accepting_it_closes_it_everywhere() {
+    let (ds, _) = devices(2).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    let page = make(&a.c, "page", "P", None).await;
+    send(a, b).await;
+    rename(a, &page, "From a").await;
+    rename(b, &page, "From b").await;
+    settle_all(&ds).await;
+    let (pa, pb) = (conflicts(a), conflicts(b));
+    assert_eq!(pa.len(), 1, "one losing head, one proposal");
+    assert_eq!(pa, pb, "the same id on both copies");
+    let shown = row(a, &page).unwrap().0;
+    let view = a.c.ok("proposal.get", json!({ "id": pa[0] })).await;
+    // It shows as any proposal does: the field, the value shown, the other copy's value.
+    assert_eq!((view["proposer"].as_str(), view["items"][0]["fields"][0]["path"].as_str()), (Some("sync"), Some("name")), "{view}");
+    let theirs = view["items"][0]["fields"][0]["proposed"].clone();
+    assert_ne!(theirs, json!(shown), "{view}");
+    // Accepted on b: the other value is the name everywhere, the proposal is gone everywhere.
+    b.c.ok("proposal.review", json!({ "id": pa[0], "items": [{ "index": 0, "decision": "accept" }] })).await;
+    settle_all(&ds).await;
+    for d in &ds {
+        assert_eq!(json!(row(d, &page).unwrap().0), theirs, "{}", d.name);
+        assert!(conflicts(d).is_empty(), "{}", d.name);
+        assert_eq!(onedesk_kernel::journal::heads(&d.db(), &page, "name").unwrap().len(), 1);
+    }
+    assert_same(&ds);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discarding_keeps_the_value_shown_and_numbers_or_equal_values_make_no_proposal() {
+    let (ds, _) = devices(2).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    let page = make(&a.c, "page", "P", None).await;
+    send(a, b).await;
+    set(a, &page, json!({ "description": "one", "body.n": 1 })).await;
+    set(b, &page, json!({ "description": "two", "body.n": 2 })).await;
+    settle_all(&ds).await;
+    let p = conflicts(a);
+    assert_eq!(p.len(), 1, "the number makes none: {p:?}");
+    let shown: String = a.db().query_row("SELECT description FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    a.c.ok("proposal.review", json!({ "id": p[0], "items": [{ "index": 0, "decision": "reject" }] })).await;
+    settle_all(&ds).await;
+    for d in &ds {
+        let now: String = d.db().query_row("SELECT description FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+        assert_eq!(now, shown);
+        assert!(conflicts(d).is_empty());
+    }
+    // The same value on both: no proposal.
+    rename(a, &page, "Same").await;
+    rename(b, &page, "Same").await;
+    settle_all(&ds).await;
+    assert!(conflicts(a).is_empty() && conflicts(b).is_empty());
+    assert_same(&ds);
+}
+
+async fn event(d: &Device, id: &str, name: &str) -> String {
+    let r = d.c.ok("page.event", json!({ "target": format!("resource:{id}"), "event": name, "context": { "params": {} } })).await;
+    r["message"]["en-US"].as_str().unwrap_or_default().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_the_stamping_copy_had_not_seen_does_not_change_the_stamped_page() {
+    let (ds, _) = devices(2).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    let page = make(&a.c, "page", "Signed text", None).await;
+    send(a, b).await;
+    // b changes it; a stamps it without having seen that.
+    rename(b, &page, "Changed on b").await;
+    assert_eq!(event(a, &page, "sign").await, "ok");
+    settle_all(&ds).await;
+    for d in &ds {
+        assert_eq!(row(d, &page).unwrap().0, "Signed text", "{}: the stamped content stays", d.name);
+        let ps = conflicts(d);
+        assert_eq!(ps.len(), 1, "{}: b's change waits as a proposal", d.name);
+    }
+    assert_same(&ds);
+    // Taking it needs the stamp off first.
+    let p = conflicts(a)[0].clone();
+    assert!(a.c.call("proposal.review", json!({ "id": p, "items": [{ "index": 0, "decision": "accept" }] })).await.is_err());
+    // Taken off on a: the newest change shows again everywhere, the proposal goes.
+    assert_eq!(event(a, &page, "unsign").await, "ok");
+    settle_all(&ds).await;
+    for d in &ds {
+        assert_eq!(row(d, &page).unwrap().0, "Changed on b", "{}", d.name);
+        assert!(conflicts(d).is_empty(), "{}", d.name);
+    }
+    assert_same(&ds);
+    // Two copies stamping the same page each keep their stamp.
+    assert_eq!(event(a, &page, "sign").await, "ok");
+    assert_eq!(event(b, &page, "sign").await, "ok");
+    settle_all(&ds).await;
+    for d in &ds {
+        let n: i64 = d.db().query_row("SELECT count(*) FROM stamps WHERE resource_id = ?1", [&page], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2, "{}", d.name);
+    }
+    assert_same(&ds);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_lifted_on_another_copy_holds_here_until_the_user_agrees() {
+    let (ds, _) = devices(2).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    let config: String = a.db().query_row("SELECT id FROM resources WHERE kind = 'core:config' AND parent_id IS NULL", [], |r| r.get(0)).unwrap();
+    let page = make(&a.c, "page", "P", None).await;
+    a.c.ok("params.set", json!({ "node": config, "name": "protection.readonly", "value": "true", "type": "boolean" })).await;
+    send(a, b).await;
+    assert!(b.c.call("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "no" } })).await.is_err(), "read-only on b");
+    // a lifts it; on b it still holds until b's user agrees.
+    a.c.ok("params.set", json!({ "node": config, "name": "protection.readonly", "value": "false", "type": "boolean" })).await;
+    send(a, b).await;
+    assert_same(&ds);
+    let pending = b.kernel().loosen_pending().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(b.c.call("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "still no" } })).await.is_err());
+    b.kernel().confirm_loosen(&pending[0].0, &pending[0].1, true).await.unwrap();
+    b.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "now yes" } })).await;
+    settle_all(&ds).await;
+    assert_same(&ds);
+}

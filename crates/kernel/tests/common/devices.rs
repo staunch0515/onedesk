@@ -16,14 +16,28 @@ use crate::common::{config_for, copy_dir, open_with, plugins_with, Client, Env};
 
 pub const SHELF: &str = r#"
 export default { activate(host) {
-  host.pages.handle("p", { async render() { return { view: [] }; } });
+  host.pages.handle("p", {
+    async render() { return { view: [] }; },
+    async onEvent(ctx, event) {
+      try {
+        if (event === "sign") await ctx.host.resources.stamp(ctx.resource.id, { label: "Signed", signer: "A" });
+        if (event === "unsign") await ctx.host.resources.unstamp(ctx.resource.id, { reason: "again" });
+        return { message: { "en-US": "ok" } };
+      } catch (e) {
+        return { message: { "en-US": e.code + "/" + ((e.params || {}).reason || "") } };
+      }
+    },
+  });
 } };
 "#;
 
 /// A test plugin: a book (`unit: true`) and a page, both taking anything, with text and number keys in the body.
 pub fn shelf() -> Value {
     json!({
-        "pages": [{ "id": "p" }],
+        "pages": [{ "id": "p", "actions": [
+            { "id": "sign", "role": "event", "label": "sign", "icon": "box" },
+            { "id": "unsign", "role": "event", "label": "unsign", "icon": "box" }
+        ] }],
         "kinds": [
             { "id": "book", "label": "Book", "icon": "book", "tree": "resources", "page": "p", "accepts": ["*"], "draggable": true, "unit": true },
             { "id": "page", "label": "Page", "icon": "file", "tree": "resources", "page": "p", "accepts": ["*"], "draggable": true,
@@ -72,7 +86,14 @@ impl Device {
 /// `n` copies of one new workspace.
 pub async fn devices(n: usize) -> (Vec<Device>, PathBuf) {
     let first = tempfile::tempdir().unwrap();
-    let plugins = plugins_with(first.path(), &[("test.shelf", shelf(), SHELF)]);
+    let plugins = plugins_with(first.path(), &[]);
+    // Like `plugins_with`, and it may stamp (stage 4 §12.9).
+    let pkg = plugins.join("test.shelf").join("0.1.0");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let m = json!({ "id": "test.shelf", "version": "0.1.0", "apiVersion": "2", "name": "n", "icon": "box", "main": "main.js",
+                    "requires": { "resources": true }, "contributes": shelf() });
+    std::fs::write(pkg.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    std::fs::write(pkg.join("main.js"), SHELF).unwrap();
     // Made once, closed, then copied.
     {
         let env = open_with(tempfile::TempDir::new_in(first.path()).unwrap(), &plugins, config_for(&plugins));

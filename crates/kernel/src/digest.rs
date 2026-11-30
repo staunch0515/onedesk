@@ -2,7 +2,7 @@
 //!
 //! SHA-256 over, in a fixed order: every resource of the unit by id (kind, plugin version, `unit_root`, every
 //! register's value and the timestamps of all its heads, where it wants to be, whether it was put in the trash
-//! itself), the unit's side records (by timestamp), its tombstones (by id). This copy's own columns, local parameters
+//! itself, its stamps and what they fixed), the unit's side records (by timestamp), its tombstones (by id). This copy's own columns, local parameters
 //! and everything derived (where a resource actually is, `deleted_at`, the search index, history) are left out.
 
 use std::collections::BTreeMap;
@@ -52,9 +52,14 @@ pub fn parts(c: &Connection, u: &str) -> rusqlite::Result<Vec<String>> {
             .ok()
             .flatten();
         let deleted = deleted.and_then(|s| serde_json::from_str::<Value>(&s).ok()).is_some_and(|v| !v.is_null());
+        // Its stamps and what they fixed (§12.9).
+        let stamps: Vec<String> = c.prepare_cached("SELECT ts FROM stamps WHERE resource_id = ?1 ORDER BY ts")?.query_map([&r.id], |x| x.get(0))?.collect::<Result<_, _>>()?;
+        let fixed: Vec<(String, String)> =
+            c.prepare_cached("SELECT field, value FROM stamp_values WHERE resource_id = ?1 ORDER BY field")?.query_map([&r.id], |x| Ok((x.get(0)?, x.get(1)?)))?.collect::<Result<_, _>>()?;
         out.push(
             json!({
                 "id": r.id, "kind": r.kind, "pluginVersion": r.plugin_version, "unitRoot": r.unit_root, "registers": regs,
+                "stamps": stamps, "fixed": fixed,
                 "place": { "v": place, "h": heads(c, &r.id, "place")? },
                 "deleted": { "v": deleted, "h": heads(c, &r.id, "deleted")? },
             })

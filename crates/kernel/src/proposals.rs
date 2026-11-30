@@ -434,6 +434,14 @@ impl Inner {
     /// `proposal.review` (the user's): the decided items; the accepted ones written in one transaction as the user.
     pub(crate) async fn proposal_review(&self, p: ProposalReviewParams) -> KResult<ProposalView> {
         let row = self.proposal_row(&p.id)?;
+        // Stage 4 §12.3: “a change from another device” is resolved by a write that replaces every head; it is gone then.
+        if crate::conflicts::is_conflict(&row) {
+            let accept = p.items.iter().any(|d| matches!(d.decision, ProposalDecisionKind::Accept));
+            let mut view = self.proposal_get(&p.id).await?;
+            self.execute(Actor::User, Command::ResolveConflict { proposal: p.id.clone(), accept }).await?;
+            view.status = if accept { "accepted".into() } else { "rejected".into() };
+            return Ok(view);
+        }
         if !open(&row.body) {
             return Err(invalid("proposalClosed"));
         }

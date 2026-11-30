@@ -29,7 +29,13 @@ pub fn truthy(v: &str) -> bool {
 
 /// The first layer that forbids `name`: configuration nodes, then `env` and its ancestors.
 pub fn deny_layer(conn: &Connection, name: &str, env: Option<&str>) -> rusqlite::Result<Option<String>> {
-    let says = |r: &store::Row| crate::params::get(r, name).is_some_and(|p| truthy(&p.value));
+    // Stage 4 §12.10: a rule another copy lifted holds here until the user here agrees (`pending_loosen`).
+    let held = |r: &store::Row| -> bool {
+        conn.prepare_cached("SELECT 1 FROM pending_loosen WHERE resource_id = ?1 AND field = ?2")
+            .and_then(|mut st| st.exists(rusqlite::params![r.id, format!("params.{name}")]))
+            .unwrap_or(false)
+    };
+    let says = |r: &store::Row| crate::params::get(r, name).is_some_and(|p| truthy(&p.value)) || held(r);
     let mut configs = store::of_kind(conn, KIND_CONFIG)?;
     configs.sort_by_key(|r| r.parent_id.is_some());
     if let Some(r) = configs.iter().find(|r| says(r)) {

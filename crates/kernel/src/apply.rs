@@ -166,7 +166,8 @@ fn verdict(c: &Connection, e: &Incoming, now: u64) -> rusqlite::Result<Verdict> 
             return Ok(Verdict::Wait("missing"));
         }
     }
-    let needs_self = !matches!(e.op.as_str(), "create" | "in" | "purge" | "out" | "aux");
+    // A side record about a resource (a stamp, a favourite…) waits for it too.
+    let needs_self = !matches!(e.op.as_str(), "create" | "in" | "purge" | "out");
     if needs_self && !exists(c, id)? {
         return Ok(Verdict::Wait("missing"));
     }
@@ -331,8 +332,10 @@ fn seen(c: &Connection, ts: &str) -> rusqlite::Result<bool> {
 /// changed. The deletion register keeps every head's value; the others keep the losers' only (the winner's is on the
 /// row), except a place that is not where it wants to be (`settle` stores that).
 fn merge(c: &Connection, r: &Row, field: &str, ts: &str, replaced: &[String], v: &Value) -> rusqlite::Result<Option<Value>> {
-    // The deletion register's value is not on the row; a place's is kept until `settle` has put the row there.
-    let keep_all = field == "deleted" || field == "place";
+    // The deletion register's value is not on the row; a place's is kept until `settle` has put the row there; a
+    // stamped register shows what the stamp fixed (§12.9), so every head keeps its own.
+    let pin = if fixable(field) { fixed(c, &r.id, field)? } else { None };
+    let keep_all = field == "deleted" || field == "place" || pin.is_some();
     let rows: Vec<(String, Option<String>)> = c
         .prepare_cached("SELECT ts, value FROM field_heads WHERE resource_id = ?1 AND field = ?2 ORDER BY ts")?
         .query_map(params![r.id, field], |x| Ok((x.get(0)?, x.get(1)?)))?
@@ -376,15 +379,16 @@ fn merge(c: &Connection, r: &Row, field: &str, ts: &str, replaced: &[String], v:
             ins.execute(params![r.id, field, t, stored])?;
         }
     }
-    let new_value: Value = match hs.last() {
-        Some((_, Some(val))) => serde_json::from_str(val).unwrap_or(Value::Null),
+    let new_value: Value = match (&pin, hs.last()) {
+        (Some(fv), _) => fv.clone(),
+        (None, Some((_, Some(val)))) => serde_json::from_str(val).unwrap_or(Value::Null),
         _ => current.clone(),
     };
     Ok((new_value != current || winner_after.as_deref() != Some(winner_before.as_str())).then_some(new_value))
 }
 
 /// Puts a register's value on a row.
-fn put(r: &mut Row, field: &str, v: &Value) {
+pub(crate) fn put(r: &mut Row, field: &str, v: &Value) {
     match field {
         "name" => r.name = v.as_str().unwrap_or_default().to_string(),
         "description" => r.description = v.as_str().unwrap_or_default().to_string(),
@@ -424,6 +428,10 @@ fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult
     *cx.source.borrow_mut() = Some(format!("journal:{}/{}", e.writer, e.seq));
     match e.op.as_str() {
         "create" => {
+            // §12.11: kept as it came; it is read-only here until the plugin is installed.
+            if let Some(k) = body.get("kind").and_then(Value::as_str).filter(|k| !cx.rules.contains_key(*k)) {
+                rep.notices.push(json!({ "code": "needPlugin", "params": { "id": id, "kind": k, "version": body.get("pluginVersion") } }));
+            }
             if !exists(c, id).map_err(db_err)? {
                 create(cx, id, body, &e.ts, None)?;
                 t.places.insert(id.to_string());
@@ -446,20 +454,35 @@ fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult
             let mut changed = Vec::new();
             for (f, w) in body.get("fields").and_then(Value::as_object).into_iter().flatten() {
                 let v = w.get("v").cloned().unwrap_or(Value::Null);
+                let before = registers(&row).remove(f).unwrap_or(Value::Null);
                 if let Some(nv) = merge(c, &row, f, &e.ts, &list(w.get("r")), &v).map_err(db_err)? {
                     put(&mut row, f, &nv);
                     changed.push(f.clone());
+                }
+                let after = registers(&row).remove(f).unwrap_or(Value::Null);
+                loosened(c, id, f, &e.ts, &before, &after, rep).map_err(db_err)?;
+                // §12.3: a register that is not text keeps the newest; the other change is in the history.
+                let hs = heads(c, id, f).map_err(db_err)?;
+                if hs.len() > 1 && !(matches!(f.as_str(), "name" | "description" | "tags") || (f.starts_with("body.") && v.is_string())) {
+                    rep.notices.push(json!({ "code": "overridden", "params": { "id": id, "field": f } }));
                 }
                 t.registers.insert((id.to_string(), f.clone()));
             }
             if !changed.is_empty() {
                 save(cx, &mut row, &changed)?;
             }
+            for f in body.get("fields").and_then(Value::as_object).into_iter().flatten().map(|(f, _)| f) {
+                crate::conflicts::refresh(c, id, f, cx.at).map_err(db_err)?;
+            }
             t.rows.insert(id.to_string());
         }
         "place" => {
             let place = json!({ "parent": body.get("parent"), "ord": body.get("ord") });
             set_place(cx, id, &e.ts, &list(body.get("r")), &place, t)?;
+            // §12.5: moved on two copies; the newer place holds.
+            if heads(c, id, "place").map_err(db_err)?.len() > 1 {
+                rep.notices.push(json!({ "code": "movedElsewhere", "params": { "id": id } }));
+            }
         }
         "delete" | "undelete" => {
             let Some(row) = store::get_any(c, id).map_err(db_err)? else { return Ok(()) };
@@ -584,6 +607,7 @@ fn set_place(cx: &Tx<'_>, id: &str, ts: &str, r: &[String], place: &Value, t: &m
 
 fn purge(cx: &Tx<'_>, unit: &str, ts: &str, ids: &[String], t: &mut Touched) -> KResult<()> {
     let c: &Connection = cx.tx;
+    crate::conflicts::drop_for(c, ids).map_err(db_err)?;
     for id in ids {
         if exists(c, id).map_err(db_err)? {
             // The children that are not in the list (made on another copy meanwhile) stay; `settle` places them.
@@ -661,7 +685,10 @@ fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
         }
         "stamp" => {
             if let (Some(id), Some(ts)) = (rid, s("ts")) {
-                if exists(c, id).map_err(db_err)? {
+                // A stamp already taken off by an unstamp that came first stays off.
+                if exists(c, id).map_err(db_err)? && !unstamped(c, id, &ts).map_err(db_err)? {
+                    let first: i64 = c.query_row("SELECT count(*) FROM stamps WHERE resource_id = ?1", [id], |r| r.get(0)).map_err(db_err)?;
+                    let _ = first;
                     c.execute(
                         "INSERT OR IGNORE INTO stamps (resource_id, ts, seq, label, signer, at, actor, signer_key, signer_name, content_hash, signature, seal)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
@@ -675,6 +702,7 @@ fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
                             c.execute("INSERT OR REPLACE INTO frozen (resource_id, key, result) VALUES (?1, ?2, ?3)", params![id, k, r]).map_err(db_err)?;
                         }
                     }
+                    refix_with(c, id, Some((&ts, d.get("values").unwrap_or(&Value::Null)))).map_err(db_err)?;
                 }
             }
         }
@@ -688,11 +716,190 @@ fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
                 if left == 0 {
                     c.execute("DELETE FROM frozen WHERE resource_id = ?1", [id]).map_err(db_err)?;
                 }
+                refix(c, id).map_err(db_err)?;
             }
         }
         // Copies, sealed fields, letters, replies and files in use are kept as they came; their tables are filled
         // from them in stage 5 (which brings the files and packages they refer to).
         _ => {}
+    }
+    Ok(())
+}
+
+/* ------------------------------------------------------------------ loosened rules (§12.10) */
+
+/// A change taken in that lifts a `protection.*` rule (forbidden before, not now) does not lift it here until the user
+/// says so (`pending_loosen`); the rule's value itself merges as any other, so the copies hold the same.
+fn loosened(c: &Connection, id: &str, field: &str, ts: &str, before: &Value, after: &Value, rep: &mut Report) -> rusqlite::Result<()> {
+    let Some(name) = field.strip_prefix("params.").filter(|n| n.starts_with("protection.")) else { return Ok(()) };
+    let on = |v: &Value| v.get("value").and_then(Value::as_str).is_some_and(crate::policy::truthy);
+    if on(after) {
+        c.prepare_cached("DELETE FROM pending_loosen WHERE resource_id = ?1 AND field = ?2")?.execute(params![id, field])?;
+    } else if on(before) {
+        c.prepare_cached("INSERT OR IGNORE INTO pending_loosen (resource_id, field, ts, strict) VALUES (?1, ?2, ?3, ?4)")?.execute(params![id, field, ts, before.to_string()])?;
+        rep.notices.push(json!({ "code": "loosened", "params": { "id": id, "rule": name } }));
+    }
+    Ok(())
+}
+
+/* ------------------------------------------------------------------ stamped content (§12.9) */
+
+/// The registers a stamp fixes: the name, description, tags and body keys (not the parameters, plugin version or
+/// default environment, which a stamp does not cover).
+fn fixable(field: &str) -> bool {
+    matches!(field, "name" | "description" | "tags") || field.starts_with("body.")
+}
+
+/// At the first stamp: its content, register by register.
+pub(crate) fn fix_values(c: &Connection, r: &Row) -> rusqlite::Result<()> {
+    c.prepare_cached("DELETE FROM stamp_values WHERE resource_id = ?1")?.execute([&r.id])?;
+    let mut ins = c.prepare_cached("INSERT INTO stamp_values (resource_id, field, value) VALUES (?1, ?2, ?3)")?;
+    for (k, v) in registers(r).iter().filter(|(k, _)| fixable(k)) {
+        ins.execute(params![r.id, k, v.to_string()])?;
+    }
+    Ok(())
+}
+
+/// The stamped content of a resource (field → value), for the stamp's side record.
+pub(crate) fn fixed_values(c: &Connection, id: &str) -> rusqlite::Result<Map<String, Value>> {
+    let rows: Vec<(String, String)> =
+        c.prepare_cached("SELECT field, value FROM stamp_values WHERE resource_id = ?1")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    Ok(rows.into_iter().map(|(k, v)| (k, serde_json::from_str(&v).unwrap_or(Value::Null))).collect())
+}
+
+/// What the stamps of a resource fix: the content of the earliest stamp it has (as its side record carried it), so
+/// every copy agrees whatever order the stamps came in; none left → the newest heads again.
+fn refix(c: &Connection, id: &str) -> rusqlite::Result<()> {
+    refix_with(c, id, None)
+}
+
+/// `incoming`: the stamp being taken in now (its entry is kept once taken, so it is not in the journal yet).
+fn refix_with(c: &Connection, id: &str, incoming: Option<(&str, &Value)>) -> rusqlite::Result<()> {
+    let earliest: Option<String> = c.prepare_cached("SELECT MIN(ts) FROM stamps WHERE resource_id = ?1")?.query_row([id], |r| r.get(0))?;
+    let Some(earliest) = earliest else { return unfix(c, id) };
+    if let Some((ts, Value::Object(values))) = incoming {
+        if ts == earliest {
+            c.prepare_cached("DELETE FROM stamp_values WHERE resource_id = ?1")?.execute([id])?;
+            let mut ins = c.prepare_cached("INSERT INTO stamp_values (resource_id, field, value) VALUES (?1, ?2, ?3)")?;
+            for (k, v) in values {
+                ins.execute(params![id, k, v.to_string()])?;
+            }
+            return show_fixed(c, id);
+        }
+    }
+    let rows: Vec<(Vec<u8>, bool)> = c
+        .prepare_cached("SELECT data, packed FROM journal WHERE rid = ?1 AND op = 'aux'")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let values = rows.iter().find_map(|(d, p)| {
+        let v: Value = fmt::unpack(d, *p).ok().and_then(|t| serde_json::from_str(&t).ok())?;
+        (v["what"] == "stamp" && v["data"]["ts"] == earliest.as_str()).then(|| v["data"]["values"].clone())
+    });
+    // This copy's own stamp, not in the journal yet: what it fixed is already there.
+    let Some(Value::Object(values)) = values else { return show_fixed(c, id) };
+    c.prepare_cached("DELETE FROM stamp_values WHERE resource_id = ?1")?.execute([id])?;
+    let mut ins = c.prepare_cached("INSERT INTO stamp_values (resource_id, field, value) VALUES (?1, ?2, ?3)")?;
+    for (k, v) in &values {
+        ins.execute(params![id, k, v.to_string()])?;
+    }
+    show_fixed(c, id)
+}
+
+/// Whether an unstamp already taken names the stamp `ts`.
+fn unstamped(c: &Connection, id: &str, ts: &str) -> rusqlite::Result<bool> {
+    let rows: Vec<(Vec<u8>, bool)> = c
+        .prepare_cached("SELECT data, packed FROM journal WHERE rid = ?1 AND op = 'aux'")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(rows.iter().any(|(d, p)| {
+        let v: Value = fmt::unpack(d, *p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        v["what"] == "unstamp" && v["data"]["stamps"].as_array().is_some_and(|a| a.iter().any(|x| x == ts))
+    }))
+}
+
+/// The value a stamp fixed for a register, if the resource is stamped.
+fn fixed(c: &Connection, id: &str, field: &str) -> rusqlite::Result<Option<Value>> {
+    let v: Option<String> = c.prepare_cached("SELECT value FROM stamp_values WHERE resource_id = ?1 AND field = ?2")?.query_row(params![id, field], |r| r.get(0)).optional()?;
+    Ok(v.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+/// A stamp taken in: the page shows what the stamp fixed (a change made here before it arrived stays a head, with its
+/// value, and shows as a proposal). Derived: written directly.
+fn show_fixed(c: &Connection, id: &str) -> rusqlite::Result<()> {
+    let Some(mut row) = store::get_any(c, id)? else { return Ok(()) };
+    let fixed: Vec<(String, String)> =
+        c.prepare_cached("SELECT field, value FROM stamp_values WHERE resource_id = ?1")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let mut changed = false;
+    for (f, v) in &fixed {
+        let v: Value = serde_json::from_str(v).unwrap_or(Value::Null);
+        let shown = registers(&row).remove(f).unwrap_or(Value::Null);
+        // Every head keeps its own value from now on; the one on the row until now with it.
+        let hs = heads(c, id, f)?;
+        if hs != vec!["0".to_string()] {
+            c.prepare_cached("UPDATE field_heads SET value = ?3 WHERE resource_id = ?1 AND field = ?2 AND value IS NULL")?.execute(params![id, f, shown.to_string()])?;
+        } else if v != shown {
+            c.prepare_cached("INSERT OR REPLACE INTO field_heads (resource_id, field, ts, value) VALUES (?1, ?2, '0', ?3)")?.execute(params![id, f, shown.to_string()])?;
+        }
+        if v != shown {
+            put(&mut row, f, &v);
+            changed = true;
+        }
+    }
+    if changed {
+        write_content(c, &row)?;
+    }
+    for (f, _) in &fixed {
+        crate::conflicts::refresh(c, id, f, crate::util::now_ms())?;
+    }
+    Ok(())
+}
+
+/// The content columns of a row written directly (derived changes), with its search text.
+fn write_content(c: &Connection, row: &Row) -> rusqlite::Result<()> {
+    c.prepare_cached("UPDATE resources SET name = ?2, description = ?3, tags = ?4, body = ?5 WHERE id = ?1")?.execute(params![
+        row.id,
+        row.name,
+        row.description,
+        serde_json::to_string(&row.tags).unwrap_or_default(),
+        serde_json::to_string(&row.body).unwrap_or_default()
+    ])?;
+    crate::pipeline::reindex(c, row)
+}
+
+/// When the last stamp is gone: each register shows its newest head again. Derived (every copy does it on taking the
+/// unstamp): the row is written directly, no journal entry.
+pub(crate) fn unfix(c: &Connection, id: &str) -> rusqlite::Result<()> {
+    let left: i64 = c.prepare_cached("SELECT count(*) FROM stamps WHERE resource_id = ?1")?.query_row([id], |r| r.get(0))?;
+    if left > 0 {
+        return refix(c, id);
+    }
+    let fields: Vec<String> = c.prepare_cached("SELECT field FROM stamp_values WHERE resource_id = ?1")?.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    c.prepare_cached("DELETE FROM stamp_values WHERE resource_id = ?1")?.execute([id])?;
+    let Some(mut row) = store::get_any(c, id)? else { return Ok(()) };
+    let mut changed = false;
+    for f in &fields {
+        let hs: Vec<(String, Option<String>)> = c
+            .prepare_cached("SELECT ts, value FROM field_heads WHERE resource_id = ?1 AND field = ?2 ORDER BY ts")?
+            .query_map(params![id, f], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let Some((ts, Some(v))) = hs.last().cloned() else { continue };
+        let v: Value = serde_json::from_str(&v).unwrap_or(Value::Null);
+        let shown = registers(&row).remove(f).unwrap_or(Value::Null);
+        // The value shown until now is kept with the head that holds it, the newest one's moves onto the row.
+        for (t, val) in &hs {
+            if val.is_none() {
+                c.prepare_cached("UPDATE field_heads SET value = ?3 WHERE resource_id = ?1 AND field = ?2 AND ts = ?4")?.execute(params![id, f, shown.to_string(), t])?;
+            }
+        }
+        c.prepare_cached("UPDATE field_heads SET value = NULL WHERE resource_id = ?1 AND field = ?2 AND ts = ?3")?.execute(params![id, f, ts])?;
+        if v != shown {
+            put(&mut row, f, &v);
+            changed = true;
+        }
+        crate::conflicts::refresh(c, id, f, crate::util::now_ms())?;
+    }
+    if changed {
+        write_content(c, &row)?;
     }
     Ok(())
 }

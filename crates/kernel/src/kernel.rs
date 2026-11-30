@@ -484,6 +484,16 @@ impl Kernel {
         self.inner.read(crate::apply::progress)
     }
 
+    /// Stage 4 §12.10: rules another copy lifted, waiting for this user's answer: (resource, field, strict value).
+    pub fn loosen_pending(&self) -> KResult<Vec<(String, String, String)>> {
+        self.inner.read(|c| c.prepare("SELECT resource_id, field, strict FROM pending_loosen ORDER BY resource_id, field")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+    }
+
+    /// Stage 4 §12.10: agrees to a lifted rule (`accept`), or puts it back.
+    pub async fn confirm_loosen(&self, resource: &str, field: &str, accept: bool) -> KResult<()> {
+        self.inner.execute(Actor::User, crate::pipeline::Command::ConfirmLoosen { resource: resource.into(), field: field.into(), accept }).await.map(|_| ())
+    }
+
     /// Stage 4 §21.2: the digest of every unit.
     pub fn digests(&self) -> KResult<std::collections::BTreeMap<String, String>> {
         self.inner.read(crate::digest::all)

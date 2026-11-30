@@ -68,7 +68,7 @@ async fn act(d: &Device, rng: &mut Rng, log: &mut Vec<String>) {
     let word = WORDS[rng.below(WORDS.len())];
     let roll = rng.below(100);
     let target = |rng: &mut Rng| rng.pick(&live).map(|r| r.id.clone());
-    let (what, res) = if roll < 18 || live.is_empty() {
+    let (what, res) = if roll < 16 || live.is_empty() {
         let kind = if rng.chance(25) { "book" } else { "page" };
         let parent = if rng.chance(70) { target(rng) } else { None };
         let t = match &parent {
@@ -76,7 +76,7 @@ async fn act(d: &Device, rng: &mut Rng, log: &mut Vec<String>) {
             None => format!("new:test.shelf:{kind}"),
         };
         (format!("create {kind} under {parent:?}"), d.c.call("page.save", json!({ "target": t, "changes": { "name": word } })).await.map(|_| ()))
-    } else if roll < 40 {
+    } else if roll < 36 {
         let id = target(rng).unwrap();
         let (k, v) = match rng.below(5) {
             0 => ("name", json!(format!("{word} {}", rng.below(10)))),
@@ -86,7 +86,7 @@ async fn act(d: &Device, rng: &mut Rng, log: &mut Vec<String>) {
             _ => ("body.n", json!(rng.below(100))),
         };
         (format!("set {id} {k}={v}"), d.c.call("page.save", json!({ "target": format!("resource:{id}"), "changes": { k: v } })).await.map(|_| ()))
-    } else if roll < 65 {
+    } else if roll < 58 {
         let id = target(rng).unwrap();
         let (pos, to) = match rng.below(3) {
             0 => ("inside", target(rng)),
@@ -97,15 +97,37 @@ async fn act(d: &Device, rng: &mut Rng, log: &mut Vec<String>) {
             return;
         }
         (format!("move {id} {pos} {to:?}"), d.c.call("tree.move", json!({ "tree": "resources", "key": id, "target": to, "position": pos })).await.map(|_| ()))
-    } else if roll < 75 {
+    } else if roll < 66 {
         let id = target(rng).unwrap();
         (format!("delete {id}"), d.c.call("resource.delete", json!({ "id": id })).await.map(|_| ()))
-    } else if roll < 85 {
+    } else if roll < 74 {
         let Some(r) = rng.pick(&deleted) else { return };
         (format!("undelete {}", r.id), d.c.call("resource.undelete", json!({ "id": r.id })).await.map(|_| ()))
-    } else if roll < 90 {
+    } else if roll < 78 {
         let Some(r) = rng.pick(&deleted) else { return };
         (format!("purge {}", r.id), d.c.call("resource.purge", json!({ "id": r.id })).await.map(|_| ()))
+    } else if roll < 84 {
+        // Accept or discard a proposal “a change from another device”.
+        let ps = onedesk_kernel::conflicts::all(&d.db()).unwrap();
+        let Some(p) = rng.pick(&ps) else { return };
+        let decision = if rng.chance(50) { "accept" } else { "reject" };
+        (format!("{decision} {p}"), d.c.call("proposal.review", json!({ "id": p, "items": [{ "index": 0, "decision": decision }] })).await.map(|_| ()))
+    } else if roll < 89 {
+        // Stamp or take the stamps off (§12.9).
+        let id = target(rng).unwrap();
+        let ev = if rng.chance(60) { "sign" } else { "unsign" };
+        (format!("{ev} {id}"), d.c.call("page.event", json!({ "target": format!("resource:{id}"), "event": ev, "context": { "params": {} } })).await.map(|_| ()))
+    } else if roll < 92 {
+        // The workspace read-only, or not (§12.10).
+        let config: String = d.db().query_row("SELECT id FROM resources WHERE kind = 'core:config' AND parent_id IS NULL", [], |r| r.get(0)).unwrap();
+        let on = rng.chance(15);
+        (format!("readonly {on}"), d.c.call("params.set", json!({ "node": config, "name": "protection.readonly", "value": on.to_string(), "type": "boolean" })).await.map(|_| ()))
+    } else if roll < 94 {
+        // An answer to a rule another copy lifted.
+        let pending = d.kernel().loosen_pending().unwrap();
+        let Some((r, f, _)) = rng.pick(&pending).cloned() else { return };
+        let yes = rng.chance(60);
+        (format!("loosen {f} {yes}"), d.kernel().confirm_loosen(&r, &f, yes).await)
     } else {
         let id = target(rng).unwrap();
         let on = rng.chance(60);
@@ -186,7 +208,17 @@ async fn run(seed: u64, steps: usize) {
     let t = std::time::Instant::now();
     devices::settle_all(ds).await;
     if std::env::var("SYNC_DEBUG").is_ok() {
-        eprintln!("TIMES actions {t_act:?} exchanges {t_ex:?} settle {:?}", t.elapsed());
+        let c = ds[0].db();
+        let n = |q: &str| -> i64 { c.query_row(q, [], |r| r.get(0)).unwrap() };
+        eprintln!(
+            "TIMES actions {t_act:?} exchanges {t_ex:?} settle {:?}; stamps {}, proposals {}, purged {}, multi-head registers {}, refused actions {}",
+            t.elapsed(),
+            n("SELECT count(*) FROM stamps"),
+            n("SELECT count(*) FROM resources WHERE json_extract(body, '$.source') = 'conflict'"),
+            n("SELECT count(*) FROM purged"),
+            n("SELECT count(*) FROM (SELECT resource_id, field FROM field_heads GROUP BY resource_id, field HAVING count(*) > 1)"),
+            log.iter().filter(|l| l.ends_with("(refused)")).count()
+        );
     }
     let fail = |what: &str| format!("seed {seed}: {what}; last actions:\n{}", log.iter().rev().take(40).rev().cloned().collect::<Vec<_>>().join("\n"));
     for d in ds {
@@ -209,6 +241,21 @@ async fn run(seed: u64, steps: usize) {
         }
     }
     assert!(r.is_ok(), "{}", fail("the digests differ (see above)"));
+    // Every proposal “a change from another device” is a text register with two heads or more, the same on all three.
+    let props: Vec<Vec<String>> = ds.iter().map(|d| onedesk_kernel::conflicts::all(&d.db()).unwrap()).collect();
+    assert!(props.windows(2).all(|w| w[0] == w[1]), "{}", fail("the proposals differ"));
+    for d in ds {
+        let c = d.db();
+        assert_eq!(onedesk_kernel::conflicts::all(&c).unwrap(), onedesk_kernel::conflicts::expected(&c).unwrap(), "{}", fail(&format!("{}: proposals missing or left over", d.name)));
+        let mut st = c.prepare("SELECT json_extract(body, '$.resource'), json_extract(body, '$.field') FROM resources WHERE json_extract(body, '$.source') = 'conflict'").unwrap();
+        let rows: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        for (rid, field) in rows {
+            let heads = onedesk_kernel::journal::heads(&c, &rid, &field).unwrap();
+            // A stamped page shows what the stamp fixed: one head with another value is a proposal too (§12.9).
+            let stamped: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM stamps WHERE resource_id = ?1)", [&rid], |r| r.get(0)).unwrap();
+            assert!(heads.len() >= 2 || stamped, "{}", fail(&format!("{}: a proposal on {rid}.{field} with one head", d.name)));
+        }
+    }
     let order: Vec<_> = ds.iter().map(|d| tree(&d.db()).1).collect();
     assert!(order.windows(2).all(|w| w[0] == w[1]), "{}", fail("the trees differ"));
     // Order does not matter: a fresh copy given everything shuffled ends the same.
@@ -226,6 +273,31 @@ async fn run(seed: u64, steps: usize) {
     }
     assert_eq!(fresh[0].waiting(), 0, "{}", fail("the fresh copy has entries waiting"));
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| assert_pair(&ds[0], &fresh[0])));
+    if r.is_err() && std::env::var("SYNC_DEBUG").is_ok() {
+        let state = |d: &Device, id: &str| -> String {
+            let c = d.db();
+            let q = |sql: &str| -> Vec<String> { c.prepare(sql).unwrap().query_map([id], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap).collect() };
+            format!(
+                "stamps {:?} values {:?} heads {:?} row {:?}",
+                q("SELECT ts FROM stamps WHERE resource_id = ?1 ORDER BY ts"),
+                q("SELECT field || '=' || value FROM stamp_values WHERE resource_id = ?1 ORDER BY field"),
+                q("SELECT field || '@' || ts || '=' || ifnull(value, 'ROW') FROM field_heads WHERE resource_id = ?1 AND field NOT IN ('place') ORDER BY field, ts"),
+                q("SELECT name || ' ' || tags || ' ' || body FROM resources WHERE id = ?1")
+            )
+        };
+        let ids: Vec<String> = ds[0].db().prepare("SELECT id FROM resources WHERE kind LIKE 'test.shelf:%'").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        for id in ids {
+            let (a, b) = (state(&ds[0], &id), state(&fresh[0], &id));
+            if a != b {
+                eprintln!("DIFF {id}\n  d0    {a}\n  fresh {b}");
+                for e in ds[0].kernel().journal_export(&Default::default()).unwrap() {
+                    if e["id"] == id.as_str() && (e["op"] == "aux" || e["fields"].get("tags").is_some()) {
+                        eprintln!("  {} {}/{} {} {} {}", e["ts"], e["w"], e["n"], e["op"], e["what"], serde_json::to_string(&e["data"]).unwrap_or_default().chars().take(300).collect::<String>() + &e["fields"].to_string().chars().take(200).collect::<String>());
+                    }
+                }
+            }
+        }
+    }
     assert!(r.is_ok(), "{}", fail("the fresh copy differs"));
 }
 

@@ -328,6 +328,11 @@ pub enum Command {
     InitSettings(Box<onedesk_protocol::WorkspaceSettingsSnapshot>),
     /// Stage 4 §12: another copy's journal entries taken in (actor `sync`); the outcome's `report` says how it went.
     Apply { entries: Vec<Value> },
+    /// Stage 4 §12.3: a proposal “a change from another device” accepted (its value) or discarded (the value shown):
+    /// either way a write that replaces every head of the register.
+    ResolveConflict { proposal: String, accept: bool },
+    /// Stage 4 §12.10: a rule another copy lifted — agreed (it is lifted here too) or not (it is put back, a write).
+    ConfirmLoosen { resource: String, field: String, accept: bool },
 }
 
 /// D487 §29: one accepted item: `Create` (then put before `before`, its AI visibility that of its parent),
@@ -789,6 +794,8 @@ impl Writer {
                     cx.audit("journal.apply", "journal", &json!({ "taken": rep.taken, "waiting": rep.waiting, "refused": rep.refused }))?;
                     Outcome { changed: rep.taken > 0, report: rep.json(), ..Default::default() }
                 }
+                Command::ResolveConflict { proposal, accept } => cx.resolve_conflict(&proposal, accept)?,
+                Command::ConfirmLoosen { resource, field, accept } => cx.confirm_loosen(&resource, &field, accept)?,
                 Command::UiSet { .. } => unreachable!("handled above"),
             };
             // Stage 4 §9.1: the journal entries of what changed, in this same transaction.
@@ -802,6 +809,25 @@ impl Writer {
         tx.commit().map_err(db_err)?;
         Ok(out)
     }
+}
+
+/// Keeps the search text of `r` in step with the row (see `Tx::index`).
+pub(crate) fn reindex(c: &Connection, r: &Row) -> rusqlite::Result<()> {
+    // The search row shares the resource's rowid (migration 0003): no table scans.
+    let rowid: i64 = c.prepare_cached("SELECT rowid FROM resources WHERE id = ?1")?.query_row([&r.id], |x| x.get(0))?;
+    let wanted = (r.deleted_at.is_none() && r.tree.as_deref() != Some(TREE_PLUGIN_STATE)).then(|| (r.name.clone(), search_text(r)));
+    let current: Option<(String, String)> =
+        c.prepare_cached("SELECT name, text FROM search WHERE rowid = ?1")?.query_row([rowid], |x| Ok((x.get(0)?, x.get(1)?))).optional()?;
+    if current == wanted {
+        return Ok(());
+    }
+    if current.is_some() {
+        c.prepare_cached("DELETE FROM search WHERE rowid = ?1")?.execute([rowid])?;
+    }
+    if let Some((name, text)) = wanted {
+        c.prepare_cached("INSERT INTO search (rowid, name, text) VALUES (?1, ?2, ?3)")?.execute(params![rowid, name, text])?;
+    }
+    Ok(())
 }
 
 fn describe(cmd: &Command) -> (String, String) {
@@ -848,6 +874,8 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::Review { proposal, .. } => ("proposal.review".into(), proposal.clone()),
         Command::Owner { .. } => ("workspace.owner".into(), "owner".into()),
         Command::Apply { .. } => ("journal.apply".into(), "journal".into()),
+        Command::ResolveConflict { proposal, .. } => ("proposal.review".into(), proposal.clone()),
+        Command::ConfirmLoosen { resource, .. } => ("policy.loosen".into(), resource.clone()),
         Command::ReceiveLetter(plan) => ("letter.receive".into(), plan.root.clone()),
         Command::Letter { op, row, .. } => (op.clone(), row.resource_id.clone()),
         Command::Reply { letter, .. } => ("letter.replied".into(), letter.clone()),
@@ -983,6 +1011,64 @@ impl Tx<'_> {
         }
     }
 
+    /// Stage 4 §12.10: the user's answer to a rule another copy lifted.
+    fn confirm_loosen(&mut self, resource: &str, field: &str, accept: bool) -> KResult<Outcome> {
+        let strict: Option<String> = self
+            .tx
+            .query_row("SELECT strict FROM pending_loosen WHERE resource_id = ?1 AND field = ?2", params![resource, field], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?;
+        let Some(strict) = strict else { return Err(not_found("loosen")) };
+        self.tx.execute("DELETE FROM pending_loosen WHERE resource_id = ?1 AND field = ?2", params![resource, field]).map_err(db_err)?;
+        let mut rows = vec![];
+        if !accept {
+            let mut row = self.live(resource)?;
+            let v: Value = serde_json::from_str(&strict).unwrap_or(Value::Null);
+            crate::apply::put(&mut row, field, &v);
+            row.rev += 1;
+            row.updated_at = self.at;
+            row.updated_by = self.actor.as_text();
+            self.save(&row)?;
+            self.revision(&row, "update", &[field.to_string()])?;
+            rows.push(row);
+        }
+        self.audit("policy.loosen", resource, &json!({ "field": field, "accepted": accept }))?;
+        Ok(Outcome { id: Some(resource.to_string()), changed: true, rows, ..Default::default() })
+    }
+
+    /// Stage 4 §12.3: resolves a proposal “a change from another device”.
+    fn resolve_conflict(&mut self, proposal: &str, accept: bool) -> KResult<Outcome> {
+        let p = store::get(self.tx, proposal).map_err(db_err)?.filter(crate::conflicts::is_conflict).ok_or_else(|| not_found("proposal"))?;
+        let s = |k: &str| p.body.get(k).and_then(Value::as_str).map(String::from).unwrap_or_default();
+        let (target, field) = (s("resource"), s("field"));
+        let mut row = self.live(&target)?;
+        self.permit(&row.kind)?;
+        // §12.9: taking the other copy's value means taking the stamp off first (a stamped page does not change).
+        if accept && crate::stamps::is_stamped(self.tx, &target).map_err(db_err)? {
+            return Err(err_p(ErrorCode::Denied, &[("reason", "stamped")]));
+        }
+        if accept {
+            let theirs = p
+                .body
+                .get("items")
+                .and_then(|i| i.get(0))
+                .and_then(|i| i.get("changes"))
+                .and_then(|ch| ch.get(&field))
+                .cloned()
+                .unwrap_or(Value::Null);
+            crate::apply::put(&mut row, &field, &theirs);
+        }
+        row.rev += 1;
+        row.updated_at = self.at;
+        row.updated_by = self.actor.as_text();
+        self.save(&row)?;
+        self.journal.borrow_mut().force(&row.id, &field);
+        self.refs_after(&row, Some(std::slice::from_ref(&field)))?;
+        self.revision(&row, "update", std::slice::from_ref(&field))?;
+        self.audit("proposal.review", proposal, &json!({ "conflict": true, "accepted": accept, "field": field }))?;
+        Ok(Outcome { id: Some(row.id.clone()), changed: true, rows: vec![row], ..Default::default() })
+    }
+
     /// Stage 4 §9.1: a side record in the workspace unit (favourites, secret names, the owner, writers).
     pub(crate) fn aux_workspace(&self, rid: Option<&str>, what: &str, data: Value) -> KResult<()> {
         let ws = crate::units::workspace_unit(self.tx).map_err(db_err)?;
@@ -1054,27 +1140,7 @@ impl Tx<'_> {
     /// see, leaves the index alone. Old entries are only marked deleted (migration 0024); permanent deletion merges
     /// the index (`optimize`), which drops them from the file (D283).
     fn index(&self, r: &Row) -> KResult<()> {
-        // The search row shares the resource's rowid (migration 0003): no table scans.
-        let rowid: i64 = self.tx.prepare_cached("SELECT rowid FROM resources WHERE id = ?1").map_err(db_err)?.query_row([&r.id], |x| x.get(0)).map_err(db_err)?;
-        let wanted = (r.deleted_at.is_none() && r.tree.as_deref() != Some(TREE_PLUGIN_STATE)).then(|| (r.name.clone(), search_text(r)));
-        let current: Option<(String, String)> = self
-            .tx
-            .prepare_cached("SELECT name, text FROM search WHERE rowid = ?1")
-            .map_err(db_err)?
-            .query_row([rowid], |x| Ok((x.get(0)?, x.get(1)?)))
-            .optional()
-            .map_err(db_err)?;
-        if current == wanted {
-            return Ok(());
-        }
-        if current.is_some() {
-            self.tx.prepare_cached("DELETE FROM search WHERE rowid = ?1").map_err(db_err)?.execute([rowid]).map_err(db_err)?;
-        }
-        if let Some((name, text)) = wanted {
-            self.tx.prepare_cached("INSERT INTO search (rowid, name, text) VALUES (?1, ?2, ?3)").map_err(db_err)?.execute(params![rowid, name, text])
-                .map_err(db_err)?;
-        }
-        Ok(())
+        reindex(self.tx, r).map_err(db_err)
     }
 
     pub(crate) fn save(&self, r: &Row) -> KResult<()> {
