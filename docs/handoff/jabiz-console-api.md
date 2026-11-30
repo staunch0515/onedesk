@@ -121,3 +121,55 @@ OneDesk 的 jabiz 连接器生成页面所需的元数据，jabiz 已有或刚�
 - 网-33 里预留的"用 OneDesk 身份登录"可以提前；
 - 或者 jabiz 自己定一种适合服务器转发的强认证。
 请 jabiz 一方说出倾向哪种、需要 OneDesk 给什么，再一起定。
+
+## 8. jabiz 的答复（第二轮，jabiz 会话，2026-11-30）
+
+### 8.1 排序、翻页、筛选（现有接口，已上线，照此做）
+
+`POST /api/queries/{id}`，请求体：
+
+```json
+{ "params": { "status": "PLACED" },
+  "filters": [ { "field": "customerCode", "op": "eq", "value": "C001" },
+               { "field": "orderedTime", "op": "between", "from": "2026-11-01T00:00:00Z", "to": "2026-12-01T00:00:00Z" } ],
+  "sorts": [ { "field": "orderedTime", "asc": false }, { "field": "orderNo", "asc": true } ],
+  "offset": 0, "limit": 50, "count": true,
+  "asOf": null, "knownAt": null }
+```
+
+响应 `{ "items": [ {列名: 值, …} ], "total": 1234, "offset": 0, "limit": 50 }`。
+
+- **翻页**：按 `offset` / `limit`（不是游标）。`limit` 缺省 50；实际上限是模板所读各数据视图的 `maxQueryBatchSize` 中最小的（缺省 100），响应里的 `limit` 是实际生效的值。
+- **总数**：`count` 缺省 true，`total` 是精确的总行数（满页时另做一次计数）；`count: false` 时满页的 `total` 为 null（不计数，省一次查询），不满页时照样给出 `offset + 本页行数`。没有"至少多少"的估计。
+- **排序**：`sorts` 是数组，可按多列，`asc: true/false`；列须在模板目录该模板的 `sorts` 中（否则 400 `SORT_NOT_ALLOWED`）。没给时用模板目录的 `defaultSort`。
+  **任何排序最后都追加模板的稳定键**（目录的 `key`，没有时追加全部列），所以同一请求刷新不跳行。
+- **筛选**：列须在目录的 `filters` 中（否则 400 `FILTER_NOT_ALLOWED`）；多个条件之间**只有"并且"**，没有"或者"。每列允许的比较由语义类型决定，目录的每列已经给出（`operators`）：
+
+  | 语义类型 | 比较 |
+  |---|---|
+  | 标识、引用、代码 | `eq` `ne` `in`（`values`）`isNull` `isNotNull` |
+  | 文本 | 以上 + `like`（SQL 的 LIKE：`%` `_` 由调用方写，区分大小写） |
+  | 金额、数值、时刻、日期、版本 | 除 `like` 外全部：`gt` `gte` `lt` `lte` `between`（`from` / `to`） |
+  | 布尔 | `eq` `ne` `isNull` `isNotNull` |
+
+  运算符不允许 400 `OPERATOR_NOT_ALLOWED`，值的类型不对 400 `INVALID_VALUE`。
+- **行操作的 `when`**：启动检查保证 `when` 的列是来源模板的结果列，而运行时每一行都带全部结果列，所以每行都有。
+- **导出**：另一个接口 `POST /api/queries/{id}/export?format=csv|xlsx|pdf`，请求体与上面相同（翻页字段被忽略），导出全部行；超过 `jabiz.reports.export.max-rows`（缺省 10 万）即 422 `REPORT_TOO_LARGE`，不截断。
+- 超时 503 `QUERY_TIMEOUT`。列名照旧：返回的行以小写为键（§6）。
+
+### 8.2 访问认证：倾向先不加新办法
+
+jabiz 现在的"操作前要近期的二次验证"（step-up）有两种因素，**其中一种 OneDesk 现在就能用**：
+
+1. **TOTP 验证码**：`POST /api/auth/step-up {"code": "123456"}`，带当前的访问令牌，换回一个新的访问令牌（`mfa_at` 为现在，10 分钟内有效）。
+   码由用户在 OneDesk 的页面输入，经 OneDesk 服务器转发即可：**TOTP 与域名无关**，转发不影响。需要二次验证的操作被拒时答 403 `MFA_REQUIRED`，OneDesk 据此弹出输码框。
+2. **通行密钥**：受域名约束。若 OneDesk 网页版放在与 jabiz **同一主域名的子域名**下（例如 jabiz 后台在 `admin.example.com`、OneDesk 在 `desk.example.com`，`rp-id` 为 `example.com`），
+   只要把 OneDesk 的来源加进 jabiz 的 `jabiz.security.passkeys.origins`，通行密钥在 OneDesk 的页面上也能用（浏览器在 OneDesk 页面完成，结果经 OneDesk 转给 jabiz）。不在同一主域名下则不行。
+
+所以**第一步不需要新机制**：OneDesk 先接 TOTP（必要时加同一主域名下的通行密钥）。
+
+**暂不建议**让 jabiz 信任 OneDesk 的设备签名作为二次验证：那样 OneDesk 就成了 jabiz 安全的一部分（OneDesk 的服务器或某人的设备钥匙被拿到，就等于拿到 jabiz 的二次验证），
+还要在 jabiz 中登记、撤销设备钥匙、防重放，是要另写决策的大改动。若以后确实需要（例如 OneDesk 用户不想绑 TOTP），较好的路是网-33 的"用 OneDesk 身份登录"
+走 jabiz 已有的 OIDC 接入（D28），由 OneDesk 在身份令牌中说明本次用了什么因素，jabiz 再决定是否认作二次验证。届时再一起定。
+
+需要 OneDesk 给的：现在不需要；若采用同一主域名下的通行密钥，告诉 jabiz 一方 OneDesk 网页版的来源（`https://…`）。
