@@ -1445,6 +1445,11 @@ impl Tx<'_> {
             return Err(invalid("reservedField"));
         }
         self.permit(&row.kind)?;
+        // Stage 4 §12.11 (blueprint §4.4): a resource whose plugin is not installed here (it came from another copy, or
+        // the plugin was removed) keeps its data and is read-only until a version of the plugin is installed.
+        if !matches!(self.actor, Actor::Sync | Actor::Core) && !self.rules.contains_key(&row.kind) {
+            return Err(err_p(ErrorCode::Invalid, &[("reason", "unknownKind"), ("kind", &row.kind)]));
+        }
         if changes.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
             return Err(invalid("emptyName"));
         }

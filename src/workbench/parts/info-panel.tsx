@@ -349,6 +349,7 @@ function TreeIconField({ icon, disabled, onPick }: { icon: string; disabled?: bo
 export function InfoPanelPart({ resourceId, side }: { resourceId: string; side?: "left" | "right" }) {
   const { client, store, actions } = useWorkbench();
   const { t, tx, dateTime, pageTitle } = useI18n();
+  const actorLabel = useActorLabel();
   const { data: res } = useQuery((c) => c.resource.get(resourceId), [resourceId], [`resource:${resourceId}`, "plugins"]);
 
   const update = (patch: Record<string, unknown>) => client.page.save(`resource:${resourceId}`, patch).catch(actions.fail);
@@ -475,10 +476,10 @@ export function InfoPanelPart({ resourceId, side }: { resourceId: string; side?:
         </InfoField>
       )}
       <InfoField label={t("info.modified")}>
-        <Text size="sm" tabular>{`${dateTime(res.updatedAt)} · ${res.updatedBy}`}</Text>
+        <Text size="sm" tabular>{`${dateTime(res.updatedAt)} · ${actorLabel(res.updatedBy)}`}</Text>
       </InfoField>
       <InfoField label={t("info.created")}>
-        <Text size="sm" tabular>{`${dateTime(res.createdAt)} · ${res.createdBy}`}</Text>
+        <Text size="sm" tabular>{`${dateTime(res.createdAt)} · ${actorLabel(res.createdBy)}`}</Text>
       </InfoField>
       <InfoField label={t("info.revision")}>
         <Text size="sm" tabular>{String(res.rev)}</Text>

@@ -356,8 +356,17 @@ impl Kernel {
                 }
                 // Round 16 (X13): after the switches, so the version that answers is the one in use.
                 me.workspace_opened();
-                // Stage 4 §18.1: the audit of the years before last goes to its yearly files.
-                if let Err(e) = me.archive_audit(now_ms()).await {
+
+            });
+        }
+        // Stage 4 §18.1: the audit of the years before last goes to its yearly files — a while after opening, so
+        // its look through the audit never holds up the first requests (§17.4). Held weakly: it ends with the kernel.
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let me = Arc::downgrade(&inner);
+            rt.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                let Some(k) = me.upgrade() else { return };
+                if let Err(e) = k.archive_audit(now_ms()).await {
                     eprintln!("onedesk: audit archive not written: {e:?}");
                 }
             });

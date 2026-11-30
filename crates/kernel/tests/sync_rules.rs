@@ -462,3 +462,49 @@ async fn the_lifted_rules_are_listed_and_answered_through_the_protocol() {
     let v: String = a.db().query_row("SELECT json_extract(body, '$.params.\"protection.no_export\".value') FROM resources WHERE id = ?1", [&config], |r| r.get(0)).unwrap();
     assert_eq!(v, "true");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pages_made_on_two_copies_both_stay_even_with_the_same_name() {
+    let (ds, _) = devices(2).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    let book = make(&a.c, "book", "B", None).await;
+    send(a, b).await;
+    let x = make(&a.c, "page", "Same", Some(&book)).await;
+    let y = make(&b.c, "page", "Same", Some(&book)).await;
+    settle_all(&ds).await;
+    for d in &ds {
+        assert_eq!(row(d, &x).unwrap().0, "Same", "{}", d.name);
+        assert_eq!(row(d, &y).unwrap().0, "Same", "{}", d.name);
+        assert_eq!(row(d, &x).unwrap().1.as_deref(), Some(book.as_str()));
+    }
+    assert_same(&ds);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_of_a_plugin_this_copy_lacks_is_kept_and_read_only_until_it_is_installed() {
+    let (mut ds, plugins) = devices(2).await;
+    // b runs without the shelf plugin: the same folder opened again with a plugins folder that lacks it.
+    let b = ds.pop().unwrap();
+    let devices::Device { env, c, name } = b;
+    drop(c);
+    let common::Env { tmp, kernel } = env;
+    drop(kernel);
+    let without = tempfile::tempdir().unwrap();
+    common::copy_dir(&plugins, without.path());
+    std::fs::remove_dir_all(without.path().join("test.shelf")).unwrap();
+    let env = common::open_with(tmp, without.path(), common::config_for(without.path()));
+    let c = common::Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    let b = Device { env, c, name };
+    let a = &ds[0];
+    let page = make(&a.c, "page", "Shelf page", None).await;
+    set(a, &page, json!({ "body.text": "kept" })).await;
+    let report = send(a, &b).await;
+    assert!(report["notices"].as_array().unwrap().iter().any(|n| n["code"] == "needPlugin" && n["params"]["kind"] == "test.shelf:page"), "{report}");
+    // The data came as it was; here it cannot be changed.
+    let text: String = b.db().query_row("SELECT json_extract(body, '$.text') FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    assert_eq!(text, "kept");
+    assert!(b.c.call("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "changed here" } })).await.is_err());
+    assert_eq!(row(&b, &page).unwrap().0, "Shelf page");
+    std::mem::forget(without);
+}

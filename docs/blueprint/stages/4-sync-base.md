@@ -434,6 +434,8 @@
 
 数据照收。这个资源在装上之前只读，信息面板显示“需要某某插件的某个版本”（现有的“没有这种类型”的显示改成带版本）。
 
+- 第 11 步核实时发现“只读”原来没有做到（用户还能改名）：内核在修改一个资源前查它的类型有没有任何一个装着的插件版本，没有就拒绝（`invalid/unknownKind`），从别的设备采用进来的照收（`tests/sync_rules.rs` 的 `a_page_of_a_plugin_this_copy_lacks_…`）。移动、删除照常可以。显示的话“需要某某插件，装回那个版本就回来”已经有了，但只写类型、不写版本，记进待办。
+
 ### 12.12 父节点被永久删除，另一边往里新建了页（第八行）
 
 实际的父节点放到单元的根下面（同 §12.6 的算法：位置格指向墓碑时）。提示一次。
@@ -724,7 +726,7 @@ cargo check -p onedesk-kernel --target x86_64-unknown-linux-gnu --no-default-fea
 
 - 历史的快照里，这一次没改正文的，不存正文，`body_at` 记“正文在第几版的快照里”。
 - 读历史、按版本读、按历史恢复、`changed_since` 都经一个函数 `snapshot_at(资源, 版本)` 取完整的快照，它按 `body_at` 补上正文。
-- 以后“整理历史”（§18）删某一版时，如果后面有别的版本指着它的正文，先把正文挪到最早的那个指着它的版本里。
+- “整理历史”（§18）不删被留下的版借着正文的那一版（第 10 步定的，§18.1；比挪正文简单，省得少一点）。
 - 按基线的数据，一年的历史省约 20%（74 MB）。
 
 ### 17.4 和基线比
@@ -937,15 +939,15 @@ cargo check -p onedesk-kernel --target x86_64-unknown-linux-gnu --no-default-fea
 ## 23. “做完”的验收清单
 
 - [x] 三台设备的随机测试通过：20 个种子平常跑；200 个种子、每个 5,000 个动作的长跑跑过一次（同-40）。
-- [ ] §4.4 表里每一行、§2 第 3 条（盖章）各有一个确定的测试并且通过。
+- [x] §4.4 表里每一行、§2 第 3 条（盖章）各有一个确定的测试并且通过。——`tests/sync_rules.rs`：不同字段 `different_registers…`；同一字段是文字 `the_same_text…`、`discarding…`，不是文字 `a_number_that_lost…`；移动和改内容、两边都移动 `a_move_and_an_edit…`；成环 `moves_that_make_a_loop…`；删除和永久删除、父节点永久删除 `trash_and_permanent_deletion`；两边新建 `pages_made_on_two_copies…`；两边盖章、盖了章的资源（§2 第 3 条）`a_change_the_stamping_copy…`；放宽 `a_rule_lifted…`、`the_lifted_rules…`；插件版本本机没有 `a_page_of_a_plugin_this_copy_lacks…`（第 11 步核实时补上了“只读”，§12.11）；格式版本太高 `a_broken_chain…`。
 - [ ] 关掉全部模块，核心能编译、核心的测试全过；macOS、Linux、iOS 三个目标编译检查通过（核-5；缺工具时写明哪项没检查，并且等工具装好后补跑）。——第 9 步：核心、macOS、Linux 通过；iOS 没检查（缺 Xcode）。
-- [ ] 和基线比，打开、保存、搜索、移动、库的大小（不含流水）都没有变差超过一成；流水一年多大量出来了（同-42）。
-- [ ] 每个新迁移有升级测试；1.1.0 的样本库能升到最新，顺序、引用、历史、搜索都对。
-- [ ] 库里每张表都在归类清单里（`pnpm lint`）；权限确认不跟着对账走（插-20）。
-- [ ] 永久删除后，库文件里找不到它任何一版的文字，流水里也没有（D283、§13.3）。
+- [x] 和基线比，打开、保存、搜索、移动、库的大小（不含流水）都没有变差超过一成；流水一年多大量出来了（同-42）。——`0-baseline.md` §8：打开 +6%，其余都快了或持平，库小 14%；流水一年 196 MB。
+- [x] 每个新迁移有升级测试；1.1.0 的样本库能升到最新，顺序、引用、历史、搜索都对。——`tests/migration_upgrade.rs`：0023–0030 各一个，外加每个发布过的版本带数据升到最新。
+- [x] 库里每张表都在归类清单里（`pnpm lint`）；权限确认不跟着对账走（插-20）。——权限确认在插件状态的行里，是本机的，不写流水（`tests/journal.rs` 的 `local_things_and_failed_commands_write_nothing`）。
+- [x] 永久删除后，库文件里找不到它任何一版的文字，流水里也没有（D283、§13.3）。——`tests/round2.rs` 的 `purge_leaves_no_trace_in_the_database_or_wal_files` 和改 50 次的那一个；流水：`tests/sync_rules.rs` 的 `trash_and_permanent_deletion`。
 - [x] 平台专有的调用只在平台层（`pnpm lint`，核-15）。
-- [ ] 待办里阶段 4 的每一条有结果（§19）。
-- [ ] `pnpm check` 通过；界面测试从“新建”开始走过。
+- [x] 待办里阶段 4 的每一条有结果（§19）。——§17、§19.1；短词和按相关度的搜索照约定留在待办，没有变差。
+- [x] `pnpm check` 通过；界面测试从“新建”开始走过。——另加 `e2e/retention.spec.ts`（设置 → 工作区 → 整理历史）、`e2e/sync-conflict.spec.ts`（“另一台设备的修改”的提案，截图 `sync-conflict-review.png`）。
 
 ---
 
