@@ -30,6 +30,8 @@ pub enum Actor {
     /// Round 19 (D448): an AI client (MCP). Writes nothing: the pipeline refuses every command
     /// of it except the audit rows the kernel writes about its calls.
     Ai { client: String },
+    /// Stage 4 §9.4: changes taken in from another copy's journal (the entries keep their own authors).
+    Sync,
 }
 
 impl Actor {
@@ -40,6 +42,7 @@ impl Actor {
             Actor::Core => "core".into(),
             Actor::Plugin { id, version } => format!("plugin:{id}@{version}"),
             Actor::Ai { client } => format!("ai:{client}"),
+            Actor::Sync => "sync".into(),
         }
     }
 }
@@ -323,6 +326,8 @@ pub enum Command {
     Upsert { kind: String, items: Vec<UpsertItem>, others_missing: bool },
     /// Round 13 (D400): a new workspace's `init-settings.json`.
     InitSettings(Box<onedesk_protocol::WorkspaceSettingsSnapshot>),
+    /// Stage 4 §12: another copy's journal entries taken in (actor `sync`); the outcome's `report` says how it went.
+    Apply { entries: Vec<Value> },
 }
 
 /// D487 §29: one accepted item: `Create` (then put before `before`, its AI visibility that of its parent),
@@ -777,6 +782,13 @@ impl Writer {
                     cx.audit("workspace.owner", "owner", &json!({ "root": root }))?;
                     Outcome { changed: true, ..Default::default() }
                 }
+                Command::Apply { entries } => {
+                    let rep = crate::apply::apply(&cx, &mut self.journal, &entries)?;
+                    // What came in is the other copy's entries, not new ones of this copy.
+                    *cx.journal.borrow_mut() = Default::default();
+                    cx.audit("journal.apply", "journal", &json!({ "taken": rep.taken, "waiting": rep.waiting, "refused": rep.refused }))?;
+                    Outcome { changed: rep.taken > 0, report: rep.json(), ..Default::default() }
+                }
                 Command::UiSet { .. } => unreachable!("handled above"),
             };
             // Stage 4 §9.1: the journal entries of what changed, in this same transaction.
@@ -835,6 +847,7 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::Propose(_) => ("proposal.create".into(), String::new()),
         Command::Review { proposal, .. } => ("proposal.review".into(), proposal.clone()),
         Command::Owner { .. } => ("workspace.owner".into(), "owner".into()),
+        Command::Apply { .. } => ("journal.apply".into(), "journal".into()),
         Command::ReceiveLetter(plan) => ("letter.receive".into(), plan.root.clone()),
         Command::Letter { op, row, .. } => (op.clone(), row.resource_id.clone()),
         Command::Reply { letter, .. } => ("letter.replied".into(), letter.clone()),
@@ -942,7 +955,7 @@ impl Tx<'_> {
             }
             // The protocol layer keeps users away from hidden trees (plugin state is only written
             // through `plugin.grantFolder` / `revokeFolder`).
-            Actor::User | Actor::Person { .. } | Actor::Core => Ok(()),
+            Actor::User | Actor::Person { .. } | Actor::Core | Actor::Sync => Ok(()),
             Actor::Ai { .. } => Err(err_p(ErrorCode::Denied, &[("reason", "aiReadOnly")])),
         }
     }
@@ -1484,6 +1497,8 @@ impl Tx<'_> {
         row.updated_at = self.at;
         row.updated_by = self.actor.as_text();
         self.save(&row)?;
+        // Stage 4 §12.6: a page put at the top because of a loop goes back once this move opened the loop.
+        crate::apply::resettle(self.tx, std::slice::from_ref(&row.id)).map_err(db_err)?;
         if row.kind == KIND_CONFIG && changed.iter().any(|f| f == "parent") {
             self.check_config_subtree(&row)?;
         }
@@ -1710,9 +1725,11 @@ impl Tx<'_> {
             self.revision(r, "undelete", &fields)?;
             self.touch_ends(&r.id)?;
         }
-        for r in batch.iter().filter(|r| !r.parent_id.as_ref().is_some_and(|p| ids.contains(p))) {
-            self.journal.borrow_mut().deleted(&r.id, false, vec![]);
+        let tops: Vec<String> = batch.iter().filter(|r| !r.parent_id.as_ref().is_some_and(|p| ids.contains(p))).map(|r| r.id.clone()).collect();
+        for t in &tops {
+            self.journal.borrow_mut().deleted(t, false, vec![]);
         }
+        crate::apply::resettle(self.tx, &tops).map_err(db_err)?;
         for r in &batch {
             self.connect_name(r)?;
         }
@@ -1770,6 +1787,8 @@ impl Tx<'_> {
                 self.tx.execute(table, [&r.id]).map_err(db_err)?;
             }
         }
+        // Stage 4 §12.12: what was below them and is not in the batch goes to the top of its unit.
+        crate::apply::orphans_to_top(self.tx, &doomed.iter().map(|r| r.id.clone()).collect::<Vec<_>>()).map_err(db_err)?;
         // Drop deleted entries from the full-text segments too.
         self.tx.execute("INSERT INTO search (search) VALUES ('optimize')", []).map_err(db_err)?;
         self.audit("resource.purge", id, &json!({ "kind": row.kind, "count": doomed.len() }))?;

@@ -1,0 +1,867 @@
+//! Stage 4 §12, §13.2 (同-10, 同-18, 同-19): taking in another copy's journal entries.
+//!
+//! [`apply`] runs in one transaction of the writer (actor `sync`). Every entry goes through §12.1: already taken →
+//! skipped; its chain not there yet → waiting (`gap`); chain broken → refused; format too new, clock a day ahead,
+//! the resource (or a new one's parent) not there yet → waiting; about a permanently deleted resource → taken and
+//! dropped. Taken entries are kept in `journal` as they came (with their writer and number), so they are never taken
+//! twice and can be passed on. Waiting ones are tried again after every entry taken, and at every later call.
+//!
+//! **Registers** merge by their heads ([`merge`]): a write removes the heads it replaced (or notes them in
+//! `field_replaced` when they have not arrived yet), and becomes a head unless a known write replaced it. The value is
+//! the newest head's. The result depends only on which writes are known, not on their order (同-10).
+//!
+//! **Places**: the place register holds where each resource wants to be; `resources.parent_id` is where it is. A
+//! place whose parent was permanently deleted, or that closes a loop, is put at the top of the tree (§12.6, §12.12,
+//! §12.15); which resource of a loop moves is decided by the data alone (the newest place), so every copy picks the
+//! same.
+
+use std::collections::{BTreeSet, HashMap};
+
+use onedesk_formats::journal as fmt;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Map, Value};
+
+use crate::journal::{heads, registers, State};
+use crate::pipeline::{db_err, Tx};
+use crate::store::{self, Row};
+use crate::util::KResult;
+
+/// A timestamp more than this far ahead of this computer's clock waits (§7).
+const AHEAD_MS: u64 = 24 * 3600 * 1000;
+
+/// What a call did.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub taken: usize,
+    pub skipped: usize,
+    pub waiting: usize,
+    pub refused: usize,
+    /// `journal.notice` codes with their params (§12.14).
+    pub notices: Vec<Value>,
+}
+
+impl Report {
+    pub fn json(&self) -> Value {
+        json!({ "taken": self.taken, "skipped": self.skipped, "waiting": self.waiting, "refused": self.refused, "notices": self.notices })
+    }
+}
+
+/// One incoming entry: its parsed content, or `None` when it was blanked by a permanent deletion.
+struct Incoming {
+    unit: String,
+    writer: String,
+    seq: i64,
+    ts: String,
+    op: String,
+    rid: Option<String>,
+    prev: String,
+    hash: String,
+    f: i64,
+    body: Option<Map<String, Value>>,
+}
+
+fn parse(v: &Value) -> Option<Incoming> {
+    let o = v.as_object()?;
+    let s = |k: &str| o.get(k).and_then(Value::as_str).map(String::from);
+    let blanked = o.get("purged").and_then(Value::as_bool) == Some(true);
+    Some(Incoming {
+        unit: s("unit")?,
+        writer: s("w")?,
+        seq: o.get("n")?.as_i64()?,
+        ts: s("ts")?,
+        op: s("op")?,
+        rid: s("id"),
+        prev: s("prev").unwrap_or_default(),
+        hash: s("hash")?,
+        f: o.get("f").and_then(Value::as_i64).unwrap_or(fmt::FORMAT as i64),
+        body: (!blanked).then(|| o.clone()),
+    })
+}
+
+/// The stored form of an entry, as it is passed on: its content, or the blanked marker with its place in the chain.
+fn wire(e: &Incoming) -> Value {
+    match &e.body {
+        Some(b) => Value::Object(b.clone()),
+        None => json!({ "purged": true, "unit": e.unit, "w": e.writer, "n": e.seq, "ts": e.ts, "op": e.op, "id": e.rid,
+                        "prev": e.prev, "hash": e.hash, "f": e.f }),
+    }
+}
+
+enum Verdict {
+    Take,
+    Skip,
+    Wait(&'static str),
+    Refuse(&'static str),
+}
+
+fn known(c: &Connection, e: &Incoming) -> rusqlite::Result<bool> {
+    c.prepare_cached("SELECT 1 FROM journal WHERE unit = ?1 AND writer = ?2 AND seq = ?3")?
+        .query_row(params![e.unit, e.writer, e.seq], |_| Ok(()))
+        .optional()
+        .map(|x| x.is_some())
+}
+
+fn exists(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    c.prepare_cached("SELECT 1 FROM resources WHERE id = ?1")?.query_row([id], |_| Ok(())).optional().map(|x| x.is_some())
+}
+
+pub(crate) fn purged(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    c.prepare_cached("SELECT 1 FROM purged WHERE id = ?1")?.query_row([id], |_| Ok(())).optional().map(|x| x.is_some())
+}
+
+/// Permanently deleted, or known to be: an entry about it came blanked (§13.3) though its `purge` has not arrived.
+/// What waits for it would otherwise wait behind the `purge` in the same chain for ever.
+fn gone(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    Ok(purged(c, id)?
+        || c.prepare_cached("SELECT 1 FROM journal WHERE rid = ?1 AND op <> 'purge' AND data = ?2 LIMIT 1")?
+            .query_row(params![id, fmt::PURGED.as_bytes()], |_| Ok(()))
+            .optional()?
+            .is_some())
+}
+
+fn verdict(c: &Connection, e: &Incoming, now: u64) -> rusqlite::Result<Verdict> {
+    if known(c, e)? {
+        return Ok(Verdict::Skip);
+    }
+    // The chain (§12.1 step 2).
+    if e.seq > 1 {
+        let prev: Option<String> = c
+            .prepare_cached("SELECT hash FROM journal WHERE unit = ?1 AND writer = ?2 AND seq = ?3")?
+            .query_row(params![e.unit, e.writer, e.seq - 1], |r| r.get(0))
+            .optional()?;
+        match prev {
+            None => return Ok(Verdict::Wait("gap")),
+            Some(h) if h != e.prev => return Ok(Verdict::Refuse("brokenChain")),
+            _ => {}
+        }
+    } else if !e.prev.is_empty() {
+        return Ok(Verdict::Refuse("brokenChain"));
+    }
+    // A newer format first: its hash may be computed in a way this version does not know.
+    if e.f > fmt::FORMAT as i64 {
+        return Ok(Verdict::Wait("newerFormat"));
+    }
+    if let Some(b) = &e.body {
+        if !fmt::verify(b) {
+            return Ok(Verdict::Refuse("brokenChain"));
+        }
+    }
+    if crate::journal::parse_ts(&e.ts).is_some_and(|(ms, _)| ms > now + AHEAD_MS) {
+        return Ok(Verdict::Wait("clockAhead"));
+    }
+    let Some(body) = &e.body else { return Ok(Verdict::Take) };
+    let Some(id) = &e.rid else { return Ok(Verdict::Take) };
+    if gone(c, id)? {
+        return Ok(Verdict::Take);
+    }
+    // What it needs must be here (§12.1 step 6): the resource, or a new one's parent; a place's parent.
+    let parent_of = |v: Option<&Value>| v.and_then(|p| p.get("parent")).and_then(Value::as_str).map(String::from);
+    let needs_parent = match e.op.as_str() {
+        "create" | "in" => parent_of(body.get("place")),
+        "place" => body.get("parent").and_then(Value::as_str).map(String::from),
+        _ => None,
+    };
+    if let Some(p) = needs_parent {
+        if !exists(c, &p)? && !gone(c, &p)? {
+            return Ok(Verdict::Wait("missing"));
+        }
+    }
+    let needs_self = !matches!(e.op.as_str(), "create" | "in" | "purge" | "out" | "aux");
+    if needs_self && !exists(c, id)? {
+        return Ok(Verdict::Wait("missing"));
+    }
+    Ok(Verdict::Take)
+}
+
+/// Keeps an entry as taken (with the writer and number it came with).
+fn keep(c: &Connection, e: &Incoming) -> rusqlite::Result<()> {
+    let text = match &e.body {
+        Some(b) => fmt::canonical(&Value::Object(b.clone())),
+        None => fmt::PURGED.to_string(),
+    };
+    let (data, packed) = fmt::pack(&text);
+    c.prepare_cached(
+        "INSERT INTO journal (unit, writer, seq, ts, op, rid, f, data, packed, prev, hash) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+    )?
+    .execute(params![e.unit, e.writer, e.seq, e.ts, e.op, e.rid, e.f, data, packed, e.prev, e.hash])?;
+    c.prepare_cached(
+        "INSERT INTO journal_seen (unit, writer, upto) VALUES (?1, ?2, ?3) ON CONFLICT(unit, writer) DO UPDATE SET upto = max(upto, excluded.upto)",
+    )?
+    .execute(params![e.unit, e.writer, e.seq])?;
+    c.prepare_cached("DELETE FROM journal_waiting WHERE unit = ?1 AND writer = ?2 AND seq = ?3")?.execute(params![e.unit, e.writer, e.seq])?;
+    // §13.3: what the journal held about a permanently deleted resource does not stay.
+    if e.body.is_some() {
+        if let Some(id) = &e.rid {
+            if e.op != "purge" && purged(c, id)? {
+                c.prepare_cached("UPDATE journal SET data = ?3, packed = 0 WHERE unit = ?1 AND rid = ?2 AND op <> 'purge'")?
+                    .execute(params![e.unit, id, fmt::PURGED.as_bytes()])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn wait(c: &Connection, e: &Incoming, reason: &str, at: i64) -> rusqlite::Result<()> {
+    let (data, packed) = fmt::pack(&wire(e).to_string());
+    c.prepare_cached(
+        "INSERT INTO journal_waiting (unit, writer, seq, reason, data, packed, since) VALUES (?1,?2,?3,?4,?5,?6,?7)
+         ON CONFLICT(unit, writer, seq) DO UPDATE SET reason = excluded.reason",
+    )?
+    .execute(params![e.unit, e.writer, e.seq, reason, data, packed, at])?;
+    Ok(())
+}
+
+fn waiting(c: &Connection) -> rusqlite::Result<Vec<Incoming>> {
+    let mut st = c.prepare("SELECT data, packed FROM journal_waiting ORDER BY unit, writer, seq")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, bool>(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (data, packed) = row?;
+        if let Some(e) = fmt::unpack(&data, packed).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).as_ref().and_then(parse) {
+            out.push(e);
+        }
+    }
+    Ok(out)
+}
+
+/// Takes in `incoming` (and whatever was waiting) in this transaction.
+pub(crate) fn apply(cx: &Tx<'_>, st: &mut State, incoming: &[Value]) -> KResult<Report> {
+    let c: &Connection = cx.tx;
+    let now = cx.at.max(0) as u64;
+    let mut rep = Report::default();
+    let mut queue: Vec<Incoming> = Vec::new();
+    for v in incoming {
+        match parse(v) {
+            Some(e) => queue.push(e),
+            None => rep.refused += 1,
+        }
+    }
+    queue.extend(waiting(c).map_err(db_err)?);
+    let mut touched = Touched::default();
+    // Round after round while something was taken: a taken entry may let a waiting one through.
+    loop {
+        let mut progress = false;
+        let mut rest = Vec::new();
+        // Oldest first within a chain; any order across chains.
+        queue.sort_by(|a, b| (&a.unit, &a.writer, a.seq).cmp(&(&b.unit, &b.writer, b.seq)));
+        queue.dedup_by(|a, b| a.unit == b.unit && a.writer == b.writer && a.seq == b.seq);
+        for e in queue {
+            match verdict(c, &e, now).map_err(db_err)? {
+                Verdict::Skip => rep.skipped += 1,
+                Verdict::Refuse(code) => {
+                    rep.refused += 1;
+                    rep.notices.push(json!({ "code": code, "params": { "writer": e.writer, "unit": e.unit } }));
+                }
+                Verdict::Wait(reason) => rest.push((e, reason)),
+                Verdict::Take => {
+                    take(cx, &e, &mut touched, &mut rep)?;
+                    keep(c, &e).map_err(db_err)?;
+                    st.clock.observe(&e.ts, now);
+                    rep.taken += 1;
+                    progress = true;
+                }
+            }
+        }
+        if !progress {
+            rep.waiting = rest.len();
+            for (e, reason) in &rest {
+                wait(c, e, reason, cx.at).map_err(db_err)?;
+                if matches!(*reason, "clockAhead" | "newerFormat") {
+                    rep.notices.push(json!({ "code": reason, "params": { "writer": e.writer, "unit": e.unit } }));
+                }
+            }
+            break;
+        }
+        queue = rest.into_iter().map(|(e, _)| e).collect();
+    }
+    settle(c, &touched.places, &mut rep.notices).map_err(db_err)?;
+    for id in touched.deletions.iter().chain(touched.places.iter()) {
+        if exists(c, id).map_err(db_err)? {
+            crate::journal::derive_deleted(c, id).map_err(db_err)?;
+        }
+    }
+    Ok(rep)
+}
+
+/// What the taken entries touched, to work out again once at the end.
+#[derive(Default)]
+struct Touched {
+    places: BTreeSet<String>,
+    deletions: BTreeSet<String>,
+    rows: BTreeSet<String>,
+    registers: BTreeSet<(String, String)>,
+}
+
+/* ------------------------------------------------------------------ registers */
+
+/// The value a resource shows for a register.
+fn shown(c: &Connection, r: &Row, field: &str) -> rusqlite::Result<Value> {
+    Ok(match field {
+        "place" => intended(c, r)?,
+        "deleted" => {
+            let v: Option<Option<String>> = c
+                .prepare_cached("SELECT value FROM field_heads WHERE resource_id = ?1 AND field = 'deleted' ORDER BY ts DESC LIMIT 1")?
+                .query_row([&r.id], |x| x.get(0))
+                .optional()?;
+            v.flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)
+        }
+        f => registers(r).remove(f).unwrap_or(Value::Null),
+    })
+}
+
+/// Where a resource wants to be: its place register's newest head (stored when it is not where it is).
+fn intended(c: &Connection, r: &Row) -> rusqlite::Result<Value> {
+    let stored: Option<Option<String>> = c
+        .prepare_cached("SELECT value FROM field_heads WHERE resource_id = ?1 AND field = 'place' ORDER BY ts DESC LIMIT 1")?
+        .query_row([&r.id], |x| x.get(0))
+        .optional()?;
+    Ok(stored.flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({ "parent": r.parent_id, "ord": r.ord })))
+}
+
+fn place_ts(c: &Connection, id: &str) -> rusqlite::Result<String> {
+    Ok(heads(c, id, "place")?.pop().unwrap_or_else(|| "0".into()))
+}
+
+/// Whether a write with timestamp `ts` was ever taken or written here.
+fn seen(c: &Connection, ts: &str) -> rusqlite::Result<bool> {
+    c.prepare_cached("SELECT 1 FROM journal WHERE ts = ?1")?.query_row([ts], |_| Ok(())).optional().map(|x| x.is_some())
+}
+
+/// Merges a write of register `field` of resource `r` (§12.2). Returns the register's new value when the one shown
+/// changed. The deletion register keeps every head's value; the others keep the losers' only (the winner's is on the
+/// row), except a place that is not where it wants to be (`settle` stores that).
+fn merge(c: &Connection, r: &Row, field: &str, ts: &str, replaced: &[String], v: &Value) -> rusqlite::Result<Option<Value>> {
+    // The deletion register's value is not on the row; a place's is kept until `settle` has put the row there.
+    let keep_all = field == "deleted" || field == "place";
+    let rows: Vec<(String, Option<String>)> = c
+        .prepare_cached("SELECT ts, value FROM field_heads WHERE resource_id = ?1 AND field = ?2 ORDER BY ts")?
+        .query_map(params![r.id, field], |x| Ok((x.get(0)?, x.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let current = shown(c, r, field)?;
+    // The opening balance is a head while nothing is stored; make it explicit when another head joins it.
+    let mut hs: Vec<(String, Option<String>)> = if rows.is_empty() { vec![("0".into(), None)] } else { rows };
+    let winner_before = hs.last().map(|h| h.0.clone()).unwrap_or_default();
+    for x in replaced {
+        if let Some(i) = hs.iter().position(|h| &h.0 == x) {
+            hs.remove(i);
+        }
+        // Not arrived yet (it may stand here only through a moved page's content, §8.3): when it comes, it is
+        // replaced already.
+        if x != "0" && !seen(c, x)? {
+            c.prepare_cached("INSERT OR IGNORE INTO field_replaced (resource_id, field, ts) VALUES (?1, ?2, ?3)")?.execute(params![r.id, field, x])?;
+        }
+    }
+    let replaced_before: bool = c
+        .prepare_cached("DELETE FROM field_replaced WHERE resource_id = ?1 AND field = ?2 AND ts = ?3")?
+        .execute(params![r.id, field, ts])?
+        > 0;
+    if !replaced_before && !hs.iter().any(|h| h.0 == ts) {
+        hs.push((ts.to_string(), Some(v.to_string())));
+        hs.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    // The value of each head that stays: the old winner's is the row's until now.
+    let winner_after = hs.last().map(|h| h.0.clone());
+    for h in hs.iter_mut() {
+        if h.1.is_none() {
+            h.1 = Some(if h.0 == winner_before { current.to_string() } else { Value::Null.to_string() });
+        }
+    }
+    c.prepare_cached("DELETE FROM field_heads WHERE resource_id = ?1 AND field = ?2")?.execute(params![r.id, field])?;
+    let only_opening = hs.len() == 1 && hs[0].0 == "0";
+    if !only_opening {
+        let mut ins = c.prepare_cached("INSERT INTO field_heads (resource_id, field, ts, value) VALUES (?1, ?2, ?3, ?4)")?;
+        for (t, val) in &hs {
+            let winner = Some(t) == winner_after.as_ref();
+            let stored = if winner && !keep_all { None } else { val.clone() };
+            ins.execute(params![r.id, field, t, stored])?;
+        }
+    }
+    let new_value: Value = match hs.last() {
+        Some((_, Some(val))) => serde_json::from_str(val).unwrap_or(Value::Null),
+        _ => current.clone(),
+    };
+    Ok((new_value != current || winner_after.as_deref() != Some(winner_before.as_str())).then_some(new_value))
+}
+
+/// Puts a register's value on a row.
+fn put(r: &mut Row, field: &str, v: &Value) {
+    match field {
+        "name" => r.name = v.as_str().unwrap_or_default().to_string(),
+        "description" => r.description = v.as_str().unwrap_or_default().to_string(),
+        "tags" => r.tags = serde_json::from_value(v.clone()).unwrap_or_default(),
+        "defaultEnv" => r.default_env = v.as_str().map(String::from),
+        "pluginVersion" => r.plugin_version = v.as_str().map(String::from),
+        f => {
+            if let Some(n) = f.strip_prefix("params.") {
+                let ps = r.body.entry(crate::params::PARAMS_KEY.to_string()).or_insert_with(|| json!({}));
+                if let Some(o) = ps.as_object_mut() {
+                    if v.is_null() {
+                        o.remove(n);
+                    } else {
+                        o.insert(n.to_string(), v.clone());
+                    }
+                }
+            } else if let Some(k) = f.strip_prefix("body.") {
+                if v.is_null() {
+                    r.body.remove(k);
+                } else {
+                    r.body.insert(k.to_string(), v.clone());
+                }
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ taking one entry */
+
+fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult<()> {
+    let c: &Connection = cx.tx;
+    let Some(body) = &e.body else { return Ok(()) };
+    let Some(id) = e.rid.as_deref() else { return aux(cx, e, body) };
+    if gone(c, id).map_err(db_err)? && e.op != "purge" {
+        return Ok(());
+    }
+    *cx.source.borrow_mut() = Some(format!("journal:{}/{}", e.writer, e.seq));
+    match e.op.as_str() {
+        "create" => {
+            if !exists(c, id).map_err(db_err)? {
+                create(cx, id, body, &e.ts, None)?;
+                t.places.insert(id.to_string());
+            }
+        }
+        "in" => {
+            // The page and what is below it, when they are not here yet; then its place.
+            for item in body.get("items").and_then(Value::as_array).into_iter().flatten() {
+                let Some(iid) = item.get("id").and_then(Value::as_str) else { continue };
+                if !exists(c, iid).map_err(db_err)? && !purged(c, iid).map_err(db_err)? {
+                    create(cx, iid, item.as_object().unwrap_or(&Map::new()), &e.ts, Some(item))?;
+                    t.places.insert(iid.to_string());
+                }
+            }
+            let place = body.get("place").cloned().unwrap_or(Value::Null);
+            set_place(cx, id, &e.ts, &list(body.get("r")), &place, t)?;
+        }
+        "set" => {
+            let Some(mut row) = store::get_any(c, id).map_err(db_err)? else { return Ok(()) };
+            let mut changed = Vec::new();
+            for (f, w) in body.get("fields").and_then(Value::as_object).into_iter().flatten() {
+                let v = w.get("v").cloned().unwrap_or(Value::Null);
+                if let Some(nv) = merge(c, &row, f, &e.ts, &list(w.get("r")), &v).map_err(db_err)? {
+                    put(&mut row, f, &nv);
+                    changed.push(f.clone());
+                }
+                t.registers.insert((id.to_string(), f.clone()));
+            }
+            if !changed.is_empty() {
+                save(cx, &mut row, &changed)?;
+            }
+            t.rows.insert(id.to_string());
+        }
+        "place" => {
+            let place = json!({ "parent": body.get("parent"), "ord": body.get("ord") });
+            set_place(cx, id, &e.ts, &list(body.get("r")), &place, t)?;
+        }
+        "delete" | "undelete" => {
+            let Some(row) = store::get_any(c, id).map_err(db_err)? else { return Ok(()) };
+            let v = if e.op == "delete" {
+                // The batch is named after the entry, so every copy names it alike.
+                json!({ "at": crate::journal::parse_ts(&e.ts).map(|x| x.0 as i64).unwrap_or(0), "batch": format!("j{}", &e.ts) })
+            } else {
+                Value::Null
+            };
+            merge(c, &row, "deleted", &e.ts, &list(body.get("r")), &v).map_err(db_err)?;
+            t.deletions.insert(id.to_string());
+        }
+        "purge" => {
+            let ids: Vec<String> = body.get("ids").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+            purge(cx, &e.unit, &e.ts, &ids, t)?;
+        }
+        "out" => {}
+        "aux" => aux(cx, e, body)?,
+        other => rep.notices.push(json!({ "code": "unknownOp", "params": { "op": other } })),
+    }
+    Ok(())
+}
+
+fn list(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array).into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
+}
+
+/// A resource made from an entry (`create`) or from an `in` item.
+fn create(cx: &Tx<'_>, id: &str, body: &Map<String, Value>, ts: &str, item: Option<&Value>) -> KResult<()> {
+    let c: &Connection = cx.tx;
+    let s = |k: &str| body.get(k).and_then(Value::as_str).map(String::from);
+    let place = body.get("place").cloned().unwrap_or(Value::Null);
+    let ms = crate::journal::parse_ts(ts).map(|x| x.0 as i64).unwrap_or(cx.at);
+    let mut row = Row {
+        id: id.to_string(),
+        kind: s("kind").unwrap_or_default(),
+        plugin_version: s("pluginVersion"),
+        tree: s("tree"),
+        parent_id: place.get("parent").and_then(Value::as_str).map(String::from),
+        ord: place.get("ord").and_then(Value::as_str).map(String::from).unwrap_or_else(|| crate::order_key::nth(0)),
+        name: String::new(),
+        description: String::new(),
+        tags: vec![],
+        body: Default::default(),
+        origin: "original".into(),
+        origin_ref: None,
+        state: "ok".into(),
+        rev: 1,
+        created_at: ms,
+        created_by: "sync".into(),
+        updated_at: ms,
+        updated_by: "sync".into(),
+        deleted_at: None,
+        default_env: None,
+        unit_root: body.get("unitRoot").and_then(Value::as_bool).unwrap_or(false),
+    };
+    let fields = body.get("fields").and_then(Value::as_object).cloned().unwrap_or_default();
+    for (f, w) in &fields {
+        put(&mut row, f, w.get("v").unwrap_or(&Value::Null));
+    }
+    // A parent permanently deleted meanwhile: at the top for now (`settle` places it), wanting to be where it said.
+    let orphan = row.parent_id.as_deref().is_some_and(|p| !exists(c, p).unwrap_or(false));
+    if orphan {
+        row.parent_id = None;
+    }
+    cx.insert(&row)?;
+    if orphan {
+        c.prepare_cached("INSERT OR REPLACE INTO field_heads (resource_id, field, ts, value) VALUES (?1, 'place', '0', ?2)")
+            .map_err(db_err)?
+            .execute(params![id, json!({ "parent": place.get("parent"), "ord": row.ord }).to_string()])
+            .map_err(db_err)?;
+    }
+    // An `in` item carries each register's heads at the sender: the newest stands for them until they arrive.
+    if let Some(item) = item {
+        for (f, w) in &fields {
+            if let Some(h) = list(w.get("r")).into_iter().filter(|h| h != "0").max() {
+                c.prepare_cached("INSERT OR IGNORE INTO field_heads (resource_id, field, ts, value) VALUES (?1, ?2, ?3, NULL)")
+                    .map_err(db_err)?
+                    .execute(params![id, f, h])
+                    .map_err(db_err)?;
+            }
+        }
+        if item.get("deleted").and_then(Value::as_bool) == Some(true) {
+            c.prepare_cached("INSERT OR IGNORE INTO field_heads (resource_id, field, ts, value) VALUES (?1, 'deleted', '0', ?2)")
+                .map_err(db_err)?
+                .execute(params![id, json!({ "at": ms, "batch": format!("j{ts}") }).to_string()])
+                .map_err(db_err)?;
+        }
+    }
+    cx.refs_after(&row, None)?;
+    cx.revision(&row, "sync", &["*".to_string()])?;
+    Ok(())
+}
+
+fn save(cx: &Tx<'_>, row: &mut Row, changed: &[String]) -> KResult<()> {
+    row.rev += 1;
+    row.updated_at = cx.at;
+    row.updated_by = "sync".into();
+    cx.save(row)?;
+    cx.refs_after(row, Some(changed))?;
+    cx.revision(row, "sync", changed)?;
+    Ok(())
+}
+
+fn set_place(cx: &Tx<'_>, id: &str, ts: &str, r: &[String], place: &Value, t: &mut Touched) -> KResult<()> {
+    let c: &Connection = cx.tx;
+    let Some(row) = store::get_any(c, id).map_err(db_err)? else { return Ok(()) };
+    let v = json!({ "parent": place.get("parent").cloned().unwrap_or(Value::Null), "ord": place.get("ord").cloned().unwrap_or(Value::Null) });
+    merge(c, &row, "place", ts, r, &v).map_err(db_err)?;
+    // The value shown is where it wants to be; `settle` decides where it is.
+    let want = intended(c, &row).map_err(db_err)?;
+    let stays = want.get("parent").and_then(Value::as_str) == row.parent_id.as_deref() && want.get("ord").and_then(Value::as_str) == Some(row.ord.as_str());
+    if !stays {
+        c.prepare_cached("UPDATE field_heads SET value = ?3 WHERE resource_id = ?1 AND field = 'place' AND ts = ?2")
+            .map_err(db_err)?
+            .execute(params![id, place_ts(c, id).map_err(db_err)?, want.to_string()])
+            .map_err(db_err)?;
+    }
+    t.places.insert(id.to_string());
+    Ok(())
+}
+
+fn purge(cx: &Tx<'_>, unit: &str, ts: &str, ids: &[String], t: &mut Touched) -> KResult<()> {
+    let c: &Connection = cx.tx;
+    for id in ids {
+        if exists(c, id).map_err(db_err)? {
+            // The children that are not in the list (made on another copy meanwhile) stay; `settle` places them.
+            let kids: Vec<String> = c
+                .prepare_cached("SELECT id FROM resources WHERE parent_id = ?1")
+                .map_err(db_err)?
+                .query_map([id], |r| r.get(0))
+                .map_err(db_err)?
+                .collect::<Result<_, _>>()
+                .map_err(db_err)?;
+            t.places.extend(kids.into_iter().filter(|k| !ids.contains(k)));
+            cx.touch_ends(id)?;
+            for q in [
+                "DELETE FROM refs WHERE source_id = ?1",
+                "UPDATE refs SET target_id = NULL WHERE target_id = ?1",
+                "DELETE FROM blob_uses WHERE resource_id = ?1",
+                "DELETE FROM search WHERE rowid = (SELECT rowid FROM resources WHERE id = ?1)",
+                "DELETE FROM resources WHERE id = ?1",
+                "DELETE FROM revisions WHERE resource_id = ?1",
+                "DELETE FROM resource_meta WHERE resource_id = ?1",
+                "DELETE FROM runs WHERE resource_id = ?1",
+                "DELETE FROM field_heads WHERE resource_id = ?1",
+                "DELETE FROM field_replaced WHERE resource_id = ?1",
+                "DELETE FROM stamps WHERE resource_id = ?1",
+            ] {
+                c.execute(q, [id]).map_err(db_err)?;
+            }
+        }
+        c.prepare_cached("INSERT INTO purged (id, ts, unit) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, unit = excluded.unit WHERE excluded.ts < purged.ts").map_err(db_err)?.execute(params![id, ts, unit]).map_err(db_err)?;
+        c.prepare_cached("UPDATE journal SET data = ?2, packed = 0 WHERE rid = ?1 AND op <> 'purge'").map_err(db_err)?.execute(params![id, fmt::PURGED.as_bytes()]).map_err(db_err)?;
+        t.places.remove(id);
+        t.deletions.remove(id);
+        t.rows.remove(id);
+    }
+    c.execute("INSERT INTO search (search) VALUES ('optimize')", []).map_err(db_err)?;
+    Ok(())
+}
+
+/// Side records (§9.3).
+fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
+    let c: &Connection = cx.tx;
+    let what = body.get("what").and_then(Value::as_str).unwrap_or_default();
+    let d = body.get("data").cloned().unwrap_or(Value::Null);
+    let s = |k: &str| d.get(k).and_then(Value::as_str).map(String::from);
+    let rid = e.rid.as_deref();
+    match what {
+        "writer" => {
+            c.execute(
+                "INSERT INTO writers (writer, device, since) VALUES (?1, ?2, ?3) ON CONFLICT(writer) DO UPDATE SET device = excluded.device",
+                params![s("writer"), s("device"), cx.at],
+            )
+            .map_err(db_err)?;
+        }
+        "favorite" => {
+            if let (Some(id), Some(on)) = (s("id"), d.get("on").and_then(Value::as_bool)) {
+                if exists(c, &id).map_err(db_err)? {
+                    c.execute("INSERT INTO resource_meta (resource_id) VALUES (?1) ON CONFLICT(resource_id) DO NOTHING", [&id]).map_err(db_err)?;
+                    c.execute("UPDATE resource_meta SET favorite = ?2 WHERE resource_id = ?1", params![id, i64::from(on)]).map_err(db_err)?;
+                }
+            }
+        }
+        "secretName" => {
+            if let Some(n) = s("name") {
+                if d.get("present").and_then(Value::as_bool) == Some(true) {
+                    c.execute("INSERT INTO secret_names (name, updated_at) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET updated_at = excluded.updated_at", params![n, cx.at]).map_err(db_err)?;
+                } else {
+                    c.execute("DELETE FROM secret_names WHERE name = ?1", [&n]).map_err(db_err)?;
+                }
+            }
+        }
+        "owner" => {
+            if let (Some(root), Some(key)) = (s("root"), s("rootKey")) {
+                crate::identity::write_owner(c, &root, &key, d.get("since").and_then(Value::as_i64).unwrap_or(cx.at)).map_err(db_err)?;
+            }
+        }
+        "stamp" => {
+            if let (Some(id), Some(ts)) = (rid, s("ts")) {
+                if exists(c, id).map_err(db_err)? {
+                    c.execute(
+                        "INSERT OR IGNORE INTO stamps (resource_id, ts, seq, label, signer, at, actor, signer_key, signer_name, content_hash, signature, seal)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                        params![id, ts, d.get("seq").and_then(Value::as_i64).unwrap_or(1), s("label").unwrap_or_default(), s("signer").unwrap_or_default(),
+                                d.get("at").and_then(Value::as_i64).unwrap_or(0), s("actor").unwrap_or_default(), s("signerKey"), s("signerName"),
+                                s("contentHash"), s("signature"), d.get("seal").filter(|v| !v.is_null()).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))],
+                    )
+                    .map_err(db_err)?;
+                    for f in d.get("frozen").and_then(Value::as_array).into_iter().flatten() {
+                        if let (Some(k), Some(r)) = (f.get("key").and_then(Value::as_str), f.get("result").and_then(Value::as_str)) {
+                            c.execute("INSERT OR REPLACE INTO frozen (resource_id, key, result) VALUES (?1, ?2, ?3)", params![id, k, r]).map_err(db_err)?;
+                        }
+                    }
+                }
+            }
+        }
+        "unstamp" => {
+            if let Some(id) = rid {
+                // The stamps the device that took them off had seen (a stamp made elsewhere meanwhile stays).
+                for ts in list(d.get("stamps")) {
+                    c.execute("DELETE FROM stamps WHERE resource_id = ?1 AND ts = ?2", params![id, ts]).map_err(db_err)?;
+                }
+                let left: i64 = c.query_row("SELECT count(*) FROM stamps WHERE resource_id = ?1", [id], |r| r.get(0)).map_err(db_err)?;
+                if left == 0 {
+                    c.execute("DELETE FROM frozen WHERE resource_id = ?1", [id]).map_err(db_err)?;
+                }
+            }
+        }
+        // Copies, sealed fields, letters, replies and files in use are kept as they came; their tables are filled
+        // from them in stage 5 (which brings the files and packages they refer to).
+        _ => {}
+    }
+    Ok(())
+}
+
+/* ------------------------------------------------------------------ settling */
+
+/// Once the entries are taken: where each touched resource is (loops, places under tombstones), its unit, whether it
+/// is in the trash.
+/// Also after this copy's own moves, restores and permanent deletions (`resettle`): a page put at the top because of
+/// a loop goes back where it wants to be once the loop is gone. Rows are moved directly — derived, no journal entry.
+pub(crate) fn settle(c: &Connection, places: &BTreeSet<String>, notices: &mut Vec<Value>) -> rusqlite::Result<()> {
+    // Resources not where they want to be are looked at again too: a loop may have opened.
+    let mut ids: BTreeSet<String> = places.clone();
+    let displaced: Vec<String> = c
+        .prepare("SELECT DISTINCT resource_id FROM field_heads WHERE field = 'place' AND value IS NOT NULL")
+        ?
+        .query_map([], |r| r.get(0))
+        ?
+        .collect::<Result<_, _>>()
+        ?;
+    ids.extend(displaced);
+    let mut intents: HashMap<String, (Option<String>, String)> = HashMap::new();
+    let intent = |id: &str, cache: &mut HashMap<String, (Option<String>, String)>| -> rusqlite::Result<Option<(Option<String>, String)>> {
+        if let Some(x) = cache.get(id) {
+            return Ok(Some(x.clone()));
+        }
+        let Some(r) = store::get_any(c, id)? else { return Ok(None) };
+        let w = intended(c, &r)?;
+        let x = (w.get("parent").and_then(Value::as_str).map(String::from), w.get("ord").and_then(Value::as_str).unwrap_or(&r.ord).to_string());
+        cache.insert(id.to_string(), x.clone());
+        Ok(Some(x))
+    };
+    let mut work: Vec<String> = ids.iter().cloned().collect();
+    let mut done: BTreeSet<String> = BTreeSet::new();
+    while let Some(id) = work.pop() {
+        if !done.insert(id.clone()) {
+            continue;
+        }
+        let id = &id;
+        let Some((want_parent, want_ord)) = intent(id, &mut intents)? else { continue };
+        // Up the wanted parents: a tombstone or a loop puts it at the top of its unit.
+        let mut actual = want_parent.clone();
+        if let Some(p) = &want_parent {
+            if !exists(c, p)? {
+                actual = None;
+                notices.push(json!({ "code": "orphanPlaced", "params": { "id": id } }));
+            } else {
+                let mut path = vec![id.clone()];
+                let mut at = p.clone();
+                let mut looped = false;
+                for _ in 0..10_000 {
+                    if path.contains(&at) {
+                        looped = at == *id;
+                        break;
+                    }
+                    path.push(at.clone());
+                    match intent(&at, &mut intents)? {
+                        Some((Some(up), _)) => at = up,
+                        _ => break,
+                    }
+                }
+                if looped {
+                    // The member of the loop with the newest place moves; the others stay as they want.
+                    let mut newest = (String::new(), String::new());
+                    for m in &path {
+                        let ts = place_ts(c, m)?;
+                        if (ts.clone(), m.clone()) > newest {
+                            newest = (ts, m.clone());
+                        }
+                    }
+                    if newest.1 == *id {
+                        actual = None;
+                        notices.push(json!({ "code": "cycleFixed", "params": { "id": id } }));
+                    } else if !done.contains(&newest.1) {
+                        // Another member moves: see to it too.
+                        work.push(newest.1.clone());
+                    }
+                }
+            }
+        }
+        let Some(row) = store::get_any(c, id)? else { continue };
+        if row.parent_id != actual || row.ord != want_ord {
+            c.prepare_cached("UPDATE resources SET parent_id = ?2, ord = ?3 WHERE id = ?1")?.execute(params![id, actual, want_ord])?;
+            if row.parent_id != actual {
+                crate::units::replace_subtree(c, id)?;
+            }
+        }
+        // Where it wants to be is kept with the head when it is not there (and only then).
+        let here = actual == want_parent;
+        let value = (!here).then(|| json!({ "parent": want_parent, "ord": want_ord }).to_string());
+        if heads(c, id, "place")? != vec!["0".to_string()] {
+            c.prepare_cached("UPDATE field_heads SET value = ?3 WHERE resource_id = ?1 AND field = 'place' AND ts = ?2")?
+                .execute(params![id, place_ts(c, id)?, value])?;
+        } else if let Some(v) = value {
+            c.prepare_cached("INSERT OR REPLACE INTO field_heads (resource_id, field, ts, value) VALUES (?1, 'place', '0', ?2)")?.execute(params![id, v])?;
+        } else {
+            c.prepare_cached("DELETE FROM field_heads WHERE resource_id = ?1 AND field = 'place' AND ts = '0'")?.execute([id])?;
+        }
+    }
+    Ok(())
+}
+
+/// After this copy's own changes of places: see to the pages put elsewhere because of loops and tombstones.
+pub(crate) fn resettle(c: &Connection, moved: &[String]) -> rusqlite::Result<()> {
+    settle(c, &moved.iter().cloned().collect(), &mut Vec::new())
+}
+
+/// §12.12 on this copy's own permanent deletion: what stays below the deleted ones (deleted on its own before, so not
+/// in the batch) goes to the top of its unit, wanting to be where it was — the same every copy does on taking the
+/// `purge` (`settle`). Derived: no journal entry.
+pub(crate) fn orphans_to_top(c: &Connection, ids: &[String]) -> rusqlite::Result<()> {
+    let mut found = BTreeSet::new();
+    {
+        let mut kids = c.prepare_cached("SELECT id FROM resources WHERE parent_id = ?1")?;
+        for id in ids {
+            let v: Vec<String> = kids.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            found.extend(v.into_iter().filter(|k| !ids.contains(k)));
+        }
+    }
+    settle(c, &found, &mut Vec::new())
+}
+
+/* ------------------------------------------------------------------ passing entries on */
+
+/// The entries of this copy's journal (its own and those it took), as they are passed on: `seen` says how far the
+/// other side has each (unit, writer).
+pub fn export(c: &Connection, seen: &HashMap<(String, String), i64>) -> rusqlite::Result<Vec<Value>> {
+    // Only the chains the other side is behind on, and only past where it is (the primary key reads them in order).
+    let mine = progress(c)?;
+    let mut st = c.prepare_cached(
+        "SELECT unit, writer, seq, ts, op, rid, f, data, packed, prev, hash FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq",
+    )?;
+    let mut keys: Vec<&(String, String)> = mine.keys().collect();
+    keys.sort();
+    let mut out = Vec::new();
+    for key in keys {
+        let from = seen.get(key).copied().unwrap_or(0);
+        if mine[key] <= from {
+            continue;
+        }
+        let rows = st.query_map(params![key.0, key.1, from], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, Vec<u8>>(7)?,
+                r.get::<_, bool>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+            ))
+        })?;
+        for row in rows {
+            let (unit, writer, seq, ts, op, rid, f, data, packed, prev, hash) = row?;
+            let text = fmt::unpack(&data, packed).unwrap_or_default();
+            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let e = Incoming { unit, writer, seq, ts, op, rid, prev, hash, f, body: v.as_object().filter(|o| o.get("purged").is_none()).cloned() };
+            out.push(wire(&e));
+        }
+    }
+    Ok(out)
+}
+
+/// How far this copy has each (unit, writer): the largest number it holds (its chains have no holes).
+pub fn progress(c: &Connection) -> rusqlite::Result<HashMap<(String, String), i64>> {
+    let mut st = c.prepare("SELECT unit, writer, MAX(seq) FROM journal GROUP BY unit, writer")?;
+    let v = st.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?.collect::<Result<_, _>>()?;
+    Ok(v)
+}

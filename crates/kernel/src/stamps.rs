@@ -293,6 +293,12 @@ impl Tx<'_> {
 
     pub(crate) fn unstamp(&mut self, id: &str, reason: &str) -> KResult<Outcome> {
         let row = store::get(self.tx, id).map_err(crate::pipeline::db_err)?.ok_or_else(|| not_found("resource"))?;
+        // Stage 4 §12.9: the stamps taken off, so another copy takes off these and keeps one made there meanwhile.
+        let taken: Vec<String> = self
+            .tx
+            .prepare("SELECT ts FROM stamps WHERE resource_id = ?1 ORDER BY ts")
+            .and_then(|mut st| st.query_map([id], |r| r.get(0))?.collect())
+            .map_err(crate::pipeline::db_err)?;
         let n = self.tx.execute("DELETE FROM stamps WHERE resource_id = ?1", [id]).map_err(crate::pipeline::db_err)?;
         if n == 0 {
             return Ok(Outcome { id: Some(id.to_string()), changed: false, ..Default::default() });
@@ -302,7 +308,7 @@ impl Tx<'_> {
         self.tx
             .execute("INSERT INTO stamp_log (resource_id, action, reason, rev, at, actor, ts) VALUES (?1, 'unstamp', ?2, ?3, ?4, ?5, 'pending-unstamp')", params![id, reason, row.rev, self.at, actor])
             .map_err(crate::pipeline::db_err)?;
-        self.aux_of(id, "unstamp", json!({ "reason": reason, "pending": "pending-unstamp" }))?;
+        self.aux_of(id, "unstamp", json!({ "reason": reason, "pending": "pending-unstamp", "stamps": taken }))?;
         self.audit("resource.unstamp", id, &json!({ "reason": reason, "stamps": n, "rev": row.rev }))?;
         Ok(Outcome { id: Some(id.to_string()), changed: true, rows: vec![row], ..Default::default() })
     }

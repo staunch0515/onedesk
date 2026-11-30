@@ -1,0 +1,162 @@
+//! Several copies of one workspace in one process (stage 4 §21): the first is made, then its folder is copied for the
+//! others, each with a writer of its own. Entries go from one to another through `journal_export` / `apply_journal`.
+//!
+//! Used with `#[path = "common/devices.rs"] mod devices;` next to `mod common;`.
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use onedesk_kernel::Kernel;
+use rusqlite::Connection;
+use serde_json::{json, Value};
+
+use crate::common::{config_for, copy_dir, open_with, plugins_with, Client, Env};
+
+pub const SHELF: &str = r#"
+export default { activate(host) {
+  host.pages.handle("p", { async render() { return { view: [] }; } });
+} };
+"#;
+
+/// A test plugin: a book (`unit: true`) and a page, both taking anything, with text and number keys in the body.
+pub fn shelf() -> Value {
+    json!({
+        "pages": [{ "id": "p" }],
+        "kinds": [
+            { "id": "book", "label": "Book", "icon": "book", "tree": "resources", "page": "p", "accepts": ["*"], "draggable": true, "unit": true },
+            { "id": "page", "label": "Page", "icon": "file", "tree": "resources", "page": "p", "accepts": ["*"], "draggable": true,
+              "defaults": { "text": "", "n": 0 } }
+        ]
+    })
+}
+
+pub struct Device {
+    pub env: Env,
+    pub c: Client,
+    pub name: String,
+}
+
+impl Device {
+    pub fn kernel(&self) -> &Arc<Kernel> {
+        &self.env.kernel
+    }
+
+    pub fn db(&self) -> Connection {
+        Connection::open(self.env.kernel.db_path()).unwrap()
+    }
+
+    pub fn digests(&self) -> BTreeMap<String, String> {
+        self.env.kernel.digests().unwrap()
+    }
+
+    pub fn progress(&self) -> HashMap<(String, String), i64> {
+        self.env.kernel.journal_progress().unwrap()
+    }
+
+    /// Everything `self` has that `other` has not.
+    pub fn news_for(&self, other: &Device) -> Vec<Value> {
+        self.env.kernel.journal_export(&other.progress()).unwrap()
+    }
+
+    pub async fn take(&self, entries: Vec<Value>) -> Value {
+        self.env.kernel.apply_journal(entries).await.unwrap()
+    }
+
+    pub fn waiting(&self) -> i64 {
+        self.db().query_row("SELECT count(*) FROM journal_waiting", [], |r| r.get(0)).unwrap()
+    }
+}
+
+/// `n` copies of one new workspace.
+pub async fn devices(n: usize) -> (Vec<Device>, PathBuf) {
+    let first = tempfile::tempdir().unwrap();
+    let plugins = plugins_with(first.path(), &[("test.shelf", shelf(), SHELF)]);
+    // Made once, closed, then copied.
+    {
+        let env = open_with(tempfile::TempDir::new_in(first.path()).unwrap(), &plugins, config_for(&plugins));
+        let c = Client::in_proc(env.kernel.clone());
+        c.hello().await;
+        let ws = env.kernel.db_path().parent().unwrap().to_path_buf();
+        drop(c);
+        let Env { tmp, kernel } = env;
+        drop(kernel);
+        copy_dir(&ws, &first.path().join("ws-template"));
+        drop(tmp);
+    }
+    let mut out = Vec::new();
+    for i in 0..n {
+        let tmp = tempfile::tempdir().unwrap();
+        copy_dir(&first.path().join("ws-template"), &tmp.path().join("ws"));
+        // A copy of the folder is another copy of the workspace: its own writer (§6.3; the main process notices
+        // copied folders, this harness says so directly).
+        {
+            let c = Connection::open(tmp.path().join("ws/workspace.db")).unwrap();
+            c.execute("DELETE FROM meta WHERE key = 'journal.writer'", []).unwrap();
+        }
+        let env = open_with(tmp, &plugins, config_for(&plugins));
+        let c = Client::in_proc(env.kernel.clone());
+        c.hello().await;
+        out.push(Device { env, c, name: format!("d{i}") });
+    }
+    // Keep the plugins folder alive for the whole test.
+    std::mem::forget(first);
+    (out, plugins)
+}
+
+/// Exchanges everything between all copies until nothing new comes.
+pub async fn settle_all(ds: &[Device]) {
+    for _ in 0..50 {
+        let mut moved = 0;
+        for a in ds {
+            for b in ds {
+                if a.name == b.name {
+                    continue;
+                }
+                let news = a.news_for(b);
+                if !news.is_empty() {
+                    moved += news.len();
+                    b.take(news).await;
+                }
+            }
+        }
+        if moved == 0 {
+            return;
+        }
+    }
+    panic!("the copies never settled");
+}
+
+pub async fn make(c: &Client, kind: &str, name: &str, parent: Option<&str>) -> String {
+    let target = match parent {
+        Some(p) => format!("new:test.shelf:{kind}?parent={p}"),
+        None => format!("new:test.shelf:{kind}"),
+    };
+    let r = c.ok("page.save", json!({ "target": target, "changes": { "name": name } })).await;
+    r["page"]["resourceId"].as_str().unwrap().to_string()
+}
+
+/// Panics with what differs when the copies' digests are not the same.
+pub fn assert_same(ds: &[Device]) {
+    for d in &ds[1..] {
+        assert_pair(&ds[0], d);
+    }
+}
+
+pub fn assert_pair(a: &Device, d: &Device) {
+    let first = a.digests();
+    let other = d.digests();
+    if other == first {
+        return;
+    }
+    for (u, h) in first.iter().chain(other.iter()) {
+        if first.get(u) != Some(h) || other.get(u) != Some(h) {
+            let pa = onedesk_kernel::digest::parts(&a.db(), u).unwrap();
+            let pb = onedesk_kernel::digest::parts(&d.db(), u).unwrap();
+            let only_a: Vec<&String> = pa.iter().filter(|x| !pb.contains(x)).collect();
+            let only_b: Vec<&String> = pb.iter().filter(|x| !pa.contains(x)).collect();
+            panic!("unit {u} differs between {} and {}:\n only in the first: {only_a:#?}\n only in the other: {only_b:#?}", a.name, d.name);
+        }
+    }
+}

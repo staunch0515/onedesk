@@ -563,7 +563,7 @@ fn heads_of_write(c: &Connection, unit: &str, id: &str, op: &str, ts: &str, e: &
             // §13.2: a tombstone each; their heads go with them.
             let ids: Vec<String> = e.get("ids").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
             for gone in &ids {
-                c.prepare_cached("INSERT OR REPLACE INTO purged (id, ts, unit) VALUES (?1, ?2, ?3)")?.execute(params![gone, ts, unit])?;
+                c.prepare_cached("INSERT INTO purged (id, ts, unit) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, unit = excluded.unit WHERE excluded.ts < purged.ts")?.execute(params![gone, ts, unit])?;
                 c.prepare_cached("DELETE FROM field_heads WHERE resource_id = ?1")?.execute([gone])?;
                 c.prepare_cached("DELETE FROM field_replaced WHERE resource_id = ?1")?.execute([gone])?;
             }

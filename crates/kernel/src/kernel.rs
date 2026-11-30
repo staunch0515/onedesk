@@ -462,6 +462,32 @@ impl Kernel {
     pub fn wait_startup_backup(&self) -> bool {
         self.inner.ws.wait_backup().is_some()
     }
+
+    /// Stage 4 §12: takes in another copy's journal entries (and whatever of them was waiting). No protocol method in
+    /// this stage (§2 item 9): tests call it, and the sync module of stage 5. Returns the report (taken, skipped,
+    /// waiting, refused, notices).
+    pub async fn apply_journal(&self, entries: Vec<Value>) -> KResult<Value> {
+        let out = self.inner.execute(Actor::Sync, crate::pipeline::Command::Apply { entries }).await?;
+        for n in out.report.get("notices").and_then(Value::as_array).into_iter().flatten() {
+            self.inner.emit("journal.notice", Some(n.clone()), None);
+        }
+        Ok(out.report)
+    }
+
+    /// Stage 4: the entries this copy holds that the other side has not (`seen`: how far it has each unit and writer).
+    pub fn journal_export(&self, seen: &std::collections::HashMap<(String, String), i64>) -> KResult<Vec<Value>> {
+        self.inner.read(|c| crate::apply::export(c, seen))
+    }
+
+    /// Stage 4: how far this copy has each (unit, writer).
+    pub fn journal_progress(&self) -> KResult<std::collections::HashMap<(String, String), i64>> {
+        self.inner.read(crate::apply::progress)
+    }
+
+    /// Stage 4 §21.2: the digest of every unit.
+    pub fn digests(&self) -> KResult<std::collections::BTreeMap<String, String>> {
+        self.inner.read(crate::digest::all)
+    }
 }
 
 impl Inner {
