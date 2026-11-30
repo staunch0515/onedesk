@@ -67,7 +67,10 @@ pub struct Row {
     pub plugin_version: Option<String>,
     pub tree: Option<String>,
     pub parent_id: Option<String>,
-    pub pos: i64,
+    /// Stage 4 §11: the order key among the siblings (`order_key`); ties sort by id. Old snapshots have a `pos`
+    /// number instead, which is ignored.
+    #[serde(default)]
+    pub ord: String,
     pub name: String,
     pub description: String,
     pub tags: Vec<String>,
@@ -86,7 +89,7 @@ pub struct Row {
     pub default_env: Option<String>,
 }
 
-pub const COLUMNS: &str = "id, kind, plugin_version, tree, parent_id, pos, name, description, tags, body, origin, \
+pub const COLUMNS: &str = "id, kind, plugin_version, tree, parent_id, ord, name, description, tags, body, origin, \
      origin_ref, state, rev, created_at, created_by, updated_at, updated_by, deleted_at, default_env";
 
 fn parse_json<T: for<'de> Deserialize<'de> + Default>(s: String) -> T {
@@ -100,7 +103,7 @@ pub fn from_row(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
         plugin_version: r.get(2)?,
         tree: r.get(3)?,
         parent_id: r.get(4)?,
-        pos: r.get(5)?,
+        ord: r.get(5)?,
         name: r.get(6)?,
         description: r.get(7)?,
         tags: parse_json(r.get(8)?),
@@ -121,7 +124,7 @@ pub fn from_row(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
 /// D473: the live resource trees in order; the default one first.
 pub fn resource_trees(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     let mut st = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM resources WHERE kind = ?1 AND tree = ?2 AND parent_id IS NULL AND deleted_at IS NULL ORDER BY pos, id"
+        "SELECT {COLUMNS} FROM resources WHERE kind = ?1 AND tree = ?2 AND parent_id IS NULL AND deleted_at IS NULL ORDER BY ord, id"
     ))?;
     let mut rows: Vec<Row> = st.query_map(params![KIND_TREE, TREE_RESOURCES], from_row)?.collect::<rusqlite::Result<_>>()?;
     rows.sort_by_key(|r| !is_default_tree(r));
@@ -184,7 +187,7 @@ pub fn children(
 ) -> rusqlite::Result<Vec<Row>> {
     let mut st = conn.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM resources WHERE tree = ?1 AND parent_id IS ?2 AND deleted_at IS NULL \
-         AND kind <> 'core:tree' ORDER BY pos, id LIMIT ?3 OFFSET ?4"
+         AND kind <> 'core:tree' ORDER BY ord, id LIMIT ?3 OFFSET ?4"
     ))?;
     let rows = st.query_map(params![tree, parent, limit, offset], from_row)?;
     rows.collect()
@@ -222,7 +225,7 @@ pub fn descendants(conn: &Connection, id: &str) -> rusqlite::Result<Vec<Row>> {
     // Round 2 review #14: a cycle in a damaged database must not loop forever.
     let mut seen = std::collections::HashSet::from([id.to_string()]);
     let mut st = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM resources WHERE parent_id = ?1 AND deleted_at IS NULL ORDER BY pos, id"
+        "SELECT {COLUMNS} FROM resources WHERE parent_id = ?1 AND deleted_at IS NULL ORDER BY ord, id"
     ))?;
     while let Some(p) = queue.pop() {
         for r in st.query_map([&p], from_row)? {
@@ -240,7 +243,7 @@ pub fn descendants(conn: &Connection, id: &str) -> rusqlite::Result<Vec<Row>> {
 pub fn list(conn: &Connection, kinds: &[String], parent: Option<Option<&str>>) -> rusqlite::Result<Vec<Row>> {
     let mut out = Vec::new();
     let mut st = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM resources WHERE kind = ?1 AND deleted_at IS NULL ORDER BY tree, parent_id, pos, id"
+        "SELECT {COLUMNS} FROM resources WHERE kind = ?1 AND deleted_at IS NULL ORDER BY tree, parent_id, ord, id"
     ))?;
     for k in kinds {
         for r in st.query_map([k], from_row)? {

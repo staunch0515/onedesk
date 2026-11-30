@@ -39,6 +39,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     // Stage 4 (docs/blueprint/stages/4-sync-base.md §15).
     ("0023_revisions_body_at", include_str!("../migrations/0023_revisions_body_at.sql")),
     ("0024_search_plain_delete", include_str!("../migrations/0024_search_plain_delete.sql")),
+    ("0025_order_keys", include_str!("../migrations/0025_order_keys.sql")),
 ];
 
 /// `workspace.json`: what can be known about a workspace without opening its database. The kernel writes it

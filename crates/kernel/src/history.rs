@@ -80,7 +80,8 @@ fn fields_of(snap: &Value) -> BTreeMap<String, String> {
     let tags = o.get("tags").and_then(Value::as_array).map(|a| a.is_empty()).unwrap_or(true);
     m.insert("tags".into(), if tags { String::new() } else { text(o.get("tags")) });
     m.insert("parent".into(), text(o.get("parentId")));
-    m.insert("pos".into(), text(o.get("pos")));
+    // The order among the siblings: a key since stage 4 (`ord`), a number in older snapshots (`pos`).
+    m.insert("pos".into(), text(o.get("ord").or_else(|| o.get("pos"))));
     m.insert("deleted".into(), if o.get("deletedAt").is_some_and(|v| !v.is_null()) { "true".into() } else { String::new() });
     if let Some(body) = o.get("body").and_then(Value::as_object) {
         for (k, v) in body {

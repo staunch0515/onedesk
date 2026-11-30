@@ -92,6 +92,22 @@ fn renumber(pkg: &mut PackageFile) {
     }
 }
 
+/// Each row's place among its siblings in a package (by `pos`, then by where it is in the file); the root has none.
+fn places(rows: &[PackRow]) -> HashMap<&str, usize> {
+    let mut groups: HashMap<&str, Vec<(i64, usize, &str)>> = HashMap::new();
+    for (i, r) in rows.iter().enumerate() {
+        if let Some(p) = r.parent.as_deref() {
+            groups.entry(p).or_default().push((r.pos, i, r.id.as_str()));
+        }
+    }
+    let mut out = HashMap::new();
+    for mut g in groups.into_values() {
+        g.sort();
+        out.extend(g.into_iter().enumerate().map(|(place, (_, _, id))| (id, place)));
+    }
+    out
+}
+
 /// The fingerprint of an accepted writing.
 pub fn fingerprint(salt: &str, resource: &str, field: &str, text: &str) -> String {
     onedesk_formats::package::sealed_fingerprint(salt, resource, field, text)
@@ -174,19 +190,20 @@ impl Inner {
         rows.extend(self.read(|c| store::descendants(c, &root.id))?);
         let mut seen = HashSet::new();
         let mut out = Vec::new();
+        // Stage 4 §11.2: `pos` in the file is the place among the siblings, 0, 1, 2, … (siblings come in order).
+        let mut places: HashMap<Option<String>, i64> = HashMap::new();
         for r in &rows {
             if r.kind == store::KIND_TREE || !seen.insert(r.id.clone()) {
                 continue;
             }
+            let parent = if r.id == root.id { None } else { r.parent_id.clone() };
+            let place = places.entry(parent.clone()).or_default();
+            *place += 1;
             out.push(PackRow {
                 id: r.id.clone(),
                 kind: r.kind.clone(),
-                parent: if r.id == root.id {
-                    None
-                } else {
-                    r.parent_id.clone()
-                },
-                pos: r.pos,
+                parent,
+                pos: *place - 1,
                 name: r.name.clone(),
                 description: r.description.clone(),
                 tags: r.tags.clone(),
@@ -405,12 +422,14 @@ impl Inner {
         let then = read_package(&bytes)?.pkg.resources;
         let (now, _) = self.snapshot(&root)?;
         let before: HashMap<&str, &PackRow> = then.iter().map(|r| (r.id.as_str(), r)).collect();
+        // Older packages kept the database's numbers (with gaps); compare the places among the siblings.
+        let (then_place, now_place) = (places(&then), places(&now));
         let after: HashSet<&str> = now.iter().map(|r| r.id.as_str()).collect();
         let mut out = Vec::new();
         for r in &now {
             let change = match before.get(r.id.as_str()) {
                 None => "added",
-                Some(b) if b.name != r.name || b.body != r.body || b.parent != r.parent || b.pos != r.pos || b.description != r.description || b.tags != r.tags => "changed",
+                Some(b) if b.name != r.name || b.body != r.body || b.parent != r.parent || then_place.get(r.id.as_str()) != now_place.get(r.id.as_str()) || b.description != r.description || b.tags != r.tags => "changed",
                 Some(_) => continue,
             };
             out.push(json!({ "id": r.id, "name": r.name, "kind": r.kind, "change": change }));
@@ -941,12 +960,13 @@ impl Tx<'_> {
                             changed.push("deleted".into());
                             if r.parent.is_none() {
                                 row.parent_id = None;
-                                row.pos = self.next_pos(tree.as_deref(), None)?;
+                                row.ord = self.next_ord(tree.as_deref(), None)?;
                             }
                         }
-                        if r.parent.is_some() && (row.parent_id != r.parent || row.pos != r.pos) {
+                        let ord = crate::order_key::of_position(r.pos);
+                        if r.parent.is_some() && (row.parent_id != r.parent || row.ord != ord) {
                             row.parent_id = r.parent.clone();
-                            row.pos = r.pos;
+                            row.ord = ord;
                             changed.push("location".into());
                         }
                         placed.insert(r.id.clone());
@@ -968,10 +988,10 @@ impl Tx<'_> {
                         {
                             return Err(invalid("taken"));
                         }
-                        let pos = if r.parent.is_none() {
-                            self.next_pos(tree.as_deref(), None)?
+                        let ord = if r.parent.is_none() {
+                            self.next_ord(tree.as_deref(), None)?
                         } else {
-                            r.pos
+                            crate::order_key::of_position(r.pos)
                         };
                         let row = Row {
                             id: r.id.clone(),
@@ -979,7 +999,7 @@ impl Tx<'_> {
                             plugin_version: version,
                             tree,
                             parent_id: r.parent.clone(),
-                            pos,
+                            ord,
                             name: r.name.clone(),
                             description: r.description.clone(),
                             tags: r.tags.clone(),

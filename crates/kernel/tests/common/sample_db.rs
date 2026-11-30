@@ -239,14 +239,20 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
     .unwrap();
     let conn = Connection::open(dir.join(DB_FILE)).unwrap();
     conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-    for (i, (_, sql)) in MIGRATIONS.iter().enumerate().take(k) {
-        conn.execute_batch(sql).unwrap();
-        conn.execute(
-            "INSERT INTO meta (key, value) VALUES ('schema_version', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [(i + 1).to_string()],
-        )
-        .unwrap();
-    }
+    // The rows are written the way the apps before 0025 (stage 4's order keys) wrote them; a later version's sample
+    // is that data carried up by its own migrations, as an upgraded database would be.
+    let migrate = |from: usize, to: usize| {
+        for (i, (_, sql)) in MIGRATIONS.iter().enumerate().take(to).skip(from) {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('schema_version', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [(i + 1).to_string()],
+            )
+            .unwrap();
+        }
+    };
+    let written_at = k.min(BEFORE_ORDER_KEYS);
+    migrate(0, written_at);
     conn.execute("INSERT INTO meta (key, value) VALUES ('workspace_id', ?1)", [WORKSPACE_ID]).unwrap();
     let s = Sample::ids();
     let live = fill_resources(&conn, k);
@@ -268,8 +274,12 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
     if k >= 15 {
         fill_after_1_1_0(&conn, k, &s);
     }
+    migrate(written_at, k);
     s
 }
+
+/// The last version whose `resources` has the `pos` column (0025 replaces it by order keys).
+pub const BEFORE_ORDER_KEYS: usize = 24;
 
 /// Trees `env`, `config`, `resources` and the plugin states. Returns the records that are not deleted.
 fn fill_resources(conn: &Connection, _k: usize) -> Vec<Res> {

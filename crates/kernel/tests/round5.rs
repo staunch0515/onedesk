@@ -331,7 +331,10 @@ async fn migration_0008_rebuilds_references_of_existing_resources() {
                             ALTER TABLE stamps DROP COLUMN content_hash; ALTER TABLE stamps DROP COLUMN signature;
                             ALTER TABLE copies DROP COLUMN publisher_key; DROP TABLE identity;
                             ALTER TABLE stamps DROP COLUMN seal; DROP TABLE owner;
-                            ALTER TABLE revisions DROP COLUMN body_at;").unwrap();
+                            ALTER TABLE revisions DROP COLUMN body_at;
+                            DROP INDEX resources_tree_parent_ord; ALTER TABLE resources DROP COLUMN ord;
+                            ALTER TABLE resources ADD COLUMN pos INTEGER NOT NULL DEFAULT 0;
+                            CREATE INDEX resources_tree_parent ON resources (tree, parent_id, pos);").unwrap();
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
     let k = onedesk_kernel::Kernel::open(&ws, &plugins, config_for(&plugins)).unwrap();

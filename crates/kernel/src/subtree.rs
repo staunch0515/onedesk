@@ -266,7 +266,7 @@ impl Inner {
 
 /// Live children of `id`, in tree order.
 fn kids(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Vec<Row>> {
-    let mut st = c.prepare_cached(&format!("SELECT {} FROM resources WHERE parent_id = ?1 AND deleted_at IS NULL ORDER BY pos, id", store::COLUMNS))?;
+    let mut st = c.prepare_cached(&format!("SELECT {} FROM resources WHERE parent_id = ?1 AND deleted_at IS NULL ORDER BY ord, id", store::COLUMNS))?;
     let rows = st.query_map([id], store::from_row)?;
     rows.collect()
 }

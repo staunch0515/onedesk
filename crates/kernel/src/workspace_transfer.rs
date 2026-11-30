@@ -300,7 +300,7 @@ impl Tx<'_> {
                 id: it.id.clone(),
                 kind: it.kind.clone(),
                 plugin_version: it.plugin_version.clone(),
-                pos: self.next_pos(tree.as_deref(), parent.as_deref())?,
+                ord: self.next_ord(tree.as_deref(), parent.as_deref())?,
                 tree,
                 parent_id: parent,
                 name,
@@ -406,7 +406,7 @@ fn depth_first(rows: Vec<(Row, Option<String>)>) -> Vec<(Row, Option<String>)> {
         children.entry(p).or_default().push((r, k));
     }
     for v in children.values_mut() {
-        v.sort_by(|(a, _), (b, _)| (&a.tree, a.pos, &a.id).cmp(&(&b.tree, b.pos, &b.id)));
+        v.sort_by(|(a, _), (b, _)| (&a.tree, &a.ord, &a.id).cmp(&(&b.tree, &b.ord, &b.id)));
     }
     let mut out = Vec::new();
     let mut stack: Vec<(Row, Option<String>)> = children.remove(&None).unwrap_or_default().into_iter().rev().collect();
@@ -521,7 +521,7 @@ impl Inner {
             c.execute_batch("BEGIN")?;
             let r = (|| -> rusqlite::Result<_> {
                 let mut st = c.prepare(&format!(
-                    "SELECT {}, external_key FROM resources WHERE deleted_at IS NULL AND (tree IS NULL OR tree <> ?1) ORDER BY tree, parent_id, pos, id",
+                    "SELECT {}, external_key FROM resources WHERE deleted_at IS NULL AND (tree IS NULL OR tree <> ?1) ORDER BY tree, parent_id, ord, id",
                     store::COLUMNS
                 ))?;
                 // D473: the default resource tree's own node stays with its workspace (its contents
@@ -587,16 +587,22 @@ impl Inner {
         let revs: Vec<Value> = revs.into_iter().filter(|v| v["resourceId"].as_str().is_some_and(|i| ids.contains(&i.to_string()))).collect();
         let runs: Vec<Value> =
             runs.into_iter().filter(|v| v["resourceId"].as_str().is_none_or(|i| ids.contains(&i.to_string()))).collect();
+        // The file keeps `pos` = the place among the siblings in the file, 0, 1, 2, … (stage 4 §11.2).
+        let mut places: HashMap<(Option<String>, Option<String>), i64> = HashMap::new();
         let resources: Vec<ExportResource> = ordered
             .iter()
             .map(|(r, key)| ExportResource {
+                pos: {
+                    let n = places.entry((r.tree.clone(), r.parent_id.clone())).or_default();
+                    *n += 1;
+                    *n - 1
+                },
                 id: r.id.clone(),
                 kind: r.kind.clone(),
                 plugin: Registry::split(&r.kind).map(|(p, _)| p.to_string()).filter(|p| p != "core"),
                 plugin_version: r.plugin_version.clone(),
                 tree: r.tree.clone(),
                 parent: r.parent_id.clone(),
-                pos: r.pos,
                 name: r.name.clone(),
                 description: r.description.clone(),
                 tags: r.tags.clone(),
@@ -918,7 +924,7 @@ impl Inner {
                     plugin_version: r.plugin_version.clone(),
                     tree: tree.clone(),
                     parent_id: None,
-                    pos: 0,
+                    ord: String::new(),
                     name: r.name.clone(),
                     description: r.description.clone(),
                     tags: r.tags.clone(),

@@ -290,14 +290,14 @@ pub fn referenceable(r: &Row) -> bool {
     ![KIND_GROUP, KIND_ENV, KIND_CONFIG, KIND_PLUGIN_STATE].contains(&r.kind.as_str()) && r.tree.as_deref() != Some(TREE_PLUGIN_STATE)
 }
 
-/// Tree, positions from the root down, id: orders rows as the tree shows them.
-type PathKey = (String, Vec<i64>, String);
+/// Tree, (order key, id) from the root down: orders rows as the tree shows them.
+type PathKey = (String, Vec<(String, String)>);
 
 /// Position of a row in its tree, root first (for "the one nearest the top").
 fn path_key(conn: &Connection, r: &Row) -> rusqlite::Result<PathKey> {
-    let mut pos: Vec<i64> = store::ancestors(conn, r)?.iter().map(|a| a.pos).collect();
-    pos.push(r.pos);
-    Ok((r.tree.clone().unwrap_or_default(), pos, r.id.clone()))
+    let mut path: Vec<(String, String)> = store::ancestors(conn, r)?.iter().map(|a| (a.ord.clone(), a.id.clone())).collect();
+    path.push((r.ord.clone(), r.id.clone()));
+    Ok((r.tree.clone().unwrap_or_default(), path))
 }
 
 /// D322: exact name (case-sensitive) of a live, referenceable resource; among several, the ones
@@ -636,7 +636,7 @@ pub fn import_rows(conn: &Connection, rule: &KindRule, row: &Row, hints: &[RefRo
 /// Rebuilds the whole table from every stored resource (after migration 0008, or on demand).
 pub fn rebuild(conn: &Connection, rules: &HashMap<String, KindRule>) -> rusqlite::Result<usize> {
     conn.execute("DELETE FROM refs", [])?;
-    let mut st = conn.prepare(&format!("SELECT {} FROM resources ORDER BY tree, parent_id, pos, id", store::COLUMNS))?;
+    let mut st = conn.prepare(&format!("SELECT {} FROM resources ORDER BY tree, parent_id, ord, id", store::COLUMNS))?;
     let all: Vec<Row> = st.query_map([], store::from_row)?.collect::<Result<_, _>>()?;
     drop(st);
     for r in &all {
@@ -750,9 +750,9 @@ mod rebuild_tests {
 
     fn insert(conn: &Connection, id: &str, kind: &str, parent: Option<&str>, pos: i64, name: &str, body: Value) {
         conn.execute(
-            "INSERT INTO resources (id, kind, tree, parent_id, pos, name, body, rev, created_at, created_by, updated_at, updated_by)
+            "INSERT INTO resources (id, kind, tree, parent_id, ord, name, body, rev, created_at, created_by, updated_at, updated_by)
              VALUES (?1, ?2, 'resources', ?3, ?4, ?5, ?6, 1, 0, 'user', 0, 'user')",
-            params![id, kind, parent, pos, name, body.to_string()],
+            params![id, kind, parent, crate::order_key::nth(pos as usize), name, body.to_string()],
         )
         .unwrap();
     }

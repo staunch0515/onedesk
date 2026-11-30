@@ -13,6 +13,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
+use crate::order_key;
 use crate::store::{self, Row, KIND_CONFIG, KIND_ENV, KIND_GROUP, KIND_PLUGIN_STATE, TREE_PLUGIN_STATE};
 use onedesk_protocol::ParamType;
 use crate::util::{denied, err_p, internal, invalid, invalid_params, new_id, not_found, now_ms, KResult};
@@ -938,14 +939,17 @@ impl Tx<'_> {
         }
     }
 
-    pub(crate) fn next_pos(&self, tree: Option<&str>, parent: Option<&str>) -> KResult<i64> {
-        self.tx
+    /// The order key after the last live sibling under `parent` (stage 4 §11).
+    pub(crate) fn next_ord(&self, tree: Option<&str>, parent: Option<&str>) -> KResult<String> {
+        let last: Option<String> = self
+            .tx
             .query_row(
-                "SELECT COALESCE(MAX(pos) + 1, 0) FROM resources WHERE tree IS ?1 AND parent_id IS ?2 AND deleted_at IS NULL AND kind <> 'core:tree'",
+                "SELECT MAX(ord) FROM resources WHERE tree IS ?1 AND parent_id IS ?2 AND deleted_at IS NULL AND kind <> 'core:tree'",
                 params![tree, parent],
                 |r| r.get(0),
             )
-            .map_err(db_err)
+            .map_err(db_err)?;
+        Ok(order_key::after(last.as_deref()))
     }
 
     pub(crate) fn insert(&self, r: &Row) -> KResult<()> {
@@ -958,7 +962,7 @@ impl Tx<'_> {
                     r.plugin_version,
                     r.tree,
                     r.parent_id,
-                    r.pos,
+                    r.ord,
                     r.name,
                     r.description,
                     serde_json::to_string(&r.tags).expect("json"),
@@ -1008,11 +1012,11 @@ impl Tx<'_> {
     }
 
     pub(crate) fn save(&self, r: &Row) -> KResult<()> {
-        self.tx.prepare_cached("UPDATE resources SET parent_id=?2, pos=?3, name=?4, description=?5, tags=?6, body=?7, rev=?8,
+        self.tx.prepare_cached("UPDATE resources SET parent_id=?2, ord=?3, name=?4, description=?5, tags=?6, body=?7, rev=?8,
                  updated_at=?9, updated_by=?10, deleted_at=?11, plugin_version=?12, default_env=?13 WHERE id=?1").map_err(db_err)?.execute(params![
                     r.id,
                     r.parent_id,
-                    r.pos,
+                    r.ord,
                     r.name,
                     r.description,
                     serde_json::to_string(&r.tags).expect("json"),
@@ -1096,18 +1100,20 @@ impl Tx<'_> {
         self.check_parent(&n.kind, tree.as_deref(), n.parent.as_deref())?;
         let actor = self.actor.as_text();
         // D473: trees are numbered among themselves, the other rows without them.
-        let pos = if n.kind == store::KIND_TREE {
-            self.tx
-                .query_row("SELECT COALESCE(MAX(pos) + 1, 0) FROM resources WHERE kind = ?1 AND deleted_at IS NULL", [store::KIND_TREE], |r| r.get(0))
-                .map_err(db_err)?
+        let ord = if n.kind == store::KIND_TREE {
+            let last: Option<String> = self
+                .tx
+                .query_row("SELECT MAX(ord) FROM resources WHERE kind = ?1 AND deleted_at IS NULL", [store::KIND_TREE], |r| r.get(0))
+                .map_err(db_err)?;
+            order_key::after(last.as_deref())
         } else {
-            self.next_pos(tree.as_deref(), n.parent.as_deref())?
+            self.next_ord(tree.as_deref(), n.parent.as_deref())?
         };
         let row = Row {
             id: new_id(),
             kind: n.kind,
             plugin_version: n.plugin_version,
-            pos,
+            ord,
             tree,
             parent_id: n.parent,
             name: n.name,
@@ -1373,27 +1379,40 @@ impl Tx<'_> {
         }
         self.check_parent(&row.kind, row.tree.as_deref(), parent.as_deref())?;
 
-        // Renumber the destination siblings; only the moved node gets a revision.
-        let mut sibs = self.siblings(row.tree.as_deref(), parent.as_deref(), id)?;
+        // Stage 4 §11: only the moved node changes — a key between its new neighbours (同-17).
+        let sibs = self.siblings(row.tree.as_deref(), parent.as_deref(), id)?;
         let at = before.as_ref().and_then(|b| sibs.iter().position(|s| &s.id == b)).unwrap_or(sibs.len());
-        let old = (row.parent_id.clone(), row.pos);
+        let (prev, next) = (at.checked_sub(1).map(|i| &sibs[i]), sibs.get(at));
+        let old = (row.parent_id.clone(), row.ord.clone());
+        let key = |r: &Row| (r.ord.clone(), r.id.clone());
+        let stays = old.0 == parent
+            && order_key::is_valid(&row.ord)
+            && prev.is_none_or(|p| key(p) < key(&row))
+            && next.is_none_or(|n| key(&row) < key(n));
         row.parent_id = parent;
-        sibs.insert(at, row.clone());
-        for (i, s) in sibs.iter().enumerate() {
-            if s.id == row.id {
-                row.pos = i as i64;
-            } else if s.pos != i as i64 {
-                self.tx
-                    .execute("UPDATE resources SET pos = ?2 WHERE id = ?1", params![s.id, i as i64])
-                    .map_err(db_err)?;
+        if !stays {
+            match order_key::between(prev.map(|p| p.ord.as_str()), next.map(|n| n.ord.as_str())) {
+                Some(k) => row.ord = k,
+                // No key fits (the neighbours share a key, or one is broken): number the group afresh.
+                None => {
+                    let mut all = sibs.clone();
+                    all.insert(at, row.clone());
+                    for (s, k) in all.iter().zip(order_key::sequence(all.len())) {
+                        if s.id == row.id {
+                            row.ord = k;
+                        } else if s.ord != k {
+                            self.tx.execute("UPDATE resources SET ord = ?2 WHERE id = ?1", params![s.id, k]).map_err(db_err)?;
+                        }
+                    }
+                }
             }
         }
         let mut changed = Vec::new();
         if old.0 != row.parent_id {
             changed.push("parent".to_string());
         }
-        if old.1 != row.pos {
-            changed.push("pos".to_string());
+        if old.1 != row.ord {
+            changed.push("ord".to_string());
         }
         if changed.is_empty() {
             return Ok(Outcome { id: Some(row.id.clone()), changed: false, rows: vec![], ..Default::default() });
@@ -1406,7 +1425,7 @@ impl Tx<'_> {
             self.check_config_subtree(&row)?;
         }
         self.revision(&row, "move", &changed)?;
-        self.audit("resource.move", &row.id, &json!({ "parent": row.parent_id, "pos": row.pos }))?;
+        self.audit("resource.move", &row.id, &json!({ "parent": row.parent_id, "ord": row.ord }))?;
         Ok(Outcome { id: Some(row.id.clone()), changed: true, rows: vec![row], ..Default::default() })
     }
 
@@ -1617,7 +1636,7 @@ impl Tx<'_> {
                     r.parent_id = None;
                     fields.push("parent".into());
                 }
-                r.pos = self.next_pos(r.tree.as_deref(), r.parent_id.as_deref())?;
+                r.ord = self.next_ord(r.tree.as_deref(), r.parent_id.as_deref())?;
             }
             r.deleted_at = None;
             r.rev += 1;
@@ -2099,12 +2118,12 @@ impl Tx<'_> {
         }
         let tree = Some(store::TREE_PROPOSALS.to_string());
         let actor = self.actor.as_text();
-        let pos = self.next_pos(tree.as_deref(), None)?;
+        let ord = self.next_ord(tree.as_deref(), None)?;
         let row = Row {
             id: new_id(),
             kind: n.kind,
             plugin_version: None,
-            pos,
+            ord,
             tree,
             parent_id: None,
             name: n.name,

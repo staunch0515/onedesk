@@ -14,7 +14,7 @@ use common::{config_for, fixtures, open_exact, Client, Env};
 use onedesk_kernel::workspace::{Workspace, DB_FILE, MIGRATIONS};
 use rusqlite::types::Value as Sql;
 use rusqlite::{params, Connection};
-use sample_db::{sample_database, Sample, V_1_1_0, V_1_1_0_LAST, WORKSPACE_ID, WORKSPACE_NAME};
+use sample_db::{sample_database, Sample, BEFORE_ORDER_KEYS, V_1_1_0, V_1_1_0_LAST, WORKSPACE_ID, WORKSPACE_NAME};
 use serde_json::{json, Value};
 
 fn schema_version(conn: &Connection) -> usize {
@@ -98,6 +98,15 @@ fn expected(k: usize, mut before: BTreeMap<String, Table>, s: &Sample) -> BTreeM
                 _ => {}
             }
         }
+    }
+    // 0025 (stage 4 §11): `pos` gives way to the order key (`migration_0025_…` checks the order).
+    if k <= BEFORE_ORDER_KEYS {
+        let res = before.get_mut("resources").unwrap();
+        let i = res.cols.iter().position(|c| c == "pos").unwrap();
+        res.cols.remove(i);
+        res.rows.iter_mut().for_each(|r| {
+            r.remove(i);
+        });
     }
     // Kernel-design §8: a run that was going when the app stopped is ended at the next start (checked on its own).
     if let Some(runs) = before.get_mut("runs") {
@@ -625,6 +634,62 @@ async fn migration_0024_turns_off_scrubbing_and_purge_still_leaves_nothing() {
         let bytes = std::fs::read(dir.join(f)).unwrap_or_default();
         assert!(!bytes.windows(marker.len()).any(|w| w == marker.as_bytes()), "{marker} still in {f}");
     }
+}
+
+/// Siblings, the trees among themselves and everything else per (tree, parent), in the order `sql` gives.
+fn groups(conn: &Connection, sql: &str) -> BTreeMap<String, Vec<String>> {
+    let mut st = conn.prepare(sql).unwrap();
+    let rows: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (group, id) in rows {
+        out.entry(group).or_default().push(id);
+    }
+    out
+}
+
+const GROUP: &str = "CASE WHEN kind = 'core:tree' THEN 'trees' ELSE ifnull(tree, '-') || '/' || ifnull(parent_id, '-') END";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0025_keeps_every_order_and_a_move_changes_only_the_moved_page() {
+    let (tmp, s) = sample_in(V_1_1_0);
+    let old = {
+        let conn = Connection::open(tmp.path().join("ws").join(DB_FILE)).unwrap();
+        // A page restored next to the one that took its place: two siblings with one number (sorted by id).
+        conn.execute("UPDATE resources SET pos = 0 WHERE id = ?1", [&s.item_refund]).unwrap();
+        groups(&conn, &format!("SELECT {GROUP}, id FROM resources ORDER BY pos, id"))
+    };
+    let u = upgrade(tmp, s, V_1_1_0).await;
+    let db = u.db();
+    assert!(!columns(&db, "resources").contains(&"pos".to_string()));
+    // Rows the kernel adds at its first start (the default tree) are not part of the old order.
+    let ids: Vec<&String> = old.values().flatten().collect();
+    let mut now = groups(&db, &format!("SELECT {GROUP}, id FROM resources ORDER BY ord, id"));
+    now.values_mut().for_each(|g| g.retain(|id| ids.contains(&id)));
+    now.retain(|_, g| !g.is_empty());
+    assert_eq!(now, old);
+    assert!(old.values().any(|g| g.len() > 2), "the sample has a group worth ordering");
+    let keys: Vec<(String, String)> = db.prepare("SELECT id, ord FROM resources").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+    assert!(keys.iter().all(|(id, k)| onedesk_kernel::order_key::is_valid(k) && (k.starts_with('c') || !ids.contains(&id))), "{keys:?}");
+    let index: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'resources_tree_parent_ord'", [], |r| r.get(0)).unwrap();
+    assert_eq!(index, 1);
+
+    // Moving the last page of the group to the front rewrites no sibling.
+    let (s, c) = (&u.s, &u.c);
+    let kids = labels(&c.ok("tree.children", json!({ "tree": "resources", "parent": s.group_orders })).await);
+    let before: Vec<(String, String)> =
+        db.prepare("SELECT id, ord FROM resources WHERE parent_id = ?1").unwrap().query_map([&s.group_orders], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+    let first = db.query_row("SELECT id FROM resources WHERE parent_id = ?1 AND deleted_at IS NULL ORDER BY ord, id LIMIT 1", [&s.group_orders], |r| r.get::<_, String>(0)).unwrap();
+    let last = db.query_row("SELECT id FROM resources WHERE parent_id = ?1 AND deleted_at IS NULL ORDER BY ord DESC, id DESC LIMIT 1", [&s.group_orders], |r| r.get::<_, String>(0)).unwrap();
+    assert_ne!(first, last);
+    c.ok("tree.move", json!({ "tree": "resources", "key": last, "target": first, "position": "before" })).await;
+    let after: Vec<(String, String)> =
+        db.prepare("SELECT id, ord FROM resources WHERE parent_id = ?1").unwrap().query_map([&s.group_orders], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+    let moved: Vec<&String> = after.iter().filter(|x| !before.contains(x)).map(|(id, _)| id).collect();
+    assert_eq!(moved, vec![&last]);
+    let mut want = kids.clone();
+    let l = want.pop().unwrap();
+    want.insert(0, l);
+    assert_eq!(labels(&c.ok("tree.children", json!({ "tree": "resources", "parent": s.group_orders })).await), want);
 }
 
 /* ------------------------------------------------------------------ every version, with data */

@@ -364,9 +364,9 @@ async fn search_over_ten_thousand_resources_is_fast() {
         let tx = conn.transaction().unwrap();
         for i in 0..10_000 {
             tx.execute(
-                "INSERT INTO resources (id, kind, tree, name, body, rev, created_at, created_by, updated_at, updated_by, pos)
+                "INSERT INTO resources (id, kind, tree, name, body, rev, created_at, created_by, updated_at, updated_by, ord)
                  VALUES (?1, 'test.alpha:item', 'resources', ?2, ?3, 1, 0, 'user', 0, 'user', ?4)",
-                rusqlite::params![format!("r{i}"), format!("Item {i} 报表"), format!("{{\"text\":\"body number {i} lorem ipsum\"}}"), i],
+                rusqlite::params![format!("r{i}"), format!("Item {i} 报表"), format!("{{\"text\":\"body number {i} lorem ipsum\"}}"), onedesk_kernel::order_key::nth(i)],
             )
             .unwrap();
         }
@@ -802,4 +802,46 @@ async fn the_default_environment_is_the_nearest_one_set_along_the_place() {
     // Not an environment: refused.
     let e = c.call("page.save", json!({ "target": format!("resource:{inner}"), "changes": { "defaultEnv": g } })).await.unwrap_err();
     assert_eq!(e.params.get("reason").map(String::as_str), Some("notEnv"));
+}
+
+/// Stage 4 §11: moves give the moved page a key between its new neighbours and touch no sibling; neighbours that
+/// share a key (two devices inserted at one place) leave no room, and then the group is numbered afresh.
+#[tokio::test(flavor = "multi_thread")]
+async fn moves_change_only_the_moved_key_unless_the_neighbours_share_one() {
+    let (env, c) = setup().await;
+    let g = c.ok("tree.createGroup", json!({ "tree": "resources", "name": "G" })).await;
+    let gid = g["key"].as_str().unwrap().to_string();
+    let mut ids = Vec::new();
+    for n in ["A", "B", "C", "D"] {
+        let id = item(&c, n, "").await;
+        c.ok("tree.move", json!({ "tree": "resources", "key": id, "target": gid, "position": "inside" })).await;
+        ids.push(id);
+    }
+    let keys = || -> Vec<(String, String)> {
+        let conn = db(&env);
+        let mut st = conn.prepare("SELECT name, ord FROM resources WHERE parent_id = ?1 ORDER BY ord, id").unwrap();
+        st.query_map([&gid], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+    };
+    let names = |k: &[(String, String)]| k.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>().join("");
+    assert_eq!(names(&keys()), "ABCD");
+    let before = keys();
+    c.ok("tree.move", json!({ "tree": "resources", "key": ids[3], "target": ids[1], "position": "before" })).await;
+    let after = keys();
+    assert_eq!(names(&after), "ADBC");
+    assert_eq!(after.iter().filter(|x| !before.contains(x)).count(), 1, "only D got a new key: {after:?}");
+    // Dropping it back where it is changes nothing (no new version).
+    let rev = |id: &str| db(&env).query_row("SELECT rev FROM resources WHERE id = ?1", [id], |r| r.get::<_, i64>(0)).unwrap();
+    let r = rev(&ids[3]);
+    c.ok("tree.move", json!({ "tree": "resources", "key": ids[3], "target": ids[1], "position": "before" })).await;
+    assert_eq!(rev(&ids[3]), r);
+    // A and D share a key now; putting C between them numbers the group again, in the order asked for.
+    let a_key = after[0].1.clone();
+    db(&env).execute("UPDATE resources SET ord = ?2 WHERE id = ?1", rusqlite::params![ids[3], a_key]).unwrap();
+    let tied = names(&keys());
+    let (first, second) = (&tied[0..1], &tied[1..2]);
+    let second_id = &ids[["A", "B", "C", "D"].iter().position(|n| *n == second).unwrap()];
+    c.ok("tree.move", json!({ "tree": "resources", "key": ids[2], "target": second_id, "position": "before" })).await;
+    let renumbered = keys();
+    assert_eq!(names(&renumbered), format!("{first}C{second}B"));
+    assert!(renumbered.windows(2).all(|w| w[0].1 < w[1].1), "{renumbered:?}");
 }

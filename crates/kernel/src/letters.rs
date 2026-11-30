@@ -143,14 +143,14 @@ impl Tx<'_> {
                     self.rules.get(&r.kind).and_then(|k| k.tree.clone()).or(Some(store::TREE_RESOURCES.to_string()))
                 };
                 let root = r.id == plan.root;
-                let pos = if root { self.next_pos(tree.as_deref(), Some(&plan.parent))? } else { r.pos };
+                let ord = if root { self.next_ord(tree.as_deref(), Some(&plan.parent))? } else { crate::order_key::of_position(r.pos) };
                 let row = Row {
                     id: r.id.clone(),
                     kind: r.kind.clone(),
                     plugin_version: plan.versions.get(&r.kind).cloned().flatten(),
                     tree,
                     parent_id: parent,
-                    pos,
+                    ord,
                     name: r.name.clone(),
                     description: r.description.clone(),
                     tags: r.tags.clone(),

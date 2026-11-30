@@ -11,7 +11,7 @@ import net from "node:net";
 import path from "node:path";
 import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { ROOT, startHost, stopHost, type Host } from "../kernel-host";
+import { BIN, startHost, stopHost, type Host } from "../kernel-host";
 
 export type ProtoError = { code: string; params?: Record<string, string>; detail?: string };
 export class RpcError extends Error {
@@ -81,7 +81,7 @@ export class AiWorker {
     this.stderr = "";
     this.exitCode = null;
     const socketPath = path.join(tmpdir(), `od-r19-${process.pid}-${Date.now()}.sock`);
-    const bin = process.env.ONEDESK_WORKER_BIN ?? path.join(ROOT, "target/debug/onedesk-worker");
+    const bin = process.env.ONEDESK_WORKER_BIN ?? path.join(BIN, "onedesk-worker");
     this.proc = spawn(bin, ["--workspace", path.join(this.dataDir, "workspaces", this.workspace), "--plugins", path.join(this.dataDir, "plugins"), "--socket", socketPath, "--ai-client", this.client], {
       env: { ...process.env, ONEDESK_DATA_DIR: this.dataDir, ONEDESK_SECRET_STORE: "memory" },
       stdio: ["ignore", "ignore", "pipe"],

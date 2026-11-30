@@ -646,9 +646,9 @@ async fn a_level_of_20000_resources_answers_each_batch_quickly() {
         for i in 0..20000 {
             let parent: Option<String> = (i >= 19990).then(|| format!("{:032x}", i - 19990));
             tx.execute(
-                "INSERT INTO resources (id, kind, plugin_version, tree, parent_id, pos, name, body, rev, created_at, created_by, updated_at, updated_by)
+                "INSERT INTO resources (id, kind, plugin_version, tree, parent_id, ord, name, body, rev, created_at, created_by, updated_at, updated_by)
                  VALUES (?1, 'test.alpha:item', '0.1.0', 'resources', ?2, ?3, ?4, '{\"text\":\"\"}', 1, 0, 'user', 0, 'user')",
-                rusqlite::params![format!("{i:032x}"), parent, i, format!("item {i}")],
+                rusqlite::params![format!("{i:032x}"), parent, onedesk_kernel::order_key::nth(i), format!("item {i}")],
             )
             .unwrap();
         }
