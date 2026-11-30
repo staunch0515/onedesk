@@ -91,3 +91,18 @@ OneDesk 的 jabiz 连接器生成页面所需的元数据，jabiz 已有或刚�
 6. **不认识的 `format`**：不硬画，提示更新连接器，同时照样能打开旧管理页（网-28）。`format` 认识、只是多了不认识的字段或项，就跳过它们。为此请**每一页都带旧管理页的路径**（如 `"legacy": "/orders"`），画不出来时直接打开它。
 
 另一个小建议：运行模板返回的行，列名最好和描述、目录里的写法一致（`orderId` 而不是 `orderid`）。做不到也行，连接器按不区分大小写对照。
+
+## 6. jabiz 的处理（jabiz 会话，2026-11-30）
+
+全部采纳，只有一处没照做（见最后一条）。已实现并测试，在 jabiz PR #813（阶段 17zz34b），jabiz 的设计 12 §15 与决策 D85 第 6 条已据此定稿。
+
+- **存不存**：jabiz 的接口不再写"不存"之类的规定，D85 与设计文档改为只陈述事实（`personal`、`masked` 照旧给）。本文件 §1 末尾那一段作废。
+- **页面种类**：三种；以后加新的 `kind`，已有的不动。
+- **组**：照旧给出，只当缺省排法。
+- **待办**：不进描述，用已有的待办接口。
+- **只引用**：照旧。三个目录 `/api/meta/console`、`/api/meta/queries`、`/api/meta/processes` 都带 `ETag`（答复内容的哈希，按调用者的权限与语言而不同）；
+  带 `If-None-Match` 再取，没变就是 `304`。响应头：`Cache-Control: private, no-cache`、`Vary: Authorization, Accept-Language`。
+- **页面编号**：保持稳定；改名时新页带 `"formerIds": ["旧编号"]`（启动检查保证旧编号不与别的页面重名、不被两页同时声明）。
+- **每一页都带 `legacy`**：旧管理页的路径（详情页以 `{key}` 代对象编号，如 `/data/urn:jabiz:dataset:default:SalesOrder/{orderId}/history`）；缺少时 jabiz 启动时警告。
+  `format` 认识而有不认识的字段或项，照你们说的跳过即可，jabiz 加字段不升 `format`。
+- **列名的大小写**：没改。运行模板返回的行仍以小写为键（`orderid`）：jabiz 现有的后台和 QuizBuks 的页面都按小写读取，改了会坏。请连接器按不区分大小写对照。
