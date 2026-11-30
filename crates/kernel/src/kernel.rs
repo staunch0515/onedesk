@@ -356,6 +356,10 @@ impl Kernel {
                 }
                 // Round 16 (X13): after the switches, so the version that answers is the one in use.
                 me.workspace_opened();
+                // Stage 4 §18.1: the audit of the years before last goes to its yearly files.
+                if let Err(e) = me.archive_audit(now_ms()).await {
+                    eprintln!("onedesk: audit archive not written: {e:?}");
+                }
             });
         }
         Ok(Kernel { inner })
@@ -483,8 +487,13 @@ impl Kernel {
         if let Some(n) = name.filter(|n| *n != self.inner.ws.current_name()) {
             crate::workspace::write_name(&self.inner.ws.dir, &n);
         }
-        for n in out.report.get("notices").and_then(Value::as_array).into_iter().flatten() {
-            self.inner.emit("journal.notice", Some(n.clone()), None);
+        let notices = out.report.get("notices").and_then(Value::as_array).cloned().unwrap_or_default();
+        for n in &notices {
+            self.inner.emit(onedesk_protocol::topic_s4::JOURNAL_NOTICE, Some(n.clone()), None);
+        }
+        // §18.1: the list of lifted rules waiting for this user changed.
+        if notices.iter().any(|n| n["code"] == "loosened") {
+            self.inner.emit(onedesk_protocol::topic_s4::LOOSEN, None, None);
         }
         Ok(out.report)
     }
@@ -507,6 +516,11 @@ impl Kernel {
     /// Stage 4 §12.10: agrees to a lifted rule (`accept`), or puts it back.
     pub async fn confirm_loosen(&self, resource: &str, field: &str, accept: bool) -> KResult<()> {
         self.inner.execute(Actor::User, crate::pipeline::Command::ConfirmLoosen { resource: resource.into(), field: field.into(), accept }).await.map(|_| ())
+    }
+
+    /// Stage 4 §18.1: the yearly audit archive as at `now` (opening the workspace does it in the background).
+    pub async fn archive_audit(&self, now: i64) -> KResult<usize> {
+        self.inner.archive_audit(now).await
     }
 
     /// Stage 4 §21.2: the digest of every unit.
@@ -783,6 +797,9 @@ impl Inner {
                 if crate::packages::METHODS.contains(&m) {
                     return self.handle_packages(m, params).await;
                 }
+                if onedesk_protocol::method_s4::ALL.contains(&m) {
+                    return self.handle_s4(m, params).await;
+                }
                 if crate::proposals::METHODS.contains(&m) {
                     return self.handle_proposals(m, params).await;
                 }
@@ -1058,6 +1075,7 @@ impl Inner {
                 from_name: from.name,
                 from_kind: from.kind,
             }),
+            deleted_at: r.deleted_at,
         })
     }
 

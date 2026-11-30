@@ -52,4 +52,8 @@ defaultEnv?: string,
 /**
  * D473: what the place above gives when this resource sets none (its group, then its tree, …).
  */
-inheritedEnv?: InheritedEnv, };
+inheritedEnv?: InheritedEnv, 
+/**
+ * Stage 4 §18.1: when it went to the trash (milliseconds since the epoch); only on a deleted resource.
+ */
+deletedAt?: number, };

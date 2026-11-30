@@ -7,6 +7,8 @@ import { InstallDialogs, startInstall } from "./parts/install-dialogs";
 import { startExport, startImport, startPackageImport, TransferDialogs } from "./parts/transfer-dialogs";
 import { AI_SETTINGS_TARGET } from "./pages/ai-settings-page";
 import { IDENTITY_TARGET } from "./pages/identity-page";
+import { WORKSPACE_TARGET } from "./pages/workspace-page";
+import { enUS, type MessageKey } from "./i18n/en-US";
 import { SECRETS_TARGET } from "./pages/secrets-page";
 import { NoTabs, PageHost } from "./parts/page-host";
 import { TreePanel } from "./parts/side-panel";
@@ -136,6 +138,36 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
       }),
     [client, actions, toast, t],
   );
+
+  // Stage 4 §12.14: what taking in another device's changes did. One notice per kind for a burst, with how many.
+  const syncBurst = useRef(new Map<string, number>());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      for (const [code, count] of syncBurst.current) {
+        const key = `notice.sync.${code}` as MessageKey;
+        if (!Object.hasOwn(enUS, key)) continue;
+        const text = t(key);
+        const loosened = code === "loosened";
+        toast({
+          tone: loosened || code === "brokenChain" || code === "newerFormat" ? "warning" : "info",
+          title: count > 1 ? t("notice.sync.more", { text, count }) : text,
+          ...(loosened ? { duration: 60_000, action: { label: t("notice.sync.look"), altText: t("workspace.page"), onClick: () => actions.open(WORKSPACE_TARGET) } } : {}),
+        });
+      }
+      syncBurst.current.clear();
+    };
+    const off = client.events.subscribe("journal.notice", (_topic, payload) => {
+      const code = (payload as { code?: string } | undefined)?.code ?? "";
+      syncBurst.current.set(code, (syncBurst.current.get(code) ?? 0) + 1);
+      clearTimeout(timer);
+      timer = setTimeout(flush, 400);
+    });
+    return () => {
+      off();
+      clearTimeout(timer);
+    };
+  }, [client, actions, toast, t]);
 
   // Global shortcuts (ui-spec §6).
   useEffect(() => {

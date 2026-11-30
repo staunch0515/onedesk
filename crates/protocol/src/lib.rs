@@ -460,6 +460,10 @@ pub struct Resource {
     pub default_env: Option<String>,
     /// D473: what the place above gives when this resource sets none (its group, then its tree, …).
     pub inherited_env: Option<InheritedEnv>,
+    /// Stage 4 §18.1: when it went to the trash (milliseconds since the epoch); only on a deleted resource.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deleted_at: Option<i64>,
 }
 
 /// D473: a default environment and where it is set.
@@ -3890,4 +3894,110 @@ pub mod method_id {
     pub const CHANGED: &str = "app.identityChanged";
     /// Event: a device asks to log in (`LoginRequest`), on a device that can agree.
     pub const LOGIN_REQUESTED: &str = "app.loginRequested";
+}
+
+/* ------------------------------------------------------------------ stage 4: retention and other copies (§18) */
+
+pub mod method_s4 {
+    /// No params → `WorkspaceUsage`.
+    pub const WORKSPACE_USAGE: &str = "workspace.usage";
+    /// `HistoryTidyParams` → `HistoryTidyResult`.
+    pub const HISTORY_TIDY: &str = "history.tidy";
+    /// No params → `null`: shows the folder of the yearly audit archives in the system's file manager.
+    pub const AUDIT_REVEAL_ARCHIVE: &str = "audit.revealArchive";
+    /// No params → `LoosenItem[]`: rules another copy lifted, waiting for this user (§12.10).
+    pub const SYNC_LOOSEN_PENDING: &str = "sync.loosenPending";
+    /// `ConfirmLoosenParams` → `null`.
+    pub const SYNC_CONFIRM_LOOSEN: &str = "sync.confirmLoosen";
+    pub const ALL: &[&str] = &[WORKSPACE_USAGE, HISTORY_TIDY, AUDIT_REVEAL_ARCHIVE, SYNC_LOOSEN_PENDING, SYNC_CONFIRM_LOOSEN];
+}
+
+pub mod topic_s4 {
+    /// Event (`JournalNotice`): what taking in another copy's changes did that the user may want to know (§12.14).
+    pub const JOURNAL_NOTICE: &str = "journal.notice";
+    /// Topic: the rules waiting for this user changed (`sync.loosenPending`).
+    pub const LOOSEN: &str = "sync:loosen";
+}
+
+/// Stage 4 §18.1: how big the workspace is and what is in it.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WorkspaceUsage {
+    /// Bytes of the database file and its write-ahead log.
+    pub database: f64,
+    /// Bytes of the stored history (snapshots of every revision, and values another copy overrode).
+    pub history: f64,
+    /// Bytes of the journal (the changes other copies take in).
+    pub journal: f64,
+    /// Bytes of the audit records still in the database.
+    pub audit: f64,
+    /// How many yearly audit archives are in `archive/`.
+    pub archives: u32,
+    /// Resources whose history is over 5 MB or 200 entries, biggest first (at most 50).
+    pub heavy: Vec<HeavyHistory>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HeavyHistory {
+    pub id: String,
+    pub name: String,
+    pub entries: u32,
+    pub bytes: f64,
+}
+
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct HistoryTidyParams {
+    /// Only this resource's history; absent = every resource's.
+    pub resource: Option<String>,
+    /// This computer's time zone (`Date.getTimezoneOffset()`: minutes behind UTC), so days and weeks are local ones.
+    pub offset_minutes: Option<i32>,
+    /// `true` removes; otherwise only counts.
+    pub apply: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HistoryTidyResult {
+    /// Revisions removed (or that would be).
+    pub revisions: u32,
+    /// Bytes they took.
+    pub bytes: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LoosenItem {
+    pub resource_id: String,
+    /// The resource's name (a config node's).
+    pub name: String,
+    /// `params.<name>`.
+    pub field: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConfirmLoosenParams {
+    pub resource_id: String,
+    pub field: String,
+    /// `true`: lift the rule here too; `false`: keep it (written back, so the other copies get it too).
+    pub accept: bool,
+}
+
+/// Stage 4 §12.14: `{ code, params }`, no text (D219). Codes: `overridden`, `movedElsewhere`, `cycleFixed`,
+/// `orphanPlaced`, `clockAhead`, `brokenChain`, `newerFormat`, `needPlugin`, `loosened`, `unknownOp`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct JournalNotice {
+    pub code: String,
+    pub params: JsonMap,
 }

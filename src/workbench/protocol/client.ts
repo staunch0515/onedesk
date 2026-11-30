@@ -1,4 +1,4 @@
-import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalReviewParams, ProposalView, ResourceAt } from "./generated";
+import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams } from "./generated";
 import type {
   AssistProvider,
   EmbedActResult,
@@ -361,6 +361,21 @@ export interface ProtocolClient {
     confirmRotation(old: string, next: string): Promise<ContactImportResult>;
     setChecked(id: string, checked: boolean): Promise<void>;
     exportCard(id: string, path: string): Promise<void>;
+  };
+
+  /** Stage 4 §18: how big the workspace is, tidying the history, the yearly audit archive; absent in the demo. */
+  retention?: {
+    usage(): Promise<WorkspaceUsage>;
+    /** Without `apply` only counts what would go. */
+    tidy(params: HistoryTidyParams): Promise<HistoryTidyResult>;
+    /** Shows `archive/` in the system's file manager; `notFound` when there is none. */
+    revealArchive(): Promise<void>;
+  };
+
+  /** Stage 4 §12.10: rules another copy lifted, waiting for this user (topic `sync:loosen`); absent in the demo. */
+  sync?: {
+    loosenPending(): Promise<LoosenItem[]>;
+    confirmLoosen(params: ConfirmLoosenParams): Promise<void>;
   };
 
   /** D487 §29 (K16): proposals of changes (from AI clients, plugins, the user); absent in the demo. */

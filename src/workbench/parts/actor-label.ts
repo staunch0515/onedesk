@@ -13,6 +13,8 @@ const groups = (s: string) => s.slice(0, 4).toUpperCase() + " " + s.slice(4, 8).
 /** The words for `actor`, given this device's identity. */
 export function actorText(actor: string, me: AppIdentity | null | undefined, t: ReturnType<typeof useI18n>["t"]): string {
   if (actor === "user") return t("actor.me");
+  // Stage 4 §9: written here while taking in another device's changes.
+  if (actor === "sync") return t("actor.sync");
   const m = /^user:([0-9a-f]+)\/([0-9a-f]+)$/.exec(actor);
   if (!m) return actor;
   const [, root, device] = m as unknown as [string, string, string];

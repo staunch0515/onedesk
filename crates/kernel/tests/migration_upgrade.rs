@@ -804,6 +804,22 @@ async fn migration_0029_fixes_what_the_existing_stamps_cover() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0030_keeps_the_audit_and_lets_only_the_archive_take_rows_out() {
+    let u = upgrade_sample(22).await;
+    let db = u.db();
+    assert!(has_table(&db, "overridden"));
+    let n: i64 = db.query_row("SELECT count(*) FROM audit", [], |r| r.get(0)).unwrap();
+    assert!(n > 0, "the sample has audit rows");
+    assert!(db.execute("DELETE FROM audit", []).is_err(), "still append-only");
+    assert!(db.execute("UPDATE audit SET op = 'x'", []).is_err());
+    // With the archive's mark (set and cleared in one transaction by the kernel), a row may go.
+    db.execute_batch("BEGIN; INSERT OR REPLACE INTO meta (key, value) VALUES ('audit.archiving', '1'); DELETE FROM audit WHERE seq = (SELECT min(seq) FROM audit); DELETE FROM meta WHERE key = 'audit.archiving'; COMMIT;").unwrap();
+    let m: i64 = db.query_row("SELECT count(*) FROM audit", [], |r| r.get(0)).unwrap();
+    assert_eq!(m, n - 1);
+    assert!(db.execute("DELETE FROM audit", []).is_err());
+}
+
 /* ------------------------------------------------------------------ every version, with data */
 
 /// From every published version `k`, a database holding what an app of that version could have written (only the

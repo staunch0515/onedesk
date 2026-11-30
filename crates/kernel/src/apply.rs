@@ -465,6 +465,15 @@ fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult
                 let hs = heads(c, id, f).map_err(db_err)?;
                 if hs.len() > 1 && !(matches!(f.as_str(), "name" | "description" | "tags") || (f.starts_with("body.") && v.is_string())) {
                     rep.notices.push(json!({ "code": "overridden", "params": { "id": id, "field": f } }));
+                    // §18.1: each losing value once, so the history lists it and can put it back.
+                    c.execute(
+                        "INSERT INTO overridden (resource_id, field, value, shown, at, actor, ts)
+                         SELECT h.resource_id, h.field, h.value, ?3, ?4, 'sync', h.ts FROM field_heads h
+                         WHERE h.resource_id = ?1 AND h.field = ?2 AND h.value IS NOT NULL
+                           AND NOT EXISTS (SELECT 1 FROM overridden o WHERE o.resource_id = h.resource_id AND o.field = h.field AND o.ts = h.ts)",
+                        rusqlite::params![id, f, after.to_string(), cx.at],
+                    )
+                    .map_err(db_err)?;
                 }
                 t.registers.insert((id.to_string(), f.clone()));
             }
@@ -648,6 +657,7 @@ fn purge(cx: &Tx<'_>, unit: &str, ts: &str, ids: &[String], t: &mut Touched) -> 
                 "DELETE FROM runs WHERE resource_id = ?1",
                 "DELETE FROM field_heads WHERE resource_id = ?1",
                 "DELETE FROM field_replaced WHERE resource_id = ?1",
+                "DELETE FROM overridden WHERE resource_id = ?1",
                 "DELETE FROM stamps WHERE resource_id = ?1",
             ] {
                 c.execute(q, [id]).map_err(db_err)?;

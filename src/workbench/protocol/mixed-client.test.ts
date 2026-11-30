@@ -22,6 +22,8 @@ function fakeKernel(): KernelClient {
     letter: { inspect: async () => ({}) as never, receive: async () => ({ resource: "r" }) },
     contact: { importCard: async () => ({ id: "c", created: true }), addCard: async () => ({ id: "c", created: true }), confirmRotation: async () => ({ id: "c", created: false }), setChecked: async () => undefined, exportCard: async () => undefined },
     proposal: { get: async () => ({}) as never, review: async () => ({}) as never, withdraw: async () => ({}) as never, count: async () => ({ pending: 0, ids: [] }), create: async () => ({ id: "p" }) },
+    retention: { usage: async () => ({}) as never, tidy: async () => ({ revisions: 0, bytes: 0 }), revealArchive: async () => undefined },
+    sync: { loosenPending: async () => [], confirmLoosen: async () => undefined },
     audit: { list: async () => [], facets: async () => ({ actors: [], operations: [] }) },
     tree: {
       list: async () => trees,

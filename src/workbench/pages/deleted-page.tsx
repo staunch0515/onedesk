@@ -1,16 +1,20 @@
 import { useEffect, useState } from "react";
-import { Button, DataGrid, Dialog, EmptyState, Icon, LoadingState, Pane, Text, type DataGridColumn } from "../../design";
+import { Banner, Button, DataGrid, Dialog, EmptyState, Icon, LoadingState, Pane, Text, type DataGridColumn } from "../../design";
 import { useI18n } from "../i18n";
 import type { PageDescriptor, Resource } from "../protocol";
 import { useQuery, useWorkbench } from "../state/context";
 import type { TabState } from "../state/store";
 import { Frame } from "../parts/frame";
 
+const OLD_DAYS = 30;
+
 /** Deleted items (§3.4): restore, or delete permanently after a second confirmation (I.0c). */
 export function DeletedPage({ tab, descriptor }: { tab: TabState; descriptor: PageDescriptor }) {
   const { client, actions } = useWorkbench();
   const { t, tx, dateTime } = useI18n();
   const rows = useQuery((c) => c.resource.listDeleted(), [], ["tree:deleted"]);
+  // Stage 4 §18.1: how many have been here for more than 30 days (a hint only; nothing is deleted by itself).
+  const old = (rows.data ?? []).filter((r) => r.deletedAt !== undefined && Date.now() - r.deletedAt > OLD_DAYS * 86_400_000).length;
   const [purge, setPurge] = useState<Resource | null>(null);
   // How many items still refer to the one about to be purged (`refs.incoming` also answers for deleted targets).
   const [referrers, setReferrers] = useState(0);
@@ -39,7 +43,7 @@ export function DeletedPage({ tab, descriptor }: { tab: TabState; descriptor: Pa
     },
     { key: "kind", header: t("deleted.kind"), width: 144, value: (r) => tx(r.kindLabel) },
     { key: "location", header: t("deleted.location"), width: 280, muted: true, value: (r) => r.location.join(" / ") },
-    { key: "at", header: t("deleted.at"), width: 160, value: (r) => r.updatedAt, render: (r) => dateTime(r.updatedAt) },
+    { key: "at", header: t("deleted.at"), width: 160, value: (r) => r.deletedAt ?? r.updatedAt, render: (r) => dateTime(r.deletedAt ?? r.updatedAt) },
     {
       key: "actions",
       header: "",
@@ -61,6 +65,11 @@ export function DeletedPage({ tab, descriptor }: { tab: TabState; descriptor: Pa
 
   return (
     <Frame tab={tab} descriptor={{ ...descriptor, title: t("deleted.title") }}>
+      {old > 0 && (
+        <Pane pad="sm">
+          <Banner tone="info">{t("deleted.oldHint", { count: old })}</Banner>
+        </Pane>
+      )}
       <Pane grow>
         {!rows.data ? (
           <LoadingState layout="inline" label={t("common.loading")} />

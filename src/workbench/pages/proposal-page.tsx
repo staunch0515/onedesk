@@ -14,6 +14,8 @@ type Edits = Record<number, Record<string, string>>;
 export function proposerText(t: ReturnType<typeof useI18n>["t"], who: string): string {
   if (who.startsWith("ai:")) return t("proposal.byAi", { name: who.slice(3) });
   if (who.startsWith("plugin:")) return t("proposal.byPlugin", { name: who.slice(7).split("@")[0] ?? "" });
+  // Stage 4 §12.3: a change made on another device that met one made here.
+  if (who === "sync") return t("proposal.bySync");
   return t("proposal.byUser");
 }
 

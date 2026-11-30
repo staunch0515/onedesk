@@ -1,6 +1,6 @@
 import type { AppIdentity, AssistProvider, ContactImportResult, LoginRequest, RecoveryCard, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateResult, ProposalView, ResourceAt, BlobInfo, ConnectionState, EmbedActResult, EmbedResult, RefSuggestion, EventMessage, HelloResult, TreePage } from "../generated";
 import type { ProtocolClient } from "../client";
-import type { ExportResult, ImportPreview, ImportResult, KnownParam, RefInfo, RunExportResult, InstallPreview, InstallRequest, PluginVersionParams, SecretInfo, UndoUpgradeResult, UpgradeResult, PageEventResult, PaletteCommand, PluginDetail, Run, ViewNode, TreeMoveResult, AuditFacets, AuditFilter, McpInfo, McpStatus, AuditRow, EnvOption, EnvView, HistoryEntry, ResolvedParam, ResultAction, SearchHit, CommandContext, CommandEffect, NewItem, PageContext, PageDescriptor, PageSaveResult, PluginGrants, Resource, TreeInfo, TreeNode, WorkspaceEntry, WorkspacesResult, WorkspaceInfo, LanguageInfo, ShellTexts } from "../types";
+import type { ExportResult, ImportPreview, ImportResult, KnownParam, RefInfo, RunExportResult, InstallPreview, InstallRequest, PluginVersionParams, SecretInfo, UndoUpgradeResult, UpgradeResult, PageEventResult, PaletteCommand, PluginDetail, Run, ViewNode, TreeMoveResult, AuditFacets, AuditFilter, McpInfo, McpStatus, AuditRow, EnvOption, EnvView, HistoryEntry, ResolvedParam, ResultAction, SearchHit, CommandContext, CommandEffect, NewItem, PageContext, PageDescriptor, PageSaveResult, PluginGrants, Resource, TreeInfo, TreeNode, WorkspaceEntry, WorkspacesResult, WorkspaceInfo, LanguageInfo, ShellTexts, WorkspaceUsage, HistoryTidyResult, LoosenItem } from "../types";
 import { EventBus } from "./event-bus";
 import { KernelError } from "../errors";
 import type { Transport } from "./transport";
@@ -19,6 +19,8 @@ export interface KernelClient {
   audit: ProtocolClient["audit"];
   mcp: ProtocolClient["mcp"];
   proposal: NonNullable<ProtocolClient["proposal"]>;
+  retention: NonNullable<ProtocolClient["retention"]>;
+  sync: NonNullable<ProtocolClient["sync"]>;
   identity: NonNullable<ProtocolClient["identity"]>;
   contact: NonNullable<ProtocolClient["contact"]>;
   letter: NonNullable<ProtocolClient["letter"]>;
@@ -126,6 +128,15 @@ export async function createKernelClient(transport: Transport, locale?: () => st
     },
     search: { query: (text, limit) => call<SearchHit[]>("search.query", compact({ text, limit })) },
     mcp: { status: () => call<McpStatus>("mcp.status", {}) },
+    retention: {
+      usage: () => call<WorkspaceUsage>("workspace.usage", {}),
+      tidy: (p) => call<HistoryTidyResult>("history.tidy", compact(p)),
+      revealArchive: () => call<void>("audit.revealArchive", {}),
+    },
+    sync: {
+      loosenPending: () => call<LoosenItem[]>("sync.loosenPending", {}),
+      confirmLoosen: (p) => call<void>("sync.confirmLoosen", p),
+    },
     identity: {
       get: () => call<AppIdentity>("app.identity", {}),
       workspace: () => call<WorkspaceIdentity>("identity.get", {}),

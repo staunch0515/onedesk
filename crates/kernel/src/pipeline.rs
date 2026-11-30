@@ -338,6 +338,10 @@ pub enum Command {
     ResolveConflict { proposal: String, accept: bool },
     /// Stage 4 §12.10: a rule another copy lifted — agreed (it is lifted here too) or not (it is put back, a write).
     ConfirmLoosen { resource: String, field: String, accept: bool },
+    /// Stage 4 §18.1: `history.tidy` with `apply`.
+    TidyHistory { resource: Option<String>, offset_minutes: i32 },
+    /// Stage 4 §18.1: the audit rows already in their yearly files leave the database.
+    ArchiveAudit { before: i64, upto: i64, years: Vec<i64> },
     /// Stage 4 §14.3: the workspace's name as this copy has it now (`workspace.json`, which the main process
     /// rewrites on a rename): kept in the database and passed on (`aux name`) when it changed.
     WorkspaceName { name: String },
@@ -812,6 +816,8 @@ impl Writer {
                 }
                 Command::ResolveConflict { proposal, accept } => cx.resolve_conflict(&proposal, accept)?,
                 Command::ConfirmLoosen { resource, field, accept } => cx.confirm_loosen(&resource, &field, accept)?,
+                Command::TidyHistory { resource, offset_minutes } => cx.tidy_history(resource.as_deref(), offset_minutes)?,
+                Command::ArchiveAudit { before, upto, years } => cx.archive_audit(before, upto, &years)?,
                 Command::WorkspaceName { name } => {
                     let now: Option<String> =
                         cx.tx.query_row("SELECT value FROM meta WHERE key = 'workspace.name'", [], |r| r.get(0)).optional().map_err(db_err)?;
@@ -907,6 +913,8 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::Apply { .. } => ("journal.apply".into(), "journal".into()),
         Command::ResolveConflict { proposal, .. } => ("proposal.review".into(), proposal.clone()),
         Command::ConfirmLoosen { resource, .. } => ("policy.loosen".into(), resource.clone()),
+        Command::TidyHistory { resource, .. } => ("history.tidy".into(), resource.clone().unwrap_or_default()),
+        Command::ArchiveAudit { .. } => ("audit.archive".into(), String::new()),
         Command::WorkspaceName { .. } => ("workspace.name".into(), "workspace".into()),
         #[cfg(feature = "letters")]
         Command::ReceiveLetter(plan) => ("letter.receive".into(), plan.root.clone()),
@@ -1901,7 +1909,8 @@ impl Tx<'_> {
                 .execute("DELETE FROM search WHERE rowid = (SELECT rowid FROM resources WHERE id = ?1)", [&r.id])
                 .map_err(db_err)?;
             for table in ["DELETE FROM resources WHERE id = ?1", "DELETE FROM revisions WHERE resource_id = ?1",
-                          "DELETE FROM resource_meta WHERE resource_id = ?1", "DELETE FROM runs WHERE resource_id = ?1"] {
+                          "DELETE FROM resource_meta WHERE resource_id = ?1", "DELETE FROM runs WHERE resource_id = ?1",
+                          "DELETE FROM overridden WHERE resource_id = ?1"] {
                 self.tx.execute(table, [&r.id]).map_err(db_err)?;
             }
         }

@@ -342,7 +342,7 @@ async fn migration_0008_rebuilds_references_of_existing_resources() {
                             DROP TABLE journal; DROP TABLE journal_seen; DROP TABLE journal_waiting; DROP TABLE writers;
                             CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL);
                             DROP TABLE field_heads; DROP TABLE field_replaced; DROP TABLE purged; DROP TABLE pending_loosen;
-                            ALTER TABLE stamp_log DROP COLUMN ts; DROP TABLE stamp_values;").unwrap();
+                            ALTER TABLE stamp_log DROP COLUMN ts; DROP TABLE stamp_values; DROP TABLE overridden;").unwrap();
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
     let k = onedesk_kernel::Kernel::open(&ws, &plugins, config_for(&plugins)).unwrap();

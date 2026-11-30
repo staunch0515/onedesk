@@ -291,6 +291,14 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         // 0029 (stage 4 §12.9): what a stamp fixed (the migration fills it for the stamps there were).
         conn.execute("INSERT INTO stamp_values (resource_id, field, value) VALUES (?1, 'name', '\"评审过的\"')", [&s.item_refund]).unwrap();
     }
+    if k >= 30 && !rows_in(&conn, "overridden") {
+        // 0030 (stage 4 §18.1): a number another copy's later write overrode.
+        conn.execute(
+            "INSERT INTO overridden (resource_id, field, value, shown, at, actor, ts) VALUES (?1, 'body.priority', '2', '3', 1796000000000, 'sync', '019fd5e544000006-77aa00bb11cc22dd')",
+            [&s.item_refund],
+        )
+        .unwrap();
+    }
     s
 }
 

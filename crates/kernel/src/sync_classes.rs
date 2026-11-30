@@ -41,6 +41,7 @@ pub const TABLES: &[(&str, Class, &str)] = &[
     ("journal_waiting", Class::Local, "entries waiting here"),
     ("writers", Class::Derived, "from the aux writer records"),
     ("pending_loosen", Class::Local, "a rule another copy lifted, until this user answers (§12.10)"),
+    ("overridden", Class::Local, "a value that is not text which lost to a later write, for the history (§18.1)"),
     ("meta", Class::Local, "this copy's writer, its device id and its rebuilt-once marks"),
     ("revisions", Class::Derived, "this copy's history (同-16)"),
     ("audit", Class::Local, "同-21"),

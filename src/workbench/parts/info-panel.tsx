@@ -4,6 +4,7 @@ import { Badge, Button, Dialog, DiffView, IconButton, InfoField, InfoPanel, Inpu
 import type { HistoryEntry, InheritedEnv, PageDescriptor, RefInfo } from "../protocol";
 import type { ResourceAt, StampLogEntry } from "../protocol/generated";
 import { proposerText } from "../pages/proposal-page";
+import { sizeText, useTidyHistory } from "./tidy-history";
 import { signedByText } from "../pages/identity-page";
 import { useI18n } from "../i18n";
 import { useQuery, useUi, useWorkbench } from "../state/context";
@@ -84,6 +85,10 @@ function HistorySection({ resourceId, readOnly, stampLog }: { resourceId: string
   const history = useQuery((c) => (open ? c.resource.history(resourceId) : Promise.resolve([] as HistoryEntry[])), [resourceId, open], [`resource:${resourceId}`]);
   const fieldName = useFieldNames(resourceId, open);
   const entries = history.data ?? [];
+  // Stage 4 §18.1: a page whose history is very long can be tidied on its own.
+  const usage = useQuery((c) => (open && c.retention ? c.retention.usage() : Promise.resolve(null)), [open], [`resource:${resourceId}`]);
+  const heavy = usage.data?.heavy.find((h) => h.id === resourceId);
+  const tidy = useTidyHistory();
   // D487 §23: the change each stamp was put on after (what was signed) is marked.
   const stampedAt = new Map<number, string>();
   for (const s of stampLog ?? []) {
@@ -97,6 +102,15 @@ function HistorySection({ resourceId, readOnly, stampLog }: { resourceId: string
         <Button size="sm" variant="ghost" icon={open ? "chevron-down" : "chevron-right"} aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? t("info.historyHide") : t("info.historyShow")}
         </Button>
+        {open && heavy && !readOnly && (
+          <Pane gap="xs">
+            <Text size="sm" tone="muted">{t("history.heavy", { count: heavy.entries, size: sizeText(heavy.bytes) })}</Text>
+            <Pane direction="row">
+              <Button size="sm" variant="ghost" icon="scissors" onClick={() => tidy.start(resourceId)}>{t("history.tidyThis")}</Button>
+            </Pane>
+            {tidy.dialog}
+          </Pane>
+        )}
         {open &&
           (history.data === undefined ? (
             <LoadingState layout="inline" label={t("common.loading")} />
@@ -113,6 +127,7 @@ function HistorySection({ resourceId, readOnly, stampLog }: { resourceId: string
                   {h.restoredFrom && <Badge icon="undo-2">{t("history.restored")}</Badge>}
                   {stampedAt.has(h.at) && <Badge icon="stamp">{t("history.stamped", { label: stampedAt.get(h.at) ?? "" })}</Badge>}
                   {h.proposal && <Badge icon="git-pull-request">{t("history.fromProposal", { title: h.proposal.title, by: proposerText(t, h.proposal.proposer) })}</Badge>}
+                  {h.op === "overridden" && <Badge icon="git-merge">{t("history.overridden")}</Badge>}
                 </Pane>
                 <Text size="xs" mono truncate>{`${clip(h.before)} → ${clip(h.after)}`}</Text>
                 <Pane direction="row" gap="xs">
@@ -126,7 +141,12 @@ function HistorySection({ resourceId, readOnly, stampLog }: { resourceId: string
                       size="sm"
                       variant="ghost"
                       icon="undo-2"
-                      onClick={() => client.resource.restore(resourceId, h.id).then(() => toast({ tone: "success", title: t("history.restoredToast", { field: fieldName(h.field), value: clip(h.before) }) }), actions.fail)}
+                      onClick={() =>
+                        client.resource
+                          .restore(resourceId, h.id)
+                          // Stage 4 §18.1: a value that lost to another device comes back as it was (`after`).
+                          .then(() => toast({ tone: "success", title: h.op === "overridden" ? t("history.overriddenToast", { field: fieldName(h.field), value: clip(h.after) }) : t("history.restoredToast", { field: fieldName(h.field), value: clip(h.before) }) }), actions.fail)
+                      }
                     >
                       {t("history.restore")}
                     </Button>

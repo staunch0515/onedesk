@@ -408,3 +408,57 @@ async fn a_rename_reaches_the_other_copy_and_this_computers_settings_stay_here()
     settle_all(&ds).await;
     assert_same(&ds);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_that_lost_is_in_the_history_and_can_be_put_back() {
+    let (ds, _) = devices(2).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    let page = make(&a.c, "page", "P", None).await;
+    send(a, b).await;
+    set(a, &page, json!({ "body.n": 1 })).await;
+    set(b, &page, json!({ "body.n": 2 })).await;
+    settle_all(&ds).await;
+    assert_same(&ds);
+    // The newer one shows; on the copy whose value lost, the history lists it, and it can come back.
+    let shown: i64 = a.db().query_row("SELECT json_extract(body, '$.n') FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    let loser = if shown == 2 { a } else { b };
+    let lost = if shown == 2 { "1" } else { "2" };
+    let h = loser.c.ok("resource.history", json!({ "id": page })).await;
+    let e = h.as_array().unwrap().iter().find(|e| e["op"] == "overridden").unwrap_or_else(|| panic!("no overridden entry: {h}")).clone();
+    assert_eq!((e["field"].as_str(), e["before"].as_str(), e["after"].as_str()), (Some("body.n"), Some(shown.to_string().as_str()), Some(lost)));
+    loser.c.ok("resource.restore", json!({ "id": page, "entryId": e["id"] })).await;
+    settle_all(&ds).await;
+    for d in &ds {
+        let n: String = d.db().query_row("SELECT json_extract(body, '$.n') FROM resources WHERE id = ?1", [&page], |r| r.get(0)).map(|v: i64| v.to_string()).unwrap();
+        assert_eq!(n, lost, "{}", d.name);
+    }
+    assert_same(&ds);
+    // Deleting it for good takes these along (D283).
+    a.c.ok("resource.delete", json!({ "id": page })).await;
+    a.c.ok("resource.purge", json!({ "id": page })).await;
+    settle_all(&ds).await;
+    for d in &ds {
+        let n: i64 = d.db().query_row("SELECT count(*) FROM overridden WHERE resource_id = ?1", [&page], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "{}", d.name);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lifted_rules_are_listed_and_answered_through_the_protocol() {
+    let (ds, _) = devices(2).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    let config: String = a.db().query_row("SELECT id FROM resources WHERE kind = 'core:config' AND parent_id IS NULL", [], |r| r.get(0)).unwrap();
+    a.c.ok("params.set", json!({ "node": config, "name": "protection.no_export", "value": "true", "type": "boolean" })).await;
+    send(a, b).await;
+    a.c.ok("params.set", json!({ "node": config, "name": "protection.no_export", "value": "false", "type": "boolean" })).await;
+    send(a, b).await;
+    let list = b.c.ok("sync.loosenPending", json!({})).await;
+    assert_eq!(list, json!([{ "resourceId": config, "name": "core:config.default", "field": "params.protection.no_export" }]));
+    // Keeping the rule writes it back, so a gets it too.
+    b.c.ok("sync.confirmLoosen", json!({ "resourceId": config, "field": "params.protection.no_export", "accept": false })).await;
+    assert_eq!(b.c.ok("sync.loosenPending", json!({})).await, json!([]));
+    settle_all(&ds).await;
+    assert_same(&ds);
+    let v: String = a.db().query_row("SELECT json_extract(body, '$.params.\"protection.no_export\".value') FROM resources WHERE id = ?1", [&config], |r| r.get(0)).unwrap();
+    assert_eq!(v, "true");
+}

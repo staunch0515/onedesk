@@ -65,6 +65,7 @@ pub mod order_key;
 pub mod units;
 pub mod mcp_params;
 pub mod pipeline;
+pub mod retention;
 pub mod platform;
 mod plugin_dirs;
 pub mod identity;

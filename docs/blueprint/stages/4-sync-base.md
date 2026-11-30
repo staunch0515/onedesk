@@ -462,9 +462,9 @@
 
 - **冲突提案**是 `core:proposal` 资源，`body.source = "conflict"`、`proposer = "sync"`，项目的样子和别的提案一样（外壳照常显示），编号是（资源，格，输的那一笔的时间戳）的 SHA-256 前 16 字节。每次写格、采用格以后按这个格的头重算（`conflicts::refresh`）：头里每一个值和显示的值不一样、而且是文字的，就有一份。它们不进流水、不进摘要。`proposal.review` 遇到它们时：接受 = 写它的值，丢弃 = 写显示的值，两种都取代这个格的**全部**头（`ResolveConflict`）；提案随之消失，别的设备收到这一笔后也消失。
 - **签章定稿**（§12.9）的做法：迁移 0029 加表 `stamp_values`（资源，格，值），记**最早的那个章**定下的内容（名称、说明、标签、正文的键）。章的附属记录带着 `values`；收到章、撤章以后都按“现有的章里时间戳最小的那个”重新定（`apply::refix`），所以不管章按什么顺序到，各设备一样。盖了章的格：头照常合并（每个头都存着自己的值），显示的是定稿的值；和定稿不一样的头生成提案；接受这种提案要先撤章（`denied/stamped`）。最后一个章撤掉，每个格回到最新的头（`unfix`，派生，不写流水）。第一稿说的“见没见过”用“是不是和定稿一样”来判断：效果相同，而且只看数据。
-- **放宽**（§12.10）：采用进来的修改把 `params.protection.*` 从“是”改成“否”，记进 `pending_loosen`（本机），`policy::deny_layer` 照旧当它是“是”，直到本机的用户回答：同意就删掉这一行；不同意就在本机写一笔改回去（会传到别的设备）。本机的用户自己改了这条规则，这一行也删掉。内核方法 `loosen_pending`、`confirm_loosen`；外壳的列表放到第 10 步。
-- **提示**：`apply_journal` 把 `journal.notice` 事件（`{ code, params }`）发出去，这一步的 `code`：`brokenChain`、`newerFormat`、`clockAhead`、`orphanPlaced`、`cycleFixed`、`movedElsewhere`、`overridden`、`needPlugin`、`loosened`。外壳的文字和显示放到第 10 步。
-- **还没做**：不是文字的格输掉的那份写进历史（`overridden` 那一条历史），放到第 10 步和外壳的历史一起做；现在只有提示。
+- **放宽**（§12.10）：采用进来的修改把 `params.protection.*` 从“是”改成“否”，记进 `pending_loosen`（本机），`policy::deny_layer` 照旧当它是“是”，直到本机的用户回答：同意就删掉这一行；不同意就在本机写一笔改回去（会传到别的设备）。本机的用户自己改了这条规则，这一行也删掉。内核方法 `loosen_pending`、`confirm_loosen`；第 10 步加了协议方法 `sync.loosenPending`、`sync.confirmLoosen` 和外壳的列表（§18.1）。
+- **提示**：`apply_journal` 把 `journal.notice` 事件（`{ code, params }`）发出去，这一步的 `code`：`brokenChain`、`newerFormat`、`clockAhead`、`orphanPlaced`、`cycleFixed`、`movedElsewhere`、`overridden`、`needPlugin`、`loosened`。外壳的文字和显示在第 10 步做了（§18.1）。
+- 不是文字的格输掉的那份写进历史（`overridden` 那一条历史）：第 10 步做了，见 §18.1。
 
 ---
 
@@ -575,6 +575,8 @@ D283 要求永久删除以后库里找不到它的内容；而流水里还存着
 | `0026_units` | `resources` 加 `unit TEXT`、`unit_root INTEGER`（空 = 还没补填）；删 `visibility` 列（第 4 步） |
 | `0027_journal` | `journal`、`journal_seen`、`journal_waiting`、`writers`；删 `outbox`（第 5 步） |
 | `0028_field_heads` | `field_heads`、`field_replaced`、`purged`、`pending_loosen`；`stamps`、`stamp_log` 加 `ts TEXT` 并重建成以（资源，`ts`）区分（§2 第 11 条；已有的章 `ts` 由 `at` 换算，顺序不变；第 6 步） |
+| `0029_stamp_values` | `stamp_values`：最早的章定下的内容（§12.9；第 7 步） |
+| `0030_retention` | 审计表的 `audit_no_delete` 只在归档时放行；本机表 `overridden`（§18.1；第 10 步） |
 
 迁移按开发的顺序编号（开发中补的，2026-11-30）：库里记的版本号就是迁移的个数，一步一提交，每一步的迁移都可能已经在开发用的库里跑过，所以后做的迁移不能插到先做的前面。第一稿按内容排的号（顺序键 0023 … 安静删除 0027）改成了上表；原来的 0023 拆成顺序键和单元两个，因为它们分在第 3、第 4 步。
 
@@ -749,6 +751,53 @@ cargo check -p onedesk-kernel --target x86_64-unknown-linux-gnu --no-default-fea
 
 - 审计归档那一条改了审计表的保护（`audit_no_delete` 触发器）。这是 D 级的改动，记进 decisions.md。
 - 这些都只在用户点了以后才删东西（审计归档除外，它只是挪出库，不丢）。
+
+### 18.1 开发时定下的细节（第 10 步，D536）
+
+**大小和提示**
+- 新协议方法 `workspace.usage` → `{ database, history, journal, audit, heavy: [{ id, name, entries, bytes }] }`。前四项是字节数：库文件（连 WAL）多大、历史的快照、流水、审计各占多少；`heavy` 列出历史超过 5 MB 或 200 条的资源（最多 50 个，按大小排）。
+- 提示的阈值照 §0.1：库超过 1 GB，或者历史超过 500 MB。阈值写在外壳里，内核只给数。
+
+**整理历史**
+- `history.tidy({ resource?, offsetMinutes, apply })`：
+  - `apply: false` 只算会去掉几条、省多少字节；`apply: true` 才删，一个事务做完，写审计 `history.tidy`。
+  - `offsetMinutes` 是这台电脑的时区（外壳给），“同一天”“同一周”按本地的日历算；周从星期一开始。
+- 规则（§0.1）：90 天以前的，同一个资源同一天的多次修改只留那天最后一次；一年以前的，同一周只留最后一次。
+- 永远不删的：
+  - 每个资源最新的那一版；
+  - 盖章时的那一版（`stamp_log` 里记着的版）；
+  - 被后面的版借着正文的那一版（`body_at` 指着它，§17.3）；
+  - 被“恢复”记录指着的那一版。
+- **发布过的那一版**：发布时整本已经另存在 `packages/<根>/e<版>.odpack`（阶段 3），历史整理不碰那里，所以“发布过的永远保留”已经成立，历史里不另外找。
+- 删掉的只是库里的行；库文件不会马上变小（SQLite 以后复用这些空间），“省多少”说的是这些行占的字节。
+
+**审计按年归档**
+- 每次打开工作区以后在后台做（没有要挪的只是一次查询）：把“去年以前”（按 UTC 的年份，`at` 早于去年 1 月 1 日）的审计按年写成 `archive/audit-<年>.jsonl`，每行一条，是库里审计表的那几列（`seq, at, actor, op, object, summary, result`）；旁边写 `audit-<年>.jsonl.sha256`（`shasum -a 256 -c` 能直接核对）。
+- 先写 `.part`、写盘、改名，再在一个事务里删掉这些行。那一年的文件已经在（上一次写了文件、没来得及删行），就写成 `audit-<年>-2.jsonl`（3、4…），不覆盖。
+- 迁移 0030：`audit_no_delete` 换成只在 `meta.audit.archiving = '1'` 时放行；这个标记只在归档函数的事务里设，提交前清掉。`audit_no_update` 不变。
+- 审计页底下一行“更早的记录在 archive 文件夹里”，点了用系统的文件管理器打开那个文件夹（新协议方法 `audit.revealArchive`；没有文件夹时这一行不显示，由 `workspace.usage` 的 `archives` 个数决定）。
+
+**回收站**
+- `resource.listDeleted` 的每一项多给 `deletedAt`（`Resource` 加可选字段，只在这里有）；外壳自己数超过 30 天的，有就在顶上一行提示“有 N 个在回收站里超过 30 天，可以永久删除”，不自动清。
+
+**另一台设备来的修改（§12.16 留到这一步的外壳部分）**
+- 冲突提案（`proposer = "sync"`）：提案页和历史里显示“另一台设备的修改”。
+- 放宽：两个新协议方法 `sync.loosenPending` → `[{ resourceId, name, field }]`、`sync.confirmLoosen({ resourceId, field, accept })`。
+  - **和 §12.10 不一样的地方**：“待审的修改”是内核的一棵树，里面只有提案资源，放宽不是资源。所以放宽的列表放在新的“工作区”页上（设置菜单 → 工作区），收到 `loosened` 提示时弹一条通知（一分钟不消失），带“去看看”按钮打开那一页。“待审的修改”的数字不算它们：点开那棵树看不到它们，数字对不上反而让人找不着。
+- 提示 `journal.notice`：协议里加话题常量 `journal.notice` 和类型 `JournalNotice { code, params }`；外壳按 code 配文字，弹通知（进通知列表）。同一种 code 一次采用里出现多次，只弹一条，带个数。
+- **不是文字的格输掉的那份（`overridden`）写进历史**：
+  - 本机表 `overridden`（迁移 0030；`resource_id, field, value, at, actor, ts`，归“本机”类）。
+  - `resource.history` 把它们作为 `op = "overridden"` 的条目排进去：`before` 是当时显示的值，`after` 是输掉的值。
+  - “恢复”这一条就是把格改成输掉的那个值（写一笔新的修改，会传到别的设备）。
+  - 不放进 `revisions`：那张表按资源的版号存，输掉的值从来不是资源的某一版。
+- 历史里的设备名：`user:<根>/<设备>` 已经由 `actor-label.ts` 显示成“我 · 电脑名”（D518），`sync` 写进来的那一版显示原作者（流水里的 `by`），这一步核对一遍，不另做。
+
+**“工作区”页**
+- 设置菜单加一项“工作区”，打开一页：
+  - 名字、四项大小；“整理历史…”按钮一直在（量小时点了会说“没有可以整理的”），超过阈值时多一行提示、按钮变成醒目的；历史很长的页面列出来，每个可以打开或只整理它；有归档文件时一行字和“在访达中显示”；
+  - 放宽的列表（有才显示）。
+- “整理历史…”先调 `apply: false`，确认框写“会去掉 N 条修改记录，约省 X MB。盖了章的版本和最新的版本都会留着。”，点“整理”才调 `apply: true`。
+- 资源的历史页：这个资源在 `heavy` 里时，历史上面一行“这一页的修改记录很多”和“只整理这一页…”。
 
 ---
 

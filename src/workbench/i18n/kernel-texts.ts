@@ -418,6 +418,8 @@ export const AUDIT_OPERATIONS: Table = {
   "workspace.name": "kernel.audit.workspace.name",
   "journal.apply": "kernel.audit.journal.apply",
   "policy.loosen": "kernel.audit.policy.loosen",
+  "history.tidy": "kernel.audit.history.tidy",
+  "audit.archive": "kernel.audit.audit.archive",
   "sync.localParent": "kernel.audit.sync.localParent",
   "workspace.initSettings": "kernel.audit.workspace.initSettings",
   "resource.move": "kernel.audit.resource.move",

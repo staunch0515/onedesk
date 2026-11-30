@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useActorLabel } from "../parts/actor-label";
-import { Badge, DataGrid, EmptyState, FieldStrip, Input, LoadingState, Pane, Select, StripField, Text, type DataGridColumn, type Tone } from "../../design";
+import { Badge, Button, DataGrid, EmptyState, FieldStrip, Input, LoadingState, Pane, Select, StripField, Text, type DataGridColumn, type Tone } from "../../design";
 import { useI18n } from "../i18n";
 import type { AuditResult, AuditRow, PageDescriptor } from "../protocol";
 import { useQuery, useUi, useWorkbench } from "../state/context";
@@ -33,7 +33,9 @@ function aiCall(row: AuditRow): AiCall | null {
 
 /** Audit log (I.13): table with filters by time, actor, operation, result and text. */
 export function AuditPage({ tab, descriptor }: { tab: TabState; descriptor: PageDescriptor }) {
-  const { store } = useWorkbench();
+  const { store, client, actions } = useWorkbench();
+  // Stage 4 §18.1: the records of the years before last are in yearly files.
+  const archives = useQuery((c) => (c.retention ? c.retention.usage().then((u) => u.archives) : Promise.resolve(0)), [], ["audit"]);
   const { t, pageTitle, operation: opName, dateTime, number } = useI18n();
   const actorLabel = useActorLabel();
   const [range, setRange] = useState("168");
@@ -128,6 +130,16 @@ export function AuditPage({ tab, descriptor }: { tab: TabState; descriptor: Page
           />
         )}
       </Pane>
+      {(archives.data ?? 0) > 0 && (
+        <Pane direction="row" gap="sm" align="center" pad="sm">
+          <Pane grow>
+            <Text size="sm" tone="muted">{t("audit.archiveLine")}</Text>
+          </Pane>
+          <Button size="sm" variant="ghost" icon="folder-open" onClick={() => client.retention?.revealArchive().catch(actions.fail)}>
+            {t("audit.openArchive")}
+          </Button>
+        </Pane>
+      )}
     </Frame>
   );
 }

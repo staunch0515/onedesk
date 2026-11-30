@@ -167,11 +167,21 @@ impl Inner {
             prev = cur;
         }
         out.reverse();
+        // Stage 4 §18.1: what lost to another copy's later write, newest first among the rest.
+        let mut lost = self.overridden_entries(id)?;
+        if !lost.is_empty() {
+            out.append(&mut lost);
+            out.sort_by_key(|e| std::cmp::Reverse(e.at));
+        }
         Ok(out)
     }
 
     pub(crate) async fn restore_entry(&self, id: &str, entry: &str) -> KResult<()> {
         let (rev, field) = entry.split_once(':').ok_or_else(|| invalid_params("entryId"))?;
+        // Stage 4 §18.1: a value another copy's later write overrode goes back as it was.
+        if let Some(n) = rev.strip_prefix('o') {
+            return self.restore_overridden(id, n, field, entry).await;
+        }
         let rev: i64 = rev.parse().map_err(|_| invalid_params("entryId"))?;
         let row = self.live_row(id)?;
         if row.tree.as_deref() == Some(TREE_PLUGIN_STATE) {
@@ -244,5 +254,61 @@ impl Inner {
         }
         self.execute(Actor::User, Command::Restore { id: id.into(), changes, parent, entry: entry.into(), version }).await?;
         Ok(())
+    }
+}
+
+impl Inner {
+    /// `resource.restore` of an `overridden` entry (`o<n>:<field>`): the field gets the value that lost.
+    async fn restore_overridden(&self, id: &str, n: &str, field: &str, entry: &str) -> KResult<()> {
+        let n: i64 = n.parse().map_err(|_| invalid_params("entryId"))?;
+        self.live_row(id)?;
+        let value: String = self
+            .read(|c| {
+                c.query_row("SELECT value FROM overridden WHERE id = ?1 AND resource_id = ?2 AND field = ?3", params![n, id, field], |r| r.get(0))
+                    .optional()
+            })?
+            .ok_or_else(|| not_found("entry"))?;
+        let v: Value = serde_json::from_str(&value).unwrap_or(Value::Null);
+        let mut changes = Changes::default();
+        if let Some(k) = field.strip_prefix("body.") {
+            changes.body.insert(k.into(), v);
+        } else if let Some(p) = field.strip_prefix("params.") {
+            // A parameter's register holds the whole entry (`{ type, value }`).
+            changes.params.insert(p.into(), ParamChange::Exact(serde_json::from_value::<P::Param>(v).ok()));
+        } else {
+            return Err(invalid("notRestorable"));
+        }
+        self.execute(Actor::User, Command::Restore { id: id.into(), changes, parent: None, entry: entry.into(), version: None }).await?;
+        Ok(())
+    }
+
+    /// Stage 4 §18.1: the values of fields that are not text which lost to another copy's later write, as history
+    /// entries (`before` the value shown then, `after` the one that lost).
+    pub(crate) fn overridden_entries(&self, id: &str) -> KResult<Vec<HistoryEntry>> {
+        self.read(|c| {
+            let mut st = c.prepare_cached("SELECT id, field, value, shown, at, actor FROM overridden WHERE resource_id = ?1 ORDER BY id")?;
+            let rows = st.query_map([id], |r| {
+                let (n, field, value, shown): (i64, String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+                // A parameter shows its value, as the other history entries do.
+                let param = field.starts_with("params.");
+                let t = |s: &str| {
+                    let v = serde_json::from_str::<Value>(s).ok();
+                    text(if param { v.as_ref().and_then(|v| v.get("value")) } else { v.as_ref() })
+                };
+                Ok(HistoryEntry {
+                    id: format!("o{n}:{field}"),
+                    at: r.get(4)?,
+                    actor: r.get(5)?,
+                    op: "overridden".into(),
+                    field,
+                    before: t(&shown),
+                    after: t(&value),
+                    restored_from: None,
+                    proposal: None,
+                    rev: None,
+                })
+            })?;
+            rows.collect()
+        })
     }
 }
