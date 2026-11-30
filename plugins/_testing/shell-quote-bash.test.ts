@@ -43,13 +43,17 @@ const HOSTILE = [
   "",
 ];
 
+// Whether this bash keeps an empty quoted word inside an unquoted `${…}` (bash 3.2 on macOS drops it, bash 5 on
+// Linux keeps it): a rule of the shell, asked of the shell itself.
+const KEEPS_EMPTY = bash("printf '[%s]\\n' ${a:-x ''}").out === "[x]\n[]\n";
+
 // template → what it prints for value v (the review's three bypasses included)
 const TEMPLATES: [string, (v: string) => string][] = [
   ["printf '%s\\n' :x", (v) => `${v}\n`],
   ["printf '%s\\n' \":x\"", (v) => `${v}\n`],
   ['printf \'%s\\n\' "${a:-":x"}"', (v) => `${v}\n`],
-  // unquoted ${…}: bash drops an empty quoted word there (a bash rule, not an escape)
-  ["printf '[%s]\\n' ${a:-x :x}", (v) => (v === "" ? "[x]\n" : `[x]\n[${v}]\n`)],
+  // unquoted ${…}: bash 3.2 drops an empty quoted word there (a bash rule, not an escape)
+  ["printf '[%s]\\n' ${a:-x :x}", (v) => (v === "" && !KEEPS_EMPTY ? "[x]\n" : `[x]\n[${v}]\n`)],
   ["printf '%s\\n' \"$(printf '%s' :x)\"", (v) => `${v}\n`],
   ["cat <<EOF\n:x\nEOF", (v) => `${v}\n`],
   ["cat <<EOF\n\tEOF\n:x\nEOF", (v) => `\tEOF\n${v}\n`],

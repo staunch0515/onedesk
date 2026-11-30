@@ -28,6 +28,13 @@ reqwest = { version = "0.12", default-features = false, features = ["native-tls"
 # already part of the build (reqwest / hyper use them): no new package in Cargo.lock.
 http-body = "1"
 bytes = "1"
+# D487 §15 (K-j): sorting by language (pinyin for Chinese); Unicode-3.0, like the ICU4X parts already in the tree.
+icu_collator = { version = "2", optional = true }
+icu_locale_core = { version = "2", optional = true }
+
+# macOS only: the keychain and the Finder Trash. On other systems (Linux, the web version's host, D526) the
+# kernel builds without them: secrets fall back to memory and `files.trash` answers `trashUnavailable`.
+[target.'cfg(target_os = "macos")'.dependencies]
 # Keychain (D305): macOS native backend only.
 keyring = { version = "3", default-features = false, features = ["apple-native"] }
 # D404: lists the accounts of the keychain service so a deleted workspace's entries can go by prefix (the same package keyring uses; MIT/Apache-2.0).
@@ -37,9 +44,6 @@ security-framework = "3"
 # call needs: objc2, objc2-encode, bitflags, libc (no new package).
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSError", "NSString"] }
-# D487 §15 (K-j): sorting by language (pinyin for Chinese); Unicode-3.0, like the ICU4X parts already in the tree.
-icu_collator = { version = "2", optional = true }
-icu_locale_core = { version = "2", optional = true }
 
 [features]
 # D487 §15 (K-j): sorting by language with ICU collation. Turned on by the worker (where the app's kernel runs), not by
