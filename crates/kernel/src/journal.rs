@@ -1,0 +1,542 @@
+//! Stage 4 §6, §7, §9 (同-12 to 同-14): the journal of this workspace copy.
+//!
+//! - **Writer** (本库号): one per copy of the database, in `meta` (`journal.writer`) and in `workspace.json`; a new one
+//!   when the database went back (restored from a backup) or is another workspace's ([`writer_on_open`]).
+//! - **Clock**: a hybrid logical clock, `<ms, 12 hex><count, 4 hex>-<writer>`; text order is time order ([`Clock`]).
+//! - **Entries**: the low-level writes of the pipeline (`insert`, `save`, the order renumbering) record what each
+//!   resource was before its first change in the transaction ([`Recorder::touch`]); deletion, restore, permanent
+//!   deletion and the side records say so themselves. Before the commit, [`flush`] compares, and appends one entry per
+//!   (unit, resource, kind of change) in the same transaction — commands never write entries themselves (原-23).
+//!   Local rows (plugin state, rows indexed from this computer's files) and local commands write none.
+//!
+//! The registers (格) of a resource: `name`, `description`, `tags`, `defaultEnv`, `pluginVersion`, `body.<key>` for each
+//! top-level key of the body but the parameters, `params.<name>`; its place (parent and order key) and its deletion are
+//! kept apart. Each written register is `{ "v": value, "r": [replaced heads] }`; the heads come with step 6 (§10), so
+//! `r` is empty until then.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+use onedesk_formats::journal as fmt;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Map, Value};
+
+use crate::pipeline::{db_err, Actor, Tx};
+use crate::store::{self, Row};
+use crate::util::KResult;
+
+/* ------------------------------------------------------------------ clock */
+
+/// A hybrid logical clock (§7).
+#[derive(Debug, Clone)]
+pub struct Clock {
+    ms: u64,
+    count: u32,
+    writer: String,
+}
+
+/// The (milliseconds, count) of a timestamp, `None` when it is not one. `"0"` (the opening balance) is (0, 0).
+pub fn parse_ts(ts: &str) -> Option<(u64, u32)> {
+    if ts == "0" {
+        return Some((0, 0));
+    }
+    let head = ts.get(..16)?;
+    Some((u64::from_str_radix(head.get(..12)?, 16).ok()?, u32::from_str_radix(head.get(12..)?, 16).ok()?))
+}
+
+impl Clock {
+    pub fn new(writer: &str, last: Option<&str>) -> Clock {
+        let (ms, count) = last.and_then(parse_ts).unwrap_or((0, 0));
+        Clock { ms, count, writer: writer.to_string() }
+    }
+
+    fn text(&self) -> String {
+        format!("{:012x}{:04x}-{}", self.ms, self.count, self.writer)
+    }
+
+    /// The next timestamp of a local write at `now` (milliseconds): never smaller than the last one, even when the
+    /// computer's time goes back.
+    pub fn tick(&mut self, now: u64) -> String {
+        if now > self.ms {
+            self.ms = now;
+            self.count = 0;
+        } else {
+            self.count += 1;
+            if self.count > 0xffff {
+                self.ms += 1;
+                self.count = 0;
+            }
+        }
+        self.text()
+    }
+
+    /// Takes in a timestamp seen in another device's entry (stage 4 step 7): later local ones come after it.
+    pub fn observe(&mut self, ts: &str, now: u64) {
+        let Some((ms, count)) = parse_ts(ts) else { return };
+        if (ms, count) > (self.ms, self.count) {
+            self.ms = ms;
+            self.count = count;
+        }
+        if now > self.ms {
+            self.ms = now;
+            self.count = 0;
+        }
+    }
+
+    /// The last timestamp given.
+    pub fn last(&self) -> String {
+        self.text()
+    }
+}
+
+/* ------------------------------------------------------------------ writer and device */
+
+/// A new writer id: 16 random hex digits.
+fn new_writer() -> String {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).expect("random");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The largest timestamp in the journal.
+pub fn last_ts(c: &Connection) -> rusqlite::Result<Option<String>> {
+    c.query_row("SELECT MAX(ts) FROM journal", [], |r| r.get(0))
+}
+
+/// What opening found (§6.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opened {
+    pub writer: String,
+    /// Why the writer is new (`None`: it is the one this copy had): `first`, `restored` or `replaced`.
+    pub new: Option<&'static str>,
+}
+
+/// §6.3: the writer of this copy. `file_writer` / `file_clock` are what `workspace.json` said.
+pub fn writer_on_open(c: &Connection, file_writer: Option<&str>, file_clock: Option<&str>, at: i64) -> rusqlite::Result<Opened> {
+    let mine: Option<String> = c.query_row("SELECT value FROM meta WHERE key = 'journal.writer'", [], |r| r.get(0)).optional()?;
+    let last = last_ts(c)?;
+    let behind = |clock: &str| {
+        let seen = parse_ts(clock);
+        let have = last.as_deref().and_then(parse_ts).unwrap_or((0, 0));
+        seen.is_some_and(|s| s > have)
+    };
+    let new = match (&mine, file_writer) {
+        (None, _) => Some("first"),
+        (Some(m), Some(f)) if m != f => Some("replaced"),
+        (Some(_), _) if file_clock.is_some_and(behind) => Some("restored"),
+        _ => None,
+    };
+    let writer = match new {
+        None => mine.expect("checked"),
+        Some(_) => {
+            let w = new_writer();
+            c.execute(
+                "INSERT INTO meta (key, value) VALUES ('journal.writer', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [&w],
+            )?;
+            // The device is filled in by the writer thread, which knows it (`announce`).
+            c.execute("INSERT INTO writers (writer, device, since) VALUES (?1, '', ?2)", params![w, at])?;
+            w
+        }
+    };
+    Ok(Opened { writer, new })
+}
+
+/// This computer's own id when no person is on it (§6.1): `local-<16 hex>`, in `<data folder>/device.json`, shared by
+/// all its workspaces. Without an identity folder (tests, devhost) it is kept in this database's `meta`.
+pub fn local_device(c: &Connection, identity_dir: Option<&Path>) -> String {
+    let fresh = || format!("local-{}", new_writer());
+    if let Some(dir) = identity_dir.and_then(Path::parent) {
+        let file = dir.join("device.json");
+        if let Some(d) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["device"].as_str().map(String::from)) {
+            return d;
+        }
+        let d = fresh();
+        let tmp = dir.join(".device.json.tmp");
+        if std::fs::write(&tmp, json!({ "device": d }).to_string()).and_then(|_| std::fs::rename(&tmp, &file)).is_ok() {
+            return d;
+        }
+    }
+    let kept: Option<String> = c.query_row("SELECT value FROM meta WHERE key = 'journal.device'", [], |r| r.get(0)).optional().ok().flatten();
+    kept.unwrap_or_else(|| {
+        let d = fresh();
+        let _ = c.execute("INSERT INTO meta (key, value) VALUES ('journal.device', ?1)", [&d]);
+        d
+    })
+}
+
+/// The writer thread's journal state.
+pub struct State {
+    pub writer: String,
+    /// This computer's id when the actor names no device (core, plugins, a user without a person).
+    pub device: String,
+    pub clock: Clock,
+    /// `workspace.json`, where the clock is noted (§6.3) once a minute and when the writer stops.
+    pub info: Option<PathBuf>,
+    noted: i64,
+}
+
+/// How often the clock is noted in `workspace.json`.
+const NOTE_EVERY_MS: i64 = 60_000;
+
+impl State {
+    pub fn new(c: &Connection, writer: String, device: String, info: Option<PathBuf>) -> rusqlite::Result<State> {
+        let last = last_ts(c)?;
+        Ok(State { clock: Clock::new(&writer, last.as_deref()), writer, device, info, noted: 0 })
+    }
+
+    /// Notes the clock in `workspace.json` (`force`: now, else at most once a minute).
+    pub fn save_clock(&mut self, now: i64, force: bool) {
+        if !force && now - self.noted < NOTE_EVERY_MS {
+            return;
+        }
+        self.noted = now;
+        if let Some(path) = &self.info {
+            crate::workspace::write_clock(path, &self.writer, &self.clock.last());
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ recording */
+
+/// What a transaction changed, as the pipeline's low-level writes report it.
+#[derive(Default)]
+pub struct Recorder {
+    /// Resources in the order first touched, with what they were before (`None`: made in this transaction).
+    order: Vec<String>,
+    before: HashMap<String, Option<(Row, Option<String>)>>,
+    /// Deletion registers set (`true`) or cleared, with the ids of the batch.
+    deletions: Vec<(String, bool, Vec<String>)>,
+    /// Permanent deletions: (unit, root, ids).
+    purges: Vec<(String, String, Vec<String>)>,
+    /// Side records: (unit, resource, what, data).
+    aux: Vec<(String, Option<String>, String, Value)>,
+}
+
+fn unit_col(c: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+    c.prepare_cached("SELECT unit FROM resources WHERE id = ?1")?.query_row([id], |r| r.get(0)).optional().map(Option::flatten)
+}
+
+impl Recorder {
+    /// Before the first change of `id` in this transaction (`made`: it is being made).
+    pub fn touch(&mut self, c: &Connection, id: &str, made: bool) -> rusqlite::Result<()> {
+        if self.before.contains_key(id) {
+            return Ok(());
+        }
+        let was = if made { None } else { store::get_any(c, id)?.map(|r| Ok::<_, rusqlite::Error>((r, unit_col(c, id)?))).transpose()? };
+        self.order.push(id.to_string());
+        self.before.insert(id.to_string(), was);
+        Ok(())
+    }
+
+    pub fn deleted(&mut self, id: &str, on: bool, batch: Vec<String>) {
+        self.deletions.push((id.to_string(), on, batch));
+    }
+
+    pub fn purged(&mut self, unit: String, root: &str, ids: Vec<String>) {
+        self.purges.push((unit, root.to_string(), ids));
+    }
+
+    pub fn aux(&mut self, unit: String, rid: Option<&str>, what: &str, data: Value) {
+        self.aux.push((unit, rid.map(String::from), what.to_string(), data));
+    }
+}
+
+/// Whether a row stays on this computer (§14.1): plugin state, and rows indexed from local files (`external_key`).
+pub(crate) fn is_local(c: &Connection, r: &Row) -> rusqlite::Result<bool> {
+    if r.tree.as_deref() == Some(store::TREE_PLUGIN_STATE) {
+        return Ok(true);
+    }
+    let key: Option<String> =
+        c.prepare_cached("SELECT external_key FROM resources WHERE id = ?1")?.query_row([&r.id], |x| x.get(0)).optional()?.flatten();
+    Ok(key.is_some())
+}
+
+/// The registers of a resource and their values.
+pub fn registers(r: &Row) -> BTreeMap<String, Value> {
+    let mut m = BTreeMap::new();
+    m.insert("name".into(), json!(r.name));
+    m.insert("description".into(), json!(r.description));
+    m.insert("tags".into(), json!(r.tags));
+    m.insert("defaultEnv".into(), json!(r.default_env));
+    m.insert("pluginVersion".into(), json!(r.plugin_version));
+    for (k, v) in &r.body {
+        if k == crate::params::PARAMS_KEY {
+            for (n, p) in v.as_object().into_iter().flatten() {
+                m.insert(format!("params.{n}"), p.clone());
+            }
+        } else {
+            m.insert(format!("body.{k}"), v.clone());
+        }
+    }
+    m
+}
+
+fn written(v: &Value) -> Value {
+    json!({ "v": v, "r": [] })
+}
+
+/// The unit a resource's place belongs to (§8.2): its parent's, or the workspace's at the top of a tree.
+fn place_unit(c: &Connection, r: &Row, ws: &str) -> rusqlite::Result<String> {
+    Ok(match &r.parent_id {
+        Some(p) => unit_col(c, p)?.unwrap_or_else(|| ws.to_string()),
+        None => ws.to_string(),
+    })
+}
+
+/// The unit of a resource's own registers: its `unit`, except a proposal's (§8.2), which goes with what it proposes to
+/// change: the resource of its first item, or the parent a new one goes under.
+fn own_unit(c: &Connection, r: &Row, ws: &str) -> rusqlite::Result<String> {
+    if r.kind == store::KIND_PROPOSAL {
+        let first = r.body.get("items").and_then(Value::as_array).and_then(|a| a.first());
+        let target = first.and_then(|i| i.get("id").or_else(|| i.get("parent"))).and_then(Value::as_str);
+        return Ok(match target {
+            Some(t) => unit_col(c, t)?.unwrap_or_else(|| ws.to_string()),
+            None => ws.to_string(),
+        });
+    }
+    Ok(unit_col(c, &r.id)?.unwrap_or_else(|| ws.to_string()))
+}
+
+/// Whether `r`'s own deletion register is set: deleted, and not only because its parent is (the root of its batch).
+fn own_deleted(c: &Connection, r: &Row) -> rusqlite::Result<bool> {
+    if r.deleted_at.is_none() {
+        return Ok(false);
+    }
+    let Some(p) = &r.parent_id else { return Ok(true) };
+    Ok(store::delete_batch(c, p)? != store::delete_batch(c, &r.id)?)
+}
+
+/// The whole content of a resource (an `in` entry's item).
+fn whole(c: &Connection, r: &Row) -> rusqlite::Result<Value> {
+    let fields: Map<String, Value> = registers(r).iter().map(|(k, v)| (k.clone(), written(v))).collect();
+    Ok(json!({
+        "id": r.id, "kind": r.kind, "tree": r.tree, "unitRoot": r.unit_root, "pluginVersion": r.plugin_version,
+        "fields": fields, "place": { "parent": r.parent_id, "ord": r.ord }, "deleted": own_deleted(c, r)?,
+    }))
+}
+
+/// One entry to append: (unit, resource, op, content).
+type Pending = (String, Option<String>, &'static str, Map<String, Value>);
+
+fn content(v: Value) -> Map<String, Value> {
+    match v {
+        Value::Object(o) => o,
+        _ => Map::new(),
+    }
+}
+
+/// The entries of what `cx` recorded, appended before the commit.
+pub(crate) fn flush(cx: &Tx<'_>, st: &mut State) -> KResult<()> {
+    let rec = std::mem::take(&mut *cx.journal.borrow_mut());
+    if rec.order.is_empty() && rec.deletions.is_empty() && rec.purges.is_empty() && rec.aux.is_empty() {
+        return Ok(());
+    }
+    let c: &Connection = cx.tx;
+    let ws = crate::units::workspace_unit(c).map_err(db_err)?;
+    let mut out: Vec<Pending> = Vec::new();
+    for id in &rec.order {
+        let Some(now) = store::get_any(c, id).map_err(db_err)? else { continue };
+        if is_local(c, &now).map_err(db_err)? {
+            continue;
+        }
+        let unit = own_unit(c, &now, &ws).map_err(db_err)?;
+        let place = json!({ "parent": now.parent_id, "ord": now.ord });
+        match rec.before.get(id).cloned().flatten() {
+            None => {
+                let fields: Map<String, Value> = registers(&now).iter().map(|(k, v)| (k.clone(), written(v))).collect();
+                out.push((unit.clone(), Some(id.clone()), "create", content(json!({
+                    "kind": now.kind, "pluginVersion": now.plugin_version, "tree": now.tree, "unitRoot": now.unit_root,
+                    "fields": fields, "place": place,
+                }))));
+                // A unit's root: where it stands is the unit above's business (同-7).
+                let pu = place_unit(c, &now, &ws).map_err(db_err)?;
+                if pu != unit {
+                    out.push((pu, Some(id.clone()), "place", content(json!({ "parent": now.parent_id, "ord": now.ord, "r": [] }))));
+                }
+            }
+            Some((was, was_unit)) => {
+                let was_unit = was_unit.unwrap_or_else(|| ws.clone());
+                if was_unit != unit && now.kind != store::KIND_PROPOSAL {
+                    // Moved to another unit (§8.3): out of the old one, in with everything below it.
+                    out.push((was_unit.clone(), Some(id.clone()), "out", content(json!({ "to": unit }))));
+                    let mut items = vec![whole(c, &now).map_err(db_err)?];
+                    for d in store::descendants_all(c, id).map_err(db_err)? {
+                        items.push(whole(c, &d).map_err(db_err)?);
+                    }
+                    out.push((unit.clone(), Some(id.clone()), "in", content(json!({ "from": was_unit, "place": place, "items": items }))));
+                    continue;
+                }
+                let (a, b) = (registers(&was), registers(&now));
+                let mut fields = Map::new();
+                for k in a.keys().chain(b.keys()) {
+                    let (x, y) = (a.get(k).unwrap_or(&Value::Null), b.get(k).unwrap_or(&Value::Null));
+                    if x != y && !fields.contains_key(k) {
+                        fields.insert(k.clone(), written(y));
+                    }
+                }
+                if !fields.is_empty() {
+                    out.push((unit.clone(), Some(id.clone()), "set", content(json!({ "fields": fields }))));
+                }
+                if was.parent_id != now.parent_id || was.ord != now.ord {
+                    let pu = place_unit(c, &now, &ws).map_err(db_err)?;
+                    out.push((pu, Some(id.clone()), "place", content(json!({ "parent": now.parent_id, "ord": now.ord, "r": [] }))));
+                }
+            }
+        }
+    }
+    for (id, on, batch) in &rec.deletions {
+        let Some(r) = store::get_any(c, id).map_err(db_err)? else { continue };
+        if is_local(c, &r).map_err(db_err)? {
+            continue;
+        }
+        let unit = own_unit(c, &r, &ws).map_err(db_err)?;
+        let v = if *on { json!({ "r": [], "ids": batch }) } else { json!({ "r": [] }) };
+        out.push((unit, Some(id.clone()), if *on { "delete" } else { "undelete" }, content(v)));
+    }
+    for (unit, root, ids) in &rec.purges {
+        // §13.3: what the journal held about them goes; the hashes stay, so the chains still hold.
+        let mut st = c.prepare_cached("UPDATE journal SET data = ?2, packed = 0 WHERE rid = ?1").map_err(db_err)?;
+        for id in ids {
+            st.execute(params![id, fmt::PURGED.as_bytes()]).map_err(db_err)?;
+        }
+        out.push((unit.clone(), Some(root.clone()), "purge", content(json!({ "ids": ids }))));
+    }
+    for (unit, rid, what, data) in rec.aux {
+        out.push((unit, rid, "aux", content(json!({ "what": what, "data": data }))));
+    }
+    if out.is_empty() {
+        return Ok(());
+    }
+    let by = by_of(cx.actor, &st.device, cx.source.borrow().as_deref());
+    // §6.2: which device this writer is on (the first entry, and again when this device gets a person's id).
+    let device = by["device"].as_str().unwrap_or_default().to_string();
+    let known: Option<String> =
+        c.prepare_cached("SELECT device FROM writers WHERE writer = ?1").map_err(db_err)?.query_row([&st.writer], |r| r.get(0)).optional().map_err(db_err)?;
+    if known.as_deref() != Some(device.as_str()) {
+        c.execute(
+            "INSERT INTO writers (writer, device, since) VALUES (?1, ?2, ?3) ON CONFLICT(writer) DO UPDATE SET device = excluded.device",
+            params![st.writer, device, cx.at],
+        )
+        .map_err(db_err)?;
+        out.insert(0, (ws.clone(), None, "aux", content(json!({ "what": "writer", "data": { "writer": st.writer, "device": device } }))));
+    }
+    let commit = crate::util::new_id();
+    for (unit, rid, op, body) in out {
+        append(c, st, &unit, rid.as_deref(), op, body, &by, &commit, cx.at)?;
+    }
+    st.save_clock(cx.at, false);
+    Ok(())
+}
+
+/// `by` of an entry (§9.4): the person and device apart from the actor.
+fn by_of(actor: &Actor, device: &str, via: Option<&str>) -> Value {
+    let (person, device, actor) = match actor {
+        Actor::Person { who } => {
+            let (root, dev) = who.split_once('/').unwrap_or((who.as_str(), device));
+            (root.to_string(), dev.to_string(), "user".to_string())
+        }
+        other => (String::new(), device.to_string(), other.as_text()),
+    };
+    let mut by = json!({ "person": person, "device": device, "actor": actor });
+    if let Some(v) = via {
+        by["via"] = json!(v);
+    }
+    by
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append(c: &Connection, st: &mut State, unit: &str, rid: Option<&str>, op: &str, body: Map<String, Value>, by: &Value, commit: &str, at: i64) -> KResult<()> {
+    let last: Option<(i64, String)> = c
+        .prepare_cached("SELECT seq, hash FROM journal WHERE unit = ?1 AND writer = ?2 ORDER BY seq DESC LIMIT 1")
+        .map_err(db_err)?
+        .query_row(params![unit, st.writer], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+        .map_err(db_err)?;
+    let (seq, prev) = last.map(|(s, h)| (s + 1, h)).unwrap_or((1, String::new()));
+    let ts = st.clock.tick(at.max(0) as u64);
+    let mut e = body;
+    e.insert("f".into(), json!(fmt::FORMAT));
+    e.insert("unit".into(), json!(unit));
+    e.insert("w".into(), json!(st.writer));
+    e.insert("n".into(), json!(seq));
+    e.insert("ts".into(), json!(ts));
+    e.insert("prev".into(), json!(prev));
+    e.insert("commit".into(), json!(commit));
+    e.insert("by".into(), by.clone());
+    e.insert("op".into(), json!(op));
+    if let Some(id) = rid {
+        e.insert("id".into(), json!(id));
+    }
+    let hash = fmt::hash(&e);
+    e.insert("hash".into(), json!(hash));
+    let (data, packed) = fmt::pack(&fmt::canonical(&Value::Object(e)));
+    c.prepare_cached(
+        "INSERT INTO journal (unit, writer, seq, ts, op, rid, f, data, packed, prev, hash) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+    )
+    .map_err(db_err)?
+    .execute(params![unit, st.writer, seq, ts, op, rid, fmt::FORMAT as i64, data, packed, prev, hash])
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// The entries of the journal, oldest first per (unit, writer) (tests, and taking them out in stage 5).
+pub fn entries(c: &Connection) -> rusqlite::Result<Vec<Value>> {
+    let mut st = c.prepare("SELECT data, packed FROM journal ORDER BY ts, unit, writer, seq")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, bool>(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (data, packed) = row?;
+        let text = fmt::unpack(&data, packed).unwrap_or_default();
+        out.push(serde_json::from_str(&text).unwrap_or(Value::Null));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps_sort_as_text_and_never_go_back() {
+        let mut c = Clock::new("w1", None);
+        let a = c.tick(1_000);
+        let b = c.tick(1_000);
+        // The computer's time goes back: the clock does not.
+        let d = c.tick(900);
+        let e = c.tick(2_000);
+        assert!(a < b && b < d && d < e, "{a} {b} {d} {e}");
+        assert_eq!(parse_ts(&a), Some((1_000, 0)));
+        assert_eq!(parse_ts(&d), Some((1_000, 2)));
+        assert_eq!(parse_ts(&e), Some((2_000, 0)));
+        assert!(a.ends_with("-w1") && a.len() == 16 + 3);
+        assert_eq!(parse_ts("0"), Some((0, 0)));
+        assert_eq!(parse_ts("nonsense"), None);
+    }
+
+    #[test]
+    fn many_writes_in_one_millisecond_carry_into_the_next() {
+        let mut c = Clock::new("w", None);
+        let mut last = c.tick(5);
+        for _ in 0..70_000 {
+            let t = c.tick(5);
+            assert!(t > last);
+            last = t;
+        }
+        assert_eq!(parse_ts(&last).unwrap().0, 6, "past ffff the milliseconds go on");
+    }
+
+    #[test]
+    fn a_seen_timestamp_far_ahead_moves_the_clock_and_the_last_one_starts_it() {
+        let mut c = Clock::new("w", None);
+        c.tick(1_000);
+        let far = format!("{:012x}{:04x}-other", 9_000_000u64, 7);
+        c.observe(&far, 1_000);
+        let next = c.tick(1_000);
+        assert!(next.as_str() > far.as_str());
+        assert_eq!(parse_ts(&next), Some((9_000_000, 8)));
+        // Opening again starts from the journal's largest timestamp.
+        let again = Clock::new("w", Some(&next)).tick(1_000);
+        assert!(again > next);
+    }
+}

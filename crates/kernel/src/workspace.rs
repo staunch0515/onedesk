@@ -41,6 +41,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("0024_search_plain_delete", include_str!("../migrations/0024_search_plain_delete.sql")),
     ("0025_order_keys", include_str!("../migrations/0025_order_keys.sql")),
     ("0026_units", include_str!("../migrations/0026_units.sql")),
+    ("0027_journal", include_str!("../migrations/0027_journal.sql")),
 ];
 
 /// `workspace.json`: what can be known about a workspace without opening its database. The kernel writes it
@@ -58,6 +59,12 @@ pub struct WorkspaceFile {
     /// the rest of the file stays usable.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "window_or_none")]
     pub window: Option<WindowBounds>,
+    /// Stage 4 §6.2: this copy's writer (本库号), and the last journal timestamp it gave (§6.3: a database whose journal
+    /// ends before it went back, e.g. restored from a backup). Written by the kernel; older versions ignore them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<String>,
 }
 
 /// Position and size of a window, in logical pixels.
@@ -100,6 +107,9 @@ pub struct Workspace {
     pub dir: PathBuf,
     pub id: String,
     pub name: String,
+    /// Stage 4 §6: this copy's writer, and why it is new (`first`, `restored`, `replaced`; `None` = it was already).
+    pub writer: String,
+    pub writer_new: Option<&'static str>,
     /// The day's startup snapshot when it runs after opening (stage 4 §17.1); `None` once waited for or when it
     /// was taken before migrations.
     backup: std::sync::Mutex<Option<BackupThread>>,
@@ -139,6 +149,20 @@ pub fn read_info(dir: &Path) -> Option<WorkspaceFile> {
         info.name = info.name.chars().take(MAX_NAME_CHARS).collect();
     }
     Some(info).filter(|i| !i.name.is_empty())
+}
+
+/// Stage 4 §6.3: notes this copy's writer and last journal timestamp in `workspace.json`, keeping the rest of the file
+/// (the main process writes the name and the window into it). Best effort: a missed write only means a restore from a
+/// backup may go unnoticed, and a replaced database is still noticed by its writer.
+pub fn write_clock(path: &Path, writer: &str, clock: &str) {
+    let Some(dir) = path.parent() else { return };
+    let Some(mut info) = read_info(dir) else { return };
+    info.writer = Some(writer.to_string());
+    info.clock = Some(clock.to_string());
+    let tmp = dir.join(".workspace.json.clock.tmp");
+    if std::fs::write(&tmp, serde_json::to_vec_pretty(&info).expect("serializes")).and_then(|_| std::fs::rename(&tmp, path)).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 fn configure(conn: &Connection) -> rusqlite::Result<()> {
@@ -210,7 +234,22 @@ impl Workspace {
             .or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "workspace".into());
         let window = file.as_ref().and_then(|f| f.window);
-        let info = WorkspaceFile { id: id.clone(), name: name.clone(), last_opened_at: crate::util::now_ms(), window };
+        let opened = crate::journal::writer_on_open(
+            &conn,
+            file.as_ref().and_then(|f| f.writer.as_deref()),
+            file.as_ref().and_then(|f| f.clock.as_deref()),
+            crate::util::now_ms(),
+        )
+        .map_err(|e| format!("writer: {e}"))?;
+        let clock = crate::journal::last_ts(&conn).map_err(|e| e.to_string())?;
+        let info = WorkspaceFile {
+            id: id.clone(),
+            name: name.clone(),
+            last_opened_at: crate::util::now_ms(),
+            window,
+            writer: Some(opened.writer.clone()),
+            clock,
+        };
         let tmp = dir.join(".workspace.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&info).expect("serializes"))
             .and_then(|_| std::fs::rename(&tmp, dir.join(INFO_FILE)))
@@ -225,7 +264,10 @@ impl Workspace {
                 made
             })
         });
-        Ok((Workspace { dir: dir.to_path_buf(), id, name, backup: std::sync::Mutex::new(backup) }, conn))
+        Ok((
+            Workspace { dir: dir.to_path_buf(), id, name, writer: opened.writer, writer_new: opened.new, backup: std::sync::Mutex::new(backup) },
+            conn,
+        ))
     }
 
     /// The current name: `workspace.json` is re-read because the main process renames a workspace by rewriting
@@ -363,7 +405,7 @@ mod tests {
         migrate(&mut conn).unwrap();
         let v: String = conn.query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0)).unwrap();
         assert_eq!(v, MIGRATIONS.len().to_string());
-        for t in ["resources", "revisions", "audit", "resource_meta", "plugin_storage", "ui_state", "outbox", "meta"] {
+        for t in ["resources", "revisions", "audit", "resource_meta", "plugin_storage", "ui_state", "journal", "meta"] {
             let n: i64 = conn
                 .query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1", [t], |r| r.get(0))
                 .unwrap();
@@ -409,7 +451,7 @@ mod tests {
         // Without a window the file has no such key (as before).
         assert!(!std::fs::read_to_string(&info).unwrap().contains("window"));
         let bounds = WindowBounds { x: 10.0, y: 20.5, width: 1200.0, height: 800.0 };
-        let f = WorkspaceFile { id: ws.id.clone(), name: "Work".into(), last_opened_at: 1, window: Some(bounds) };
+        let f = WorkspaceFile { id: ws.id.clone(), name: "Work".into(), last_opened_at: 1, window: Some(bounds), writer: None, clock: None };
         std::fs::write(&info, serde_json::to_vec_pretty(&f).unwrap()).unwrap();
         let (again, conn) = Workspace::open(&ws_dir).unwrap();
         drop(conn);
@@ -431,7 +473,7 @@ mod tests {
         drop(conn);
         let info = ws_dir.join(INFO_FILE);
         let write = |name: &str| {
-            let f = WorkspaceFile { id: ws.id.clone(), name: name.into(), last_opened_at: 0, window: None };
+            let f = WorkspaceFile { id: ws.id.clone(), name: name.into(), last_opened_at: 0, window: None, writer: None, clock: None };
             std::fs::write(&info, serde_json::to_vec(&f).unwrap()).unwrap();
         };
         write("Fine");
@@ -440,7 +482,7 @@ mod tests {
         write(&"名".repeat(150));
         assert_eq!(read_info(&ws_dir).unwrap().name, "名".repeat(MAX_NAME_CHARS));
         // Too large: not read, the name read at opening stays.
-        let mut big = serde_json::to_vec(&WorkspaceFile { id: ws.id.clone(), name: "Big".into(), last_opened_at: 0, window: None }).unwrap();
+        let mut big = serde_json::to_vec(&WorkspaceFile { id: ws.id.clone(), name: "Big".into(), last_opened_at: 0, window: None, writer: None, clock: None }).unwrap();
         big.extend(std::iter::repeat_n(b' ', MAX_INFO_BYTES as usize));
         std::fs::write(&info, &big).unwrap();
         assert!(read_info(&ws_dir).is_none());

@@ -48,6 +48,7 @@ mod subtree;
 pub mod network;
 pub mod secrets;
 mod versions;
+pub mod journal;
 pub mod order_key;
 pub mod units;
 pub mod pipeline;

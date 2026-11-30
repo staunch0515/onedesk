@@ -275,7 +275,47 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         fill_after_1_1_0(&conn, k, &s);
     }
     migrate(written_at, k);
+    if k >= 27 {
+        fill_journal(&conn, &s);
+    }
     s
+}
+
+/// 0027 (stage 4 §9): a journal as an app of that version writes it: one writer, a creation and a change of the
+/// refund item, chained; another device's progress and an entry waiting for what it refers to.
+fn fill_journal(conn: &Connection, s: &Sample) {
+    use onedesk_formats::journal as fmt;
+    let writer = "5a3c9e01d2b4f687";
+    conn.execute("INSERT INTO meta (key, value) VALUES ('journal.writer', ?1)", [writer]).unwrap();
+    conn.execute("INSERT INTO writers (writer, device, since) VALUES (?1, 'local-0011223344556677', ?2)", params![writer, at(50, 0)]).unwrap();
+    let mut prev = String::new();
+    for (n, op, body) in [
+        (1, "create", json!({ "kind": "test.alpha:item", "tree": "resources", "unitRoot": false, "pluginVersion": "0.1.0",
+                              "fields": { "name": { "v": "退款流程说明", "r": [] } }, "place": { "parent": null, "ord": "c002" } })),
+        (2, "set", json!({ "fields": { "body.text": { "v": "改过的退款流程", "r": [] } } })),
+    ] {
+        let ts = format!("{:012x}0000-{writer}", at(50, n));
+        let mut e = body.as_object().unwrap().clone();
+        for (k, v) in [("f", json!(1)), ("unit", json!(WORKSPACE_ID)), ("w", json!(writer)), ("n", json!(n)), ("ts", json!(ts)), ("prev", json!(prev)),
+                       ("commit", json!(format!("c{n}"))), ("op", json!(op)), ("id", json!(s.item_refund)),
+                       ("by", json!({ "person": "", "device": "local-0011223344556677", "actor": "user" }))] {
+            e.insert(k.into(), v);
+        }
+        let hash = fmt::hash(&e);
+        e.insert("hash".into(), json!(hash));
+        conn.execute(
+            "INSERT INTO journal (unit, writer, seq, ts, op, rid, f, data, packed, prev, hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, 0, ?8, ?9)",
+            params![WORKSPACE_ID, writer, n, ts, op, s.item_refund, fmt::canonical(&Value::Object(e)).into_bytes(), prev, hash],
+        )
+        .unwrap();
+        prev = hash;
+    }
+    conn.execute("INSERT INTO journal_seen (unit, writer, upto) VALUES (?1, '77aa00bb11cc22dd', 4)", [WORKSPACE_ID]).unwrap();
+    conn.execute(
+        "INSERT INTO journal_waiting (unit, writer, seq, reason, data, packed, since) VALUES (?1, '77aa00bb11cc22dd', 6, 'missingParent', X'7B7D', 0, ?2)",
+        params![WORKSPACE_ID, at(51, 0)],
+    )
+    .unwrap();
 }
 
 /// The last version whose `resources` has the `pos` column (0025 replaces it by order keys).

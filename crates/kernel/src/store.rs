@@ -223,6 +223,24 @@ pub fn ancestors(conn: &Connection, row: &Row) -> rusqlite::Result<Vec<Row>> {
 }
 
 /// Live descendants of `id`, breadth first.
+/// Every row below `id`, deleted ones too (stage 4 §8.3: what moves with it to another unit).
+pub fn descendants_all(conn: &Connection, id: &str) -> rusqlite::Result<Vec<Row>> {
+    let mut out = Vec::new();
+    let mut queue = vec![id.to_string()];
+    let mut seen = std::collections::HashSet::from([id.to_string()]);
+    let mut st = conn.prepare_cached(&format!("SELECT {COLUMNS} FROM resources WHERE parent_id = ?1 ORDER BY ord, id"))?;
+    while let Some(p) = queue.pop() {
+        for r in st.query_map([&p], from_row)? {
+            let r = r?;
+            if seen.insert(r.id.clone()) {
+                queue.push(r.id.clone());
+                out.push(r);
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub fn descendants(conn: &Connection, id: &str) -> rusqlite::Result<Vec<Row>> {
     let mut out = Vec::new();
     let mut queue = vec![id.to_string()];

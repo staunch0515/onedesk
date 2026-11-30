@@ -276,7 +276,11 @@ impl Kernel {
             eprintln!("onedesk: plugin package {} not loaded: {} ({})", r.path.display(), r.reason, r.detail);
         }
         let rules: crate::pipeline::SharedRules = Arc::new(std::sync::RwLock::new(registry.rules()));
-        let pipeline = Pipeline::start(conn, rules.clone());
+        // Stage 4 §6: this copy's writer and this computer's id for the journal.
+        let device = crate::journal::local_device(&conn, cfg.identity_dir.as_deref());
+        let journal = crate::journal::State::new(&conn, ws.writer.clone(), device, Some(ws.dir.join(crate::workspace::INFO_FILE)))
+            .map_err(|e| format!("journal: {e}"))?;
+        let pipeline = Pipeline::start(conn, rules.clone(), journal);
         let (events, _) = broadcast::channel(1024);
         let inner = Arc::new_cyclic(|me| Inner {
             ws,

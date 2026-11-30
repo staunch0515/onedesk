@@ -188,7 +188,8 @@ pub fn exists(conn: &Connection, blob: &str) -> rusqlite::Result<bool> {
 
 /// Records what `row` refers to now. An attachment field must name a stored image blob (else `invalid/unknownBlob`);
 /// a `blob:` in text that is not stored is only text. At most `MAX_PER_RESOURCE`.
-pub fn record(conn: &Connection, rule: &KindRule, row: &Row) -> KResult<()> {
+/// Returns the files it did not use before.
+pub fn record(conn: &Connection, rule: &KindRule, row: &Row) -> KResult<Vec<String>> {
     let (fields, texts) = uses_of(rule, row);
     let mut all: BTreeSet<String> = BTreeSet::new();
     for b in fields {
@@ -206,10 +207,18 @@ pub fn record(conn: &Connection, rule: &KindRule, row: &Row) -> KResult<()> {
         return Err(err_p(ErrorCode::Invalid, &[("reason", "tooManyBlobs")]));
     }
     let mut st = conn.prepare_cached("INSERT OR IGNORE INTO blob_uses (resource_id, hash) VALUES (?1, ?2)").map_err(db_err)?;
+    let mut added = Vec::new();
     for b in all {
-        st.execute(params![row.id, b]).map_err(db_err)?;
+        if st.execute(params![row.id, b]).map_err(db_err)? > 0 {
+            added.push(b);
+        }
     }
-    Ok(())
+    Ok(added)
+}
+
+/// Type and size of a blob, for the journal (stage 4 §9.3, `aux blob`).
+pub fn describe(conn: &Connection, hash: &str) -> rusqlite::Result<Option<(String, i64)>> {
+    conn.prepare_cached("SELECT type, size FROM blobs WHERE hash = ?1")?.query_row([hash], |r| Ok((r.get(0)?, r.get(1)?))).optional()
 }
 
 pub fn used_by(conn: &Connection, resource: &str, blob: &str) -> rusqlite::Result<bool> {

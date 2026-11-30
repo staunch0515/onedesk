@@ -1063,6 +1063,7 @@ impl Tx<'_> {
             )
             .map_err(crate::pipeline::db_err)?;
         for s in &pkg.sealed {
+            self.aux_of(&s.resource, "sealed", json!({ "field": s.field, "salt": s.salt, "hashes": s.hashes }))?;
             self.tx
                 .execute(
                     "INSERT INTO sealed (resource_id, field, salt, hashes) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(resource_id, field) DO UPDATE SET salt = excluded.salt, hashes = excluded.hashes",
@@ -1079,7 +1080,12 @@ impl Tx<'_> {
                  publisher_key = COALESCE(excluded.publisher_key, copies.publisher_key)",
                 params![pkg.root, pkg.publisher, pkg.publisher_name, pkg.title, pkg.edition, pkg.printing, pkg.variant, pkg.published_at, self.at, pkg.publisher_key],
             )
-            .map_err(crate::pipeline::db_err)?; }
+            .map_err(crate::pipeline::db_err)?;
+            self.aux_of(&pkg.root, "copy", json!({
+                "root": pkg.root, "publisher": pkg.publisher, "publisherName": pkg.publisher_name, "title": pkg.title, "edition": pkg.edition,
+                "printing": pkg.printing, "variant": pkg.variant, "publishedAt": pkg.published_at, "publisherKey": pkg.publisher_key,
+            }))?;
+        }
         self.audit("package.import", &pkg.root, &json!({ "title": pkg.title, "edition": pkg.edition, "printing": pkg.printing, "variant": pkg.variant, "created": created, "updated": updated, "removed": removed }))?;
         Ok(Outcome {
             id: Some(pkg.root.clone()),

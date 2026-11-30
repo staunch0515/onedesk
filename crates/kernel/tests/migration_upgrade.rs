@@ -128,6 +128,16 @@ fn expected(k: usize, mut before: BTreeMap<String, Table>, s: &Sample) -> BTreeM
             });
         }
     }
+    // 0027 (stage 4 §15): `outbox` was never used and is gone.
+    before.remove("outbox");
+    // `writers.device` is this computer's id once it writes (stage 4 §6.2): the sample's is another computer's.
+    if let Some(w) = before.get_mut("writers") {
+        let i = w.cols.iter().position(|c| c == "device").unwrap();
+        w.cols.remove(i);
+        w.rows.iter_mut().for_each(|r| {
+            r.remove(i);
+        });
+    }
     // Kernel-design §8: a run that was going when the app stopped is ended at the next start (checked on its own).
     if let Some(runs) = before.get_mut("runs") {
         runs.rows.retain(|r| r[0] != Sql::Text(s.run_running.clone()));
@@ -727,6 +737,27 @@ async fn migration_0026_puts_every_old_row_in_the_workspace_unit() {
     let new = item(&u.c, "升级后新建", "x").await;
     let unit: String = db.query_row("SELECT unit FROM resources WHERE id = ?1", [&new], |r| r.get(0)).unwrap();
     assert_eq!(unit, WORKSPACE_ID);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0027_starts_an_empty_journal_and_the_next_change_opens_the_chain() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let db = u.db();
+    assert!(!has_table(&db, "outbox"));
+    for t in ["journal", "journal_seen", "journal_waiting", "writers"] {
+        assert!(has_table(&db, t), "{t}");
+    }
+    // Nothing is written for what was there before (stage 4 §15: it is the opening balance).
+    let before = onedesk_kernel::journal::entries(&db).unwrap();
+    assert!(before.iter().all(|e| e["id"] != u.s.item_query.as_str()), "{before:?}");
+    u.c.ok("page.save", json!({ "target": format!("resource:{}", u.s.item_query), "changes": { "body.text": "升级后改" } })).await;
+    let after = onedesk_kernel::journal::entries(&db).unwrap();
+    let mine: Vec<&Value> = after.iter().filter(|e| e["id"] == u.s.item_query.as_str()).collect();
+    assert_eq!(mine.len(), 1);
+    assert_eq!((mine[0]["op"].as_str(), mine[0]["fields"]["body.text"]["v"].as_str()), (Some("set"), Some("升级后改")));
+    // The first entry of this writer in the workspace unit has no `prev`.
+    let first = after.iter().find(|e| e["unit"] == WORKSPACE_ID && e["n"] == 1).unwrap();
+    assert_eq!(first["prev"], "");
 }
 
 /* ------------------------------------------------------------------ every version, with data */

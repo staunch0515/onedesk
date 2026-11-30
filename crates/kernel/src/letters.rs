@@ -189,6 +189,9 @@ impl Tx<'_> {
                 )
                 .map_err(crate::pipeline::db_err)?;
         }
+        for s in &plan.sealed {
+            self.aux_of(&s.resource, "sealed", json!({ "field": s.field, "salt": s.salt, "hashes": s.hashes }))?;
+        }
         let pages = json!(plan.pages);
         let m = &plan.meta;
         self.tx
@@ -197,6 +200,10 @@ impl Tx<'_> {
                 params![m.id, plan.root, plan.from_key, plan.from_name, m.subject, m.comment, m.due, json!(m.to).to_string(), json!(m.tasks).to_string(), pages.to_string(), self.at],
             )
             .map_err(crate::pipeline::db_err)?;
+        self.aux_of(&plan.root, "letter", json!({
+            "id": m.id, "dir": "in", "resource": plan.root, "peerKey": plan.from_key, "peerName": plan.from_name, "subject": m.subject,
+            "comment": m.comment, "due": m.due, "to": m.to, "tasks": m.tasks, "pages": plan.pages, "at": self.at,
+        }))?;
         self.audit("letter.receive", &plan.root, &json!({ "letter": m.id, "from": crate::identity::fingerprint(&plan.from_key), "pages": rows_out.len() - 1 }))?;
         Ok(Outcome { id: Some(plan.root.clone()), changed: true, rows: rows_out, ..Default::default() })
     }
@@ -611,6 +618,12 @@ struct Checked {
     info: Value,
     refused: Option<String>,
     places: Vec<String>,
+}
+
+/// A `letters` row as a journal side record (stage 4 §9.3, `aux letter`).
+pub fn letter_json(l: &LetterRow) -> Value {
+    json!({ "id": l.id, "dir": l.dir, "resource": l.resource_id, "peerKey": l.peer_key, "peerName": l.peer_name, "subject": l.subject,
+            "comment": l.comment, "due": l.due, "to": l.to, "tasks": l.tasks, "pages": l.pages, "at": l.at })
 }
 
 /// The `letters` row (`op`: what it is audited as).

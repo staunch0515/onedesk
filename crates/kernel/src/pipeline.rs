@@ -400,13 +400,13 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    pub fn start(conn: Connection, rules: SharedRules) -> Pipeline {
+    pub fn start(conn: Connection, rules: SharedRules, journal: crate::journal::State) -> Pipeline {
         let (tx, rx) = mpsc::channel::<Job>();
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("onedesk-writer".into())
             .spawn(move || {
-                let mut w = Writer { conn, rules };
+                let mut w = Writer { conn, rules, journal };
                 // D273 default nodes and the search index, before any request (actor `core`).
                 if let Err(e) = w.run(&Actor::Core, Command::Startup) {
                     eprintln!("onedesk: startup command failed: {e:?}");
@@ -414,6 +414,7 @@ impl Pipeline {
                 let _ = ready_tx.send(());
                 while let Ok((actor, cmd, reply)) = rx.recv() {
                     let out = w.run(&actor, cmd);
+
                     match reply {
                         Reply::Async(r) => {
                             let _ = r.send(out);
@@ -423,6 +424,8 @@ impl Pipeline {
                         }
                     }
                 }
+                // Stage 4 §6.3: the last timestamp, for noticing a restored database at the next opening.
+                w.journal.save_clock(now_ms(), true);
             })
             .expect("spawn writer thread");
         // Readers use their own connection: they must not run before the startup command committed.
@@ -480,6 +483,7 @@ impl Drop for Pipeline {
 struct Writer {
     conn: Connection,
     rules: SharedRules,
+    journal: crate::journal::State,
 }
 
 /// Kind rules of every installed plugin version; replaced when the plugins folder is read again.
@@ -544,7 +548,7 @@ impl Writer {
         }
         let tx = self.conn.transaction().map_err(db_err)?;
         let mut out = {
-            let mut cx = Tx { tx: &tx, actor, rules: &rules, at: now_ms(), touched: Default::default(), source: Default::default() };
+            let mut cx = Tx { tx: &tx, actor, rules: &rules, at: now_ms(), touched: Default::default(), source: Default::default(), journal: Default::default() };
             // D327: `protection.readonly` of the workspace configuration refuses every content write.
             if blocked_by_readonly(&cmd) {
                 crate::policy::check(&tx, crate::policy::READONLY, None)?;
@@ -682,6 +686,8 @@ impl Writer {
                     } else {
                         cx.tx.execute("DELETE FROM secret_names WHERE name = ?1", [&name]).map_err(db_err)?;
                     }
+                    // Stage 4 §14.1: only the name (the value stays in this computer's keychain).
+                    cx.aux_workspace(None, "secretName", json!({ "name": name, "present": present }))?;
                     if audit {
                         cx.audit(if present { "secrets.set" } else { "secrets.delete" }, &name, &json!({}))?;
                     }
@@ -746,21 +752,35 @@ impl Writer {
                 Command::ReceiveLetter(plan) => cx.receive_letter(*plan)?,
                 Command::Letter { row, op, path } => {
                     crate::letters::write_letter(cx.tx, &row).map_err(db_err)?;
+                    cx.aux_of(&row.resource_id, "letter", crate::letters::letter_json(&row))?;
                     cx.audit(&op, &row.resource_id, &json!({ "letter": row.id, "to": row.to.len(), "pages": row.pages.len(), "path": path }))?;
                     Outcome { changed: true, ..Default::default() }
                 }
                 Command::Reply { letter, from_key, from_name, payload } => {
                     crate::letters::write_reply(cx.tx, &letter, &from_key, &from_name, &payload, cx.at).map_err(db_err)?;
+                    let data = json!({ "letter": letter, "fromKey": from_key, "fromName": from_name, "at": cx.at, "payload": payload });
+                    let of: Option<String> = cx
+                        .tx
+                        .query_row("SELECT resource_id FROM letters WHERE id = ?1 LIMIT 1", [&letter], |r| r.get(0))
+                        .optional()
+                        .map_err(db_err)?;
+                    match of {
+                        Some(rid) => cx.aux_of(&rid, "reply", data)?,
+                        None => cx.aux_workspace(None, "reply", data)?,
+                    }
                     cx.audit("letter.replied", &letter, &json!({ "from": crate::identity::fingerprint(&from_key) }))?;
                     Outcome { changed: true, ..Default::default() }
                 }
                 Command::Owner { root, root_key } => {
                     crate::identity::write_owner(cx.tx, &root, &root_key, cx.at).map_err(db_err)?;
+                    cx.aux_workspace(None, "owner", json!({ "root": root, "rootKey": root_key, "since": cx.at }))?;
                     cx.audit("workspace.owner", "owner", &json!({ "root": root }))?;
                     Outcome { changed: true, ..Default::default() }
                 }
                 Command::UiSet { .. } => unreachable!("handled above"),
             };
+            // Stage 4 §9.1: the journal entries of what changed, in this same transaction.
+            crate::journal::flush(&cx, &mut self.journal)?;
             let touched = std::mem::take(&mut *cx.touched.borrow_mut());
             (out, touched)
         };
@@ -864,6 +884,8 @@ pub(crate) struct Tx<'a> {
     pub touched: std::cell::RefCell<BTreeSet<String>>,
     /// D487 §29: what the revisions written now come from (`proposal:<id>`), kept in `revisions.commit_ref`.
     pub source: std::cell::RefCell<Option<String>>,
+    /// Stage 4 §9.1: what this transaction changed, for the journal.
+    pub journal: std::cell::RefCell<crate::journal::Recorder>,
 }
 
 impl Tx<'_> {
@@ -873,7 +895,14 @@ impl Tx<'_> {
             let t = crate::refs::update(self.tx, rule, row, changed).map_err(db_err)?;
             self.touched.borrow_mut().extend(t);
             // D484 §16: the files it refers to now (kept for its history too).
-            crate::blobs::record(self.tx, rule, row)?;
+            for b in crate::blobs::record(self.tx, rule, row)? {
+                // Stage 4 §9.3: which file, so another device can fetch it (stage 5).
+                if let Some((ty, size)) = crate::blobs::describe(self.tx, &b).map_err(db_err)? {
+                    if !crate::journal::is_local(self.tx, row).map_err(db_err)? {
+                        self.aux_of(&row.id, "blob", json!({ "hash": b, "type": ty, "size": size }))?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -941,6 +970,20 @@ impl Tx<'_> {
         }
     }
 
+    /// Stage 4 §9.1: a side record in the workspace unit (favourites, secret names, the owner, writers).
+    pub(crate) fn aux_workspace(&self, rid: Option<&str>, what: &str, data: Value) -> KResult<()> {
+        let ws = crate::units::workspace_unit(self.tx).map_err(db_err)?;
+        self.journal.borrow_mut().aux(ws, rid, what, data);
+        Ok(())
+    }
+
+    /// Stage 4 §9.1: a side record about resource `rid`, in its unit (stamps, copies, letters, files it uses).
+    pub(crate) fn aux_of(&self, rid: &str, what: &str, data: Value) -> KResult<()> {
+        let unit = crate::units::unit_of(self.tx, rid).map_err(db_err)?;
+        self.journal.borrow_mut().aux(unit, Some(rid), what, data);
+        Ok(())
+    }
+
     /// Stage 4 §8.1: whether a resource of `kind` made now is the root of a sync unit.
     pub(crate) fn unit_root_of(&self, kind: &str) -> bool {
         self.rules.get(kind).is_some_and(|r| r.unit)
@@ -960,6 +1003,7 @@ impl Tx<'_> {
     }
 
     pub(crate) fn insert(&self, r: &Row) -> KResult<()> {
+        self.journal.borrow_mut().touch(self.tx, &r.id, true).map_err(db_err)?;
         self.tx.prepare_cached(&format!(
                     "INSERT INTO resources ({}, unit) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
                     store::COLUMNS
@@ -1021,6 +1065,7 @@ impl Tx<'_> {
     }
 
     pub(crate) fn save(&self, r: &Row) -> KResult<()> {
+        self.journal.borrow_mut().touch(self.tx, &r.id, false).map_err(db_err)?;
         // Stage 4 §8: a new parent may mean a new unit for it and what is below it.
         let parent: Option<String> =
             self.tx.prepare_cached("SELECT parent_id FROM resources WHERE id = ?1").map_err(db_err)?.query_row([&r.id], |x| x.get(0)).map_err(db_err)?;
@@ -1418,6 +1463,7 @@ impl Tx<'_> {
                         if s.id == row.id {
                             row.ord = k;
                         } else if s.ord != k {
+                            self.journal.borrow_mut().touch(self.tx, &s.id, false).map_err(db_err)?;
                             self.tx.execute("UPDATE resources SET ord = ?2 WHERE id = ?1", params![s.id, k]).map_err(db_err)?;
                         }
                     }
@@ -1664,6 +1710,9 @@ impl Tx<'_> {
             self.revision(r, "undelete", &fields)?;
             self.touch_ends(&r.id)?;
         }
+        for r in batch.iter().filter(|r| !r.parent_id.as_ref().is_some_and(|p| ids.contains(p))) {
+            self.journal.borrow_mut().deleted(&r.id, false, vec![]);
+        }
         for r in &batch {
             self.connect_name(r)?;
         }
@@ -1703,6 +1752,9 @@ impl Tx<'_> {
             }
         }
         drop(st);
+        // Stage 4 §13.2: the journal says which ids went (and blanks what it held about them, §13.3).
+        let unit = crate::units::unit_of(self.tx, id).map_err(db_err)?;
+        self.journal.borrow_mut().purged(unit, id, doomed.iter().map(|r| r.id.clone()).collect());
         for r in &doomed {
             // §10: its own references go; references to it stay, without a target ("missing").
             self.touch_ends(&r.id)?;
@@ -1753,9 +1805,14 @@ impl Tx<'_> {
             .execute("INSERT INTO resource_meta (resource_id) VALUES (?1) ON CONFLICT(resource_id) DO NOTHING", [id])
             .map_err(db_err)?;
         if let Some(f) = favorite {
-            self.tx
-                .execute("UPDATE resource_meta SET favorite = ?2 WHERE resource_id = ?1", params![id, i64::from(f)])
+            let n = self
+                .tx
+                .execute("UPDATE resource_meta SET favorite = ?2 WHERE resource_id = ?1 AND favorite IS NOT ?2", params![id, i64::from(f)])
                 .map_err(db_err)?;
+            // Stage 4 §8.2: favourites are this person's, in the workspace unit.
+            if n > 0 {
+                self.aux_workspace(Some(id), "favorite", json!({ "id": id, "on": f }))?;
+            }
         }
         if touch {
             self.tx
@@ -2261,6 +2318,8 @@ impl Tx<'_> {
             self.touch_ends(&r.id)?;
         }
         let ids: Vec<&str> = batch.iter().map(|r| r.id.as_str()).collect();
+        // Stage 4 §13.1: only the root of the batch has its deletion register set.
+        self.journal.borrow_mut().deleted(id, true, ids.iter().map(|s| s.to_string()).collect());
         self.audit("resource.delete", id, &json!({ "batch": batch_id, "count": ids.len(), "ids": ids }))?;
         Ok(Outcome { id: Some(id.to_string()), changed: true, rows: batch, ..Default::default() })
     }
