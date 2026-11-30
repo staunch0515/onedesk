@@ -2,15 +2,24 @@
 
 use std::path::{Path, PathBuf};
 
-/// `ONEDESK_DATA_DIR` wins; otherwise `~/Library/Application Support/onedesk/` for release
+/// `ONEDESK_DATA_DIR` wins; otherwise `~/Library/Application Support/onedesk/` (macOS; see `system_data_dir`) for release
 /// builds and `…/onedesk-dev/` for debug builds. A first-version `onedesk.db` in it is never touched or moved (D403).
 pub fn default_data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("ONEDESK_DATA_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
     }
+    system_data_dir(if cfg!(debug_assertions) { "onedesk-dev" } else { "onedesk" })
+}
+
+/// The system's folder for an application's data, `name` under it: `~/Library/Application Support/` on macOS,
+/// `$XDG_DATA_HOME` (else `~/.local/share/`) elsewhere (Linux).
+pub fn system_data_dir(name: &str) -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-    let name = if cfg!(debug_assertions) { "onedesk-dev" } else { "onedesk" };
-    home.join("Library").join("Application Support").join(name)
+    if cfg!(target_os = "macos") {
+        return home.join("Library").join("Application Support").join(name);
+    }
+    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|d| d.is_absolute()).unwrap_or_else(|| home.join(".local").join("share"));
+    base.join(name)
 }
 
 /// The folder every installation starts with (and where the first-version database is moved to).

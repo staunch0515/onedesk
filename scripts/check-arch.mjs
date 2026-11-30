@@ -143,7 +143,7 @@ for (const f of walk(wb, /\.(ts|tsx)$/)) {
 for (const crate of ["host", "kernel", "worker", "mcp", "protocol"]) {
   for (const f of walk(join(root, "crates", crate, "tests"), /\.rs$/)) {
     const code = readFileSync(f, "utf8").replace(/\/\/.*$/gm, "");
-    for (const call of ["default_data_dir", "SecretStoreHandle::from_env"]) {
+    for (const call of ["default_data_dir", "SecretStoreHandle::from_env", "SecretStoreHandle::system", "system_data_dir"]) {
       if (code.includes(call)) errors.push(`${rel(f)}: 测试不得使用 ${call}（硬性规则 8：测试只用临时目录和内存里的钥匙保管处）`);
     }
   }

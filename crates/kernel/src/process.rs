@@ -94,6 +94,7 @@ impl NotReady {
 pub const PROCESS_GROUPS_FILE: &str = "process-groups";
 
 /// The start time of a process (`None`: no such process).
+#[cfg(target_os = "macos")]
 pub fn start_time(pid: i32) -> Option<(i64, i64)> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
@@ -102,9 +103,20 @@ pub fn start_time(pid: i32) -> Option<(i64, i64)> {
     (n == size).then_some((info.pbi_start_tvsec as i64, info.pbi_start_tvusec as i64))
 }
 
+/// Linux: the start time in clock ticks after boot (`/proc/<pid>/stat`, field 22), as `(ticks, 0)`. Only ever
+/// compared with a value recorded on the same system, so the unit does not matter.
+#[cfg(not(target_os = "macos"))]
+pub fn start_time(pid: i32) -> Option<(i64, i64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name (field 2) is in parentheses and may hold spaces: count from the last `)`.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let ticks = rest.split_whitespace().nth(19)?.parse().ok()?;
+    Some((ticks, 0))
+}
+
 fn group_exists(pg: i32) -> bool {
     // SAFETY: signal 0 only checks.
-    unsafe { libc::killpg(pg, 0) == 0 || *libc::__error() == libc::EPERM }
+    unsafe { libc::killpg(pg, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
 }
 
 /// Ends the groups listed in a workspace's process-group file that are still ours, then empties
@@ -374,7 +386,13 @@ fn natural(p: &Path) -> Vec<(u64, String)> {
 /// either); group-writable only for group 0 (`wheel`).
 fn safe_entry(m: &std::fs::Metadata, me: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
-    (m.uid() == 0 || m.uid() == me) && m.mode() & 0o002 == 0 && (m.mode() & 0o020 == 0 || m.gid() == 0)
+    let owner_ok = m.uid() == 0 || m.uid() == me;
+    // Linux: a link's own mode is always 0777 and never consulted; who may change it is decided by the folder
+    // holding it, which is checked as the next ancestor.
+    if cfg!(target_os = "linux") && m.file_type().is_symlink() {
+        return owner_ok;
+    }
+    owner_ok && m.mode() & 0o002 == 0 && (m.mode() & 0o020 == 0 || m.gid() == 0)
 }
 
 /// The program, every folder above where it really is, and every folder above the name it was
@@ -1187,7 +1205,8 @@ mod search_tests {
         }
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(safe_location(&open.join("tool")).is_none());
-        assert_eq!(safe_location(Path::new("/bin/sh")), Some(PathBuf::from("/bin/sh")));
+        // The real path (on Linux `/bin/sh` is usually a link, e.g. to `/usr/bin/dash`).
+        assert_eq!(safe_location(Path::new("/bin/sh")), Some(std::fs::canonicalize("/bin/sh").unwrap()));
     }
 }
 

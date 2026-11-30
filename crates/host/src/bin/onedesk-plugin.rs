@@ -41,10 +41,9 @@ fn sign(args: &[String]) -> ! {
         std::process::exit(2);
     };
     let dev = args.iter().any(|a| a == "--dev");
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let dir = opt(args, "--identity").map(PathBuf::from).unwrap_or_else(|| home.join("Library").join("Application Support").join(if dev { "onedesk-dev" } else { "onedesk" }).join(onedesk_kernel::person::FOLDER));
+    let dir = opt(args, "--identity").map(PathBuf::from).unwrap_or_else(|| onedesk_host::data_dir::system_data_dir(if dev { "onedesk-dev" } else { "onedesk" }).join(onedesk_kernel::person::FOLDER));
     let service = if dev { "onedesk-dev" } else { "onedesk" };
-    let secrets = onedesk_kernel::secrets::SecretStoreHandle(std::sync::Arc::new(onedesk_kernel::secrets::KeychainStore { service: service.into() }));
+    let secrets = onedesk_kernel::secrets::SecretStoreHandle::system(service);
     let store = onedesk_kernel::person::Store::new(dir, secrets);
     let bytes = std::fs::read(&file).unwrap_or_else(|e| report(json!({ "ok": false, "reason": "notFound", "detail": e.to_string() }), false));
     let id = onedesk_formats::zip::read(&bytes, &onedesk_formats::zip::Limits::plugin(install::MAX_PACKAGE_BYTES))

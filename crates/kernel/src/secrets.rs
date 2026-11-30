@@ -29,10 +29,12 @@ pub trait SecretStore: Send + Sync {
 }
 
 /// The macOS keychain (generic passwords of one service).
+#[cfg(target_os = "macos")]
 pub struct KeychainStore {
     pub service: String,
 }
 
+#[cfg(target_os = "macos")]
 impl SecretStore for KeychainStore {
     fn get(&self, account: &str) -> Result<Option<String>, String> {
         let e = keyring::Entry::new(&self.service, account).map_err(|e| e.to_string())?;
@@ -64,6 +66,7 @@ impl SecretStore for KeychainStore {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl KeychainStore {
     /// The accounts of this service that start with `prefix` (attributes only: no secret value is read, so no prompt).
     fn accounts_with_prefix(&self, prefix: &str) -> Result<Vec<String>, String> {
@@ -145,7 +148,22 @@ impl SecretStoreHandle {
             Some(s) => s,
             None => (if cfg!(debug_assertions) { "onedesk-dev" } else { "onedesk" }).to_string(),
         };
-        SecretStoreHandle(Arc::new(KeychainStore { service }))
+        Self::system(&service)
+    }
+
+    /// The system's own store under `service`: the keychain on macOS. Other systems (Linux) have none yet, so the
+    /// values stay in memory and are gone when the process ends; the web version's host brings its own store
+    /// (stage 4.5, D526).
+    pub fn system(service: &str) -> SecretStoreHandle {
+        #[cfg(target_os = "macos")]
+        {
+            SecretStoreHandle(Arc::new(KeychainStore { service: service.to_string() }))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = service;
+            Self::memory().0
+        }
     }
 }
 
