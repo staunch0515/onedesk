@@ -15,8 +15,10 @@ fn in_copy(conn: &Connection, id: &str) -> KResult<Option<Row>> {
 }
 
 /// D487 §21 (K9): nothing writes inside a read-only copy but its import; the whole copy may be deleted (its root).
-pub fn guard_copy(conn: &Connection, cmd: &Command) -> KResult<()> {
+pub fn guard_copy(conn: &Connection, cmd: &Command, rules: &std::collections::HashMap<String, crate::pipeline::KindRule>) -> KResult<()> {
     let refuse = || Err(err_p(ErrorCode::Denied, &[("reason", "readOnlyCopy")]));
+    // Stage 5 §15 (书-21): a reader's layer (bookmarks, notes) may go into a copy.
+    let reader = |kind: &str| rules.get(kind).is_some_and(|r| r.reader_layer);
     let is_root = |r: &Row| r.origin_ref.as_deref() == Some(r.id.as_str());
     match cmd {
         Command::Update { id, .. } | Command::Params { id, .. } | Command::Restore { id, .. } => {
@@ -24,6 +26,7 @@ pub fn guard_copy(conn: &Connection, cmd: &Command) -> KResult<()> {
                 return refuse();
             }
         }
+        Command::Create(n) if reader(&n.kind) => {}
         Command::Create(n) => {
             if let Some(p) = &n.parent {
                 if in_copy(conn, p)?.is_some() {
@@ -34,6 +37,9 @@ pub fn guard_copy(conn: &Connection, cmd: &Command) -> KResult<()> {
         Command::Move { id, dest } => {
             if in_copy(conn, id)?.is_some_and(|r| !is_root(&r)) {
                 return refuse();
+            }
+            if store::get(conn, id).map_err(crate::pipeline::db_err)?.is_some_and(|r| reader(&r.kind)) {
+                return Ok(());
             }
             let target = match dest {
                 MoveDest::Inside(Some(p)) => in_copy(conn, p)?,

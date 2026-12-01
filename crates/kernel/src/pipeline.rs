@@ -383,6 +383,8 @@ pub struct KindRule {
     pub attachment_fields: Vec<String>,
     /// Stage 4 §8.1: resources of the kind are the roots of sync units.
     pub unit: bool,
+    /// Stage 5 §15: the kind is a reader's layer, allowed inside a read-only copy.
+    pub reader_layer: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -587,7 +589,7 @@ impl Writer {
                 crate::policy::check(&tx, crate::policy::READONLY, None)?;
             }
             // D487 §21 (K9): a read-only copy is written only by its import.
-            crate::copies::guard_copy(&tx, &cmd)?;
+            crate::copies::guard_copy(&tx, &cmd, &rules)?;
             // D487 §23 (K6): a stamped resource's content stays as it is.
             crate::stamps::guard(&tx, &cmd)?;
             // D487 §29 (K16): a proposal is written only as one, and changed only by its review.
@@ -2469,7 +2471,7 @@ impl Tx<'_> {
                 if blocked_by_readonly(&step.cmd) {
                     crate::policy::check(self.tx, crate::policy::READONLY, None)?;
                 }
-                crate::copies::guard_copy(self.tx, &step.cmd)?;
+                crate::copies::guard_copy(self.tx, &step.cmd, self.rules)?;
                 crate::stamps::guard(self.tx, &step.cmd)?;
                 crate::proposals::guard(self.tx, &step.cmd)?;
                 let o = match step.cmd {

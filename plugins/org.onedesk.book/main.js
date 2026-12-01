@@ -4,6 +4,7 @@
 // Runs in the sandbox: no console, timers or fetch; everything goes through ctx.host.
 
 import { renderAppendix } from "./appendix.js";
+import { renderBookmark, renderMarks } from "./marks.js";
 import { embedBook, onBookCreated, place, renderBook } from "./book.js";
 import { embedCover, renderCover } from "./cover.js";
 import { full, rolesData, split } from "./roles.js";
@@ -38,6 +39,8 @@ export default {
     host.kinds.handle("conventions", { embed: embedConventions });
 
     host.pages.handle("book", { render: renderBook });
+    host.pages.handle("marks", { render: renderMarks });
+    host.pages.handle("bookmark", { render: renderBookmark });
     host.pages.handle("cover", { render: renderCover });
     host.pages.handle("toc", { render: renderToc, onEvent: tocEvent });
     host.pages.handle("text", {

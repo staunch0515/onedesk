@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.book",
-  "version": "0.1.4",
-  "upgradesFrom": ">=0.1.0, <0.1.4",
+  "version": "0.1.5",
+  "upgradesFrom": ">=0.1.0, <0.1.5",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -40,7 +40,9 @@
         "figures",
         "colophon",
         "conventions",
-        "errata"
+        "errata",
+        "marks",
+        "bookmark"
       ]
     }
   },
@@ -312,6 +314,36 @@
             "refs": true
           }
         }
+      },
+      {
+        "id": "marks",
+        "label": "kind.marks",
+        "icon": "bookmark",
+        "tree": "resources",
+        "page": "marks",
+        "newName": "kind.marks.new",
+        "defaults": {},
+        "draggable": true,
+        "accepts": [
+          "bookmark"
+        ],
+        "readerLayer": true
+      },
+      {
+        "id": "bookmark",
+        "label": "kind.bookmark",
+        "icon": "bookmark",
+        "tree": "resources",
+        "page": "bookmark",
+        "newName": "kind.bookmark.new",
+        "defaults": {
+          "page": "",
+          "current": false,
+          "note": ""
+        },
+        "draggable": true,
+        "accepts": [],
+        "readerLayer": true
       }
     ],
     "pages": [
@@ -597,6 +629,25 @@
             "type": "output",
             "label": "tab.conventions",
             "icon": "list-checks"
+          }
+        ]
+      },
+      {
+        "id": "marks",
+        "actions": []
+      },
+      {
+        "id": "bookmark",
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
           }
         ]
       }

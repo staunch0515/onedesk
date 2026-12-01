@@ -490,6 +490,8 @@ async fn what_every_copy_has_is_cleaned_away_and_a_late_copy_starts_from_a_snaps
             d.kernel().sync_maintain(&*bx, 0).await.unwrap();
         }
     }
+    // The box says how long is "away" (here 0 days); the copy coming back knows it was away.
+    away.kernel().sync_maintain(&*bx, 0).await.unwrap();
     settle(&[&p.ds[0], &c, &away], &bx).await;
     assert_eq!(text(&away, &page).as_deref(), Some("w4"));
     let name: String = p.ds[0].db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
@@ -825,4 +827,169 @@ async fn two_computers_through_a_git_repository_box() {
     let log = std::process::Command::new("/usr/bin/git").arg("-C").arg(&bare).args(["log", "--oneline", "--stat", "-5"]).output().unwrap();
     let r2 = a.kernel().sync_now().await.unwrap();
     assert_eq!(text(&a, &page).as_deref(), Some("from b, through git"), "{r}\n{r2}\n{}", String::from_utf8_lossy(&log.stdout));
+}
+
+/* ------------------------------------------------------------------ three copies at random through a box (§21.1) */
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        if n == 0 { 0 } else { (self.next() % n as u64) as usize }
+    }
+    fn chance(&mut self, percent: u64) -> bool {
+        self.next() % 100 < percent
+    }
+}
+
+/// One random change on a copy: make, rename, edit, move, delete, restore, delete for good, favourite.
+async fn random_change(d: &Device, rng: &mut Rng, n: usize) {
+    let live: Vec<String> = d.db().prepare("SELECT id FROM resources WHERE tree = 'resources' AND deleted_at IS NULL AND kind LIKE 'test.shelf:%'").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    let gone: Vec<String> = d.db().prepare("SELECT id FROM resources WHERE tree = 'resources' AND deleted_at IS NOT NULL AND kind LIKE 'test.shelf:%'").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    let pick = |rng: &mut Rng, v: &[String]| v.get(rng.below(v.len())).cloned();
+    let roll = rng.below(100);
+    let _ = if roll < 25 || live.is_empty() {
+        let kind = if rng.chance(20) { "book" } else { "page" };
+        let parent = if rng.chance(60) { pick(rng, &live) } else { None };
+        let target = match parent {
+            Some(p) => format!("new:test.shelf:{kind}?parent={p}"),
+            None => format!("new:test.shelf:{kind}"),
+        };
+        d.c.call("page.save", json!({ "target": target, "changes": { "name": format!("{kind} {n}") } })).await.map(|_| ())
+    } else if roll < 50 {
+        let id = pick(rng, &live).unwrap();
+        d.c.call("page.save", json!({ "target": format!("resource:{id}"), "changes": { "body.text": format!("text {n} {}", "word ".repeat(rng.below(40))) } })).await.map(|_| ())
+    } else if roll < 60 {
+        let id = pick(rng, &live).unwrap();
+        d.c.call("page.save", json!({ "target": format!("resource:{id}"), "changes": { "name": format!("name {n}") } })).await.map(|_| ())
+    } else if roll < 72 {
+        let id = pick(rng, &live).unwrap();
+        let to = pick(rng, &live);
+        d.c.call("tree.move", json!({ "tree": "resources", "key": id, "target": to, "position": "inside" })).await.map(|_| ())
+    } else if roll < 82 {
+        let id = pick(rng, &live).unwrap();
+        d.c.call("resource.delete", json!({ "id": id })).await.map(|_| ())
+    } else if roll < 90 {
+        let Some(id) = pick(rng, &gone) else { return };
+        d.c.call("resource.undelete", json!({ "id": id })).await.map(|_| ())
+    } else if roll < 94 {
+        let Some(id) = pick(rng, &gone) else { return };
+        d.c.call("resource.purge", json!({ "id": id })).await.map(|_| ())
+    } else {
+        let id = pick(rng, &live).unwrap();
+        d.c.call("resource.setFavorite", json!({ "id": id, "favorite": rng.chance(60) })).await.map(|_| ())
+    };
+}
+
+/// Three copies change at random and do rounds at random through a cloudy box (late files, litter); a fourth joins
+/// part way; snapshots and cleaning happen; in the end every copy is the same (同-40 through the box).
+/// `ONEDESK_SOAK_MINUTES` runs it that long instead of a fixed number of steps; `ONEDESK_SOAK_DIR` puts the box in
+/// that folder (an iCloud Drive folder, say) — stage 5 §21.3.
+async fn through_the_box_at_random(seed: u64, steps: usize) {
+    let mut p = person(3).await;
+    let minutes: Option<u64> = std::env::var("ONEDESK_SOAK_MINUTES").ok().and_then(|m| m.parse().ok());
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = std::env::var("ONEDESK_SOAK_DIR").map(|d| PathBuf::from(d).join(format!("onedesk-soak-{seed}"))).unwrap_or_else(|_| tmp.path().join("box"));
+    let bx = FolderBox::cloudy(&dir, 1);
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let started = std::time::Instant::now();
+    let mut joined: Option<Device> = None;
+    let mut i = 0;
+    loop {
+        i += 1;
+        let done = match minutes {
+            Some(m) => started.elapsed().as_secs() >= m * 60,
+            None => i > steps,
+        };
+        if done {
+            break;
+        }
+        let k = rng.below(p.ds.len());
+        random_change(&p.ds[k], &mut rng, i).await;
+        if rng.chance(30) {
+            let k = rng.below(p.ds.len());
+            let r = round(&p.ds[k], &bx).await;
+            if !r["mismatches"].as_array().unwrap().is_empty() {
+                let unit = r["mismatches"][0]["unit"].as_str().unwrap().to_string();
+                let mut all: Vec<&Device> = p.ds.iter().collect();
+                if let Some(c) = &joined {
+                    all.push(c);
+                }
+                let parts: Vec<(String, Vec<String>, String)> = all.iter().map(|d| (d.name.clone(), onedesk_kernel::digest::parts(&d.db(), &unit).unwrap(), serde_json::to_string(&d.kernel().journal_progress().unwrap().into_iter().filter(|((u, _), _)| *u == unit).collect::<Vec<_>>()).unwrap())).collect();
+                let mut msg = String::new();
+                for (n, ps, v) in &parts[1..] {
+                    let a = &parts[0].1;
+                    msg.push_str(&format!("\n== {} vs {n}\n vec {} | {v}\n only first: {:?}\n only other: {:?}", parts[0].0, parts[0].2, a.iter().filter(|x| !ps.contains(x)).collect::<Vec<_>>(), ps.iter().filter(|x| !a.contains(x)).collect::<Vec<_>>()));
+                }
+                panic!("seed {seed} step {i}: {r}{msg}");
+            }
+        }
+        if rng.chance(2) {
+            let k = rng.below(p.ds.len());
+            p.ds[k].kernel().sync_maintain(&*bx, 90).await.unwrap();
+        }
+        if let Some(c) = &joined {
+            if rng.chance(20) {
+                round(c, &bx).await;
+            }
+        }
+        if joined.is_none() && i == steps / 2 {
+            let c = p.new_device("late").await;
+            if c.kernel().sync_adopt(&*bx).await.unwrap() {
+                let c = reopen(c, &p.plugins.clone()).await;
+                // A cloud drive shows new files late: the join page asks again until the keys are there.
+                let mut r = json!(null);
+                for _ in 0..10 {
+                    round(&p.ds[0], &bx).await;
+                    r = c.kernel().sync_join(&*bx).await.unwrap();
+                    if r["joined"] == true {
+                        break;
+                    }
+                }
+                assert_eq!(r["joined"], true, "seed {seed}: {r}");
+                joined = Some(c);
+            }
+        }
+    }
+    let mut all: Vec<&Device> = p.ds.iter().collect();
+    if let Some(c) = &joined {
+        all.push(c);
+    }
+    for _ in 0..3 {
+        settle(&all, &bx).await;
+    }
+    for d in &all[1..] {
+        assert_pair(all[0], d);
+    }
+    for d in &all {
+        let w: i64 = d.db().query_row("SELECT count(*) FROM journal_waiting", [], |r| r.get(0)).unwrap();
+        assert_eq!(w, 0, "seed {seed}: entries left waiting on {}", d.name);
+        let m: i64 = d.db().query_row("SELECT count(*) FROM unit_sync WHERE mismatch IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(m, 0, "seed {seed}: the self-check found a difference on {}", d.name);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn three_copies_at_random_through_a_cloudy_box_end_the_same() {
+    for seed in 1..=4 {
+        through_the_box_at_random(seed, 160).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "the long run (同-40 through the box, stage 5 §21.1): 40 seeds × 800 steps; ONEDESK_SOAK_MINUTES / ONEDESK_SOAK_DIR for the soak (§21.3)"]
+async fn three_copies_at_random_through_a_box_long_run() {
+    let seeds: u64 = std::env::var("ONEDESK_SOAK_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+    for seed in 100..100 + seeds {
+        through_the_box_at_random(seed, 800).await;
+    }
 }

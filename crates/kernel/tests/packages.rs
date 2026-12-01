@@ -83,7 +83,8 @@ fn plugins(dir: &Path) -> PathBuf {
                   "fields": { "answer": { "type": "text", "withheld": true }, "note": { "type": "longtext", "withheld": true },
                               "image": { "type": "attachment", "accept": ["image"] } } },
                 { "id": "page", "label": "page", "icon": "box", "tree": "resources", "draggable": true,
-                  "fields": { "text": { "type": "longtext", "refs": true } } }
+                  "fields": { "text": { "type": "longtext", "refs": true } } },
+                { "id": "mark", "label": "mark", "icon": "box", "tree": "resources", "draggable": true, "readerLayer": true }
             ],
             "commands": [probe]
         }),
@@ -362,6 +363,10 @@ async fn a_copy_keeps_ids_is_read_only_and_a_newer_printing_replaces_it() {
             .unwrap_err(),
     );
     denied(s.c.call("page.save", json!({ "target": format!("new:test.pub:q?parent={root}"), "changes": { "name": "added" } })).await.unwrap_err());
+    // Stage 5 §15 (书-21): the reader's own layer may go in, and changes as the reader likes.
+    let mark = s.c.ok("page.save", json!({ "target": format!("new:test.pub:mark?parent={root}"), "changes": { "name": "My bookmark" } })).await["page"]["resourceId"].as_str().unwrap().to_string();
+    s.c.ok("page.save", json!({ "target": format!("resource:{mark}"), "changes": { "name": "Read up to here" } })).await;
+    assert!(s.c.ok("resource.get", json!({ "id": mark })).await["readOnly"] != true);
     let loose = create(&s.c, "test.pub:shelf", None, json!({ "name": "Mine" })).await;
     denied(
         s.c.call(
@@ -417,7 +422,9 @@ async fn a_copy_keeps_ids_is_read_only_and_a_newer_printing_replaces_it() {
         (Some(1), Some(1)),
         "{r}"
     );
-    assert_eq!(names(&s.c, &root).await, ["Q1 new", "Q3"]);
+    let mut now = names(&s.c, &root).await;
+    now.sort();
+    assert_eq!(now, ["Q1 new", "Q3", "Read up to here"], "the reader's layer stays through a new edition");
     assert!(s.c.ok("resource.get", json!({ "id": q3 })).await["readOnly"] == true);
     assert!(s.c.ok("resource.get", json!({ "id": loose })).await["readOnly"] != true);
     // The root stays where the student moved it.

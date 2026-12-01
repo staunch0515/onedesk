@@ -23,8 +23,12 @@ pub fn all(c: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
         )?
         .query_map([store::TREE_PLUGIN_STATE], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
+    // A unit with nothing synced in it (only this copy's own things — a conflict proposal — say) is not one.
     let mut out = BTreeMap::new();
     for u in units {
+        if parts(c, &u)?.is_empty() {
+            continue;
+        }
         out.insert(u.clone(), unit(c, &u)?);
     }
     Ok(out)

@@ -239,5 +239,14 @@
   "field.errataNote.hint": "コピーを更新するときに一覧と一緒に表示されます。",
   "field.starter": "ひな形として発行",
   "field.starter.hint": "読者は読み取り専用のコピーではなく、変更できる自分の本（白紙の帳簿のように）を受け取ります。以後の新しい版に適用されます。",
-  "colophon.fromStarter": "{publisher} のひな形（第 {edition} 版 第 {printing} 刷）から作成。"
+  "colophon.fromStarter": "{publisher} のひな形（第 {edition} 版 第 {printing} 刷）から作成。",
+  "kind.marks": "自分のメモ",
+  "kind.marks.new": "自分のメモ",
+  "kind.bookmark": "しおり",
+  "kind.bookmark.new": "しおり",
+  "bookmark.current": "ここまで読んだ",
+  "marks.help": "この本の自分のしおりです。本ではなくあなたのものなので、新しい版になっても残り、ほかのコンピュータにも届きます。",
+  "marks.empty": "まだしおりはありません。本を読むと「ここまで読んだ」がここに記録されます。",
+  "marks.unsaved": "先に保存してください。",
+  "field.note": "メモ"
 }

@@ -73,8 +73,16 @@ impl Inner {
                 }
             };
             self.issue_keys(store, unit, &me, &key).await?;
-            // Everything this copy wrote so far is in the snapshot.
-            let upto: i64 = self.read(|c| c.query_row("SELECT upto FROM journal_seen WHERE unit = ?1 AND writer = ?2", rusqlite::params![unit, me], |r| r.get(0)).optional())?.unwrap_or(0);
+            // What this copy wrote so far is in the snapshot; what is still in its journal from the first entry on is
+            // sent too, so a copy that has the workspace already takes it from segments and never needs to start
+            // over from the snapshot (stage 5 §25.12). A journal cleaned while alone: from the snapshot only.
+            let (upto, rows, first): (i64, i64, Option<i64>) = self.read(|c| {
+                let upto: i64 = c.query_row("SELECT upto FROM journal_seen WHERE unit = ?1 AND writer = ?2", rusqlite::params![unit, me], |r| r.get(0)).optional()?.unwrap_or(0);
+                let (rows, first): (i64, Option<i64>) =
+                    c.query_row("SELECT count(*), MIN(seq) FROM journal WHERE unit = ?1 AND writer = ?2", rusqlite::params![unit, me], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                Ok((upto, rows, first))
+            })?;
+            let upto = if first == Some(1) && rows == upto { 0 } else { upto };
             st.push((
                 "INSERT INTO unit_sync (unit, sent_to) VALUES (?1, ?2) ON CONFLICT(unit) DO UPDATE SET sent_to = max(sent_to, excluded.sent_to)".into(),
                 vec![V::Text(unit.clone()), V::Integer(upto)],
@@ -142,12 +150,34 @@ impl Inner {
             return Ok(json!({ "waiting": "key" }));
         }
         self.use_box(&info.box_id).await?;
-        // The workspace unit first (the shelves the books stand on), then the rest the round finds.
-        if !self.has_unit(&ws)? {
-            if let Some(s) = self.read_snapshot(store, &ws).await? {
-                self.load_snapshot(s).await?;
+        // Every unit from its newest snapshot, the oldest snapshot first: a resource moved between units meanwhile is
+        // in two of them, and the newer one wins (§25.12). Then the entries after them.
+        let me = self.my_writer()?;
+        let mut units: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        units.insert(ws.clone());
+        for name in store.list("tips/").await? {
+            let Some(bytes) = store.read(&name).await? else { continue };
+            if let Some((_, payload)) = self.open_box_file(store, &ws, &name, &bytes).await? {
+                if let Ok(t) = serde_json::from_slice::<boxfile::Tips>(&payload) {
+                    units.extend(t.wrote.into_keys());
+                }
             }
         }
+        let mut snaps = Vec::new();
+        for unit in &units {
+            if !self.has_unit_key(unit)? {
+                self.fetch_keys(store, unit).await?;
+            }
+            if let Some(s) = self.read_snapshot(store, unit).await? {
+                snaps.push(s);
+            }
+        }
+        snaps.sort_by(|a, b| a.ts.cmp(&b.ts));
+        for s in snaps {
+            // This copy's own entries (made when it opened) are put on again.
+            self.restart_unit_as(s, true).await?;
+        }
+        let _ = me;
         let r = self.sync_round(store).await?;
         if self.joining()? {
             self.sync_local(vec![("DELETE FROM meta WHERE key = 'sync.joining'".into(), vec![])]).await?;

@@ -40,14 +40,18 @@ export const OWN_ROLES = {
   errata: { role: "errata", part: "back", single: true, container: false, numbering: "none" },
   // D487 §31
   conventions: { role: "conventions", part: "front", single: true, container: false, numbering: "none" },
+  // Stage 5 §15 (书-21): the reader's layer — not read as part of the book.
+  // Part `reader`: after everything, never read as the book.
+  marks: { role: "marks", part: "reader", single: true, container: true, numbering: "none" },
+  bookmark: { role: "bookmark", part: "reader", single: false, container: false, numbering: "none" },
 };
 
 /** A group (篇, 章) and any resource that says nothing: body, numbered by depth, what is below it read too. */
 export const GROUP_ROLE = { role: "group", part: "body", single: false, container: true, numbering: "level" };
 export const BODY_ROLE = { role: "body", part: "body", single: false, container: true, numbering: "level" };
 
-/** The order of the parts: not read, front, body, back. */
-export const PART_RANK = { none: 0, front: 1, body: 2, back: 3 };
+/** The order of the parts: not read, front, body, back, the reader's own (stage 5 §15, not read either). */
+export const PART_RANK = { none: 0, front: 1, body: 2, back: 3, reader: 4 };
 
 const PARTS = new Set(Object.keys(PART_RANK));
 const NUMBERINGS = new Set(["level", "letter", "none"]);

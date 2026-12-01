@@ -67,6 +67,12 @@ impl Inner {
     /// files removed, journal entries cleaned)`.
     pub(crate) async fn maintain(&self, store: &dyn BoxStore, me: &str, away_days: i64) -> KResult<(usize, usize, usize)> {
         self.mark_away(away_days).await?;
+        // A round uses it to know whether this copy may have been counted as gone.
+        self.sync_local(vec![(
+            "INSERT INTO meta (key, value) VALUES ('sync.awayDays', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value".into(),
+            vec![V::Text(away_days.to_string())],
+        )])
+        .await?;
         let units: Vec<String> = self.read(|c| c.prepare("SELECT unit FROM unit_sync")?.query_map([], |r| r.get(0))?.collect())?;
         let (mut snaps, mut removed, mut cleaned) = (0, 0, 0);
         for unit in units {

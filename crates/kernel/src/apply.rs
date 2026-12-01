@@ -1147,6 +1147,16 @@ pub fn export(c: &Connection, seen: &HashMap<(String, String), i64>) -> rusqlite
     Ok(out)
 }
 
+/// One stored entry as it is passed on (stage 5: a segment holds these): its content, or — blanked by a permanent
+/// deletion — the marker with its place in the chain.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn wire_row(unit: String, writer: String, seq: i64, ts: String, op: String, rid: Option<String>, f: i64, data: &[u8], packed: bool, prev: String, hash: String) -> Value {
+    let text = fmt::unpack(data, packed).unwrap_or_default();
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let e = Incoming { unit, writer, seq, ts, op, rid, prev, hash, f, body: v.as_object().filter(|o| o.get("purged").is_none()).cloned() };
+    wire(&e)
+}
+
 /// How far this copy has each (unit, writer): its chains have no holes, and their ends are noted (stage 5 §10.1).
 pub fn progress(c: &Connection) -> rusqlite::Result<HashMap<(String, String), i64>> {
     let mut st = c.prepare("SELECT unit, writer, upto FROM journal_seen")?;

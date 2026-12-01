@@ -3,6 +3,7 @@
 // the reader stopped, sub-books, a chapter shown elsewhere, and printing the book to a file.
 
 import { allNodes, childrenMap, full, GROUP, IFACE, PART_RANK, PLUGIN, roleFinder, split, teacherOnly } from "./roles.js";
+import { moveReadUpTo, readUpTo } from "./marks.js";
 import { outlineOf, TEXT_KINDS } from "./text-page.js";
 import { chineseNumber, letter, say, usesChineseNumerals } from "./words.js";
 import { citeLabels, REFERENCES } from "./references.js";
@@ -225,7 +226,7 @@ async function walkBook(env, bookId, s, level, nest) {
 }
 
 async function walkParts(env, all, s, level, nest) {
-  const rows = all.filter((x) => x.r.part !== "none");
+  const rows = all.filter((x) => x.r.part !== "none" && x.r.part !== "reader");
   rows.sort((a, b) => PART_RANK[a.r.part] - PART_RANK[b.r.part]);
   let chapter = 0;
   let volume = 0;
@@ -256,7 +257,7 @@ async function walkNode(env, n, r, s, path, level, nest, chapterKey) {
   let i = 0;
   let volume = 0;
   for (const { n: k, r: kr } of await rolesOf(env, env.kids.get(n.id) || [])) {
-    if (kr.part === "none") continue;
+    if (kr.part === "none" || kr.part === "reader") continue;
     if (kr.role === "book") {
       volume += 1;
       await subBook(env, k, s, level + 1, nest, volume);
@@ -405,7 +406,9 @@ export async function renderToc(ctx) {
   if (!book) return { view: [settingsForm, { type: "text", id: "alone", text: say(ctx, "toc.alone"), tone: "muted" }] };
   const { items } = await entriesOf(ctx, book.id, settingsOf(ctx, draftSettings(ctx), null));
   if (items.length === 0) return { view: [settingsForm, { type: "text", id: "empty", text: say(ctx, "toc.empty"), tone: "muted" }] };
-  const pos = await ctx.host.storage.get(`pos:${ctx.resource.id}`);
+  // Stage 5 §15: "read up to here" (the reader's bookmark, on every computer of theirs); this computer's last place
+  // when there is none yet.
+  const pos = (await readUpTo(ctx, book.id)) || (await ctx.host.storage.get(`pos:${ctx.resource.id}`));
   const node = { type: "sequence", id: "book", items, toc: true, mode: ctx.params && ctx.params["view.mode"] === "pages" ? "pages" : "scroll", positionEvent: "position" };
   if (typeof pos === "string" && items.some((x) => x.key === pos)) node.start = pos;
   return { view: [settingsForm, node] };
@@ -413,7 +416,11 @@ export async function renderToc(ctx) {
 
 export async function tocEvent(ctx, event) {
   if (event === "position") {
-    if (typeof ctx.row === "string" && ctx.row) await ctx.host.storage.set(`pos:${ctx.resource.id}`, ctx.row);
+    if (typeof ctx.row === "string" && ctx.row) {
+      await ctx.host.storage.set(`pos:${ctx.resource.id}`, ctx.row);
+      const book = await bookOf(ctx, ctx.resource);
+      if (book) await moveReadUpTo(ctx, book.id, ctx.row, Date.now());
+    }
     return undefined;
   }
   if (event === "toggle") {

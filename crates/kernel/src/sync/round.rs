@@ -137,12 +137,18 @@ impl Inner {
         }
         self.handle_revocations(store, &me).await?;
         self.issue_to_new_devices(store, &me).await?;
+        // Whether the other copies may have counted this one as gone (its last tips older than the "away" days):
+        // only then can what it lacks have been cleaned away. Otherwise a missing segment is one the box shows late.
+        let last_tips: Option<i64> =
+            self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.tipsAt'", [], |x| x.get::<_, String>(0)).optional())?.and_then(|v| v.parse().ok());
+        let away_days: i64 = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.awayDays'", [], |x| x.get::<_, String>(0)).optional())?.and_then(|v| v.parse().ok()).unwrap_or(super::clean::DEFAULT_AWAY_DAYS);
+        let may_restart = last_tips.is_none_or(|t| now_ms() - t >= away_days * 24 * 3600 * 1000);
         let tips = self.read_tips(store, &ws, &me, &mut r).await?;
         let acks_seen: Vec<(String, Vec<String>)> = tips.iter().map(|(w, (_, t))| (w.clone(), t.acks.clone())).collect();
         let acks = self.handle_inbox(store, &me, &acks_seen, &mut r).await?;
         let mut moved: BTreeSet<String> = BTreeSet::new();
         self.push(store, &me, &ws, &acks, &mut r, &mut moved).await?;
-        self.pull(store, &tips, &mut r, &mut moved).await?;
+        self.pull(store, &tips, may_restart, &mut r, &mut moved).await?;
         // The other copies seen this round.
         let now = now_ms();
         let mut st = Vec::new();
@@ -204,9 +210,13 @@ impl Inner {
                 r.notice("waitingForKey", json!({ "unit": unit }));
                 continue;
             };
-            let rows: Vec<(i64, Vec<u8>, bool)> = self.read(|c| {
-                c.prepare("SELECT seq, data, packed FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq")?
-                    .query_map(rusqlite::params![unit, me, sent], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)))?
+            // Blanked entries (a permanent deletion) go out with their place in the chain, as stage 4's export does.
+            let rows: Vec<(i64, Value)> = self.read(|c| {
+                c.prepare("SELECT seq, ts, op, rid, f, data, packed, prev, hash FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq")?
+                    .query_map(rusqlite::params![unit, me, sent], |x| {
+                        let data: Vec<u8> = x.get(5)?;
+                        Ok((x.get::<_, i64>(0)?, crate::apply::wire_row(unit.clone(), me.to_string(), x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?, x.get(4)?, &data, x.get(6)?, x.get(7)?, x.get(8)?)))
+                    })?
                     .collect()
             })?;
             if rows.first().is_none_or(|x| x.0 != sent + 1) {
@@ -216,10 +226,7 @@ impl Inner {
             }
             let mut done = sent;
             for chunk in rows.chunks(SEGMENT_ENTRIES) {
-                let mut entries: Vec<Map<String, Value>> = chunk
-                    .iter()
-                    .map(|(_, d, p)| fmt::unpack(d, *p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default())
-                    .collect();
+                let mut entries: Vec<Map<String, Value>> = chunk.iter().map(|(_, v)| v.as_object().cloned().unwrap_or_default()).collect();
                 fmt::thin(&mut entries);
                 let (from, to) = (chunk[0].0, chunk[chunk.len() - 1].0);
                 let seg = Segment { f: fmt::FORMAT, unit: unit.clone(), w: me.into(), from, to, entries: entries.into_iter().map(Value::Object).collect() };
@@ -248,11 +255,16 @@ impl Inner {
         let Some((_, key)) = self.current_key(ws)? else { return Ok(()) };
         let path = tips_path(me);
         let bytes = self.seal_box_file(&key, &path, &serde_json::to_vec(&t).map_err(internal)?)?;
-        store.replace(&path, bytes).await
+        store.replace(&path, bytes).await?;
+        self.sync_local(vec![(
+            "INSERT INTO meta (key, value) VALUES ('sync.tipsAt', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value".into(),
+            vec![V::Text(now_ms().to_string())],
+        )])
+        .await
     }
 
     /// The segments others wrote that this copy lacks, taken in.
-    async fn pull(&self, store: &dyn BoxStore, tips: &BTreeMap<String, (String, Tips)>, r: &mut Round, moved: &mut BTreeSet<String>) -> KResult<()> {
+    async fn pull(&self, store: &dyn BoxStore, tips: &BTreeMap<String, (String, Tips)>, may_restart: bool, r: &mut Round, moved: &mut BTreeSet<String>) -> KResult<()> {
         let mut incoming: Vec<Value> = Vec::new();
         for (w, (device, t)) in tips {
             for (unit, upto) in &t.wrote {
@@ -265,9 +277,21 @@ impl Inner {
                         r.notice("waitingForKey", json!({ "unit": unit }));
                         continue;
                     }
-                    if let Some(s) = self.read_snapshot(store, unit).await? {
-                        self.load_snapshot(s).await?;
-                        moved.insert(unit.clone());
+                    // While the box still has every writer's segments from the first, they are taken instead: a
+                    // snapshot holds the unit's rows, not what its entries did to rows that now stand in another unit.
+                    let firsts: BTreeSet<String> = store
+                        .list(&format!("{unit}/log/"))
+                        .await?
+                        .into_iter()
+                        .filter(|n| boxfile::is_ours(n) && boxfile::segment_range(n).is_some_and(|(a, _)| a == 1))
+                        .filter_map(|n| n.split('/').nth(2).map(String::from))
+                        .collect();
+                    let whole = tips.iter().all(|(w2, (_, t2))| t2.wrote.get(unit).is_none_or(|n| *n == 0) || firsts.contains(w2));
+                    if !whole {
+                        if let Some(s) = self.read_snapshot(store, unit).await? {
+                            self.load_snapshot(s).await?;
+                            moved.insert(unit.clone());
+                        }
                     }
                 }
                 let mut from = self.vector_of(unit)?.get(w).copied().unwrap_or(0);
@@ -289,7 +313,7 @@ impl Inner {
                 segs.sort();
                 // What this copy lacks is not in any segment (cleaned away, or before the box): from the newest
                 // snapshot that covers it (stage 5 §10.3), then the segments after it.
-                if segs.first().is_some_and(|(a, _, _)| *a > from + 1) || (segs.is_empty() && *upto > from) {
+                if may_restart && (segs.first().is_some_and(|(a, _, _)| *a > from + 1) || (segs.is_empty() && *upto > from)) {
                     if let Some(s) = self.read_snapshot(store, unit).await?.filter(|s| s.vector.get(w).copied().unwrap_or(0) > from) {
                         // Taken so far this round, of this unit: taken again after the snapshot.
                         incoming.retain(|e| e["unit"].as_str() != Some(unit.as_str()));
@@ -381,8 +405,13 @@ impl Inner {
     pub(crate) async fn write_seen(&self, store: &dyn BoxStore, me: &str, unit: &str, r: &mut Round) -> KResult<()> {
         let Some((_, key)) = self.current_key(unit)? else { return Ok(()) };
         let vector = self.vector_of(unit)?;
-        let waiting: i64 = self.read(|c| c.query_row("SELECT count(*) FROM journal_waiting WHERE unit = ?1", [unit], |x| x.get(0)))?;
-        let vhash = boxfile::vector_hash(&vector);
+        // The self-check compares only copies that have taken the same of every unit (a unit's content can depend on
+        // other units: a page moved in or out, a place settled once another unit's entries came).
+        let waiting: i64 = self.read(|c| c.query_row("SELECT count(*) FROM journal_waiting", [], |x| x.get(0)))?;
+        let everything: BTreeMap<String, i64> = self.read(|c| {
+            c.prepare("SELECT unit || '/' || writer, upto FROM journal_seen")?.query_map([], |x| Ok((x.get(0)?, x.get(1)?)))?.collect()
+        })?;
+        let vhash = boxfile::vector_hash(&everything);
         let digest = if waiting == 0 { Some(self.read(|c| crate::digest::unit(c, unit))?) } else { None };
         let snap = self.read(|c| c.query_row("SELECT snapshot FROM unit_sync WHERE unit = ?1", [unit], |x| x.get::<_, Option<String>>(0)).optional())?.flatten();
         let snap = snap.and_then(|s| serde_json::from_str::<boxfile::SnapRef>(&s).ok());

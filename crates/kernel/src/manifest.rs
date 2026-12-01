@@ -553,6 +553,10 @@ pub struct KindDecl {
     /// Stage 4 §8.1 (同-5): a resource of this kind is the root of a sync unit (a book and what is in it).
     #[serde(default)]
     pub unit: bool,
+    /// Stage 5 §15 (书-21): a reader's own layer — bookmarks, notes — that may be made inside a read-only copy (the
+    /// copy's guard lets it in; an import of a new edition leaves it). The kernel knows no bookmark.
+    #[serde(default, rename = "readerLayer")]
+    pub reader_layer: bool,
 }
 
 impl KindDecl {
@@ -2090,6 +2094,7 @@ impl Registry {
                         attachment_fields,
                         // Any installed version that makes it a unit root does (the roots are fixed when made).
                         unit: k.unit || m.get(&p.full(&k.id)).is_some_and(|prev| prev.unit),
+                        reader_layer: k.reader_layer || m.get(&p.full(&k.id)).is_some_and(|prev| prev.reader_layer),
                     },
                 );
             }

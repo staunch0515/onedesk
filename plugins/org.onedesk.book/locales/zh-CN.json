@@ -239,5 +239,14 @@
   "field.errataNote.hint": "读者更新副本时和改动列表一起看到。",
   "field.starter": "发成样本",
   "field.starter.hint": "读者得到一本自己的、能改的书（像空白账本），不是只读副本。对以后发布的新版有效。",
-  "colophon.fromStarter": "由 {publisher} 的样本做成，第 {edition} 版第 {printing} 次印刷。"
+  "colophon.fromStarter": "由 {publisher} 的样本做成，第 {edition} 版第 {printing} 次印刷。",
+  "kind.marks": "我的标注",
+  "kind.marks.new": "我的标注",
+  "kind.bookmark": "书签",
+  "kind.bookmark.new": "书签",
+  "bookmark.current": "读到这里",
+  "marks.help": "你在这本书里的书签。它们是你的，不是书的：书换了新版也还在，并且跟着你到你的其他电脑上。",
+  "marks.empty": "还没有书签。读这本书时，“读到这里”会记在这里。",
+  "marks.unsaved": "先保存。",
+  "field.note": "备注"
 }

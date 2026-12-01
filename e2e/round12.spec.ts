@@ -375,7 +375,7 @@ test("collection: the page shows the conditions, the total and a results table",
   await expect(kinds).toContainText("Any type");
   await kinds.click();
   await expect(page.getByRole("menuitemcheckbox", { name: "Link" })).toBeVisible();
-  await page.getByRole("menuitemcheckbox", { name: "Note" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Note", exact: true }).click();
   await page.keyboard.press("Escape");
   await expect(kinds).toContainText("Note");
   await expect(page.getByText("1 result(s)")).toBeVisible();

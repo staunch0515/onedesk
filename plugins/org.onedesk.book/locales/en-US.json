@@ -239,5 +239,14 @@
   "field.errataNote.hint": "Shown with the list when they update their copy.",
   "field.starter": "Publish as a starter",
   "field.starter.hint": "Readers get a book of their own to change (like a blank ledger), not a read-only copy. Applies to new editions.",
-  "colophon.fromStarter": "Made from {publisher}'s starter, edition {edition}, printing {printing}."
+  "colophon.fromStarter": "Made from {publisher}'s starter, edition {edition}, printing {printing}.",
+  "kind.marks": "My notes",
+  "kind.marks.new": "My notes",
+  "kind.bookmark": "Bookmark",
+  "kind.bookmark.new": "Bookmark",
+  "bookmark.current": "Read up to here",
+  "marks.help": "Your bookmarks in this book. They are yours, not the book's: they stay when a new edition comes, and go to your other computers.",
+  "marks.empty": "No bookmarks yet. Reading the book keeps “Read up to here” here.",
+  "marks.unsaved": "Save first.",
+  "field.note": "Note"
 }

@@ -3,6 +3,7 @@
 // cover; reading it is its contents.
 
 import { allNodes, full, PART_RANK, roleFinder } from "./roles.js";
+import { readUpTo } from "./marks.js";
 import { chapterOf, entriesOf, settingsOf } from "./toc.js";
 import { say } from "./words.js";
 
@@ -74,7 +75,7 @@ export async function renderBook(ctx) {
   }
   const view = [];
   if (toc) {
-    const pos = await ctx.host.storage.get(`pos:${toc.id}`);
+    const pos = (await readUpTo(ctx, book.id)) || (await ctx.host.storage.get(`pos:${toc.id}`));
     view.push({ type: "link", id: "read", label: ctx.t(typeof pos === "string" && pos ? "book.continue" : "book.start"), target: `resource:${toc.id}` });
   } else {
     view.push({ type: "text", id: "noToc", text: say(ctx, "book.noToc"), tone: "muted" });

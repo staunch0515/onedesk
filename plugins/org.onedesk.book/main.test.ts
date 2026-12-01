@@ -430,10 +430,11 @@ describe("the interface and the manifest (D487 §13.6, §13.7)", () => {
     expect(page.view[0]).toMatchObject({ type: "link", target: "resource:ls" });
   });
 
-  it("fourteen kinds; the book binds and places; the contents exports; every key in every language", () => {
+  it("sixteen kinds; the book binds and places; the contents exports; every key in every language", () => {
     const kinds = manifest.contributes.kinds.map((x: any) => x.id);
-    // Stage 3 (书-23): the errata.
-    expect(kinds).toEqual(["book", "cover", "toc", "preface", "page", "afterword", "appendix", "references", "reference", "index", "figures", "colophon", "errata", "conventions"]);
+    // Stage 3 (书-23): the errata; stage 5 (书-21): the reader's layer.
+    expect(kinds).toEqual(["book", "cover", "toc", "preface", "page", "afterword", "appendix", "references", "reference", "index", "figures", "colophon", "errata", "conventions", "marks", "bookmark"]);
+    expect(manifest.contributes.kinds.filter((k: any) => k.readerLayer).map((k: any) => k.id)).toEqual(["marks", "bookmark"]);
     expect(manifest.implements["onedesk.book/1"].kinds).toEqual(expect.arrayContaining(["references", "reference", "index", "figures"]));
     expect(manifest.contributes.kinds[0]).toMatchObject({ accepts: ["*"], place: true, embed: true });
     expect(manifest.requires).toEqual({ files: true, resources: true, contents: true });

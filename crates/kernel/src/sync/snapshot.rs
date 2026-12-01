@@ -42,6 +42,11 @@ pub struct Snapshot {
     pub purged: Vec<(String, String)>,
     /// `[ts, what, resource, data]`
     pub aux: Vec<(String, String, Option<String>, String)>,
+    /// Rows made in this unit that now stand in another (§25.12): the unit's root, and what is under it, put into
+    /// another book by a move of something above it made at the same time on another device. Their making is only in
+    /// this unit's entries, so they come with its snapshot too; a copy loading it takes them only when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<String>,
 }
 
 /// The path of a snapshot.
@@ -57,7 +62,18 @@ fn snap_key(name: &str) -> &str {
 /// A unit's synced content as this copy has it now (read in one transaction).
 pub fn take(c: &rusqlite::Connection, unit: &str, writer: &str, ts: &str) -> rusqlite::Result<Snapshot> {
     let tx = c.unchecked_transaction()?;
-    let ids: Vec<String> = tx.prepare("SELECT id FROM resources WHERE unit = ?1 ORDER BY id")?.query_map([unit], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let mut ids: Vec<String> = tx.prepare("SELECT id FROM resources WHERE unit = ?1 ORDER BY id")?.query_map([unit], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let mut elsewhere = Vec::new();
+    if let Some(root) = store::get_any(&tx, unit)?.filter(|r| r.unit_root) {
+        let now: Option<String> = tx.query_row("SELECT unit FROM resources WHERE id = ?1", [unit], |r| r.get(0))?;
+        if now.as_deref() != Some(unit) {
+            elsewhere.push(root.id.clone());
+            for d in store::descendants_all(&tx, unit)? {
+                elsewhere.push(d.id);
+            }
+            ids.extend(elsewhere.iter().cloned());
+        }
+    }
     let mut rows = Vec::new();
     for id in &ids {
         let Some(mut r) = store::get_any(&tx, id)? else { continue };
@@ -105,7 +121,7 @@ pub fn take(c: &rusqlite::Connection, unit: &str, writer: &str, ts: &str) -> rus
         }
     }
     tx.finish()?;
-    Ok(Snapshot { f: SNAPSHOT_FORMAT, unit: unit.into(), writer: writer.into(), ts: ts.into(), vector, tails, rows, heads, replaced, purged, aux })
+    Ok(Snapshot { f: SNAPSHOT_FORMAT, unit: unit.into(), writer: writer.into(), ts: ts.into(), vector, tails, rows, heads, replaced, purged, aux, elsewhere })
 }
 
 impl Inner {
@@ -161,7 +177,13 @@ impl Inner {
 
     /// Builds `unit` from a snapshot (its content here is replaced).
     pub(crate) async fn load_snapshot(&self, snap: Snapshot) -> KResult<()> {
-        let data = serde_json::to_value(&snap).map_err(internal)?;
+        self.load_snapshot_as(snap, false).await
+    }
+
+    /// [`Self::load_snapshot`]; `joining`: every unit is being loaded, the newer snapshot wins for a resource two hold.
+    pub(crate) async fn load_snapshot_as(&self, snap: Snapshot, joining: bool) -> KResult<()> {
+        let mut data = serde_json::to_value(&snap).map_err(internal)?;
+        data["joining"] = Value::Bool(joining);
         self.execute(crate::pipeline::Actor::Sync, crate::pipeline::Command::LoadSnapshot(Box::new(data))).await?;
         Ok(())
     }
@@ -170,6 +192,11 @@ impl Inner {
     /// entries it lacks were cleaned away, or were never in a segment). This copy's own entries after the snapshot
     /// are put on it again (they are still sent as before); the other copies' after it are taken again from the box.
     pub(crate) async fn restart_unit(&self, snap: Snapshot) -> KResult<()> {
+        self.restart_unit_as(snap, false).await
+    }
+
+    /// [`Self::restart_unit`]; `joining`: every unit is being loaded (the newer snapshot wins).
+    pub(crate) async fn restart_unit_as(&self, snap: Snapshot, joining: bool) -> KResult<()> {
         let me = self.my_writer()?;
         let from = snap.vector.get(&me).copied().unwrap_or(0);
         let unit = snap.unit.clone();
@@ -180,7 +207,7 @@ impl Inner {
                 .collect::<Result<_, _>>()?;
             Ok(rows.into_iter().filter_map(|(d, p)| onedesk_formats::journal::unpack(&d, p).ok()).filter_map(|t| serde_json::from_str(&t).ok()).collect())
         })?;
-        self.load_snapshot(snap).await?;
+        self.load_snapshot_as(snap, joining).await?;
         if !own.is_empty() {
             self.apply_entries(own).await?;
         }
@@ -204,15 +231,31 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
     let c: &rusqlite::Connection = cx.tx;
     let snap: Snapshot = serde_json::from_value(data.clone()).map_err(|e| invalid_params(e.to_string()))?;
     let db = crate::pipeline::db_err;
-    // What this copy had of the unit goes.
-    // (Only what is synced: this computer's own rows — plugin states, rows indexed from its files — stay, 同-20.)
-    let old: Vec<String> = c
-        .prepare("SELECT id FROM resources WHERE unit = ?1 AND tree IS NOT ?2 AND external_key IS NULL")
-        .map_err(db)?
-        .query_map(params![snap.unit, store::TREE_PLUGIN_STATE], |r| r.get(0))
-        .map_err(db)?
-        .collect::<Result<_, _>>()
-        .map_err(db)?;
+    // What the snapshot holds replaces what this copy has of those resources, and what it says was permanently
+    // deleted goes. Nothing else is taken away: a resource this copy counts in the unit but the snapshot's copy counted
+    // in another (moved between units meanwhile) is that other unit's business, and its entries are taken already.
+    // Joining, every unit is loaded (oldest snapshot first) and the later one wins. Otherwise (one unit taken later,
+    // or started over) a resource this copy has in another unit stays as it is: that unit's entries made it so.
+    let joining = data.get("joining").and_then(Value::as_bool) == Some(true);
+    let mut skip = std::collections::BTreeSet::new();
+    for id in &snap.elsewhere {
+        if c.query_row("SELECT 1 FROM resources WHERE id = ?1", [id], |_| Ok(())).optional().map_err(db)?.is_some() {
+            skip.insert(id.clone());
+        }
+    }
+    if !joining {
+        for r in &snap.rows {
+            let here: Option<Option<String>> = c.query_row("SELECT unit FROM resources WHERE id = ?1", [&r.id], |x| x.get(0)).optional().map_err(db)?;
+            if let Some(Some(u)) = here {
+                if u != snap.unit {
+                    skip.insert(r.id.clone());
+                }
+            }
+        }
+    }
+    let snap = Snapshot { rows: snap.rows.into_iter().filter(|r| !skip.contains(&r.id)).collect(), heads: snap.heads.into_iter().filter(|h| !skip.contains(&h.0)).collect(), replaced: snap.replaced.into_iter().filter(|h| !skip.contains(&h.0)).collect(), ..snap };
+    let mut old: Vec<String> = snap.rows.iter().map(|r| r.id.clone()).collect();
+    old.extend(snap.purged.iter().map(|(id, _)| id.clone()));
     for id in &old {
         for sql in ["DELETE FROM field_heads WHERE resource_id = ?1", "DELETE FROM field_replaced WHERE resource_id = ?1", "DELETE FROM search WHERE rowid = (SELECT rowid FROM resources WHERE id = ?1)", "DELETE FROM resources WHERE id = ?1"] {
             c.execute(sql, [id]).map_err(db)?;
@@ -263,8 +306,13 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
         c.execute("INSERT INTO purged (id, ts, unit) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET ts = excluded.ts WHERE excluded.ts < purged.ts", params![id, ts, snap.unit])
             .map_err(db)?;
     }
-    for r in &ordered {
-        c.execute("UPDATE resources SET unit = ?2 WHERE id = ?1", params![r.id, snap.unit]).map_err(db)?;
+    // Which unit each resource is in comes from where it stands (a resource another snapshot holds too was moved
+    // between units: the newer snapshot, loaded later, wins — §25.12).
+    let everyone: Vec<String> = c.prepare("SELECT id FROM resources WHERE tree IS NOT ?1 AND external_key IS NULL").map_err(db)?
+        .query_map([store::TREE_PLUGIN_STATE], |r| r.get(0)).map_err(db)?.collect::<Result<_, _>>().map_err(db)?;
+    for id in &everyone {
+        let u = crate::units::unit_of(c, id).map_err(db)?;
+        c.execute("UPDATE resources SET unit = ?2 WHERE id = ?1 AND unit IS NOT ?2", params![id, u]).map_err(db)?;
     }
     for (ts, what, rid, data) in &snap.aux {
         let data: Value = serde_json::from_str(data).unwrap_or(Value::Null);
