@@ -702,8 +702,9 @@ cargo check -p onedesk-kernel --target x86_64-unknown-linux-gnu --no-default-fea
 6. **Linux 检查暂时不带 `network`。** `network` 用的 TLS 在 Linux 上走 OpenSSL，从这台 Mac 交叉编译不了；所以 Linux 那一行检查的是 `server` 去掉 `network`。换成不依赖 OpenSSL 的 TLS 要新依赖，留到阶段 4.5 做主机时定。
 7. **新加的直接依赖 `url`**（MIT/Apache-2.0，原来就经 reqwest 在锁文件里）：解析地址的那几处原来借 reqwest 的 `Url`，`network` 关掉后核心自己要用。
 8. **特性名 `ai-tools` 改叫 `mcp`**：架构检查不许内核里出现“ai”这个词。
-9. **iOS：平台层有 iOS 那一份（钥匙串和打开文件先不支持，废纸篓 `unsupported`），但没装 Xcode 之前编译不了，检查里写“没检查：缺 Xcode”。**
+9. **iOS：平台层有 iOS 那一份（钥匙串和打开文件先不支持，废纸篓 `unsupported`）。** 2026-12-01 装好 Xcode 后编译检查通过。
 10. **测试按单个测试标特性，不只是按文件。** 很多测试文件里只有几个测试要用文件、程序、网络、AI 的工具或整库导出导入，所以在那几个测试上加 `#[cfg(feature = "…")]`；几乎全靠某个模块的文件（`letters.rs`、`packages.rs`、`program.rs`、`round19.rs`）整个文件加。只有核心时还剩下的测试全过（`pnpm check:kernel-targets`）。
+11. **iOS 上 QuickJS 的 C 接口现生成（D540）。** 插件沙箱用的 `rquickjs` 只给 macOS、Linux、Windows 带了现成的 C 接口文件，iOS 没有，它自己的建议是打开 `bindgen`：编译时用 Xcode 的 clang 从 QuickJS 的头文件生成。只在 iOS 的编译里打开（`crates/kernel/Cargo.toml` 的 `cfg(target_os = "ios")`），带进来的 12 个包都只在编译 iOS 时用，不进 macOS 的应用。检查脚本在系统还指着命令行工具时直接用 `/Applications/Xcode.app`，不用改系统设置。
 
 ---
 
@@ -940,7 +941,7 @@ cargo check -p onedesk-kernel --target x86_64-unknown-linux-gnu --no-default-fea
 
 - [x] 三台设备的随机测试通过：20 个种子平常跑；200 个种子、每个 5,000 个动作的长跑跑过一次（同-40）。
 - [x] §4.4 表里每一行、§2 第 3 条（盖章）各有一个确定的测试并且通过。——`tests/sync_rules.rs`：不同字段 `different_registers…`；同一字段是文字 `the_same_text…`、`discarding…`，不是文字 `a_number_that_lost…`；移动和改内容、两边都移动 `a_move_and_an_edit…`；成环 `moves_that_make_a_loop…`；删除和永久删除、父节点永久删除 `trash_and_permanent_deletion`；两边新建 `pages_made_on_two_copies…`；两边盖章、盖了章的资源（§2 第 3 条）`a_change_the_stamping_copy…`；放宽 `a_rule_lifted…`、`the_lifted_rules…`；插件版本本机没有 `a_page_of_a_plugin_this_copy_lacks…`（第 11 步核实时补上了“只读”，§12.11）；格式版本太高 `a_broken_chain…`。
-- [ ] 关掉全部模块，核心能编译、核心的测试全过；macOS、Linux、iOS 三个目标编译检查通过（核-5；缺工具时写明哪项没检查，并且等工具装好后补跑）。——第 9 步：核心、macOS、Linux 通过；iOS 没检查（缺 Xcode）。
+- [x] 关掉全部模块，核心能编译、核心的测试全过；macOS、Linux、iOS 三个目标编译检查通过（核-5；缺工具时写明哪项没检查，并且等工具装好后补跑）。——第 9 步：核心、macOS、Linux 通过；2026-12-01 装好 Xcode 后 iOS 也通过（QuickJS 在 iOS 上要现生成 C 接口，§16.5 第 11 条，D540）。
 - [x] 和基线比，打开、保存、搜索、移动、库的大小（不含流水）都没有变差超过一成；流水一年多大量出来了（同-42）。——`0-baseline.md` §8：打开 +6%，其余都快了或持平，库小 14%；流水一年 196 MB。
 - [x] 每个新迁移有升级测试；1.1.0 的样本库能升到最新，顺序、引用、历史、搜索都对。——`tests/migration_upgrade.rs`：0023–0030 各一个，外加每个发布过的版本带数据升到最新。
 - [x] 库里每张表都在归类清单里（`pnpm lint`）；权限确认不跟着对账走（插-20）。——权限确认在插件状态的行里，是本机的，不写流水（`tests/journal.rs` 的 `local_things_and_failed_commands_write_nothing`）。

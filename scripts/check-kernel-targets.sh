@@ -25,11 +25,17 @@ else
 fi
 
 IOS=aarch64-apple-ios
+# Xcode may be installed while the system still points at the Command Line Tools (no iOS SDK there): use it directly.
+if ! xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1 && [ -d /Applications/Xcode.app/Contents/Developer ]; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
 if ! xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
   echo "== iOS：没检查：缺 Xcode"
 elif ! rustup target list --installed 2>/dev/null | grep -qx "$IOS"; then
   echo "== iOS：没检查：缺 Rust 编译目标（rustup target add $IOS）"
 else
   echo "== iOS（phone）"
-  cargo check -p onedesk-kernel --target "$IOS" --no-default-features --features phone
+  # rquickjs generates its C bindings for iOS with bindgen, which needs Xcode's libclang (D540).
+  LIBCLANG_PATH="$(dirname "$(xcrun -f clang)")/../lib" \
+    cargo check -p onedesk-kernel --target "$IOS" --no-default-features --features phone
 fi

@@ -37,6 +37,11 @@ icu_locale_core = { version = "2", optional = true }
 
 # macOS only: the keychain and the Finder Trash. On other systems (Linux, the web version's host, D526) the
 # kernel builds without them: secrets fall back to memory and `files.trash` answers `trashUnavailable`.
+# Stage 4 §16.4 (D540): rquickjs ships no prepared C bindings for iOS; there they are generated at build time from
+# QuickJS's headers with Xcode's clang (`bindgen`). Only the iOS build has these build-time packages.
+[target.'cfg(target_os = "ios")'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Keychain (D305): macOS native backend only.
 keyring = { version = "3", default-features = false, features = ["apple-native"] }
