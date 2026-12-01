@@ -121,10 +121,20 @@ async fn a_broken_chain_is_refused_and_a_newer_format_or_a_clock_far_ahead_waits
     let r = b.take(forged).await;
     assert!(r["refused"].as_i64().unwrap() >= 1, "{r}");
     assert_eq!(row(b, &page).unwrap().0, "P");
+    // Stage 5 §8.1: a value swapped for its hash (left out) is no forgery either, but a value with another's hash is.
+    let mut lied = news.clone();
+    for e in lied.iter_mut() {
+        if e["op"] == "set" {
+            let h = onedesk_formats::journal::value_hash(&e["fields"]["name"]["v"]);
+            e["fields"]["name"] = json!({ "v": "forged", "h": h, "r": e["fields"]["name"]["r"].clone() });
+        }
+    }
+    let r = b.take(lied).await;
+    assert!(r["refused"].as_i64().unwrap() >= 1, "{r}");
     // A newer format waits (and is not lost).
     let mut newer = news.clone();
     for e in newer.iter_mut() {
-        e["f"] = json!(2);
+        e["f"] = json!(onedesk_formats::journal::FORMAT + 1);
     }
     let r = b.take(newer).await;
     assert!(r["waiting"].as_i64().unwrap() >= 1, "{r}");
@@ -507,4 +517,55 @@ async fn a_page_of_a_plugin_this_copy_lacks_is_kept_and_read_only_until_it_is_in
     assert!(b.c.call("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "changed here" } })).await.is_err());
     assert_eq!(row(&b, &page).unwrap().0, "Shelf page");
     std::mem::forget(without);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_the_journals_are_cleaned_the_chains_go_on_and_the_copies_stay_alike() {
+    // Stage 5 §10.1: entries every copy has seen leave the journal; what is kept (the end of each chain, the side
+    // records) is enough to go on.
+    let (ds, _) = devices(2).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    let book = make(&a.c, "book", "Book", None).await;
+    let page = make(&a.c, "page", "Page", Some(&book)).await;
+    a.c.ok("resource.setFavorite", json!({ "id": page, "favorite": true })).await;
+    send(a, b).await;
+    send(b, a).await;
+    assert_same(&ds);
+    let far = 4_000_000_000_000i64;
+    assert!(a.kernel().clean_journal(far).await.unwrap() > 0);
+    assert!(b.kernel().clean_journal(far).await.unwrap() > 0);
+    assert_same(&ds);
+    // Both go on writing; what each sends is taken by the other (the chain checks against the noted end).
+    rename(a, &page, "From a").await;
+    set(b, &page, json!({ "body.n": 7 })).await;
+    let r = send(a, b).await;
+    assert!(r["taken"].as_u64() > Some(0) && r["refused"] == 0 && r["waiting"] == 0, "{r}");
+    let r = send(b, a).await;
+    assert!(r["taken"].as_u64() > Some(0) && r["refused"] == 0 && r["waiting"] == 0, "{r}");
+    assert_eq!(row(b, &page).unwrap().0, "From a");
+    assert_same(&ds);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn values_left_out_of_a_chain_still_end_up_like_the_writer() {
+    // Stage 5 §8.3: three edits of the same text on one copy go out with only the last value; the other copy ends
+    // up the same (and a change it made meanwhile is still a head beside it).
+    let (ds, _) = devices(2).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    let page = make(&a.c, "page", "P", None).await;
+    send(a, b).await;
+    for t in ["one", "two", "three"] {
+        set(a, &page, json!({ "body.text": t })).await;
+    }
+    set(b, &page, json!({ "body.text": "from b" })).await;
+    let mut news: Vec<serde_json::Map<String, Value>> = a.news_for(b).into_iter().map(|v| v.as_object().unwrap().clone()).collect();
+    assert_eq!(onedesk_formats::journal::thin(&mut news), 2);
+    let r = b.take(news.into_iter().map(Value::Object).collect()).await;
+    assert_eq!(r["refused"], 0, "{r}");
+    send(b, a).await;
+    assert_same(&ds);
+    let text: String = b.db().query_row("SELECT json_extract(body, '$.text') FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    assert!(text == "three" || text == "from b", "{text}");
+    let heads: i64 = b.db().query_row("SELECT count(*) FROM field_heads WHERE resource_id = ?1 AND field = 'body.text'", [&page], |r| r.get(0)).unwrap();
+    assert_eq!(heads, 2, "the two copies' last texts both stand");
 }

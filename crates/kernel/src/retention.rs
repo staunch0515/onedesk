@@ -213,6 +213,17 @@ impl Inner {
         })
     }
 
+    /// Stage 5 §10.1: with no sync box nothing needs the journal's older entries (a copy added later starts from a
+    /// snapshot), so only the last 30 days are kept. With a box, the sync module cleans what every copy has seen.
+    pub async fn clean_journal_alone(&self, now: i64) -> KResult<usize> {
+        let boxed: bool = self.read(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'sync.box')", [], |r| r.get(0)))?;
+        if boxed {
+            return Ok(0);
+        }
+        let out = self.execute(Actor::Core, Command::CleanJournal { before: now - crate::journal::KEEP_ALONE_MS }).await?;
+        Ok(out.report["entries"].as_u64().unwrap_or(0) as usize)
+    }
+
     /// §18.1: the audit of the years before last (UTC) goes to `archive/audit-<year>.jsonl` with a `.sha256` beside
     /// it, then leaves the database. A file already there for a year (written, the rows not yet gone) is kept and the
     /// new one is `audit-<year>-2.jsonl` (3, …). Returns how many rows left the database.

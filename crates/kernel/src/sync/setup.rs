@@ -1,0 +1,158 @@
+//! Stage 5 §11 (同-8, 同-25): the first copy puts the workspace into a sync box ("opening the books"); another copy of
+//! the same person joins from it; a copy that has the workspace already starts using a box that is this workspace's.
+
+use onedesk_formats::boxfile::{self, BoxInfo, UnitKey};
+use rusqlite::types::Value as V;
+use rusqlite::OptionalExtension;
+use serde_json::{json, Value};
+
+use super::{BoxStore, BOX_INFO};
+use crate::kernel::Inner;
+use crate::util::*;
+
+impl Inner {
+    /// `box.json` of a box, when there is one that reads.
+    pub(crate) async fn box_info(&self, store: &dyn BoxStore) -> KResult<Option<BoxInfo>> {
+        let Some(bytes) = store.read(BOX_INFO).await? else { return Ok(None) };
+        Ok(serde_json::from_slice::<BoxInfo>(&bytes).ok().filter(|b| b.format == 1))
+    }
+
+    /// Whether this copy is waiting to join.
+    pub(crate) fn joining(&self) -> KResult<bool> {
+        self.read(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'sync.joining')", [], |r| r.get(0)))
+    }
+
+    /// The sync box in use here (the id of its resource).
+    pub(crate) fn box_in_use(&self) -> KResult<Option<String>> {
+        self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.box'", [], |r| r.get(0)).optional())
+    }
+
+    /// Every unit this copy has (the workspace's first).
+    fn my_units(&self) -> KResult<Vec<String>> {
+        let ws = self.workspace_unit_id()?;
+        let mut v: Vec<String> = self.read(|c| c.prepare("SELECT DISTINCT unit FROM resources WHERE unit IS NOT NULL")?.query_map([], |r| r.get(0))?.collect())?;
+        v.retain(|u| *u != ws && !u.is_empty());
+        v.sort();
+        v.insert(0, ws);
+        Ok(v)
+    }
+
+    /// Stage 5 §11.1: puts this workspace into an empty box (`box_id`: the resource that stands for it): `box.json`,
+    /// a book key for every unit given to every device of the owner, a snapshot of every unit, this copy's tips.
+    /// A box that is this workspace's already is simply used (this copy has it, and goes on from where it is).
+    pub(crate) async fn sync_setup(&self, store: &dyn BoxStore, box_id: &str) -> KResult<Value> {
+        self.sealer(None, "sync")?;
+        let ws = self.workspace_unit_id()?;
+        let me = self.my_writer()?;
+        if let Some(info) = self.box_info(store).await? {
+            if info.workspace != ws {
+                return Err(invalid("otherWorkspace"));
+            }
+            self.use_box(&info.box_id).await?;
+            let r = self.sync_round(store).await?;
+            return Ok(json!({ "attached": true, "round": r.json() }));
+        }
+        if !store.list("").await?.iter().any(|n| boxfile::is_ours(n)) {
+            // empty: fine
+        } else {
+            return Err(invalid("notEmpty"));
+        }
+        let info = BoxInfo { format: 1, workspace: ws.clone(), box_id: box_id.into(), created: format!("{:016x}", now_ms()) };
+        if !store.write(BOX_INFO, serde_json::to_vec_pretty(&info).map_err(internal)?).await? {
+            return Err(invalid("notEmpty"));
+        }
+        let units = self.my_units()?;
+        let mut st = Vec::new();
+        for unit in &units {
+            let key = match self.current_key(unit)? {
+                Some((_, k)) => k,
+                None => {
+                    let k = UnitKey::new();
+                    self.keep_unit_key(unit, &me, &k).await?;
+                    k
+                }
+            };
+            self.issue_keys(store, unit, &me, &key).await?;
+            // Everything this copy wrote so far is in the snapshot.
+            let upto: i64 = self.read(|c| c.query_row("SELECT upto FROM journal_seen WHERE unit = ?1 AND writer = ?2", rusqlite::params![unit, me], |r| r.get(0)).optional())?.unwrap_or(0);
+            st.push((
+                "INSERT INTO unit_sync (unit, sent_to) VALUES (?1, ?2) ON CONFLICT(unit) DO UPDATE SET sent_to = max(sent_to, excluded.sent_to)".into(),
+                vec![V::Text(unit.clone()), V::Integer(upto)],
+            ));
+        }
+        self.sync_local(st).await?;
+        for unit in &units {
+            self.write_snapshot(store, unit).await?;
+        }
+        self.use_box(box_id).await?;
+        let r = self.sync_round(store).await?;
+        Ok(json!({ "units": units.len(), "round": r.json() }))
+    }
+
+    async fn use_box(&self, box_id: &str) -> KResult<()> {
+        self.sync_local(vec![(
+            "INSERT INTO meta (key, value) VALUES ('sync.box', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value".into(),
+            vec![V::Text(box_id.into())],
+        )])
+        .await
+    }
+
+    /// Stage 5 §11.2, first half: a copy waiting to join takes the box's workspace id. `true`: it changed, and the
+    /// workspace must be opened again before [`Inner::sync_join`].
+    pub(crate) async fn sync_adopt(&self, store: &dyn BoxStore) -> KResult<bool> {
+        if !self.joining()? {
+            return Err(invalid("notJoining"));
+        }
+        let info = self.box_info(store).await?.ok_or_else(|| invalid("noBox"))?;
+        if info.workspace == self.ws.id {
+            return Ok(false);
+        }
+        // Nothing synced yet (this computer's own rows — plugin states — do not count).
+        let has: bool = self.read(|c| {
+            c.query_row("SELECT EXISTS(SELECT 1 FROM resources WHERE tree IS NOT ?1 AND external_key IS NULL)", [crate::store::TREE_PLUGIN_STATE], |r| r.get(0))
+        })?;
+        if has {
+            return Err(invalid("notEmpty"));
+        }
+        let old = V::Text(self.ws.id.clone());
+        self.sync_local(vec![
+            ("UPDATE meta SET value = ?1 WHERE key = 'workspace_id'".into(), vec![V::Text(info.workspace.clone())]),
+            // What it wrote under its own id went nowhere: forgotten.
+            ("DELETE FROM journal WHERE unit = ?1".into(), vec![old.clone()]),
+            ("DELETE FROM journal_seen WHERE unit = ?1".into(), vec![old.clone()]),
+            ("DELETE FROM aux_log WHERE unit = ?1".into(), vec![old]),
+        ])
+        .await
+        .map_err(|_| invalid("adopt"))?;
+        crate::workspace::write_join_state(&self.ws.dir, Some(&info.workspace), true);
+        Ok(true)
+    }
+
+    /// Stage 5 §11.2, second half: builds this copy from the box — the keys for this device, the newest snapshot of
+    /// every unit, then the entries after them. `{ waiting: "key" }` while no copy has issued this device its keys.
+    pub(crate) async fn sync_join(&self, store: &dyn BoxStore) -> KResult<Value> {
+        self.sealer(None, "sync")?;
+        let info = self.box_info(store).await?.ok_or_else(|| invalid("noBox"))?;
+        if info.workspace != self.ws.id {
+            return Err(invalid("otherWorkspace"));
+        }
+        let ws = self.workspace_unit_id()?;
+        self.fetch_keys(store, &ws).await?;
+        if !self.has_unit_key(&ws)? {
+            return Ok(json!({ "waiting": "key" }));
+        }
+        self.use_box(&info.box_id).await?;
+        // The workspace unit first (the shelves the books stand on), then the rest the round finds.
+        if !self.has_unit(&ws)? {
+            if let Some(s) = self.read_snapshot(store, &ws).await? {
+                self.load_snapshot(s).await?;
+            }
+        }
+        let r = self.sync_round(store).await?;
+        if self.joining()? {
+            self.sync_local(vec![("DELETE FROM meta WHERE key = 'sync.joining'".into(), vec![])]).await?;
+            crate::workspace::write_join_state(&self.ws.dir, None, false);
+        }
+        Ok(json!({ "joined": true, "round": r.json() }))
+    }
+}

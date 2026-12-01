@@ -178,6 +178,9 @@ pub(crate) struct Inner {
     pub activations: AtomicU64,
     pub me: Weak<Inner>,
     pub runs_active: crate::runs::ActiveRuns,
+    /// Stage 5 §7.1: one round with the sync box at a time, and how the last one went.
+    #[cfg(feature = "sync")]
+    pub sync_state: crate::sync::auto::SyncState,
     pub secret_cache: Mutex<HashMap<String, String>>,
     pub rules: crate::pipeline::SharedRules,
     /// Round 6: external programs running for this kernel.
@@ -291,6 +294,8 @@ impl Kernel {
             activations: AtomicU64::new(0),
             me: me.clone(),
             runs_active: Default::default(),
+            #[cfg(feature = "sync")]
+            sync_state: Default::default(),
             secret_cache: Default::default(),
             rules,
             procs: Arc::new(crate::process::Procs::new(&ws_dir)),
@@ -369,7 +374,13 @@ impl Kernel {
                 if let Err(e) = k.archive_audit(now_ms()).await {
                     eprintln!("onedesk: audit archive not written: {e:?}");
                 }
+                if let Err(e) = k.clean_journal_alone(now_ms()).await {
+                    eprintln!("onedesk: journal not cleaned: {e:?}");
+                }
             });
+            // Stage 5 §7.1: rounds with the sync box by themselves (when there is one and it says so).
+            #[cfg(feature = "sync")]
+            rt.spawn(crate::sync::auto::run(Arc::downgrade(&inner)));
         }
         Ok(Kernel { inner })
     }
@@ -530,6 +541,61 @@ impl Kernel {
     /// Stage 4 §18.1: the yearly audit archive as at `now` (opening the workspace does it in the background).
     pub async fn archive_audit(&self, now: i64) -> KResult<usize> {
         self.inner.archive_audit(now).await
+    }
+
+    /// Stage 5 §10.1: the journal entries older than `before` (milliseconds) leave the journal (the sync module and
+    /// the background clean-up call it; tests too). Returns how many went.
+    pub async fn clean_journal(&self, before: i64) -> KResult<usize> {
+        let out = self.inner.execute(Actor::Core, crate::pipeline::Command::CleanJournal { before }).await?;
+        Ok(out.report["entries"].as_u64().unwrap_or(0) as usize)
+    }
+
+    /// The keychain this kernel was given (tests make a person's device keys in it).
+    pub fn secrets_for_test(&self) -> crate::secrets::SecretStoreHandle {
+        self.inner.cfg.secrets.clone()
+    }
+
+    /// Stage 5 §11.1: puts this workspace into the sync box `store` (`box_id`: the resource standing for it), or uses
+    /// a box that is this workspace's already.
+    #[cfg(feature = "sync")]
+    pub async fn sync_setup(&self, store: &dyn crate::sync::BoxStore, box_id: &str) -> KResult<Value> {
+        self.inner.sync_setup(store, box_id).await
+    }
+
+    /// Stage 5 §7.1: one round with the box: this copy's entries out, the others' in, the self-check.
+    #[cfg(feature = "sync")]
+    pub async fn sync_round(&self, store: &dyn crate::sync::BoxStore) -> KResult<Value> {
+        Ok(self.inner.sync_round(store).await?.json())
+    }
+
+    /// Stage 5 §11.2: a copy waiting to join takes the box's workspace id (`true`: open the workspace again).
+    #[cfg(feature = "sync")]
+    pub async fn sync_adopt(&self, store: &dyn crate::sync::BoxStore) -> KResult<bool> {
+        self.inner.sync_adopt(store).await
+    }
+
+    /// Stage 5 §7.1: a round with the sync box in use now (its plugin keeps it).
+    #[cfg(feature = "sync")]
+    pub async fn sync_now(&self) -> KResult<Value> {
+        self.inner.sync_now().await
+    }
+
+    /// Stage 5 §11.1 with the box resource `box_id` (its plugin keeps it).
+    #[cfg(feature = "sync")]
+    pub async fn sync_setup_box(&self, box_id: &str) -> KResult<Value> {
+        self.inner.sync_setup_box(box_id).await
+    }
+
+    /// Stage 5 §11.2 with a box of kind `kind` (this copy has no resource for it yet).
+    #[cfg(feature = "sync")]
+    pub async fn sync_join_kind(&self, kind: &str) -> KResult<Value> {
+        self.inner.sync_join_kind(kind).await
+    }
+
+    /// Stage 5 §11.2: a copy builds itself from the box.
+    #[cfg(feature = "sync")]
+    pub async fn sync_join(&self, store: &dyn crate::sync::BoxStore) -> KResult<Value> {
+        self.inner.sync_join(store).await
     }
 
     /// Stage 4 §21.2: the digest of every unit.

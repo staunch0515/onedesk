@@ -509,8 +509,10 @@ pub(crate) fn flush(cx: &Tx<'_>, st: &mut State) -> KResult<()> {
     for (unit, root, ids) in &rec.purges {
         // §13.3: what the journal held about them goes; the hashes stay, so the chains still hold.
         let mut st = c.prepare_cached("UPDATE journal SET data = ?2, packed = 0 WHERE rid = ?1").map_err(db_err)?;
+        let mut aux = c.prepare_cached("DELETE FROM aux_log WHERE rid = ?1").map_err(db_err)?;
         for id in ids {
             st.execute(params![id, fmt::PURGED.as_bytes()]).map_err(db_err)?;
+            aux.execute([id]).map_err(db_err)?;
         }
         out.push((unit.clone(), Some(root.clone()), "purge", content(json!({ "ids": ids }))));
     }
@@ -629,13 +631,7 @@ fn heads_of_write(c: &Connection, unit: &str, id: &str, op: &str, ts: &str, e: &
 
 #[allow(clippy::too_many_arguments)]
 fn append(c: &Connection, st: &mut State, unit: &str, rid: Option<&str>, op: &str, body: Map<String, Value>, by: &Value, commit: &str, at: i64) -> KResult<()> {
-    let last: Option<(i64, String)> = c
-        .prepare_cached("SELECT seq, hash FROM journal WHERE unit = ?1 AND writer = ?2 ORDER BY seq DESC LIMIT 1")
-        .map_err(db_err)?
-        .query_row(params![unit, st.writer], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()
-        .map_err(db_err)?;
-    let (seq, prev) = last.map(|(s, h)| (s + 1, h)).unwrap_or((1, String::new()));
+    let (seq, prev) = tail(c, unit, &st.writer).map_err(db_err)?.map(|(s, h)| (s + 1, h)).unwrap_or((1, String::new()));
     let ts = st.clock.tick(at.max(0) as u64);
     let mut e = body;
     if let Some(id) = rid {
@@ -655,6 +651,9 @@ fn append(c: &Connection, st: &mut State, unit: &str, rid: Option<&str>, op: &st
     }
     let hash = fmt::hash(&e);
     e.insert("hash".into(), json!(hash));
+    if op == "aux" {
+        log_aux(c, unit, &ts, rid, &e).map_err(db_err)?;
+    }
     let (data, packed) = fmt::pack(&fmt::canonical(&Value::Object(e)));
     c.prepare_cached(
         "INSERT INTO journal (unit, writer, seq, ts, op, rid, f, data, packed, prev, hash) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
@@ -662,7 +661,75 @@ fn append(c: &Connection, st: &mut State, unit: &str, rid: Option<&str>, op: &st
     .map_err(db_err)?
     .execute(params![unit, st.writer, seq, ts, op, rid, fmt::FORMAT as i64, data, packed, prev, hash])
     .map_err(db_err)?;
+    note_tail(c, unit, &st.writer, seq, &hash).map_err(db_err)?;
     Ok(())
+}
+
+/// The last number of a chain this copy has, and that entry's hash (stage 5 §10.1: kept in `journal_seen`, so it
+/// holds after the entries themselves are cleaned away; the journal's rows when a chain is not noted there yet).
+pub(crate) fn tail(c: &Connection, unit: &str, writer: &str) -> rusqlite::Result<Option<(i64, String)>> {
+    let noted: Option<(i64, Option<String>)> = c
+        .prepare_cached("SELECT upto, tail FROM journal_seen WHERE unit = ?1 AND writer = ?2")?
+        .query_row(params![unit, writer], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    if let Some((n, Some(h))) = noted {
+        return Ok(Some((n, h)));
+    }
+    c.prepare_cached("SELECT seq, hash FROM journal WHERE unit = ?1 AND writer = ?2 ORDER BY seq DESC LIMIT 1")?
+        .query_row(params![unit, writer], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+}
+
+/// [`tail`], for tests.
+pub fn chain_end(c: &Connection, unit: &str, writer: &str) -> rusqlite::Result<Option<(i64, String)>> {
+    tail(c, unit, writer)
+}
+
+/// Notes `seq` (with its hash) as the end of a chain, unless the chain is already past it.
+pub(crate) fn note_tail(c: &Connection, unit: &str, writer: &str, seq: i64, hash: &str) -> rusqlite::Result<()> {
+    c.prepare_cached(
+        "INSERT INTO journal_seen (unit, writer, upto, tail) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(unit, writer) DO UPDATE SET upto = excluded.upto, tail = excluded.tail WHERE excluded.upto >= journal_seen.upto",
+    )?
+    .execute(params![unit, writer, seq, hash])?;
+    Ok(())
+}
+
+/// Keeps a side record as it came (stage 5 §9.1), for the unit digest and the snapshots.
+pub(crate) fn log_aux(c: &Connection, unit: &str, ts: &str, rid: Option<&str>, e: &Map<String, Value>) -> rusqlite::Result<()> {
+    let what = e.get("what").and_then(Value::as_str).unwrap_or_default();
+    let data = fmt::canonical(e.get("data").unwrap_or(&Value::Null));
+    c.prepare_cached("INSERT OR IGNORE INTO aux_log (unit, ts, what, rid, data) VALUES (?1, ?2, ?3, ?4, ?5)")?.execute(params![unit, ts, what, rid, data])?;
+    Ok(())
+}
+
+/// Fills `aux_log` from the journal once (migration 0031: the entries' JSON is needed).
+pub(crate) fn build_aux_log(c: &Connection) -> rusqlite::Result<usize> {
+    type Stored = (String, String, Option<String>, Vec<u8>, bool);
+    let rows: Vec<Stored> = c
+        .prepare("SELECT unit, ts, rid, data, packed FROM journal WHERE op = 'aux'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut n = 0;
+    for (unit, ts, rid, data, packed) in rows {
+        let Some(Value::Object(e)) = fmt::unpack(&data, packed).ok().and_then(|t| serde_json::from_str(&t).ok()) else { continue };
+        if e.get("purged").is_some() {
+            continue;
+        }
+        log_aux(c, &unit, &ts, rid.as_deref(), &e)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// How long the journal is kept when nothing needs it (stage 5 §10.1: no sync box, no other copy).
+pub const KEEP_ALONE_MS: i64 = 30 * 24 * 3600 * 1000;
+
+/// Stage 5 §10.1: the entries older than `before` (milliseconds) leave the journal. Every chain's last number and
+/// hash stay in `journal_seen`, so it goes on; the side records stay in `aux_log`. Returns how many went.
+pub(crate) fn clean_before(c: &Connection, before: i64) -> rusqlite::Result<usize> {
+    let cut = format!("{:012x}", before.max(0));
+    c.prepare_cached("DELETE FROM journal WHERE ts < ?1")?.execute([cut])
 }
 
 /// The entries of the journal, oldest first per (unit, writer) (tests, and taking them out in stage 5).

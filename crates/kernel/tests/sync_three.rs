@@ -138,7 +138,22 @@ async fn act(d: &Device, rng: &mut Rng, log: &mut Vec<String>) {
 
 /// Gives `to` a random part of what it has not seen from `from`, shuffled, some twice; the rest stays for later.
 async fn exchange(from: &Device, to: &Device, rng: &mut Rng) {
-    let news = from.news_for(to);
+    let mut news = from.news_for(to);
+    // Stage 5 §8.3: half the time sent the way a sync box segment is, each chain with the values written again
+    // later in it left out.
+    if rng.chance(50) {
+        let mut chains: BTreeMap<(String, String), Vec<serde_json::Map<String, Value>>> = BTreeMap::new();
+        for e in news {
+            let key = (e["unit"].as_str().unwrap_or_default().to_string(), e["w"].as_str().unwrap_or_default().to_string());
+            chains.entry(key).or_default().push(e.as_object().cloned().unwrap_or_default());
+        }
+        news = Vec::new();
+        for (_, mut chain) in chains {
+            chain.sort_by_key(|e| e["n"].as_i64());
+            onedesk_formats::journal::thin(&mut chain);
+            news.extend(chain.into_iter().map(Value::Object));
+        }
+    }
     let mut part: Vec<Value> = news.into_iter().filter(|_| rng.chance(70)).collect();
     let twice: Vec<Value> = part.iter().filter(|_| rng.chance(10)).cloned().collect();
     part.extend(twice);

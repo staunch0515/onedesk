@@ -17,8 +17,11 @@ use crate::store;
 /// The digest of every unit this copy has: unit → lower-case hex.
 pub fn all(c: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
     let units: Vec<String> = c
-        .prepare("SELECT DISTINCT unit FROM resources WHERE unit IS NOT NULL UNION SELECT DISTINCT unit FROM journal UNION SELECT DISTINCT unit FROM purged")?
-        .query_map([], |r| r.get(0))?
+        .prepare(
+            "SELECT DISTINCT unit FROM resources WHERE unit IS NOT NULL AND tree IS NOT ?1 AND external_key IS NULL
+             UNION SELECT DISTINCT unit FROM aux_log UNION SELECT DISTINCT unit FROM purged",
+        )?
+        .query_map([store::TREE_PLUGIN_STATE], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     let mut out = BTreeMap::new();
     for u in units {
@@ -66,17 +69,14 @@ pub fn parts(c: &Connection, u: &str) -> rusqlite::Result<Vec<String>> {
             .to_string(),
         );
     }
-    // Side records: as they came, by timestamp (`data` is what every copy wrote alike).
-    let mut st = c.prepare("SELECT ts, data, packed FROM journal WHERE unit = ?1 AND op = 'aux' ORDER BY ts")?;
-    let aux: Vec<(String, Vec<u8>, bool)> = st.query_map([u], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
-    for (ts, data, packed) in aux {
-        let text = onedesk_formats::journal::unpack(&data, packed).unwrap_or_default();
-        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        // The writer records are each copy's own bookkeeping.
-        if v["what"] == "writer" {
-            continue;
-        }
-        out.push(json!({ "aux": ts, "what": v["what"], "id": v["id"], "data": v["data"] }).to_string());
+    // Side records: as they came, by timestamp (`data` is what every copy wrote alike); none about a permanently
+    // deleted resource. The writer records are each copy's own bookkeeping.
+    let mut st = c.prepare("SELECT ts, what, rid, data FROM aux_log WHERE unit = ?1 AND what <> 'writer' ORDER BY ts")?;
+    let aux: Vec<(String, String, Option<String>, String)> =
+        st.query_map([u], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+    for (ts, what, rid, data) in aux {
+        let data: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        out.push(json!({ "aux": ts, "what": what, "id": rid, "data": data }).to_string());
     }
     let mut st = c.prepare("SELECT id, ts FROM purged WHERE unit = ?1 ORDER BY id")?;
     let tomb: Vec<(String, String)> = st.query_map(params![u], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;

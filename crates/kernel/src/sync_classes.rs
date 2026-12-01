@@ -37,8 +37,13 @@ pub const TABLES: &[(&str, Class, &str)] = &[
     ("secret_names", Class::Synced, "aux secretName: only the names, the values stay in this computer's keychain"),
     ("owner", Class::Synced, "aux owner, the workspace unit"),
     ("journal", Class::Journal, "the journal"),
-    ("journal_seen", Class::Local, "how far this copy has taken each writer"),
+    ("journal_seen", Class::Local, "how far this copy has each chain, and the hash of its last entry (stage 5 §10.1)"),
+    ("aux_log", Class::Synced, "the side records of each unit as they came; the digest and the snapshots read them (stage 5 §9.1)"),
     ("journal_waiting", Class::Local, "entries waiting here"),
+    ("unit_keys", Class::Local, "book keys from the box, sealed with this workspace's keyring key (stage 5 §6.2)"),
+    ("peers", Class::Local, "the other copies seen in the sync box (stage 5 §10)"),
+    ("peer_seen", Class::Local, "how far the other copies have each chain (their seen files)"),
+    ("unit_sync", Class::Local, "each unit's sync state and self-check here (stage 5 §12)"),
     ("writers", Class::Derived, "from the aux writer records"),
     ("pending_loosen", Class::Local, "a rule another copy lifted, until this user answers (§12.10)"),
     ("overridden", Class::Local, "a value that is not text which lost to a later write, for the history (§18.1)"),
@@ -77,6 +82,25 @@ pub fn local_param(name: &str) -> bool {
 /// The class of `table` (`None`: not listed).
 pub fn class(table: &str) -> Option<Class> {
     TABLES.iter().find(|(t, _, _)| *t == table).map(|(_, c, _)| *c)
+}
+
+/// Stage 5 §20.1: whether `sql` writes only the sync module's local tables (`Command::SyncLocal`).
+pub fn sync_local_statement(sql: &str) -> bool {
+    let s = sql.trim_start().to_ascii_lowercase();
+    let tables = ["unit_keys", "peers", "peer_seen", "unit_sync"];
+    // A copy that has just taken the box's workspace id forgets what it wrote under its own (stage 5 §11.2).
+    if ["delete from journal ", "delete from journal_seen ", "delete from aux_log "].iter().any(|p| s.starts_with(p)) {
+        return true;
+    }
+    let target = ["insert or ignore into ", "insert or replace into ", "insert into ", "update ", "delete from "]
+        .iter()
+        .find_map(|p| s.strip_prefix(p))
+        .and_then(|rest| rest.split(|ch: char| ch.is_whitespace() || ch == '(').next());
+    match target {
+        Some("meta") => s.contains("'sync.") || s.contains("key = 'workspace_id'"),
+        Some(t) => tables.contains(&t),
+        None => false,
+    }
 }
 
 #[cfg(test)]

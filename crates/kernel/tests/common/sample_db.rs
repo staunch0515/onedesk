@@ -291,6 +291,21 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         // 0029 (stage 4 §12.9): what a stamp fixed (the migration fills it for the stamps there were).
         conn.execute("INSERT INTO stamp_values (resource_id, field, value) VALUES (?1, 'name', '\"评审过的\"')", [&s.item_refund]).unwrap();
     }
+    if k >= 31 && !rows_in(&conn, "aux_log") {
+        // 0031 (stage 5 §9.1): a side record as it came (a favourite marked on another copy).
+        conn.execute(
+            "INSERT INTO aux_log (unit, ts, what, rid, data) VALUES (?1, '019fd5e544000007-77aa00bb11cc22dd', 'favorite', ?2, ?3)",
+            params![WORKSPACE_ID, s.item_refund, format!("{{\"id\":\"{}\",\"on\":true}}", s.item_refund)],
+        )
+        .unwrap();
+    }
+    if k >= 32 && !rows_in(&conn, "unit_sync") {
+        // 0032 (stage 5 §20.1): a sync box in use: a book key, another copy, how far it is, this unit's state.
+        conn.execute("INSERT INTO unit_keys (unit, epoch, issuer, sealed, since) VALUES (?1, 1, '5a3c9e01d2b4f687', X'00112233', 1796000000000)", [WORKSPACE_ID]).unwrap();
+        conn.execute("INSERT INTO peers (writer, device, last_tips, away, cutoff) VALUES ('77aa00bb11cc22dd', 'dev-b', 1796000000000, 0, NULL)", []).unwrap();
+        conn.execute("INSERT INTO peer_seen (writer, unit, of_writer, upto) VALUES ('77aa00bb11cc22dd', ?1, '5a3c9e01d2b4f687', 2)", [WORKSPACE_ID]).unwrap();
+        conn.execute("INSERT INTO unit_sync (unit, sent_to, synced_at) VALUES (?1, 2, 1796000000000)", [WORKSPACE_ID]).unwrap();
+    }
     if k >= 30 && !rows_in(&conn, "overridden") {
         // 0030 (stage 4 §18.1): a number another copy's later write overrode.
         conn.execute(

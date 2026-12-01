@@ -101,7 +101,7 @@ pub fn scan(data_dir: &Path) -> Vec<(String, InfoFile)> {
         }
         let info = match read_info(&dir) {
             Some(i) if !i.id.is_empty() => i,
-            _ => InfoFile { id: String::new(), name: folder.clone(), last_opened_at: 0, window: None, writer: None, clock: None },
+            _ => InfoFile { id: String::new(), name: folder.clone(), last_opened_at: 0, window: None, writer: None, clock: None, joining: None },
         };
         // A folder copied by hand has its twin's id (§3.1): the one found later is pending, like one without a file —
         // it cannot be renamed or deleted, so the twin's keychain entries are safe.
@@ -152,7 +152,7 @@ pub fn create(data_dir: &Path, name: &str, init_settings: Option<&serde_json::Va
             Err(e) => return Err(format!("create {}: {e}", dir.display())),
         }
     };
-    let info = InfoFile { id: new_id(), name: name.to_string(), last_opened_at: 0, window: None, writer: None, clock: None };
+    let info = InfoFile { id: new_id(), name: name.to_string(), last_opened_at: 0, window: None, writer: None, clock: None, joining: None };
     let done = write_info(&dir, &info).and_then(|_| match init_settings {
         Some(v) => std::fs::write(dir.join(INIT_SETTINGS_FILE), serde_json::to_vec_pretty(v).expect("serializes")),
         None => Ok(()),
@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn a_copied_folder_with_the_same_id_is_pending_and_the_first_keeps_its_id() {
         let tmp = tempfile::tempdir().unwrap();
-        let info = InfoFile { id: "same".into(), name: "Work".into(), last_opened_at: 5, window: None, writer: None, clock: None };
+        let info = InfoFile { id: "same".into(), name: "Work".into(), last_opened_at: 5, window: None, writer: None, clock: None, joining: None };
         for folder in ["a-work", "b-work-copy"] {
             let dir = workspace_path(tmp.path(), folder);
             std::fs::create_dir_all(&dir).unwrap();

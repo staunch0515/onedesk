@@ -60,5 +60,5 @@
 - 仓库在 exFAT 盘上，编译目录在 `/Volumes/CargoTarget/target`（几个会话共用）。Cargo 有时用旧的内核编译结果：跑 `pnpm check` 前先 `cargo clean -p onedesk-kernel`。
 - 界面测试的端口 1421 被占时用 `E2E_PORT=1431`。界面测试截图写到 `test-results/screenshots/`，不入库。
 - `scripts/build-app.sh` 已经在签名前删掉 `._*`（2a35c5b），打包出来的 app 复制以后不用重签。
-- 协议变更由 `crates/protocol` 生成 TS（`pnpm gen:types`），记 decisions.md（下一个空号是 D543）。
+- 协议变更由 `crates/protocol` 生成 TS（`pnpm gen:types`），记 decisions.md（阶段 5 的开发正在用 D543 往后的号，以 decisions.md 的末尾为准）。
 - 汇报给用户用大白话，做完一整块再说；要用户试的东西写到按哪个按钮。做完一块向父会话（`local_4f76c92d-6a70-4060-95ab-0d125fa082a4`）汇报。

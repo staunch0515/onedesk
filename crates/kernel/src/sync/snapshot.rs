@@ -1,0 +1,273 @@
+//! Stage 5 §9 (同-25, 服-31): snapshots — a unit's whole synced content at one moment, with how far it has every
+//! writer. A copy joining (or coming back after its segments were cleaned away) builds the unit from the newest one
+//! and takes the entries after it.
+//!
+//! What is in one: the unit's resources (their synced columns; this computer's parameters left out), the heads of
+//! every register, writes replaced before they arrived, tombstones, and the side records as they came. The tables
+//! the side records make (stamps, copies, letters, favourites…) are made again from them the way taking an entry
+//! makes them, so every copy ends with the same (同-10).
+
+use std::collections::BTreeMap;
+
+use onedesk_formats::boxfile;
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::BoxStore;
+use crate::kernel::Inner;
+use crate::store::{self, Row};
+use crate::util::*;
+
+pub const SNAPSHOT_FORMAT: u64 = 1;
+/// Snapshots of a unit kept in the box (stage 5 §9.2).
+pub const KEEP: usize = 2;
+
+/// A snapshot (its payload, deflated, signed and encrypted like any box file).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub f: u64,
+    pub unit: String,
+    pub writer: String,
+    pub ts: String,
+    /// How far it has every writer of the unit, and the hash of that entry (a chain goes on from it).
+    pub vector: BTreeMap<String, i64>,
+    pub tails: BTreeMap<String, String>,
+    pub rows: Vec<Row>,
+    /// `[resource, field, ts, value]`
+    pub heads: Vec<(String, String, String, Option<String>)>,
+    /// `[resource, field, ts]`
+    pub replaced: Vec<(String, String, String)>,
+    /// `[id, ts]`
+    pub purged: Vec<(String, String)>,
+    /// `[ts, what, resource, data]`
+    pub aux: Vec<(String, String, Option<String>, String)>,
+}
+
+/// The path of a snapshot.
+pub fn snap_path(unit: &str, ts: &str, writer: &str) -> String {
+    format!("{unit}/snap/{ts}-{writer}")
+}
+
+/// A unit's synced content as this copy has it now (read in one transaction).
+pub fn take(c: &rusqlite::Connection, unit: &str, writer: &str, ts: &str) -> rusqlite::Result<Snapshot> {
+    let tx = c.unchecked_transaction()?;
+    let ids: Vec<String> = tx.prepare("SELECT id FROM resources WHERE unit = ?1 ORDER BY id")?.query_map([unit], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let mut rows = Vec::new();
+    for id in &ids {
+        let Some(mut r) = store::get_any(&tx, id)? else { continue };
+        if crate::journal::is_local(&tx, &r)? || crate::conflicts::is_conflict(&r) {
+            continue;
+        }
+        // §14.3: this computer's parameters of the configuration stay here.
+        if r.kind == store::KIND_CONFIG {
+            if let Some(Value::Object(ps)) = r.body.get_mut(crate::params::PARAMS_KEY) {
+                ps.retain(|n, _| !crate::sync_classes::local_param(n));
+            }
+        }
+        rows.push(r);
+    }
+    let kept: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    let mut heads = Vec::new();
+    let mut replaced = Vec::new();
+    for id in &kept {
+        heads.extend(
+            tx.prepare_cached("SELECT resource_id, field, ts, value FROM field_heads WHERE resource_id = ?1 ORDER BY field, ts")?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+        replaced.extend(
+            tx.prepare_cached("SELECT resource_id, field, ts FROM field_replaced WHERE resource_id = ?1 ORDER BY field, ts")?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+    }
+    let purged = tx.prepare("SELECT id, ts FROM purged WHERE unit = ?1 ORDER BY id")?.query_map([unit], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let aux = tx
+        .prepare("SELECT ts, what, rid, data FROM aux_log WHERE unit = ?1 ORDER BY ts")?
+        .query_map([unit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut vector = BTreeMap::new();
+    let mut tails = BTreeMap::new();
+    for (w, n, t) in tx
+        .prepare("SELECT writer, upto, tail FROM journal_seen WHERE unit = ?1")?
+        .query_map([unit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?)))?
+        .collect::<Result<Vec<_>, _>>()?
+    {
+        vector.insert(w.clone(), n);
+        if let Some(t) = t {
+            tails.insert(w, t);
+        }
+    }
+    tx.finish()?;
+    Ok(Snapshot { f: SNAPSHOT_FORMAT, unit: unit.into(), writer: writer.into(), ts: ts.into(), vector, tails, rows, heads, replaced, purged, aux })
+}
+
+impl Inner {
+    /// Writes a snapshot of `unit` into the box (with the unit's current key). Returns its path.
+    pub(crate) async fn write_snapshot(&self, store: &dyn BoxStore, unit: &str) -> KResult<Option<String>> {
+        let me = self.my_writer()?;
+        let Some((_, key)) = self.current_key(unit)? else { return Ok(None) };
+        let ts = format!("{:016x}", now_ms());
+        let snap = self.read(|c| take(c, unit, &me, &ts))?;
+        let path = snap_path(unit, &ts, &me);
+        let bytes = self.seal_box_file(&key, &path, &serde_json::to_vec(&snap).map_err(internal)?)?;
+        store.write(&path, bytes).await?;
+        let v = boxfile::vector_hash(&snap.vector);
+        self.sync_local(vec![(
+            "INSERT INTO unit_sync (unit, snapshot) VALUES (?1, ?2) ON CONFLICT(unit) DO UPDATE SET snapshot = excluded.snapshot".into(),
+            vec![rusqlite::types::Value::Text(unit.into()), rusqlite::types::Value::Text(format!("{ts} {v}"))],
+        )])
+        .await?;
+        Ok(Some(path))
+    }
+
+    /// The snapshots of a unit in the box, newest first: (name, ts).
+    pub(crate) async fn snapshots(&self, store: &dyn BoxStore, unit: &str) -> KResult<Vec<String>> {
+        let mut v: Vec<String> = store.list(&format!("{unit}/snap/")).await?.into_iter().filter(|n| boxfile::is_ours(n)).collect();
+        v.sort();
+        v.reverse();
+        Ok(v)
+    }
+
+    /// The newest snapshot of `unit` that opens, read.
+    pub(crate) async fn read_snapshot(&self, store: &dyn BoxStore, unit: &str) -> KResult<Option<Snapshot>> {
+        for name in self.snapshots(store, unit).await? {
+            let Some(bytes) = store.read(&name).await? else { continue };
+            let Some((_, payload)) = self.open_box_file(store, unit, &name, &bytes).await? else { continue };
+            if let Ok(s) = serde_json::from_slice::<Snapshot>(&payload) {
+                if s.unit == unit && s.f <= SNAPSHOT_FORMAT {
+                    return Ok(Some(s));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Builds `unit` from a snapshot (its content here is replaced).
+    pub(crate) async fn load_snapshot(&self, snap: Snapshot) -> KResult<()> {
+        let data = serde_json::to_value(&snap).map_err(internal)?;
+        self.execute(crate::pipeline::Actor::Sync, crate::pipeline::Command::LoadSnapshot(Box::new(data))).await?;
+        Ok(())
+    }
+
+    /// Stage 5 §10.3: builds `unit` again from a snapshot when this copy is behind what the box still has (the
+    /// entries it lacks were cleaned away, or were never in a segment). This copy's own entries after the snapshot
+    /// are put on it again (they are still sent as before); the other copies' after it are taken again from the box.
+    pub(crate) async fn restart_unit(&self, snap: Snapshot) -> KResult<()> {
+        let me = self.my_writer()?;
+        let from = snap.vector.get(&me).copied().unwrap_or(0);
+        let unit = snap.unit.clone();
+        let own: Vec<Value> = self.read(|c| {
+            let rows: Vec<(Vec<u8>, bool)> = c
+                .prepare("SELECT data, packed FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq")?
+                .query_map(rusqlite::params![unit, me, from], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            Ok(rows.into_iter().filter_map(|(d, p)| onedesk_formats::journal::unpack(&d, p).ok()).filter_map(|t| serde_json::from_str(&t).ok()).collect())
+        })?;
+        self.load_snapshot(snap).await?;
+        if !own.is_empty() {
+            self.apply_entries(own).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether this copy has anything of `unit` (rows, or progress).
+    pub(crate) fn has_unit(&self, unit: &str) -> KResult<bool> {
+        self.read(|c| {
+            c.query_row("SELECT 1 FROM resources WHERE unit = ?1 UNION ALL SELECT 1 FROM journal_seen WHERE unit = ?1 LIMIT 1", [unit], |_| Ok(()))
+                .optional()
+                .map(|x| x.is_some())
+        })
+    }
+}
+
+/// Builds a unit from a snapshot in the pipeline's transaction (stage 5 §9.3): nothing is journaled, nothing goes
+/// into the history; the derived things are worked out again.
+pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
+    use rusqlite::params;
+    let c: &rusqlite::Connection = cx.tx;
+    let snap: Snapshot = serde_json::from_value(data.clone()).map_err(|e| invalid_params(e.to_string()))?;
+    let db = crate::pipeline::db_err;
+    // What this copy had of the unit goes.
+    let old: Vec<String> = c.prepare("SELECT id FROM resources WHERE unit = ?1").map_err(db)?.query_map([&snap.unit], |r| r.get(0)).map_err(db)?.collect::<Result<_, _>>().map_err(db)?;
+    for id in &old {
+        for sql in ["DELETE FROM field_heads WHERE resource_id = ?1", "DELETE FROM field_replaced WHERE resource_id = ?1", "DELETE FROM search WHERE rowid = (SELECT rowid FROM resources WHERE id = ?1)", "DELETE FROM resources WHERE id = ?1"] {
+            c.execute(sql, [id]).map_err(db)?;
+        }
+    }
+    c.execute("DELETE FROM aux_log WHERE unit = ?1", [&snap.unit]).map_err(db)?;
+    // The entries after the snapshot are taken again (this copy's own are put on it again by `restart_unit`).
+    let kept: Vec<(String, i64)> = snap.vector.iter().map(|(w, n)| (w.clone(), *n)).collect();
+    c.execute("DELETE FROM journal WHERE unit = ?1 AND writer NOT IN (SELECT value FROM json_each(?2))", params![snap.unit, serde_json::to_string(&snap.vector.keys().collect::<Vec<_>>()).unwrap_or_default()]).map_err(db)?;
+    for (w, n) in &kept {
+        c.execute("DELETE FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3", params![snap.unit, w, n]).map_err(db)?;
+    }
+    c.execute("DELETE FROM journal_seen WHERE unit = ?1", [&snap.unit]).map_err(db)?;
+    // Parents first, so each row's unit is worked out from where it is.
+    let mut rows = snap.rows.clone();
+    let ids: std::collections::BTreeSet<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let mut ordered = Vec::new();
+    let mut placed: std::collections::BTreeSet<String> = Default::default();
+    while !rows.is_empty() {
+        let before = rows.len();
+        rows.retain(|r| {
+            let ready = r.parent_id.as_ref().is_none_or(|p| !ids.contains(p) || placed.contains(p));
+            if ready {
+                placed.insert(r.id.clone());
+                ordered.push(r.clone());
+            }
+            !ready
+        });
+        if rows.len() == before {
+            ordered.append(&mut rows);
+        }
+    }
+    for r in &ordered {
+        let mut r = r.clone();
+        r.deleted_at = None;
+        // `rev` is this copy's own count (同-16): it goes on from the history kept here.
+        let local: Option<i64> = c.query_row("SELECT MAX(rev) FROM revisions WHERE resource_id = ?1", [&r.id], |x| x.get(0)).map_err(db)?;
+        r.rev = r.rev.max(local.unwrap_or(0) + 1);
+        cx.insert(&r)?;
+    }
+    for (id, f, ts, v) in &snap.heads {
+        c.execute("INSERT OR REPLACE INTO field_heads (resource_id, field, ts, value) VALUES (?1, ?2, ?3, ?4)", params![id, f, ts, v]).map_err(db)?;
+    }
+    for (id, f, ts) in &snap.replaced {
+        c.execute("INSERT OR IGNORE INTO field_replaced (resource_id, field, ts) VALUES (?1, ?2, ?3)", params![id, f, ts]).map_err(db)?;
+    }
+    for (id, ts) in &snap.purged {
+        c.execute("INSERT INTO purged (id, ts, unit) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET ts = excluded.ts WHERE excluded.ts < purged.ts", params![id, ts, snap.unit])
+            .map_err(db)?;
+    }
+    for r in &ordered {
+        c.execute("UPDATE resources SET unit = ?2 WHERE id = ?1", params![r.id, snap.unit]).map_err(db)?;
+    }
+    for (ts, what, rid, data) in &snap.aux {
+        let data: Value = serde_json::from_str(data).unwrap_or(Value::Null);
+        crate::apply::replay_aux(cx, &snap.unit, ts, rid.as_deref(), what, data)?;
+    }
+    for (w, n) in &snap.vector {
+        let tail = snap.tails.get(w).cloned().unwrap_or_default();
+        c.execute("INSERT OR REPLACE INTO journal_seen (unit, writer, upto, tail) VALUES (?1, ?2, ?3, ?4)", params![snap.unit, w, n, tail]).map_err(db)?;
+    }
+    // The derived: the trash, where each page actually is, the conflict proposals, the references.
+    let all: std::collections::BTreeSet<String> = ordered.iter().map(|r| r.id.clone()).collect();
+    for id in &all {
+        crate::journal::derive_deleted(c, id).map_err(db)?;
+    }
+    let mut notices = Vec::new();
+    crate::apply::settle(c, &all, &mut notices).map_err(db)?;
+    for (id, f, _, _) in &snap.heads {
+        crate::conflicts::refresh(c, id, f, cx.at).map_err(db)?;
+    }
+    for r in &ordered {
+        if let Some(now) = store::get_any(c, &r.id).map_err(db)? {
+            cx.refs_after(&now, None)?;
+        }
+    }
+    // The snapshot's own writes are no entries of this copy's.
+    *cx.journal.borrow_mut() = Default::default();
+    Ok(())
+}

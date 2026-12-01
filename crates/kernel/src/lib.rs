@@ -82,6 +82,8 @@ pub mod refs;
 pub mod sandbox;
 pub mod store;
 pub mod sync_classes;
+#[cfg(feature = "sync")]
+pub mod sync;
 mod embed;
 mod ref_queries;
 #[cfg(feature = "transfer")]

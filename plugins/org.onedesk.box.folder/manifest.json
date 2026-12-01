@@ -1,0 +1,173 @@
+{
+  "id": "org.onedesk.box.folder",
+  "version": "0.1.0",
+  "apiVersion": "2",
+  "name": "plugin.name",
+  "description": "plugin.description",
+  "icon": "folder-sync",
+  "main": "main.js",
+  "author": "OneDesk",
+  "license": "MIT",
+  "requires": {
+    "files": true
+  },
+  "implements": {
+    "onedesk.store/1": {
+      "actions": [
+        "list",
+        "read",
+        "write",
+        "replace",
+        "remove",
+        "about"
+      ],
+      "kind": "box"
+    }
+  },
+  "exports": {
+    "kinds": [
+      {
+        "id": "box",
+        "actions": true,
+        "read": true
+      }
+    ],
+    "actions": [
+      "list",
+      "read",
+      "write",
+      "replace",
+      "remove",
+      "about"
+    ]
+  },
+  "contributes": {
+    "kinds": [
+      {
+        "id": "box",
+        "label": "kind.box",
+        "icon": "folder-sync",
+        "tree": "resources",
+        "page": "box",
+        "newName": "kind.box.new",
+        "defaults": {
+          "folder": "",
+          "auto": true,
+          "every": 30,
+          "blobs": "always",
+          "plugins": true,
+          "awayDays": 90
+        },
+        "fields": {
+          "folder": {
+            "type": "text"
+          }
+        },
+        "draggable": true,
+        "accepts": []
+      }
+    ],
+    "actions": [
+      {
+        "id": "list",
+        "label": "action.list",
+        "icon": "list",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "read",
+        "label": "action.read",
+        "icon": "download",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "write",
+        "label": "action.write",
+        "icon": "upload",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "replace",
+        "label": "action.replace",
+        "icon": "upload",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "remove",
+        "label": "action.remove",
+        "icon": "trash",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "about",
+        "label": "action.about",
+        "icon": "info",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "choose",
+        "label": "action.choose",
+        "icon": "folder-open",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      }
+    ],
+    "pages": [
+      {
+        "id": "box",
+        "actions": [
+          {
+            "id": "choose",
+            "role": "run",
+            "action": "choose",
+            "label": "action.choose",
+            "icon": "folder-open",
+            "primary": true
+          },
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      }
+    ],
+    "locales": {
+      "en-US": "locales/en-US.json",
+      "zh-CN": "locales/zh-CN.json",
+      "ja-JP": "locales/ja-JP.json"
+    }
+  }
+}

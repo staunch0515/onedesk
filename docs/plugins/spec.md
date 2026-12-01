@@ -739,6 +739,15 @@ export function tr(ctx, key, vars) {
 - 运行失败时，运行记录保存的是替换过密钥的文字。
 - 想保留输出又标记失败：返回 `{ output, failed: { message } }`。
 - AI 服务商类接口的错误习惯（`onedesk.ai.chat/1`）：返回 `data: { error: { code, message } }` 而不是抛错，调用方按 `code` 处理。
+- **存放接口 `onedesk.store/1`**（阶段 5 §7.3，同-32）：实现它的插件是一种“同步箱”。内核的对账模块以同步箱资源为锚点调用这六个动作（不在运行里；没有同步箱资源时——新电脑加入——资源是一个没存下的临时资源）：
+  - `list({ prefix })` → `data: { names }`：以 `prefix` 开头的全部文件（任意深度，完整的名字，`/` 分隔）；
+  - `read({ name, to })` → `data: { found }`：把文件内容放进 `to`；
+  - `write({ name, from })` → `data: { written }`：新建，**已经有了就 `written: false`、不动它**；要么完整写进去，要么没有（先写临时名再改名）；
+  - `replace({ name, from })`：覆盖（只用于这台设备自己的 `tips/`、`seen/`）；
+  - `remove({ name })`：没有也算成功；
+  - `about()` → `data: { kind, everyHint, note? }`。
+  - `from`、`to` 是插件自己数据文件夹里的相对路径（内核放好或取走，调用完就删）：内容不经沙箱，用 `host.files.copy` 或 `host.transfer` 搬。
+  - 同步箱资源是同步的（每台电脑一样）；**只属于这台电脑的东西不放在它的正文里**（文件夹的路径是授权文件夹，口令是密钥）。
 
 ---
 

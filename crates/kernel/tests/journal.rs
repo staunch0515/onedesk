@@ -152,7 +152,7 @@ async fn entries_are_chained_hashed_and_long_ones_are_packed() {
     for e in &all {
         let o = e.as_object().unwrap();
         assert!(fmt::verify(o), "{e}");
-        assert_eq!(e["f"], 1);
+        assert_eq!(e["f"], 2, "stage 5 §8.1: format 2");
         let key = (e["unit"].as_str().unwrap().to_string(), e["w"].as_str().unwrap().to_string());
         let (n, prev) = last.get(&key).cloned().unwrap_or((0, String::new()));
         assert_eq!((e["n"].as_i64().unwrap(), e["prev"].as_str().unwrap()), (n + 1, prev.as_str()), "{e}");

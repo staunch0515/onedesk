@@ -46,6 +46,8 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("0028_field_heads", include_str!("../migrations/0028_field_heads.sql")),
     ("0029_stamp_values", include_str!("../migrations/0029_stamp_values.sql")),
     ("0030_retention", include_str!("../migrations/0030_retention.sql")),
+    ("0031_journal_tails", include_str!("../migrations/0031_journal_tails.sql")),
+    ("0032_sync", include_str!("../migrations/0032_sync.sql")),
 ];
 
 /// `workspace.json`: what can be known about a workspace without opening its database. The kernel writes it
@@ -69,6 +71,10 @@ pub struct WorkspaceFile {
     pub writer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<String>,
+    /// Stage 5 §11.2: a copy made to join a workspace through its sync box (the main process writes it; the kernel
+    /// keeps it until the copy has joined). Such a copy makes none of a new workspace's own resources (同-8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joining: Option<bool>,
 }
 
 /// Position and size of a window, in logical pixels.
@@ -191,6 +197,19 @@ pub fn write_name(dir: &Path, name: &str) {
     }
 }
 
+/// Stage 5 §11.2: a joining copy takes the workspace id of the box (`id`), and stops waiting to join (`joining`).
+pub fn write_join_state(dir: &Path, id: Option<&str>, joining: bool) {
+    let Some(mut info) = read_info(dir) else { return };
+    if let Some(id) = id {
+        info.id = id.to_string();
+    }
+    info.joining = joining.then_some(true);
+    let tmp = dir.join(".workspace.json.join.tmp");
+    if std::fs::write(&tmp, serde_json::to_vec_pretty(&info).expect("serializes")).and_then(|_| std::fs::rename(&tmp, dir.join(INFO_FILE))).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 fn configure(conn: &Connection) -> rusqlite::Result<()> {
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.pragma_update(None, "foreign_keys", true)?;
@@ -270,6 +289,11 @@ impl Workspace {
         // Stage 4 §14.3: the name kept in the database starts as the one the folder has (a rename later is passed on).
         conn.execute("INSERT INTO meta (key, value) VALUES ('workspace.name', ?1) ON CONFLICT(key) DO NOTHING", [&name])
             .map_err(|e| e.to_string())?;
+        // Stage 5 §11.2: waiting to join, until the sync module has built it from the box.
+        if file.as_ref().and_then(|f| f.joining) == Some(true) {
+            conn.execute("INSERT INTO meta (key, value) VALUES ('sync.joining', '1') ON CONFLICT(key) DO NOTHING", []).map_err(|e| e.to_string())?;
+        }
+        let joining: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'sync.joining')", [], |r| r.get(0)).map_err(|e| e.to_string())?;
         let opened = crate::journal::writer_on_open(
             &conn,
             file.as_ref().and_then(|f| f.writer.as_deref()),
@@ -285,6 +309,7 @@ impl Workspace {
             window,
             writer: Some(opened.writer.clone()),
             clock,
+            joining: joining.then_some(true),
         };
         let tmp = dir.join(".workspace.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&info).expect("serializes"))
@@ -487,7 +512,7 @@ mod tests {
         // Without a window the file has no such key (as before).
         assert!(!std::fs::read_to_string(&info).unwrap().contains("window"));
         let bounds = WindowBounds { x: 10.0, y: 20.5, width: 1200.0, height: 800.0 };
-        let f = WorkspaceFile { id: ws.id.clone(), name: "Work".into(), last_opened_at: 1, window: Some(bounds), writer: None, clock: None };
+        let f = WorkspaceFile { id: ws.id.clone(), name: "Work".into(), last_opened_at: 1, window: Some(bounds), writer: None, clock: None, joining: None };
         std::fs::write(&info, serde_json::to_vec_pretty(&f).unwrap()).unwrap();
         let (again, conn) = Workspace::open(&ws_dir).unwrap();
         drop(conn);
@@ -509,7 +534,7 @@ mod tests {
         drop(conn);
         let info = ws_dir.join(INFO_FILE);
         let write = |name: &str| {
-            let f = WorkspaceFile { id: ws.id.clone(), name: name.into(), last_opened_at: 0, window: None, writer: None, clock: None };
+            let f = WorkspaceFile { id: ws.id.clone(), name: name.into(), last_opened_at: 0, window: None, writer: None, clock: None, joining: None };
             std::fs::write(&info, serde_json::to_vec(&f).unwrap()).unwrap();
         };
         write("Fine");
@@ -518,7 +543,7 @@ mod tests {
         write(&"名".repeat(150));
         assert_eq!(read_info(&ws_dir).unwrap().name, "名".repeat(MAX_NAME_CHARS));
         // Too large: not read, the name read at opening stays.
-        let mut big = serde_json::to_vec(&WorkspaceFile { id: ws.id.clone(), name: "Big".into(), last_opened_at: 0, window: None, writer: None, clock: None }).unwrap();
+        let mut big = serde_json::to_vec(&WorkspaceFile { id: ws.id.clone(), name: "Big".into(), last_opened_at: 0, window: None, writer: None, clock: None, joining: None }).unwrap();
         big.extend(std::iter::repeat_n(b' ', MAX_INFO_BYTES as usize));
         std::fs::write(&info, &big).unwrap();
         assert!(read_info(&ws_dir).is_none());

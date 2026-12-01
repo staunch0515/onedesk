@@ -95,6 +95,12 @@ enum Verdict {
 }
 
 fn known(c: &Connection, e: &Incoming) -> rusqlite::Result<bool> {
+    // A chain has no holes, so everything up to its noted end is here (or was, before the journal was cleaned).
+    let upto: Option<i64> =
+        c.prepare_cached("SELECT upto FROM journal_seen WHERE unit = ?1 AND writer = ?2")?.query_row(params![e.unit, e.writer], |r| r.get(0)).optional()?;
+    if upto.is_some_and(|u| e.seq <= u) {
+        return Ok(true);
+    }
     c.prepare_cached("SELECT 1 FROM journal WHERE unit = ?1 AND writer = ?2 AND seq = ?3")?
         .query_row(params![e.unit, e.writer, e.seq], |_| Ok(()))
         .optional()
@@ -125,10 +131,13 @@ fn verdict(c: &Connection, e: &Incoming, now: u64) -> rusqlite::Result<Verdict> 
     }
     // The chain (§12.1 step 2).
     if e.seq > 1 {
-        let prev: Option<String> = c
-            .prepare_cached("SELECT hash FROM journal WHERE unit = ?1 AND writer = ?2 AND seq = ?3")?
-            .query_row(params![e.unit, e.writer, e.seq - 1], |r| r.get(0))
-            .optional()?;
+        let prev: Option<String> = match crate::journal::tail(c, &e.unit, &e.writer)? {
+            Some((n, h)) if n == e.seq - 1 => Some(h),
+            _ => c
+                .prepare_cached("SELECT hash FROM journal WHERE unit = ?1 AND writer = ?2 AND seq = ?3")?
+                .query_row(params![e.unit, e.writer, e.seq - 1], |r| r.get(0))
+                .optional()?,
+        };
         match prev {
             None => return Ok(Verdict::Wait("gap")),
             Some(h) if h != e.prev => return Ok(Verdict::Refuse("brokenChain")),
@@ -185,17 +194,25 @@ fn keep(c: &Connection, e: &Incoming) -> rusqlite::Result<()> {
         "INSERT INTO journal (unit, writer, seq, ts, op, rid, f, data, packed, prev, hash) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
     )?
     .execute(params![e.unit, e.writer, e.seq, e.ts, e.op, e.rid, e.f, data, packed, e.prev, e.hash])?;
-    c.prepare_cached(
-        "INSERT INTO journal_seen (unit, writer, upto) VALUES (?1, ?2, ?3) ON CONFLICT(unit, writer) DO UPDATE SET upto = max(upto, excluded.upto)",
-    )?
-    .execute(params![e.unit, e.writer, e.seq])?;
+    crate::journal::note_tail(c, &e.unit, &e.writer, e.seq, &e.hash)?;
     c.prepare_cached("DELETE FROM journal_waiting WHERE unit = ?1 AND writer = ?2 AND seq = ?3")?.execute(params![e.unit, e.writer, e.seq])?;
     // §13.3: what the journal held about a permanently deleted resource does not stay.
-    if e.body.is_some() {
+    if let Some(b) = &e.body {
         if let Some(id) = &e.rid {
             if e.op != "purge" && purged(c, id)? {
                 c.prepare_cached("UPDATE journal SET data = ?3, packed = 0 WHERE unit = ?1 AND rid = ?2 AND op <> 'purge'")?
                     .execute(params![e.unit, id, fmt::PURGED.as_bytes()])?;
+            } else if e.op == "aux" {
+                crate::journal::log_aux(c, &e.unit, &e.ts, Some(id), b)?;
+            }
+        } else if e.op == "aux" {
+            crate::journal::log_aux(c, &e.unit, &e.ts, None, b)?;
+        }
+        if e.op == "purge" {
+            let ids = b.get("ids").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+            let mut del = c.prepare_cached("DELETE FROM aux_log WHERE rid = ?1")?;
+            for id in ids {
+                del.execute([id])?;
             }
         }
     }
@@ -349,7 +366,8 @@ fn merge(c: &Connection, r: &Row, field: &str, ts: &str, replaced: &[String], v:
             hs.remove(i);
         }
         // Not arrived yet (it may stand here only through a moved page's content, §8.3): when it comes, it is
-        // replaced already.
+        // replaced already. (A write whose entry was cleaned from the journal, stage 5 §10.1, is noted here once
+        // more when a later write replaces it: a row nothing will ever take away, and nothing reads but the write.)
         if x != "0" && !seen(c, x)? {
             c.prepare_cached("INSERT OR IGNORE INTO field_replaced (resource_id, field, ts) VALUES (?1, ?2, ?3)")?.execute(params![r.id, field, x])?;
         }
@@ -453,8 +471,10 @@ fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult
             let Some(mut row) = store::get_any(c, id).map_err(db_err)? else { return Ok(()) };
             let mut changed = Vec::new();
             for (f, w) in body.get("fields").and_then(Value::as_object).into_iter().flatten() {
-                let v = w.get("v").cloned().unwrap_or(Value::Null);
                 let before = registers(&row).remove(f).unwrap_or(Value::Null);
+                // Stage 5 §8.3: a value left out is written again later in the same chain and never shows; it still
+                // replaces what it replaced, standing for the value shown until that later write.
+                let v = if fmt::thinned(w) { before.clone() } else { w.get("v").cloned().unwrap_or(Value::Null) };
                 if let Some(nv) = merge(c, &row, f, &e.ts, &list(w.get("r")), &v).map_err(db_err)? {
                     put(&mut row, f, &nv);
                     changed.push(f.clone());
@@ -539,7 +559,8 @@ fn create(cx: &Tx<'_>, id: &str, body: &Map<String, Value>, ts: &str, item: Opti
         origin: "original".into(),
         origin_ref: None,
         state: "ok".into(),
-        rev: 1,
+        // Stage 5 §10.3: made again after a restart from a snapshot, it goes on from the history kept here (同-16).
+        rev: 1 + c.query_row("SELECT COALESCE(MAX(rev), 0) FROM revisions WHERE resource_id = ?1", [id], |x| x.get::<_, i64>(0)).map_err(db_err)?,
         created_at: ms,
         created_by: "sync".into(),
         updated_at: ms,
@@ -674,6 +695,30 @@ fn purge(cx: &Tx<'_>, unit: &str, ts: &str, ids: &[String], t: &mut Touched) -> 
 }
 
 /// Side records (§9.3).
+/// Stage 5 §9.3: a side record of a snapshot, made again as taking it made it (and kept as it came).
+pub(crate) fn replay_aux(cx: &Tx<'_>, unit: &str, ts: &str, rid: Option<&str>, what: &str, data: Value) -> KResult<()> {
+    let mut body = Map::new();
+    body.insert("what".into(), json!(what));
+    body.insert("data".into(), data);
+    let e = Incoming {
+        unit: unit.into(),
+        writer: String::new(),
+        seq: 0,
+        ts: ts.into(),
+        op: "aux".into(),
+        rid: rid.map(String::from),
+        prev: String::new(),
+        hash: String::new(),
+        f: fmt::FORMAT as i64,
+        body: Some(body.clone()),
+    };
+    if rid.is_some_and(|id| purged(cx.tx, id).unwrap_or(false)) {
+        return Ok(());
+    }
+    aux(cx, &e, &body)?;
+    crate::journal::log_aux(cx.tx, unit, ts, rid, &body).map_err(db_err)
+}
+
 fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
     let c: &Connection = cx.tx;
     let what = body.get("what").and_then(Value::as_str).unwrap_or_default();
@@ -1102,9 +1147,9 @@ pub fn export(c: &Connection, seen: &HashMap<(String, String), i64>) -> rusqlite
     Ok(out)
 }
 
-/// How far this copy has each (unit, writer): the largest number it holds (its chains have no holes).
+/// How far this copy has each (unit, writer): its chains have no holes, and their ends are noted (stage 5 §10.1).
 pub fn progress(c: &Connection) -> rusqlite::Result<HashMap<(String, String), i64>> {
-    let mut st = c.prepare("SELECT unit, writer, MAX(seq) FROM journal GROUP BY unit, writer")?;
+    let mut st = c.prepare("SELECT unit, writer, upto FROM journal_seen")?;
     let v = st.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?.collect::<Result<_, _>>()?;
     Ok(v)
 }

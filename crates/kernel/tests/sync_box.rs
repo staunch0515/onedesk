@@ -1,0 +1,414 @@
+//! Stage 5 §21 (同-23 to 同-28, 同-40, 同-43): copies of one person's workspace through a sync box. The box here is a
+//! folder the test reads and writes itself (the app's goes through a plugin, stage 5 §7.3), and it can be made to
+//! behave like a cloud drive: new files seen late, conflict copies, stray `._` files, half-written files.
+#![cfg(feature = "sync")]
+
+mod common;
+#[path = "common/devices.rs"]
+mod devices;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use common::*;
+use devices::{assert_pair, assert_same, make, Device};
+use onedesk_kernel::person::Store as People;
+use onedesk_kernel::secrets::SecretStoreHandle;
+use onedesk_kernel::sync::{BoxStore, Fut};
+use serde_json::{json, Value};
+
+/* ------------------------------------------------------------------ a box in a folder */
+
+/// A sync box in a folder. `late`: a new file shows in listings only after that many more listings (a cloud drive
+/// that is slow to tell); `litter`: every write also leaves a conflict copy and a `._` file beside it.
+pub struct FolderBox {
+    pub dir: PathBuf,
+    late: usize,
+    litter: bool,
+    unseen: Mutex<BTreeMap<String, usize>>,
+}
+
+impl FolderBox {
+    pub fn new(dir: &Path) -> Arc<FolderBox> {
+        std::fs::create_dir_all(dir).unwrap();
+        Arc::new(FolderBox { dir: dir.to_path_buf(), late: 0, litter: false, unseen: Mutex::new(BTreeMap::new()) })
+    }
+
+    pub fn cloudy(dir: &Path, late: usize) -> Arc<FolderBox> {
+        std::fs::create_dir_all(dir).unwrap();
+        Arc::new(FolderBox { dir: dir.to_path_buf(), late, litter: true, unseen: Mutex::new(BTreeMap::new()) })
+    }
+
+    fn all(&self) -> Vec<String> {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(root, &p, out);
+                } else {
+                    out.push(p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let mut v = Vec::new();
+        walk(&self.dir, &self.dir, &mut v);
+        v.sort();
+        v
+    }
+
+    /// Every byte in the box, for looking for plain text.
+    pub fn bytes(&self) -> Vec<(String, Vec<u8>)> {
+        self.all().into_iter().map(|n| (n.clone(), std::fs::read(self.dir.join(&n)).unwrap())).collect()
+    }
+}
+
+impl BoxStore for FolderBox {
+    fn list<'a>(&'a self, prefix: &'a str) -> Fut<'a, Vec<String>> {
+        Box::pin(async move {
+            let mut unseen = self.unseen.lock().unwrap();
+            let mut out = Vec::new();
+            for n in self.all() {
+                if !n.starts_with(prefix) {
+                    continue;
+                }
+                if let Some(left) = unseen.get_mut(&n) {
+                    if *left > 0 {
+                        *left -= 1;
+                        continue;
+                    }
+                }
+                out.push(n);
+            }
+            Ok(out)
+        })
+    }
+
+    fn read<'a>(&'a self, name: &'a str) -> Fut<'a, Option<Vec<u8>>> {
+        Box::pin(async move { Ok(std::fs::read(self.dir.join(name)).ok()) })
+    }
+
+    fn write<'a>(&'a self, name: &'a str, bytes: Vec<u8>) -> Fut<'a, bool> {
+        Box::pin(async move {
+            let path = self.dir.join(name);
+            if path.exists() {
+                return Ok(false);
+            }
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let tmp = path.with_file_name(format!(".tmp-{}", rand_hex()));
+            std::fs::write(&tmp, &bytes).unwrap();
+            std::fs::rename(&tmp, &path).unwrap();
+            if self.late > 0 {
+                self.unseen.lock().unwrap().insert(name.to_string(), self.late);
+            }
+            if self.litter {
+                let base = path.file_name().unwrap().to_string_lossy().to_string();
+                std::fs::write(path.with_file_name(format!("{base} (1)")), b"conflict copy").unwrap();
+                std::fs::write(path.with_file_name(format!("._{base}")), b"apple double").unwrap();
+                std::fs::write(path.with_file_name(format!(".tmp-{}", rand_hex())), &bytes[..bytes.len() / 2]).unwrap();
+            }
+            Ok(true)
+        })
+    }
+
+    fn replace<'a>(&'a self, name: &'a str, bytes: Vec<u8>) -> Fut<'a, ()> {
+        Box::pin(async move {
+            let path = self.dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let tmp = path.with_file_name(format!(".tmp-{}", rand_hex()));
+            std::fs::write(&tmp, &bytes).unwrap();
+            std::fs::rename(&tmp, &path).unwrap();
+            Ok(())
+        })
+    }
+
+    fn remove<'a>(&'a self, name: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move {
+            let _ = std::fs::remove_file(self.dir.join(name));
+            Ok(())
+        })
+    }
+}
+
+fn rand_hex() -> String {
+    let mut b = [0u8; 6];
+    getrandom::fill(&mut b).unwrap();
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/* ------------------------------------------------------------------ one person's devices */
+
+/// The devices of one person: each a copy of one workspace (made on the first, copied), each with its own keychain
+/// and device key, all in the person's card.
+pub struct Person {
+    pub ds: Vec<Device>,
+    pub plugins: PathBuf,
+    /// The first device's identity folder and keychain (to admit more devices).
+    first: (PathBuf, SecretStoreHandle),
+    secrets: Vec<SecretStoreHandle>,
+}
+
+fn people(dir: &Path, secrets: &SecretStoreHandle) -> People {
+    People::new(dir.to_path_buf(), secrets.clone())
+}
+
+/// A device of the person: its identity folder made by recovering with the first device's code (the way 身-6 step 4
+/// does it), then every device's card merged on every device.
+fn admit(first: &(PathBuf, SecretStoreHandle), dir: &Path, secrets: &SecretStoreHandle, name: &str) {
+    let a = people(&first.0, &first.1);
+    let code = a.recovery_code(None).unwrap().join(" ");
+    let card = a.me().unwrap();
+    let b = people(dir, secrets);
+    let joined = b.recovery_join(&code, Some(&card), false, name).unwrap();
+    a.merge_own(&joined).unwrap();
+}
+
+/// `n` devices of one person sharing a copy of one workspace (stage 4's harness, plus identities).
+pub async fn person(n: usize) -> Person {
+    let (ds, plugins) = devices::devices(n).await;
+    let mut secrets = Vec::new();
+    let mut first = None;
+    for (i, d) in ds.iter().enumerate() {
+        let dir = d.env.tmp.path().join("identity");
+        let s = d.kernel().secrets_for_test();
+        if i == 0 {
+            people(&dir, &s).create("Me", "", "d0", None, &[]).unwrap();
+            first = Some((dir.clone(), s.clone()));
+        } else {
+            admit(first.as_ref().unwrap(), &dir, &s, &format!("d{i}"));
+        }
+        secrets.push(s);
+    }
+    let first = first.unwrap();
+    // Every device knows every other (the cards merged).
+    let all = people(&first.0, &first.1).me().unwrap();
+    for d in &ds[1..] {
+        let s = d.kernel().secrets_for_test();
+        people(&d.env.tmp.path().join("identity"), &s).merge_own(&all).unwrap();
+    }
+    Person { ds, plugins, first, secrets }
+}
+
+impl Person {
+    /// A new device of this person, waiting to join (an empty workspace folder marked `joining`).
+    pub async fn new_device(&mut self, name: &str) -> Device {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("workspace.json"), serde_json::to_vec(&json!({ "id": "joining-copy", "name": "Work", "joining": true })).unwrap()).unwrap();
+        let (h, _) = SecretStoreHandle::memory();
+        let mut cfg = config_for(&self.plugins);
+        cfg.secrets = h.clone();
+        admit(&self.first, &tmp.path().join("identity"), &h, name);
+        let all = people(&self.first.0, &self.first.1).me().unwrap();
+        for d in &self.ds {
+            people(&d.env.tmp.path().join("identity"), &d.kernel().secrets_for_test()).merge_own(&all).unwrap();
+        }
+        let env = open_with(tmp, &self.plugins, cfg);
+        let c = Client::in_proc(env.kernel.clone());
+        c.hello().await;
+        self.secrets.push(h);
+        Device { env, c, name: name.into() }
+    }
+}
+
+/// Opens a device's workspace again (after it took another workspace's id).
+pub async fn reopen(d: Device, plugins: &Path) -> Device {
+    let Device { env, c, name } = d;
+    drop(c);
+    let secrets = env.kernel.secrets_for_test();
+    let Env { tmp, kernel } = env;
+    kernel.shutdown();
+    drop(kernel);
+    let mut cfg = config_for(plugins);
+    cfg.secrets = secrets;
+    let env = open_with(tmp, plugins, cfg);
+    let c = Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    Device { env, c, name }
+}
+
+async fn round(d: &Device, b: &FolderBox) -> Value {
+    d.kernel().sync_round(b).await.unwrap()
+}
+
+/// Rounds on every device until a whole pass moves nothing.
+async fn settle(ds: &[&Device], b: &FolderBox) {
+    for _ in 0..30 {
+        let mut moved = 0;
+        for d in ds {
+            let r = round(d, b).await;
+            moved += r["sent"].as_u64().unwrap() + r["taken"].as_u64().unwrap();
+        }
+        if moved == 0 {
+            // Once more each, so every `seen` is written after everything was taken.
+            for d in ds {
+                round(d, b).await;
+            }
+            return;
+        }
+    }
+    panic!("the copies never settled through the box");
+}
+
+fn text(d: &Device, id: &str) -> Option<String> {
+    d.db().query_row("SELECT json_extract(body, '$.text') FROM resources WHERE id = ?1", [id], |r| r.get(0)).ok()
+}
+
+/* ------------------------------------------------------------------ the tests */
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_copies_go_through_the_box_and_check_each_other() {
+    let p = person(2).await;
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    let setup = a.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    assert!(setup["units"].as_u64().unwrap() >= 1, "{setup}");
+    // The other copy has this workspace already: it simply uses the box.
+    let used = b.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    assert_eq!(used["attached"], true, "{used}");
+    let book = make(&a.c, "book", "Book", None).await;
+    let page = make(&a.c, "page", "Page", Some(&book)).await;
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "hello from a" } })).await;
+    settle(&[a, b], &bx).await;
+    assert_eq!(text(b, &page).as_deref(), Some("hello from a"));
+    b.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "Renamed on b" } })).await;
+    settle(&[a, b], &bx).await;
+    let name: String = a.db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    assert_eq!(name, "Renamed on b");
+    assert_same(&p.ds);
+    // The self-check found nothing, and each copy wrote one.
+    for d in [a, b] {
+        let mismatches: i64 = d.db().query_row("SELECT count(*) FROM unit_sync WHERE mismatch IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(mismatches, 0);
+        let checked: i64 = d.db().query_row("SELECT count(*) FROM unit_sync WHERE digest IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert!(checked >= 2, "the workspace and the book");
+    }
+    // Nothing in the box says what is in it.
+    for (name, bytes) in bx.bytes() {
+        for secret in ["hello from a", "Renamed on b", "Book"] {
+            assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()), "{secret} in {name}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_joins_from_the_snapshots_and_ends_the_same() {
+    let mut p = person(1).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    let book = make(&p.ds[0].c, "book", "Book", None).await;
+    let page = make(&p.ds[0].c, "page", "Page", Some(&book)).await;
+    p.ds[0].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "before the box" } })).await;
+    p.ds[0].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    // Changed after the box was set up: in a segment, not in the snapshot.
+    p.ds[0].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "after the box" } })).await;
+    round(&p.ds[0], &bx).await;
+    let c = p.new_device("d-new").await;
+    // No key for it yet: it waits (and takes the workspace's id first).
+    assert!(c.kernel().sync_adopt(&*bx).await.unwrap(), "it takes the box's workspace id");
+    let c = reopen(c, &p.plugins.clone()).await;
+    let r = c.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(r["waiting"], "key", "{r}");
+    // The first device sees the new one in the card and gives it the keys in its next round.
+    round(&p.ds[0], &bx).await;
+    let r = c.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(r["joined"], true, "{r}");
+    settle(&[&p.ds[0], &c], &bx).await;
+    assert_eq!(text(&c, &page).as_deref(), Some("after the box"));
+    assert_pair(&p.ds[0], &c);
+    // It made none of a new workspace's own resources: one root environment, one root configuration.
+    let envs: i64 = c.db().query_row("SELECT count(*) FROM resources WHERE kind = 'core:env' AND parent_id IS NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(envs, 1);
+    // And it goes on like any copy.
+    c.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "from the new one" } })).await;
+    settle(&[&p.ds[0], &c], &bx).await;
+    assert_eq!(text(&p.ds[0], &page).as_deref(), Some("from the new one"));
+    assert_pair(&p.ds[0], &c);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloudy_box_with_late_files_and_litter_still_ends_the_same() {
+    let p = person(3).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::cloudy(&tmp.path().join("box"), 2);
+    p.ds[0].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    for d in &p.ds[1..] {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let book = make(&p.ds[0].c, "book", "Book", None).await;
+    let mut pages = Vec::new();
+    for (i, d) in p.ds.iter().enumerate() {
+        pages.push(make(&d.c, "page", &format!("P{i}"), None).await);
+    }
+    for (i, d) in p.ds.iter().enumerate() {
+        round(d, &bx).await;
+        d.c.ok("page.save", json!({ "target": format!("resource:{}", pages[i]), "changes": { "body.text": format!("text {i}") } })).await;
+    }
+    let all: Vec<&Device> = p.ds.iter().collect();
+    settle(&all, &bx).await;
+    assert_same(&p.ds);
+    let _ = book;
+}
+
+/// The app's own plugin that keeps a sync box in a folder (found by what it implements, the kernel's tests name no
+/// plugin), put into a test plugins folder: (its id, its box kind).
+fn with_folder_plugin(plugins: &Path) -> (String, String) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    for e in std::fs::read_dir(&root).unwrap().flatten() {
+        let Ok(m) = std::fs::read(e.path().join("manifest.json")) else { continue };
+        let m: Value = serde_json::from_slice(&m).unwrap();
+        let Some(kind) = m["implements"]["onedesk.store/1"]["kind"].as_str() else { continue };
+        if m["requires"]["files"] != true {
+            continue;
+        }
+        let id = m["id"].as_str().unwrap().to_string();
+        let to = plugins.join(&id).join(m["version"].as_str().unwrap());
+        copy_dir(&e.path(), &to);
+        return (id.clone(), format!("{id}:{kind}"));
+    }
+    panic!("no plugin keeps a sync box in a folder");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_computers_through_the_folder_box_plugin_from_new() {
+    // The box is a resource made from "new" (原-19), kept by the folder plugin in a folder granted to it.
+    let p = person(1).await;
+    let (plugin, kind) = with_folder_plugin(&p.plugins);
+    let mut p = p;
+    let a = reopen(p.ds.remove(0), &p.plugins.clone()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = std::fs::canonicalize(tmp.path()).unwrap().join("OneDesk box");
+    std::fs::create_dir_all(&folder).unwrap();
+    let made = a.c.ok("page.save", json!({ "target": format!("new:{kind}"), "changes": { "name": "My box" } })).await;
+    let box_id = made["page"]["resourceId"].as_str().unwrap().to_string();
+    a.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
+    a.c.ok("page.save", json!({ "target": format!("resource:{box_id}"), "changes": { "body.folder": folder.display().to_string() } })).await;
+    let page = make(&a.c, "page", "Through the plugin", None).await;
+    let r = a.kernel().sync_setup_box(&box_id).await.unwrap();
+    assert!(r["units"].as_u64().unwrap() >= 1, "{r}");
+    assert!(folder.join("box.json").exists() && folder.join("tips").is_dir());
+    // The other computer: same person, an empty workspace waiting to join, the same folder.
+    p.ds.push(a);
+    let c = p.new_device("laptop").await;
+    c.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
+    // It has no box resource yet: the folder plugin is asked with the box's kind; the box's own resource comes with
+    // the workspace.
+    let r = c.kernel().sync_join_kind(&kind).await.unwrap();
+    assert_eq!(r["reopen"], true, "{r}");
+    let c = reopen(c, &p.plugins.clone()).await;
+    round(&p.ds[0], &FolderBox::new(&folder)).await;
+    let r = c.kernel().sync_join_kind(&kind).await.unwrap();
+    assert_eq!(r["joined"], true, "{r}");
+    // The box's resource is the one the first computer made (its folder is the one given here).
+    let used: String = c.db().query_row("SELECT value FROM meta WHERE key = 'sync.box'", [], |r| r.get(0)).unwrap();
+    assert_eq!(used, box_id);
+    let name: Option<String> = c.db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).ok();
+    assert_eq!(name.as_deref(), Some("Through the plugin"));
+    // From now on a round goes through the plugin on both.
+    c.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "from the laptop" } })).await;
+    c.kernel().sync_now().await.unwrap();
+    p.ds[0].kernel().sync_now().await.unwrap();
+    assert_eq!(text(&p.ds[0], &page).as_deref(), Some("from the laptop"));
+}

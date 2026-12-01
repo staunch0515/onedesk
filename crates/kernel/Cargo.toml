@@ -58,9 +58,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # plugins in the sandbox, pages) and modules a kind of device may leave out. One package; the modules are features.
 default = ["desktop"]
 # What each kind of device has (第三章 §2.4).
-desktop = ["identity", "packages", "letters", "listing", "network", "files", "process", "plugin-dev", "mcp", "transfer", "socket"]
-phone = ["identity", "packages", "letters", "listing", "network", "files"]
-server = ["identity", "packages", "letters", "listing", "network", "files", "process", "mcp", "transfer", "socket"]
+desktop = ["identity", "packages", "letters", "listing", "network", "files", "process", "plugin-dev", "mcp", "transfer", "socket", "sync"]
+phone = ["identity", "packages", "letters", "listing", "network", "files", "sync"]
+server = ["identity", "packages", "letters", "listing", "network", "files", "process", "mcp", "transfer", "socket", "sync"]
 identity = []
 packages = ["identity", "files"]
 letters = ["identity", "packages"]
@@ -72,6 +72,8 @@ plugin-dev = ["identity"]
 mcp = []
 transfer = []
 socket = []
+# Stage 5 (同-23 to 同-33): the sync module — a sync box, book keys, snapshots, the self-check.
+sync = ["identity"]
 # D487 §15 (K-j): sorting by language with ICU collation. Turned on by the worker (where the app's kernel runs), not by
 # the host the window links: that keeps the window's build as it is.
 collate = ["dep:icu_collator", "dep:icu_locale_core"]

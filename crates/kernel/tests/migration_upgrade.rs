@@ -820,6 +820,29 @@ async fn migration_0030_keeps_the_audit_and_lets_only_the_archive_take_rows_out(
     assert!(db.execute("DELETE FROM audit", []).is_err());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0031_notes_the_end_of_every_chain_and_keeps_the_side_records_apart() {
+    // Version 30: a journal of one writer (two entries) and another device's progress.
+    let u = upgrade_sample(30).await;
+    let db = u.db();
+    assert!(has_table(&db, "aux_log"));
+    let writer = "5a3c9e01d2b4f687";
+    let (upto, tail): (i64, Option<String>) =
+        db.query_row("SELECT upto, tail FROM journal_seen WHERE unit = ?1 AND writer = ?2", rusqlite::params![WORKSPACE_ID, writer], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    // Opening went on writing on the same chain; its end is noted with the last hash.
+    let (max, last): (i64, String) =
+        db.query_row("SELECT seq, hash FROM journal WHERE writer = ?1 ORDER BY seq DESC LIMIT 1", [writer], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert!(max >= 2);
+    assert_eq!((upto, tail), (max, Some(last.clone())), "the writer's own chain is noted with its last hash");
+    // The other device's progress stays (it had no entries here to take a hash from).
+    let other: i64 = db.query_row("SELECT upto FROM journal_seen WHERE writer = '77aa00bb11cc22dd'", [], |r| r.get(0)).unwrap();
+    assert_eq!(other, 4);
+    // The journal can go: the next entry of this copy still follows its chain (this copy has a new writer, §6.3, so
+    // check that the noted end is what a chain continues from).
+    db.execute("DELETE FROM journal", []).unwrap();
+    assert_eq!(onedesk_kernel::journal::chain_end(&db, WORKSPACE_ID, writer).unwrap(), Some((max, last)));
+}
+
 /* ------------------------------------------------------------------ every version, with data */
 
 /// From every published version `k`, a database holding what an app of that version could have written (only the

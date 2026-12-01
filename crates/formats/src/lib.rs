@@ -11,6 +11,7 @@
 //! sent out never changes its meaning; older formats are read, never written, their code frozen and guarded by samples.
 
 pub mod b32;
+pub mod boxfile;
 pub mod card;
 pub mod card2;
 pub mod doc;
@@ -26,7 +27,6 @@ pub mod seal;
 pub mod sigfile;
 pub mod zip;
 pub mod releases;
-// Kept for a later stage: `sync` (stage 4, the parts of a sync box).
 
 pub use error::{FormatError, Reason};
 pub use sigfile::Signing;

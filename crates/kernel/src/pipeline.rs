@@ -342,6 +342,14 @@ pub enum Command {
     TidyHistory { resource: Option<String>, offset_minutes: i32 },
     /// Stage 4 §18.1: the audit rows already in their yearly files leave the database.
     ArchiveAudit { before: i64, upto: i64, years: Vec<i64> },
+    /// Stage 5 §10.1: journal entries older than `before` (milliseconds) leave the journal.
+    CleanJournal { before: i64 },
+    /// Stage 5 §20.1: the sync module's bookkeeping — statements on its own local tables only (book keys sealed, the
+    /// other copies, each unit's state; `meta` keys `sync.*`). Never journaled.
+    SyncLocal(Vec<(String, Vec<rusqlite::types::Value>)>),
+    /// Stage 5 §9.3: a unit built from a snapshot (the payload as JSON).
+    #[cfg(feature = "sync")]
+    LoadSnapshot(Box<Value>),
     /// Stage 4 §14.3: the workspace's name as this copy has it now (`workspace.json`, which the main process
     /// rewrites on a rename): kept in the database and passed on (`aux name`) when it changed.
     WorkspaceName { name: String },
@@ -527,7 +535,7 @@ impl Writer {
         let (op, object) = describe(&cmd);
         let quiet = matches!(
             cmd,
-            Command::Meta { .. } | Command::Startup | Command::RunProgress { .. } | Command::RunClearFinished | Command::Storage { .. }
+            Command::Meta { .. } | Command::Startup | Command::RunProgress { .. } | Command::RunClearFinished | Command::Storage { .. } | Command::SyncLocal(_)
         );
         let purge = matches!(cmd, Command::Purge { .. });
         let res = self.transact(actor, cmd);
@@ -818,6 +826,28 @@ impl Writer {
                 Command::ConfirmLoosen { resource, field, accept } => cx.confirm_loosen(&resource, &field, accept)?,
                 Command::TidyHistory { resource, offset_minutes } => cx.tidy_history(resource.as_deref(), offset_minutes)?,
                 Command::ArchiveAudit { before, upto, years } => cx.archive_audit(before, upto, &years)?,
+                Command::SyncLocal(statements) => {
+                    for (sql, args) in &statements {
+                        if !crate::sync_classes::sync_local_statement(sql) {
+                            return Err(invalid("notSyncLocal"));
+                        }
+                        cx.tx.execute(sql, rusqlite::params_from_iter(args.iter())).map_err(db_err)?;
+                    }
+                    Outcome { changed: !statements.is_empty(), ..Default::default() }
+                }
+                #[cfg(feature = "sync")]
+                Command::LoadSnapshot(data) => {
+                    crate::sync::snapshot::load(&cx, &data)?;
+                    cx.audit("sync.snapshot", data["unit"].as_str().unwrap_or_default(), &json!({ "rows": data["rows"].as_array().map(Vec::len) }))?;
+                    Outcome { changed: true, ..Default::default() }
+                }
+                Command::CleanJournal { before } => {
+                    let n = crate::journal::clean_before(cx.tx, before).map_err(db_err)?;
+                    if n > 0 {
+                        cx.audit("journal.clean", "journal", &json!({ "entries": n }))?;
+                    }
+                    Outcome { changed: n > 0, report: json!({ "entries": n }), ..Default::default() }
+                }
                 Command::WorkspaceName { name } => {
                     let now: Option<String> =
                         cx.tx.query_row("SELECT value FROM meta WHERE key = 'workspace.name'", [], |r| r.get(0)).optional().map_err(db_err)?;
@@ -915,6 +945,10 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::ConfirmLoosen { resource, .. } => ("policy.loosen".into(), resource.clone()),
         Command::TidyHistory { resource, .. } => ("history.tidy".into(), resource.clone().unwrap_or_default()),
         Command::ArchiveAudit { .. } => ("audit.archive".into(), String::new()),
+        Command::CleanJournal { .. } => ("journal.clean".into(), "journal".into()),
+        Command::SyncLocal(_) => ("sync.local".into(), String::new()),
+        #[cfg(feature = "sync")]
+        Command::LoadSnapshot(d) => ("sync.snapshot".into(), d["unit"].as_str().unwrap_or_default().to_string()),
         Command::WorkspaceName { .. } => ("workspace.name".into(), "workspace".into()),
         #[cfg(feature = "letters")]
         Command::ReceiveLetter(plan) => ("letter.receive".into(), plan.root.clone()),
@@ -1996,7 +2030,9 @@ impl Tx<'_> {
             self.audit("run.end", id, &json!({ "status": "error", "code": "interrupted" }))?;
         }
         let mut rows = Vec::new();
-        for (kind, name) in [(KIND_ENV, store::DEFAULT_ENV_NAME), (KIND_CONFIG, store::DEFAULT_CONFIG_NAME)] {
+        // Stage 5 §11.2 (同-8): a copy waiting to join gets the workspace's own from the box, not new ones.
+        let joining: bool = self.tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'sync.joining')", [], |r| r.get(0)).map_err(db_err)?;
+        for (kind, name) in [(KIND_ENV, store::DEFAULT_ENV_NAME), (KIND_CONFIG, store::DEFAULT_CONFIG_NAME)].into_iter().filter(|_| !joining) {
             let has_root: bool = self
                 .tx
                 .query_row(
@@ -2037,6 +2073,13 @@ impl Tx<'_> {
             }
             self.tx.execute("INSERT INTO meta (key, value) VALUES ('local_parents_checked', '1')", []).map_err(db_err)?;
         }
+        // Stage 5 §9.1: the side records as they came, from the journal written before migration 0031.
+        let aux_built: bool =
+            self.tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'aux_log_built')", [], |r| r.get(0)).map_err(db_err)?;
+        if !aux_built {
+            crate::journal::build_aux_log(self.tx).map_err(db_err)?;
+            self.tx.execute("INSERT INTO meta (key, value) VALUES ('aux_log_built', '1')", []).map_err(db_err)?;
+        }
         // Stage 4 §8: units of the rows made before migration 0026.
         let units_built: bool =
             self.tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'units_built')", [], |r| r.get(0)).map_err(db_err)?;
@@ -2045,7 +2088,7 @@ impl Tx<'_> {
             self.tx.execute("INSERT INTO meta (key, value) VALUES ('units_built', '1')", []).map_err(db_err)?;
         }
         // D473: the default resource tree (the top level of `resources`) has a node of its own.
-        if !store::resource_trees(self.tx).map_err(db_err)?.iter().any(store::is_default_tree) {
+        if !joining && !store::resource_trees(self.tx).map_err(db_err)?.iter().any(store::is_default_tree) {
             let mut body = JsonMap::new();
             body.insert("default".into(), json!(true));
             let out = self.create(NewResource {

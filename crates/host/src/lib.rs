@@ -460,7 +460,7 @@ impl Host {
             None => {
                 let dir = workspace_dir(&cfg.data_dir);
                 std::fs::create_dir_all(&dir).map_err(|e| HostError(format!("data dir: {e}")))?;
-                let info = workspaces::InfoFile { id: workspaces::new_id(), name: workspaces::DEFAULT_WORKSPACE_NAME.into(), last_opened_at: 0, window: None, writer: None, clock: None };
+                let info = workspaces::InfoFile { id: workspaces::new_id(), name: workspaces::DEFAULT_WORKSPACE_NAME.into(), last_opened_at: 0, window: None, writer: None, clock: None, joining: None };
                 workspaces::write_info(&dir, &info).map_err(|e| HostError(format!("workspace.json: {e}")))?;
                 "default".to_string()
             }
