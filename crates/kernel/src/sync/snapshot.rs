@@ -47,7 +47,15 @@ pub struct Snapshot {
     /// this unit's entries, so they come with its snapshot too; a copy loading it takes them only when it has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub elsewhere: Vec<String>,
+    /// Where the roots of other units placed in this one stand: `[id, parent, ord, [[ts, value]…]]`. A unit root's
+    /// place is this unit's register (同-7), but the root's row is in its own unit's snapshot, which knows that place
+    /// only as of when it was taken (§25.12).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<RootPlace>,
 }
+
+/// Where a unit root placed in a snapshot's unit stands: (id, parent, ord, its place heads `[ts, value]`).
+pub type RootPlace = (String, Option<String>, String, Vec<(String, Option<String>)>);
 
 /// The path of a snapshot.
 pub fn snap_path(unit: &str, ts: &str, writer: &str) -> String {
@@ -120,8 +128,25 @@ pub fn take(c: &rusqlite::Connection, unit: &str, writer: &str, ts: &str) -> rus
             tails.insert(w, t);
         }
     }
+    let ws = crate::units::workspace_unit(&tx)?;
+    let roots: Vec<(String, Option<String>, String)> = tx
+        .prepare(
+            "SELECT r.id, r.parent_id, r.ord FROM resources r LEFT JOIN resources p ON p.id = r.parent_id
+             WHERE r.unit_root = 1 AND r.unit IS NOT ?1 AND r.tree IS NOT ?3 AND r.external_key IS NULL
+               AND ((r.parent_id IS NOT NULL AND p.unit = ?1) OR (r.parent_id IS NULL AND ?1 = ?2)) ORDER BY r.id",
+        )?
+        .query_map(rusqlite::params![unit, ws, store::TREE_PLUGIN_STATE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut places = Vec::new();
+    for (id, parent, ord) in roots {
+        let hs: Vec<(String, Option<String>)> = tx
+            .prepare_cached("SELECT ts, value FROM field_heads WHERE resource_id = ?1 AND field = 'place' ORDER BY ts")?
+            .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        places.push((id, parent, ord, hs));
+    }
     tx.finish()?;
-    Ok(Snapshot { f: SNAPSHOT_FORMAT, unit: unit.into(), writer: writer.into(), ts: ts.into(), vector, tails, rows, heads, replaced, purged, aux, elsewhere })
+    Ok(Snapshot { f: SNAPSHOT_FORMAT, unit: unit.into(), writer: writer.into(), ts: ts.into(), vector, tails, rows, heads, replaced, purged, aux, elsewhere, places })
 }
 
 impl Inner {
@@ -229,7 +254,7 @@ impl Inner {
 pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
     use rusqlite::params;
     let c: &rusqlite::Connection = cx.tx;
-    let snap: Snapshot = serde_json::from_value(data.clone()).map_err(|e| invalid_params(e.to_string()))?;
+    let mut snap: Snapshot = serde_json::from_value(data.clone()).map_err(|e| invalid_params(e.to_string()))?;
     let db = crate::pipeline::db_err;
     // What the snapshot holds replaces what this copy has of those resources, and what it says was permanently
     // deleted goes. Nothing else is taken away: a resource this copy counts in the unit but the snapshot's copy counted
@@ -237,6 +262,16 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
     // Joining, every unit is loaded (oldest snapshot first) and the later one wins. Otherwise (one unit taken later,
     // or started over) a resource this copy has in another unit stays as it is: that unit's entries made it so.
     let joining = data.get("joining").and_then(Value::as_bool) == Some(true);
+    if data.get("placesOnly").and_then(Value::as_bool) == Some(true) {
+        let moved = take_places(c, &snap.places)?;
+        let mut notices = Vec::new();
+        crate::apply::settle(c, &moved, &mut notices).map_err(db)?;
+        for id in &moved {
+            crate::units::replace_subtree(c, id).map_err(db)?;
+        }
+        *cx.journal.borrow_mut() = Default::default();
+        return Ok(());
+    }
     let mut skip = std::collections::BTreeSet::new();
     for id in &snap.elsewhere {
         if c.query_row("SELECT 1 FROM resources WHERE id = ?1", [id], |_| Ok(())).optional().map_err(db)?.is_some() {
@@ -251,6 +286,45 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
                     skip.insert(r.id.clone());
                 }
             }
+        }
+    } else {
+        // Joining, a resource another snapshot held already (moved between units): register by register, the copy
+        // whose newest head is newer stays. A snapshot written by a copy that had not seen a later write yet holds
+        // the heads that write replaced; which ones it replaced is not in any snapshot, but a write made later was
+        // made, nearly always, with the earlier one in view (§25.12).
+        for row in snap.rows.iter_mut() {
+            let Some(local) = store::get_any(c, &row.id).map_err(db)? else { continue };
+            let here: Vec<(String, String, String, Option<String>)> = c
+                .prepare_cached("SELECT resource_id, field, ts, value FROM field_heads WHERE resource_id = ?1")
+                .map_err(db)?
+                .query_map([&row.id], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?)))
+                .map_err(db)?
+                .collect::<Result<_, _>>()
+                .map_err(db)?;
+            let theirs: Vec<(String, String, String, Option<String>)> = snap.heads.iter().filter(|h| h.0 == row.id).cloned().collect();
+            let mine = crate::journal::registers(&local);
+            let mut fields: std::collections::BTreeSet<String> = here.iter().chain(theirs.iter()).map(|h| h.1.clone()).collect();
+            fields.extend(mine.keys().cloned());
+            fields.extend(crate::journal::registers(row).into_keys());
+            let newest = |hs: &[(String, String, String, Option<String>)], f: &str| hs.iter().filter(|h| h.1 == f).map(|h| h.2.clone()).max().unwrap_or_else(|| "0".into());
+            let mut heads = Vec::new();
+            for f in &fields {
+                if newest(&here, f) > newest(&theirs, f) {
+                    match f.as_str() {
+                        "place" => {
+                            row.parent_id = local.parent_id.clone();
+                            row.ord = local.ord.clone();
+                        }
+                        "deleted" => {}
+                        _ => crate::apply::put(row, f, mine.get(f).unwrap_or(&Value::Null)),
+                    }
+                    heads.extend(here.iter().filter(|h| &h.1 == f).cloned());
+                } else {
+                    heads.extend(theirs.iter().filter(|h| &h.1 == f).cloned());
+                }
+            }
+            snap.heads.retain(|h| h.0 != row.id);
+            snap.heads.extend(heads);
         }
     }
     let snap = Snapshot { rows: snap.rows.into_iter().filter(|r| !skip.contains(&r.id)).collect(), heads: snap.heads.into_iter().filter(|h| !skip.contains(&h.0)).collect(), replaced: snap.replaced.into_iter().filter(|h| !skip.contains(&h.0)).collect(), ..snap };
@@ -306,6 +380,7 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
         c.execute("INSERT INTO purged (id, ts, unit) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET ts = excluded.ts WHERE excluded.ts < purged.ts", params![id, ts, snap.unit])
             .map_err(db)?;
     }
+    let moved = take_places(c, &snap.places)?;
     // Which unit each resource is in comes from where it stands (a resource another snapshot holds too was moved
     // between units: the newer snapshot, loaded later, wins — §25.12).
     let everyone: Vec<String> = c.prepare("SELECT id FROM resources WHERE tree IS NOT ?1 AND external_key IS NULL").map_err(db)?
@@ -323,7 +398,8 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
         c.execute("INSERT OR REPLACE INTO journal_seen (unit, writer, upto, tail) VALUES (?1, ?2, ?3, ?4)", params![snap.unit, w, n, tail]).map_err(db)?;
     }
     // The derived: the trash, where each page actually is, the conflict proposals, the references.
-    let all: std::collections::BTreeSet<String> = ordered.iter().map(|r| r.id.clone()).collect();
+    let mut all: std::collections::BTreeSet<String> = ordered.iter().map(|r| r.id.clone()).collect();
+    all.extend(moved);
     for id in &all {
         crate::journal::derive_deleted(c, id).map_err(db)?;
     }
@@ -340,4 +416,30 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
     // The snapshot's own writes are no entries of this copy's.
     *cx.journal.borrow_mut() = Default::default();
     Ok(())
+}
+
+/// The places a snapshot holds for the roots of other units placed in its unit: each one replaces the root's place
+/// here when its newest head is newer than the newest here (the root's own snapshot may know an older place).
+/// Returns the roots whose place changed.
+fn take_places(c: &rusqlite::Connection, places: &[RootPlace]) -> KResult<std::collections::BTreeSet<String>> {
+    use rusqlite::params;
+    let db = crate::pipeline::db_err;
+    let mut moved = std::collections::BTreeSet::new();
+    for (id, parent, ord, heads) in places {
+        if c.query_row("SELECT 1 FROM resources WHERE id = ?1", [id], |_| Ok(())).optional().map_err(db)?.is_none() {
+            continue;
+        }
+        let here: Option<String> = c.query_row("SELECT MAX(ts) FROM field_heads WHERE resource_id = ?1 AND field = 'place'", [id], |r| r.get(0)).map_err(db)?;
+        let theirs = heads.iter().map(|h| h.0.clone()).max();
+        if theirs.unwrap_or_else(|| "0".into()) <= here.unwrap_or_else(|| "0".into()) {
+            continue;
+        }
+        c.execute("DELETE FROM field_heads WHERE resource_id = ?1 AND field = 'place'", [id]).map_err(db)?;
+        for (ts, v) in heads {
+            c.execute("INSERT INTO field_heads (resource_id, field, ts, value) VALUES (?1, 'place', ?2, ?3)", params![id, ts, v]).map_err(db)?;
+        }
+        c.execute("UPDATE resources SET parent_id = ?2, ord = ?3 WHERE id = ?1", params![id, parent, ord]).map_err(db)?;
+        moved.insert(id.clone());
+    }
+    Ok(moved)
 }

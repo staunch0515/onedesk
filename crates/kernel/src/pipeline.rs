@@ -432,23 +432,69 @@ pub struct Pipeline {
     /// Commands sent to the writer so far (tests: start-up writes in one batch).
     sent: std::sync::atomic::AtomicU64,
     thread: std::sync::Mutex<Option<JoinHandle<()>>>,
+    /// The thread that folds the WAL into the database file (see [`checkpointer`]): told to stop by dropping the sender.
+    checkpoints: std::sync::Mutex<Option<(mpsc::Sender<()>, JoinHandle<()>)>>,
+    /// When the writer last finished a command not from sync (ms): taking another copy's entries waits for a lull.
+    others_done: Arc<std::sync::atomic::AtomicI64>,
+}
+
+/// How often the WAL is folded into the database file.
+const CHECKPOINT_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Stage 5 §21.4 (§25.12): the WAL is folded into the database file on a connection of its own, every half second,
+/// instead of by whichever commit makes it pass 1,000 pages. That commit used to pay for it (a quarter of a second on
+/// a year's workspace, the writes landing all over the file): a save that came right after taking a batch from
+/// another copy waited for it. A passive checkpoint never holds up the writer; the writer starts the WAL over by
+/// itself once everything in it is in the file. `lock` is held while checkpointing, so the writer's own `TRUNCATE`
+/// after a permanent deletion (D283) is not refused for a checkpoint already running.
+fn checkpointer(path: std::path::PathBuf, lock: Arc<std::sync::Mutex<()>>) -> Option<(mpsc::Sender<()>, JoinHandle<()>)> {
+    let conn = Connection::open(&path).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let (tx, rx) = mpsc::channel::<()>();
+    let thread = std::thread::Builder::new()
+        .name("onedesk-checkpoint".into())
+        .spawn(move || loop {
+            let stop = matches!(rx.recv_timeout(CHECKPOINT_EVERY), Err(mpsc::RecvTimeoutError::Disconnected));
+            {
+                let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+            }
+            if stop {
+                break;
+            }
+        })
+        .ok()?;
+    Some((tx, thread))
 }
 
 impl Pipeline {
     pub fn start(conn: Connection, rules: SharedRules, journal: crate::journal::State) -> Pipeline {
+        let lock = Arc::new(std::sync::Mutex::new(()));
+        let file = conn.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
+        let checkpoints = file.and_then(|f| {
+            let wal: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap_or_default();
+            (wal.eq_ignore_ascii_case("wal") && conn.pragma_update(None, "wal_autocheckpoint", 0).is_ok()).then_some(f)
+        });
+        let checkpoints = checkpoints.and_then(|f| checkpointer(f, lock.clone()));
         let (tx, rx) = mpsc::channel::<Job>();
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
+        let others_done = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let others = others_done.clone();
         let thread = std::thread::Builder::new()
             .name("onedesk-writer".into())
             .spawn(move || {
-                let mut w = Writer { conn, rules, journal };
+                let mut w = Writer { conn, rules, journal, checkpoint_lock: lock };
                 // D273 default nodes and the search index, before any request (actor `core`).
                 if let Err(e) = w.run(&Actor::Core, Command::Startup) {
                     eprintln!("onedesk: startup command failed: {e:?}");
                 }
                 let _ = ready_tx.send(());
                 while let Ok((actor, cmd, reply)) = rx.recv() {
+                    let sync = matches!(actor, Actor::Sync);
                     let out = w.run(&actor, cmd);
+                    if !sync {
+                        others.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+                    }
 
                     match reply {
                         Reply::Async(r) => {
@@ -465,7 +511,7 @@ impl Pipeline {
             .expect("spawn writer thread");
         // Readers use their own connection: they must not run before the startup command committed.
         let _ = ready_rx.recv();
-        Pipeline { tx: std::sync::Mutex::new(Some(tx)), sent: Default::default(), thread: std::sync::Mutex::new(Some(thread)) }
+        Pipeline { tx: std::sync::Mutex::new(Some(tx)), sent: Default::default(), thread: std::sync::Mutex::new(Some(thread)), checkpoints: std::sync::Mutex::new(checkpoints), others_done }
     }
 
     pub async fn execute(&self, actor: Actor, cmd: Command) -> KResult<Outcome> {
@@ -474,6 +520,11 @@ impl Pipeline {
         let tx = self.tx.lock().unwrap().clone().ok_or_else(|| internal("pipeline stopped"))?;
         tx.send((actor, cmd, Reply::Async(reply))).map_err(|_| internal("writer thread gone"))?;
         rx.await.map_err(|_| internal("writer thread gone"))?
+    }
+
+    /// How long ago the writer last finished a command that was not sync's (ms).
+    pub fn others_idle_ms(&self) -> i64 {
+        now_ms() - self.others_done.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// How many commands were sent to the writer.
@@ -506,6 +557,12 @@ impl Pipeline {
         if let Some(t) = thread {
             let _ = t.join();
         }
+        // The writer is done: one last checkpoint, then the checkpointer's connection closes.
+        let checkpoints = self.checkpoints.lock().unwrap().take();
+        if let Some((tx, t)) = checkpoints {
+            drop(tx);
+            let _ = t.join();
+        }
     }
 }
 
@@ -519,6 +576,7 @@ struct Writer {
     conn: Connection,
     rules: SharedRules,
     journal: crate::journal::State,
+    checkpoint_lock: Arc<std::sync::Mutex<()>>,
 }
 
 /// Kind rules of every installed plugin version; replaced when the plugins folder is read again.
@@ -546,6 +604,7 @@ impl Writer {
         let res = self.transact(actor, cmd);
         if purge && res.is_ok() {
             // D283: the WAL still holds the old pages; fold them in and cut the file to zero.
+            let _held = self.checkpoint_lock.lock().unwrap_or_else(|e| e.into_inner());
             let _ = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         }
         if let Some(e) = res.as_ref().err().filter(|_| !quiet) {

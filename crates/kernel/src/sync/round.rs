@@ -15,8 +15,12 @@ use crate::util::*;
 
 /// Entries per segment at most.
 const SEGMENT_ENTRIES: usize = 1000;
-/// Entries taken in one transaction at most (the user's own saves go in between).
-const APPLY_BATCH: usize = 500;
+/// Entries taken in one transaction at most, and about how long one may take (stage 5 §7.1 step 3): the user's own
+/// saves go in between, so a save waits for one batch at most.
+const APPLY_BATCH: usize = 200;
+const APPLY_BATCH_MS: f64 = 50.0;
+const LULL_MS: i64 = 25;
+const LULL_MAX_MS: i64 = 250;
 
 /// What a round did.
 #[derive(Debug, Default)]
@@ -348,14 +352,38 @@ impl Inner {
                 moved.insert(unit.clone());
             }
         }
-        for batch in incoming.chunks(APPLY_BATCH) {
+        // The batch grows or shrinks so that one takes about `APPLY_BATCH_MS` (taking an entry costs about what a save
+        // costs: the history, the search index, the references).
+        let mut size = 10;
+        let mut rest: &[Value] = &incoming;
+        while !rest.is_empty() {
+            self.lull().await;
+            let (batch, after) = rest.split_at(size.min(rest.len()));
+            rest = after;
+            let started = std::time::Instant::now();
             let rep = self.apply_entries(batch.to_vec()).await?;
+            let took = started.elapsed().as_secs_f64() * 1000.0;
+            size = ((batch.len() as f64 * APPLY_BATCH_MS / took.max(1.0)) as usize).clamp(1, APPLY_BATCH);
             r.taken += rep["taken"].as_u64().unwrap_or(0) as usize;
             r.waiting = rep["waiting"].as_u64().unwrap_or(0) as usize;
             r.refused += rep["refused"].as_u64().unwrap_or(0) as usize;
             r.notices.extend(rep["notices"].as_array().cloned().unwrap_or_default());
         }
         Ok(())
+    }
+
+    /// Before a batch of another copy's entries: while the user (or anything else) is writing, wait until the
+    /// writer has had nothing else for `LULL_MS` — the user's saves go in between (stage 5 §7.1 step 3, §21.4) — but
+    /// not longer than `LULL_MAX_MS`, so taking still moves on while someone types without a pause.
+    async fn lull(&self) {
+        let started = std::time::Instant::now();
+        loop {
+            let idle = self.pipeline.others_idle_ms();
+            if idle >= LULL_MS || started.elapsed().as_millis() as i64 >= LULL_MAX_MS {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis((LULL_MS - idle).max(1) as u64)).await;
+        }
     }
 
     /// Stage 5 §7.1 step 4: the files the unit's rows use — this copy's go into the box when they are not there, the

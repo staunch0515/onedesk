@@ -6,6 +6,7 @@ use rusqlite::types::Value as V;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
+use super::snapshot::Snapshot;
 use super::{BoxStore, BOX_INFO};
 use crate::kernel::Inner;
 use crate::util::*;
@@ -173,9 +174,17 @@ impl Inner {
             }
         }
         snaps.sort_by(|a, b| a.ts.cmp(&b.ts));
+        let places: Vec<Snapshot> = snaps.iter().filter(|s| !s.places.is_empty()).map(|s| Snapshot { rows: vec![], heads: vec![], replaced: vec![], purged: vec![], aux: vec![], elsewhere: vec![], ..s.clone() }).collect();
         for s in snaps {
             // This copy's own entries (made when it opened) are put on again.
             self.restart_unit_as(s, true).await?;
+        }
+        // A unit root's place is its parent unit's (同-7): once every unit is in, the parents' snapshots say again
+        // where the roots stand when they know a newer place than the root's own snapshot did.
+        for s in places {
+            let mut data = serde_json::to_value(&s).map_err(internal)?;
+            data["placesOnly"] = Value::Bool(true);
+            self.execute(crate::pipeline::Actor::Sync, crate::pipeline::Command::LoadSnapshot(Box::new(data))).await?;
         }
         let _ = me;
         let r = self.sync_round(store).await?;

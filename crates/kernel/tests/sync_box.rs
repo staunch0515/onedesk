@@ -925,10 +925,34 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
                     all.push(c);
                 }
                 let parts: Vec<(String, Vec<String>, String)> = all.iter().map(|d| (d.name.clone(), onedesk_kernel::digest::parts(&d.db(), &unit).unwrap(), serde_json::to_string(&d.kernel().journal_progress().unwrap().into_iter().filter(|((u, _), _)| *u == unit).collect::<Vec<_>>()).unwrap())).collect();
+                // The copies that have as much of the unit as each other, and what differs between them.
                 let mut msg = String::new();
-                for (n, ps, v) in &parts[1..] {
-                    let a = &parts[0].1;
-                    msg.push_str(&format!("\n== {} vs {n}\n vec {} | {v}\n only first: {:?}\n only other: {:?}", parts[0].0, parts[0].2, a.iter().filter(|x| !ps.contains(x)).collect::<Vec<_>>(), ps.iter().filter(|x| !a.contains(x)).collect::<Vec<_>>()));
+                let sorted = |v: &str| {
+                    let mut x: Vec<Value> = serde_json::from_str(v).unwrap();
+                    x.sort_by_key(|e| e.to_string());
+                    x
+                };
+                for (i, (n1, a, v1)) in parts.iter().enumerate() {
+                    for (n2, b, v2) in &parts[i + 1..] {
+                        if sorted(v1) == sorted(v2) && a != b {
+                            msg.push_str(&format!("\n== {n1} vs {n2}\n vec {v1}\n only first: {:?}\n only other: {:?}", a.iter().filter(|x| !b.contains(x)).collect::<Vec<_>>(), b.iter().filter(|x| !a.contains(x)).collect::<Vec<_>>()));
+                            if std::env::var("ONEDESK_SYNC_DEBUG").is_ok() {
+                                let ids: std::collections::BTreeSet<String> = a.iter().filter(|x| !b.contains(x)).chain(b.iter().filter(|x| !a.contains(x))).filter_map(|x| serde_json::from_str::<Value>(x).ok()?["id"].as_str().map(String::from)).collect();
+                                for id in &ids {
+                                    for d in &all {
+                                        let rows: Vec<String> = d.db().prepare("SELECT ts || ' ' || unit || ' ' || op || ' ' || writer || ' ' || seq || ' ' || CASE WHEN packed THEN 'packed' ELSE substr(CAST(data AS TEXT), 1, 300) END FROM journal WHERE rid = ?1 ORDER BY ts").unwrap().query_map([id], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+                                        let heads: Vec<(String, String)> = d.db().prepare("SELECT field, ts FROM field_heads WHERE resource_id = ?1").unwrap().query_map([id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                                        let rep: Vec<(String, String)> = d.db().prepare("SELECT field, ts FROM field_replaced WHERE resource_id = ?1").unwrap().query_map([id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                                        let unit_now: Option<String> = d.db().query_row("SELECT unit FROM resources WHERE id = ?1", [id], |r| r.get(0)).ok();
+                                        msg.push_str(&format!("\n  [{}] {id} unit {unit_now:?} heads {heads:?} replaced {rep:?}", d.name));
+                                        for r in rows {
+                                            msg.push_str(&format!("\n     {r}"));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 panic!("seed {seed} step {i}: {r}{msg}");
             }
@@ -992,4 +1016,127 @@ async fn three_copies_at_random_through_a_box_long_run() {
     for seed in 100..100 + seeds {
         through_the_box_at_random(seed, 800).await;
     }
+}
+
+/* ------------------------------------------------------------------ stage 5 §21.4: a year through a box */
+
+fn median(v: &mut [f64]) -> f64 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    if v.is_empty() { 0.0 } else { v[v.len() / 2] }
+}
+
+fn p95(v: &mut [f64]) -> f64 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    if v.is_empty() { 0.0 } else { v[(v.len() * 95 / 100).min(v.len() - 1)] }
+}
+
+/// Stage 5 §21.4: the year's workspace `baseline.rs` makes (`ONEDESK_BASELINE_DIR=<dir>`, then
+/// `ONEDESK_SYNC_MEASURE=<dir>/scale-1`) put into a folder box: how long the first device's setup takes, how big the
+/// box and its snapshots are, how long a round with nothing new takes, how long a new device takes to join, and how
+/// long a save takes on that device while it takes 1,000 changes from the box. Prints one `SYNC_MEASURE` JSON line.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "measurement (stage 5 §21.4): ONEDESK_SYNC_MEASURE=<baseline dir>/scale-1; --release --nocapture"]
+async fn measure_a_year_through_a_folder_box() {
+    let Some(src) = std::env::var_os("ONEDESK_SYNC_MEASURE").map(PathBuf::from) else {
+        eprintln!("ONEDESK_SYNC_MEASURE is not set");
+        return;
+    };
+    let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let work = tempfile::tempdir().unwrap();
+    let plugins = work.path().join("plugins");
+    copy_dir(&src.join("plugins"), &plugins);
+    let d0tmp = tempfile::tempdir().unwrap();
+    copy_dir(&src.join("ws"), &d0tmp.path().join("ws"));
+    let (h, _) = SecretStoreHandle::memory();
+    let id_dir = d0tmp.path().join("identity");
+    people(&id_dir, &h).create("Me", "", "d0", None, &[]).unwrap();
+    let mut cfg = config_for(&plugins);
+    cfg.secrets = h.clone();
+    let env = open_with(d0tmp, &plugins, cfg);
+    let c = Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    let d0 = Device { env, c, name: "d0".into() };
+    let bx = FolderBox::new(&work.path().join("box"));
+
+    // The first device starts the box: every unit's key, a snapshot of each, the journal as segments.
+    let t = std::time::Instant::now();
+    d0.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    let setup_ms = ms(t);
+    let files = bx.bytes();
+    let box_mb = files.iter().map(|(_, b)| b.len()).sum::<usize>() as f64 / 1e6;
+    let snap_mb = files.iter().filter(|(n, _)| n.contains("/snap/")).map(|(_, b)| b.len()).sum::<usize>() as f64 / 1e6;
+    let units = files.iter().filter(|(n, _)| n.contains("/snap/")).count();
+
+    // Rounds with nothing new.
+    let mut empty = Vec::new();
+    for _ in 0..20 {
+        let t = std::time::Instant::now();
+        round(&d0, &bx).await;
+        empty.push(ms(t));
+    }
+
+    // A new device joins: adopts the workspace's id, opens again, loads every snapshot and takes the segments.
+    let mut p = Person { ds: vec![d0], plugins: plugins.clone(), first: (id_dir, h.clone()), secrets: vec![h] };
+    let t = std::time::Instant::now();
+    let late = p.new_device("late").await;
+    assert!(late.kernel().sync_adopt(&*bx).await.unwrap());
+    let late = reopen(late, &p.plugins.clone()).await;
+    // The first device hands the unit keys to the new one in its next round.
+    round(&p.ds[0], &bx).await;
+    let r = late.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(r["joined"], true, "{r}");
+    round(&late, &bx).await;
+    let join_ms = ms(t);
+    round(&p.ds[0], &bx).await;
+    assert_pair(&p.ds[0], &late);
+
+    // 1,000 changes on the first device, then the new one takes them while it saves a page again and again.
+    let ids: Vec<String> = p.ds[0]
+        .db()
+        .prepare("SELECT id FROM resources WHERE kind = 'test.base:page' AND deleted_at IS NULL ORDER BY id LIMIT 1200")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    // The new device saves pages of its own (200 of them in turn, like the baseline's "save any page").
+    let (mine, theirs) = ids.split_at(200);
+    for (i, id) in theirs.iter().enumerate() {
+        p.ds[0].c.ok("page.save", json!({ "target": format!("resource:{id}"), "changes": { "name": format!("changed {i}") } })).await;
+    }
+    round(&p.ds[0], &bx).await;
+    let k = late.kernel().clone();
+    let b2 = bx.clone();
+    let taking = tokio::spawn(async move { k.sync_round(&*b2).await.unwrap() });
+    let mut saves = Vec::new();
+    let mut n = 0;
+    while !taking.is_finished() {
+        n += 1;
+        let t = std::time::Instant::now();
+        late.c.ok("page.save", json!({ "target": format!("resource:{}", mine[n % mine.len()]), "changes": { "name": format!("saved {n}") } })).await;
+        saves.push(ms(t));
+    }
+    let taken = taking.await.unwrap();
+    let mut quiet = Vec::new();
+    let sent = late.kernel().writes_sent();
+    for i in 0..30 {
+        let t = std::time::Instant::now();
+        late.c.ok("page.save", json!({ "target": format!("resource:{}", mine[(i + 100) % mine.len()]), "changes": { "name": format!("quiet {i}") } })).await;
+        quiet.push(ms(t));
+    }
+    let per_save = (late.kernel().writes_sent() - sent) as f64 / 30.0;
+    round(&late, &bx).await;
+    round(&p.ds[0], &bx).await;
+    assert_pair(&p.ds[0], &late);
+
+    let out = json!({
+        "setupMs": setup_ms.round(),
+        "boxMB": (box_mb * 10.0).round() / 10.0,
+        "snapshotsMB": (snap_mb * 10.0).round() / 10.0,
+        "units": units,
+        "emptyRoundMs": { "median": median(&mut empty), "p95": p95(&mut empty) },
+        "joinMs": join_ms.round(),
+        "takeThousand": { "taken": taken["taken"], "saves": saves.len(), "saveMedianMs": median(&mut saves.clone()), "saveP95Ms": p95(&mut saves), "quietSaveMedianMs": median(&mut quiet), "writesPerSave": per_save },
+    });
+    println!("SYNC_MEASURE {out}");
 }
