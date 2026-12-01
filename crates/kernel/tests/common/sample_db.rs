@@ -299,6 +299,11 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         )
         .unwrap();
     }
+    if k >= 34 && !rows_in(&conn, "snapshot_cover") {
+        // 0034 (stage 5 §25.12): a row taken from a snapshot that already held two entries of another unit.
+        conn.execute("INSERT INTO snapshot_rows (resource_id, unit) VALUES (?1, ?2)", params![s.item_refund, WORKSPACE_ID]).unwrap();
+        conn.execute("INSERT INTO snapshot_cover (unit, other, writer, upto) VALUES (?1, 'b00c0000000000000000000000000001', '77aa00bb11cc22dd', 2)", [WORKSPACE_ID]).unwrap();
+    }
     if k >= 33 && !rows_in(&conn, "handoffs") {
         // 0033 (stage 5 §16): a secret handed to another device, not taken yet.
         conn.execute("INSERT INTO handoffs (file, dir, secret, device, at, done) VALUES ('inbox/devb/5a3c9e01d2b4f687-0a0b', 'out', 'api-key', 'dev-b', 1796000000000, NULL)", []).unwrap();

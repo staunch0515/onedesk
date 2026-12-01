@@ -174,7 +174,7 @@ impl Inner {
             }
         }
         snaps.sort_by(|a, b| a.ts.cmp(&b.ts));
-        let places: Vec<Snapshot> = snaps.iter().filter(|s| !s.places.is_empty()).map(|s| Snapshot { rows: vec![], heads: vec![], replaced: vec![], purged: vec![], aux: vec![], elsewhere: vec![], ..s.clone() }).collect();
+        let places: Vec<Snapshot> = snaps.iter().filter(|s| !s.places.is_empty()).map(|s| Snapshot { rows: vec![], heads: vec![], replaced: vec![], purged: vec![], aux: vec![], elsewhere: vec![], cover: Default::default(), ..s.clone() }).collect();
         for s in snaps {
             // This copy's own entries (made when it opened) are put on again.
             self.restart_unit_as(s, true).await?;

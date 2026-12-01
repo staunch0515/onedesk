@@ -293,6 +293,7 @@ pub(crate) fn apply(cx: &Tx<'_>, st: &mut State, incoming: &[Value]) -> KResult<
         queue = rest.into_iter().map(|(e, _)| e).collect();
     }
     settle(c, &touched.places, &mut rep.notices).map_err(db_err)?;
+    forget_cover(c).map_err(db_err)?;
     for id in touched.deletions.iter().chain(touched.places.iter()) {
         if exists(c, id).map_err(db_err)? {
             crate::journal::derive_deleted(c, id).map_err(db_err)?;
@@ -372,6 +373,12 @@ fn merge(c: &Connection, r: &Row, field: &str, ts: &str, replaced: &[String], v:
             c.prepare_cached("INSERT OR IGNORE INTO field_replaced (resource_id, field, ts) VALUES (?1, ?2, ?3)")?.execute(params![r.id, field, x])?;
         }
     }
+    // The opening value is the one the resource was made with: every write was made after it, by a copy that had the
+    // resource, so it replaces it — directly or through the writes it replaced. A copy that built the resource from
+    // a snapshot or a moved page's content may not know which head that was (§25.12); the opening value goes anyway.
+    if ts != "0" {
+        hs.retain(|h| h.0 != "0");
+    }
     let replaced_before: bool = c
         .prepare_cached("DELETE FROM field_replaced WHERE resource_id = ?1 AND field = ?2 AND ts = ?3")?
         .execute(params![r.id, field, ts])?
@@ -440,6 +447,10 @@ fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult
     let c: &Connection = cx.tx;
     let Some(body) = &e.body else { return Ok(()) };
     let Some(id) = e.rid.as_deref() else { return aux(cx, e, body) };
+    // Stage 5 §25.12: the row came from a snapshot that held this entry already.
+    if matches!(e.op.as_str(), "set" | "place" | "in" | "delete" | "undelete") && covered(c, id, e).map_err(db_err)? {
+        return Ok(());
+    }
     if gone(c, id).map_err(db_err)? && e.op != "purge" {
         return Ok(());
     }
@@ -532,6 +543,26 @@ fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult
         "aux" => aux(cx, e, body)?,
         other => rep.notices.push(json!({ "code": "unknownOp", "params": { "op": other } })),
     }
+    Ok(())
+}
+
+/// Whether resource `id` was taken from snapshots whose copies all had entry `e` (of another unit) already.
+fn covered(c: &Connection, id: &str, e: &Incoming) -> rusqlite::Result<bool> {
+    let (all, had): (i64, i64) = c.prepare_cached(
+        "SELECT COUNT(*), COALESCE(SUM(s.unit != ?2 AND EXISTS (SELECT 1 FROM snapshot_cover v WHERE v.unit = s.unit AND v.other = ?2 AND v.writer = ?3 AND v.upto >= ?4)), 0)
+         FROM snapshot_rows s WHERE s.resource_id = ?1",
+    )?
+    .query_row(params![id, e.unit, e.writer, e.seq], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(all > 0 && had == all)
+}
+
+/// What a loaded snapshot held of other units is forgotten once this copy has taken those entries itself.
+pub(crate) fn forget_cover(c: &Connection) -> rusqlite::Result<()> {
+    c.execute(
+        "DELETE FROM snapshot_cover WHERE upto <= COALESCE((SELECT j.upto FROM journal_seen j WHERE j.unit = snapshot_cover.other AND j.writer = snapshot_cover.writer), 0)",
+        [],
+    )?;
+    c.execute("DELETE FROM snapshot_rows WHERE resource_id NOT IN (SELECT s.resource_id FROM snapshot_rows s JOIN snapshot_cover v ON v.unit = s.unit)", [])?;
     Ok(())
 }
 

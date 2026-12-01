@@ -52,6 +52,10 @@ pub struct Snapshot {
     /// only as of when it was taken (§25.12).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<RootPlace>,
+    /// How far the copy that wrote it had each writer of every other unit: what those units' entries did to these rows
+    /// is in them already (§25.12).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cover: BTreeMap<String, BTreeMap<String, i64>>,
 }
 
 /// Where a unit root placed in a snapshot's unit stands: (id, parent, ord, its place heads `[ts, value]`).
@@ -128,6 +132,14 @@ pub fn take(c: &rusqlite::Connection, unit: &str, writer: &str, ts: &str) -> rus
             tails.insert(w, t);
         }
     }
+    let mut cover: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
+    for (u, w, n) in tx
+        .prepare("SELECT unit, writer, upto FROM journal_seen WHERE unit != ?1")?
+        .query_map([unit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?
+        .collect::<Result<Vec<_>, _>>()?
+    {
+        cover.entry(u).or_default().insert(w, n);
+    }
     let ws = crate::units::workspace_unit(&tx)?;
     let roots: Vec<(String, Option<String>, String)> = tx
         .prepare(
@@ -146,7 +158,7 @@ pub fn take(c: &rusqlite::Connection, unit: &str, writer: &str, ts: &str) -> rus
         places.push((id, parent, ord, hs));
     }
     tx.finish()?;
-    Ok(Snapshot { f: SNAPSHOT_FORMAT, unit: unit.into(), writer: writer.into(), ts: ts.into(), vector, tails, rows, heads, replaced, purged, aux, elsewhere, places })
+    Ok(Snapshot { f: SNAPSHOT_FORMAT, unit: unit.into(), writer: writer.into(), ts: ts.into(), vector, tails, rows, heads, replaced, purged, aux, elsewhere, places, cover })
 }
 
 impl Inner {
@@ -273,12 +285,49 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
         return Ok(());
     }
     let mut skip = std::collections::BTreeSet::new();
+    // Rows that keep some registers from another snapshot loaded before (joining).
+    let mut mixed = std::collections::BTreeSet::new();
     for id in &snap.elsewhere {
         if c.query_row("SELECT 1 FROM resources WHERE id = ?1", [id], |_| Ok(())).optional().map_err(db)?.is_some() {
             skip.insert(id.clone());
         }
     }
     if !joining {
+        // The unit's root stands where its parent unit's entries put it (同-7): this snapshot knows that place only
+        // as of when it was taken, so a newer place here stays (§25.12).
+        let unit = snap.unit.clone();
+        let local = store::get_any(c, &unit).map_err(db)?;
+        if let Some(row) = snap.rows.iter_mut().find(|r| r.id == unit) {
+            // The heads here: the row's, or kept for it before it came (`take_places`).
+            let kept: Vec<(String, String, String, Option<String>)> = c
+                .prepare_cached("SELECT resource_id, field, ts, value FROM field_heads WHERE resource_id = ?1 AND field = 'place' ORDER BY ts")
+                .map_err(db)?
+                .query_map([&unit], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?)))
+                .map_err(db)?
+                .collect::<Result<_, _>>()
+                .map_err(db)?;
+            let here = kept.iter().map(|h| h.2.clone()).max();
+            let theirs = snap.heads.iter().filter(|h| h.0 == unit && h.1 == "place").map(|h| h.2.clone()).max();
+            if here.unwrap_or_else(|| "0".into()) > theirs.unwrap_or_else(|| "0".into()) {
+                match &local {
+                    Some(l) => {
+                        row.parent_id = l.parent_id.clone();
+                        row.ord = l.ord.clone();
+                    }
+                    None => {
+                        let want = kept.last().and_then(|h| h.3.as_deref()).and_then(|v| serde_json::from_str::<Value>(v).ok());
+                        if let Some(w) = want {
+                            row.parent_id = w.get("parent").and_then(Value::as_str).map(String::from);
+                            if let Some(o) = w.get("ord").and_then(Value::as_str) {
+                                row.ord = o.to_string();
+                            }
+                        }
+                    }
+                }
+                snap.heads.retain(|h| !(h.0 == unit && h.1 == "place"));
+                snap.heads.extend(kept);
+            }
+        }
         for r in &snap.rows {
             let here: Option<Option<String>> = c.query_row("SELECT unit FROM resources WHERE id = ?1", [&r.id], |x| x.get(0)).optional().map_err(db)?;
             if let Some(Some(u)) = here {
@@ -319,6 +368,7 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
                         _ => crate::apply::put(row, f, mine.get(f).unwrap_or(&Value::Null)),
                     }
                     heads.extend(here.iter().filter(|h| &h.1 == f).cloned());
+                    mixed.insert(row.id.clone());
                 } else {
                     heads.extend(theirs.iter().filter(|h| &h.1 == f).cloned());
                 }
@@ -381,6 +431,24 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
             .map_err(db)?;
     }
     let moved = take_places(c, &snap.places)?;
+    // §25.12: these rows hold what the other units' entries did to them as far as the snapshot's copy had them; the
+    // ones this copy has not taken yet are not put on them again when they come.
+    c.execute("DELETE FROM snapshot_cover WHERE unit = ?1", [&snap.unit]).map_err(db)?;
+    for (other, writers) in &snap.cover {
+        for (w, n) in writers {
+            let here: i64 = c.query_row("SELECT COALESCE(MAX(upto), 0) FROM journal_seen WHERE unit = ?1 AND writer = ?2", params![other, w], |r| r.get(0)).map_err(db)?;
+            if *n > here {
+                c.execute("INSERT INTO snapshot_cover (unit, other, writer, upto) VALUES (?1, ?2, ?3, ?4)", params![snap.unit, other, w, n]).map_err(db)?;
+            }
+        }
+    }
+    for r in &ordered {
+        if !mixed.contains(&r.id) {
+            c.execute("DELETE FROM snapshot_rows WHERE resource_id = ?1", [&r.id]).map_err(db)?;
+        }
+        c.execute("INSERT OR IGNORE INTO snapshot_rows (resource_id, unit) VALUES (?1, ?2)", params![r.id, snap.unit]).map_err(db)?;
+    }
+    crate::apply::forget_cover(c).map_err(db)?;
     // Which unit each resource is in comes from where it stands (a resource another snapshot holds too was moved
     // between units: the newer snapshot, loaded later, wins — §25.12).
     let everyone: Vec<String> = c.prepare("SELECT id FROM resources WHERE tree IS NOT ?1 AND external_key IS NULL").map_err(db)?
@@ -426,20 +494,23 @@ fn take_places(c: &rusqlite::Connection, places: &[RootPlace]) -> KResult<std::c
     let db = crate::pipeline::db_err;
     let mut moved = std::collections::BTreeSet::new();
     for (id, parent, ord, heads) in places {
-        if c.query_row("SELECT 1 FROM resources WHERE id = ?1", [id], |_| Ok(())).optional().map_err(db)?.is_none() {
-            continue;
-        }
+        let here_row = c.query_row("SELECT 1 FROM resources WHERE id = ?1", [id], |_| Ok(())).optional().map_err(db)?.is_some();
         let here: Option<String> = c.query_row("SELECT MAX(ts) FROM field_heads WHERE resource_id = ?1 AND field = 'place'", [id], |r| r.get(0)).map_err(db)?;
         let theirs = heads.iter().map(|h| h.0.clone()).max();
         if theirs.unwrap_or_else(|| "0".into()) <= here.unwrap_or_else(|| "0".into()) {
             continue;
         }
         c.execute("DELETE FROM field_heads WHERE resource_id = ?1 AND field = 'place'", [id]).map_err(db)?;
+        // Not here yet (its unit comes later, from its entries): the place waits for it — the heads are kept, and
+        // where it is put once made follows its newest place (`settle`).
         for (ts, v) in heads {
+            let v = v.clone().or_else(|| (!here_row).then(|| serde_json::json!({ "parent": parent, "ord": ord }).to_string()));
             c.execute("INSERT INTO field_heads (resource_id, field, ts, value) VALUES (?1, 'place', ?2, ?3)", params![id, ts, v]).map_err(db)?;
         }
-        c.execute("UPDATE resources SET parent_id = ?2, ord = ?3 WHERE id = ?1", params![id, parent, ord]).map_err(db)?;
-        moved.insert(id.clone());
+        if here_row {
+            c.execute("UPDATE resources SET parent_id = ?2, ord = ?3 WHERE id = ?1", params![id, parent, ord]).map_err(db)?;
+            moved.insert(id.clone());
+        }
     }
     Ok(moved)
 }

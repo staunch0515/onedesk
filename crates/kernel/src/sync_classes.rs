@@ -45,6 +45,8 @@ pub const TABLES: &[(&str, Class, &str)] = &[
     ("peer_seen", Class::Local, "how far the other copies have each chain (their seen files)"),
     ("handoffs", Class::Local, "secrets handed to or received from another device (names only, stage 5 §16)"),
     ("unit_sync", Class::Local, "each unit's sync state and self-check here (stage 5 §12)"),
+    ("snapshot_rows", Class::Local, "rows taken from a snapshot, until every entry it already held has come (stage 5 §25.12)"),
+    ("snapshot_cover", Class::Local, "how far each loaded snapshot had the other units (stage 5 §25.12)"),
     ("writers", Class::Derived, "from the aux writer records"),
     ("pending_loosen", Class::Local, "a rule another copy lifted, until this user answers (§12.10)"),
     ("overridden", Class::Local, "a value that is not text which lost to a later write, for the history (§18.1)"),

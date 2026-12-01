@@ -891,6 +891,56 @@ async fn random_change(d: &Device, rng: &mut Rng, n: usize) {
 /// part way; snapshots and cleaning happen; in the end every copy is the same (同-40 through the box).
 /// `ONEDESK_SOAK_MINUTES` runs it that long instead of a fixed number of steps; `ONEDESK_SOAK_DIR` puts the box in
 /// that folder (an iCloud Drive folder, say) — stage 5 §21.3.
+/// What every copy has of the resources whose parts differ between `a` and `b`: their journal entries, heads, and
+/// the snapshots they were taken from (`ONEDESK_SYNC_DEBUG`).
+fn explain(all: &[&Device], a: &[String], b: &[String]) -> String {
+    let mut msg = String::new();
+    let ids: std::collections::BTreeSet<String> = a.iter().filter(|x| !b.contains(x)).chain(b.iter().filter(|x| !a.contains(x))).filter_map(|x| serde_json::from_str::<Value>(x).ok()?["id"].as_str().map(String::from)).collect();
+    for id in &ids {
+        for d in all {
+            let db = d.db();
+            let rows: Vec<String> = db.prepare("SELECT ts || ' ' || unit || ' ' || op || ' ' || writer || ' ' || seq || ' ' || CASE WHEN packed THEN 'packed' ELSE substr(CAST(data AS TEXT), 1, 200) END FROM journal WHERE rid = ?1 ORDER BY ts").unwrap().query_map([id], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+            let heads: Vec<(String, String)> = db.prepare("SELECT field, ts FROM field_heads WHERE resource_id = ?1").unwrap().query_map([id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            let snaps: Vec<String> = db.prepare("SELECT unit FROM snapshot_rows WHERE resource_id = ?1").unwrap().query_map([id], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+            let cover: Vec<(String, String, String, i64)> = db.prepare("SELECT v.unit, v.other, v.writer, v.upto FROM snapshot_cover v JOIN snapshot_rows s ON s.unit = v.unit WHERE s.resource_id = ?1").unwrap().query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect();
+            let unit_now: Option<String> = db.query_row("SELECT unit FROM resources WHERE id = ?1", [id], |r| r.get(0)).ok();
+            let seen: Vec<(String, String, i64)> = db.prepare("SELECT unit, writer, upto FROM journal_seen WHERE unit IN (SELECT DISTINCT unit FROM journal WHERE rid = ?1) ORDER BY unit, writer").unwrap().query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
+            let waiting: Vec<(String, String, i64, String)> = db.prepare("SELECT unit, writer, seq, reason FROM journal_waiting ORDER BY unit, writer, seq LIMIT 5").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect();
+            msg.push_str(&format!("\n  [{}] {id} unit {unit_now:?} heads {heads:?} snapshots {snaps:?} cover {cover:?}\n     seen {seen:?}\n     waiting {waiting:?}", d.name));
+            for r in rows {
+                msg.push_str(&format!("\n     {r}"));
+            }
+        }
+    }
+    msg
+}
+
+/// Panics with what differs when a round's self-check found a difference.
+fn check_round(r: &Value, all: &[&Device], seed: u64, i: usize, who: &str) {
+    if !r["mismatches"].as_array().unwrap().is_empty() {
+                let unit = r["mismatches"][0]["unit"].as_str().unwrap().to_string();
+                let parts: Vec<(String, Vec<String>, String)> = all.iter().map(|d| (d.name.clone(), onedesk_kernel::digest::parts(&d.db(), &unit).unwrap(), serde_json::to_string(&d.kernel().journal_progress().unwrap().into_iter().filter(|((u, _), _)| *u == unit).collect::<Vec<_>>()).unwrap())).collect();
+                // The copies that have as much of the unit as each other, and what differs between them.
+                let mut msg = String::new();
+                let sorted = |v: &str| {
+                    let mut x: Vec<Value> = serde_json::from_str(v).unwrap();
+                    x.sort_by_key(|e| e.to_string());
+                    x
+                };
+                for (i, (n1, a, v1)) in parts.iter().enumerate() {
+                    for (n2, b, v2) in &parts[i + 1..] {
+                        if sorted(v1) == sorted(v2) && a != b {
+                            msg.push_str(&format!("\n== {n1} vs {n2}\n vec {v1}\n only first: {:?}\n only other: {:?}", a.iter().filter(|x| !b.contains(x)).collect::<Vec<_>>(), b.iter().filter(|x| !a.contains(x)).collect::<Vec<_>>()));
+                            if std::env::var("ONEDESK_SYNC_DEBUG").is_ok() {
+                                msg.push_str(&explain(all, a, b));
+                            }
+                        }
+                    }
+                }
+                panic!("seed {seed} step {i}, a round on {who}: {r}{msg}");
+            }
+}
+
 async fn through_the_box_at_random(seed: u64, steps: usize) {
     let mut p = person(3).await;
     let minutes: Option<u64> = std::env::var("ONEDESK_SOAK_MINUTES").ok().and_then(|m| m.parse().ok());
@@ -918,44 +968,11 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
         if rng.chance(30) {
             let k = rng.below(p.ds.len());
             let r = round(&p.ds[k], &bx).await;
-            if !r["mismatches"].as_array().unwrap().is_empty() {
-                let unit = r["mismatches"][0]["unit"].as_str().unwrap().to_string();
-                let mut all: Vec<&Device> = p.ds.iter().collect();
-                if let Some(c) = &joined {
-                    all.push(c);
-                }
-                let parts: Vec<(String, Vec<String>, String)> = all.iter().map(|d| (d.name.clone(), onedesk_kernel::digest::parts(&d.db(), &unit).unwrap(), serde_json::to_string(&d.kernel().journal_progress().unwrap().into_iter().filter(|((u, _), _)| *u == unit).collect::<Vec<_>>()).unwrap())).collect();
-                // The copies that have as much of the unit as each other, and what differs between them.
-                let mut msg = String::new();
-                let sorted = |v: &str| {
-                    let mut x: Vec<Value> = serde_json::from_str(v).unwrap();
-                    x.sort_by_key(|e| e.to_string());
-                    x
-                };
-                for (i, (n1, a, v1)) in parts.iter().enumerate() {
-                    for (n2, b, v2) in &parts[i + 1..] {
-                        if sorted(v1) == sorted(v2) && a != b {
-                            msg.push_str(&format!("\n== {n1} vs {n2}\n vec {v1}\n only first: {:?}\n only other: {:?}", a.iter().filter(|x| !b.contains(x)).collect::<Vec<_>>(), b.iter().filter(|x| !a.contains(x)).collect::<Vec<_>>()));
-                            if std::env::var("ONEDESK_SYNC_DEBUG").is_ok() {
-                                let ids: std::collections::BTreeSet<String> = a.iter().filter(|x| !b.contains(x)).chain(b.iter().filter(|x| !a.contains(x))).filter_map(|x| serde_json::from_str::<Value>(x).ok()?["id"].as_str().map(String::from)).collect();
-                                for id in &ids {
-                                    for d in &all {
-                                        let rows: Vec<String> = d.db().prepare("SELECT ts || ' ' || unit || ' ' || op || ' ' || writer || ' ' || seq || ' ' || CASE WHEN packed THEN 'packed' ELSE substr(CAST(data AS TEXT), 1, 300) END FROM journal WHERE rid = ?1 ORDER BY ts").unwrap().query_map([id], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
-                                        let heads: Vec<(String, String)> = d.db().prepare("SELECT field, ts FROM field_heads WHERE resource_id = ?1").unwrap().query_map([id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-                                        let rep: Vec<(String, String)> = d.db().prepare("SELECT field, ts FROM field_replaced WHERE resource_id = ?1").unwrap().query_map([id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-                                        let unit_now: Option<String> = d.db().query_row("SELECT unit FROM resources WHERE id = ?1", [id], |r| r.get(0)).ok();
-                                        msg.push_str(&format!("\n  [{}] {id} unit {unit_now:?} heads {heads:?} replaced {rep:?}", d.name));
-                                        for r in rows {
-                                            msg.push_str(&format!("\n     {r}"));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                panic!("seed {seed} step {i}: {r}{msg}");
+            let mut all: Vec<&Device> = p.ds.iter().collect();
+            if let Some(c) = &joined {
+                all.push(c);
             }
+            check_round(&r, &all, seed, i, &p.ds[k].name);
         }
         if rng.chance(2) {
             let k = rng.below(p.ds.len());
@@ -963,7 +980,10 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
         }
         if let Some(c) = &joined {
             if rng.chance(20) {
-                round(c, &bx).await;
+                let r = round(c, &bx).await;
+                let mut all: Vec<&Device> = p.ds.iter().collect();
+                all.push(c);
+                check_round(&r, &all, seed, i, &c.name);
             }
         }
         if joined.is_none() && i == steps / 2 {
@@ -991,6 +1011,17 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
     for _ in 0..3 {
         settle(&all, &bx).await;
     }
+    if std::env::var("ONEDESK_SYNC_DEBUG").is_ok() {
+        for d in &all[1..] {
+            for (u, h) in all[0].digests() {
+                if d.digests().get(&u) != Some(&h) {
+                    let a = onedesk_kernel::digest::parts(&all[0].db(), &u).unwrap();
+                    let b = onedesk_kernel::digest::parts(&d.db(), &u).unwrap();
+                    eprintln!("seed {seed}: unit {u} differs between {} and {}{}", all[0].name, d.name, explain(&all, &a, &b));
+                }
+            }
+        }
+    }
     for d in &all[1..] {
         assert_pair(all[0], d);
     }
@@ -1013,7 +1044,8 @@ async fn three_copies_at_random_through_a_cloudy_box_end_the_same() {
 #[ignore = "the long run (同-40 through the box, stage 5 §21.1): 40 seeds × 800 steps; ONEDESK_SOAK_MINUTES / ONEDESK_SOAK_DIR for the soak (§21.3)"]
 async fn three_copies_at_random_through_a_box_long_run() {
     let seeds: u64 = std::env::var("ONEDESK_SOAK_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
-    for seed in 100..100 + seeds {
+    let first: u64 = std::env::var("ONEDESK_SOAK_FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(100);
+    for seed in first..first + seeds {
         through_the_box_at_random(seed, 800).await;
     }
 }
