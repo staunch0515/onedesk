@@ -299,6 +299,10 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         )
         .unwrap();
     }
+    if k >= 33 && !rows_in(&conn, "handoffs") {
+        // 0033 (stage 5 §16): a secret handed to another device, not taken yet.
+        conn.execute("INSERT INTO handoffs (file, dir, secret, device, at, done) VALUES ('inbox/devb/5a3c9e01d2b4f687-0a0b', 'out', 'api-key', 'dev-b', 1796000000000, NULL)", []).unwrap();
+    }
     if k >= 32 && !rows_in(&conn, "unit_sync") {
         // 0032 (stage 5 §20.1): a sync box in use: a book key, another copy, how far it is, this unit's state.
         conn.execute("INSERT INTO unit_keys (unit, epoch, issuer, sealed, since) VALUES (?1, 1, '5a3c9e01d2b4f687', X'00112233', 1796000000000)", [WORKSPACE_ID]).unwrap();

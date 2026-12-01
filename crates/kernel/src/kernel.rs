@@ -550,6 +550,11 @@ impl Kernel {
         Ok(out.report["entries"].as_u64().unwrap_or(0) as usize)
     }
 
+    /// The workspace's id.
+    pub fn workspace_id(&self) -> String {
+        self.inner.ws.id.clone()
+    }
+
     /// The keychain this kernel was given (tests make a person's device keys in it).
     pub fn secrets_for_test(&self) -> crate::secrets::SecretStoreHandle {
         self.inner.cfg.secrets.clone()
@@ -572,6 +577,27 @@ impl Kernel {
     #[cfg(feature = "sync")]
     pub async fn sync_adopt(&self, store: &dyn crate::sync::BoxStore) -> KResult<bool> {
         self.inner.sync_adopt(store).await
+    }
+
+    /// Stage 5 §9.2, §10: snapshots that are due, and cleaning what every copy has (a round does it every few
+    /// minutes; tests call it). Returns `[snapshots written, files removed, journal entries cleaned]`.
+    #[cfg(feature = "sync")]
+    pub async fn sync_maintain(&self, store: &dyn crate::sync::BoxStore, away_days: i64) -> KResult<Value> {
+        let me = self.inner.my_writer()?;
+        let (a, b, c) = self.inner.maintain(store, &me, away_days).await?;
+        Ok(serde_json::json!([a, b, c]))
+    }
+
+    /// Stage 5 §16: hands secret `name` to the owner's device `to` through `store`.
+    #[cfg(feature = "sync")]
+    pub async fn hand_off(&self, store: &dyn crate::sync::BoxStore, name: &str, to: &str) -> KResult<String> {
+        self.inner.hand_off(store, name, to).await
+    }
+
+    /// Stage 5 §16: the user's answer to a handed secret that differs from the one here.
+    #[cfg(feature = "sync")]
+    pub async fn take_handoff(&self, store: &dyn crate::sync::BoxStore, file: &str, accept: bool) -> KResult<()> {
+        self.inner.take_handoff(store, file, accept).await
     }
 
     /// Stage 5 §7.1: a round with the sync box in use now (its plugin keeps it).
@@ -874,6 +900,10 @@ impl Inner {
                 }
                 if onedesk_protocol::method_s4::ALL.contains(&m) {
                     return self.handle_s4(m, params).await;
+                }
+                #[cfg(feature = "sync")]
+                if onedesk_protocol::method_s5::ALL.contains(&m) {
+                    return self.handle_s5(m, params).await;
                 }
                 if crate::proposals::METHODS.contains(&m) {
                     return self.handle_proposals(m, params).await;

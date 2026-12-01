@@ -21,7 +21,12 @@ const DEFAULT_EVERY_S: i64 = 30;
 pub struct SyncState {
     pub busy: tokio::sync::Mutex<()>,
     pub last: Mutex<Option<Value>>,
+    /// When snapshots and cleaning were last looked at (every few minutes, not every round).
+    pub maintained: Mutex<i64>,
 }
+
+/// How often a round also writes due snapshots and cleans (stage 5 §9.2, §10).
+const MAINTAIN_EVERY_MS: i64 = 10 * 60 * 1000;
 
 impl Inner {
     /// A round with the box in use (its resource's plugin keeps it).
@@ -29,12 +34,22 @@ impl Inner {
         let box_id = self.box_in_use()?.ok_or_else(|| invalid("noBox"))?;
         let _one = self.sync_state.busy.lock().await;
         let store = self.plugin_store(&box_id)?;
-        let res = self.sync_round(&store).await;
+        let mut res = self.sync_round(&store).await;
+        let due = now_ms() - *self.sync_state.maintained.lock().unwrap() >= MAINTAIN_EVERY_MS;
+        if due && res.is_ok() {
+            *self.sync_state.maintained.lock().unwrap() = now_ms();
+            let away = self.read(|c| crate::store::get(c, &box_id))?.and_then(|r| r.body.get("awayDays").and_then(Value::as_i64)).filter(|d| *d > 0).unwrap_or(super::clean::DEFAULT_AWAY_DAYS);
+            let me = self.my_writer()?;
+            if let Err(e) = self.maintain(&store, &me, away).await {
+                res = Err(e);
+            }
+        }
         let report = match &res {
             Ok(r) => json!({ "at": now_ms(), "ok": true, "round": r.json() }),
             Err(e) => json!({ "at": now_ms(), "ok": false, "error": { "code": e.code, "params": e.params } }),
         };
         *self.sync_state.last.lock().unwrap() = Some(report);
+        self.emit(onedesk_protocol::topic_s5::SYNC_STATUS, None, None);
         for n in res.as_ref().map(|r| r.notices.clone()).unwrap_or_default() {
             if matches!(n["code"].as_str(), Some("selfCheckMismatch" | "waitingForKey" | "badBoxFile" | "restartedFromSnapshot" | "gapInBox")) {
                 self.emit(onedesk_protocol::topic_s4::JOURNAL_NOTICE, Some(n), None);

@@ -5,7 +5,7 @@ import { isPendingWorkspace, type WorkspaceEntry } from "../protocol";
 import { useQuery, useWorkbench } from "../state/context";
 
 /** What the workspace menu opened (D400). */
-export type WorkspaceDialog = { kind: "create" } | { kind: "manage" } | { kind: "rename"; entry: WorkspaceEntry } | { kind: "delete"; entry: WorkspaceEntry } | null;
+export type WorkspaceDialog = { kind: "create" } | { kind: "join" } | { kind: "manage" } | { kind: "rename"; entry: WorkspaceEntry } | { kind: "delete"; entry: WorkspaceEntry } | null;
 
 const MAX_NAME = 100;
 
@@ -113,6 +113,21 @@ export function WorkspaceDialogs({ dialog, setDialog }: { dialog: WorkspaceDialo
         onClose={close}
         onSubmit={async (name) => {
           await client.workspace.create(name);
+        }}
+      />
+    );
+  }
+  // Stage 5 §11.2: an empty workspace waiting to join the one on another computer; it opens at once.
+  if (dialog.kind === "join") {
+    return (
+      <NameDialog
+        title={t("workspace.joinTitle")}
+        ok={t("workspace.join")}
+        initial=""
+        onClose={close}
+        onSubmit={async (name) => {
+          const entry = await client.workspace.createJoining!(name);
+          await switchWorkspace(client, entry.id);
         }}
       />
     );

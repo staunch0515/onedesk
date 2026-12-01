@@ -54,6 +54,7 @@ export function TopBarPart({ onSettings }: { onSettings: () => void }) {
     ...(workspaces.data ?? []).map((w): MenuEntry => ({ key: w.id, label: pageTitle(w.name), icon: w.current ? "check" : undefined, onSelect: () => (w.current ? undefined : void switchWorkspace(client, w.id).catch(actions.fail)) })),
     { type: "separator", key: "sep-workspaces" },
     { key: "new-workspace", label: t("topbar.newWorkspace"), icon: "plus", onSelect: () => setWorkspaceDialog({ kind: "create" }) },
+    ...(client.workspace.createJoining ? [{ key: "join-workspace", label: t("topbar.joinWorkspace"), icon: "log-in", onSelect: () => setWorkspaceDialog({ kind: "join" }) } as MenuEntry] : []),
     { key: "new-window", label: t("topbar.openInNewWindow"), icon: "app-window", onSelect: () => setWorkspaceDialog({ kind: "manage" }) },
     { key: "manage-workspaces", label: t("topbar.manageWorkspaces"), icon: "settings", onSelect: () => setWorkspaceDialog({ kind: "manage" }) },
   ];

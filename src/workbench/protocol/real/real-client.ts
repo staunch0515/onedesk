@@ -1,4 +1,4 @@
-import type { AppIdentity, AssistProvider, ContactImportResult, LoginRequest, RecoveryCard, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateResult, ProposalView, ResourceAt, BlobInfo, ConnectionState, EmbedActResult, EmbedResult, RefSuggestion, EventMessage, HelloResult, TreePage } from "../generated";
+import type { AppIdentity, AssistProvider, ContactImportResult, LoginRequest, RecoveryCard, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateResult, ProposalView, ResourceAt, BlobInfo, ConnectionState, EmbedActResult, EmbedResult, RefSuggestion, EventMessage, HelloResult, TreePage, SyncStatus, SyncJoinResult } from "../generated";
 import type { ProtocolClient } from "../client";
 import type { ExportResult, ImportPreview, ImportResult, KnownParam, RefInfo, RunExportResult, InstallPreview, InstallRequest, PluginVersionParams, SecretInfo, UndoUpgradeResult, UpgradeResult, PageEventResult, PaletteCommand, PluginDetail, Run, ViewNode, TreeMoveResult, AuditFacets, AuditFilter, McpInfo, McpStatus, AuditRow, EnvOption, EnvView, HistoryEntry, ResolvedParam, ResultAction, SearchHit, CommandContext, CommandEffect, NewItem, PageContext, PageDescriptor, PageSaveResult, PluginGrants, Resource, TreeInfo, TreeNode, WorkspaceEntry, WorkspacesResult, WorkspaceInfo, LanguageInfo, ShellTexts, WorkspaceUsage, HistoryTidyResult, LoosenItem } from "../types";
 import { EventBus } from "./event-bus";
@@ -12,7 +12,7 @@ export const PROTOCOL_VERSION = "1";
 export interface KernelClient {
   readonly hello: HelloResult;
   readonly transport: Transport;
-  workspace: Pick<ProtocolClient["workspace"], "info" | "list" | "create" | "switchTo" | "rename" | "remove" | "openWindow" | "getConfig" | "setConfig" | "export" | "importPreview" | "import" | "packageInspect" | "packageImport">;
+  workspace: Pick<ProtocolClient["workspace"], "info" | "list" | "create" | "switchTo" | "rename" | "remove" | "openWindow" | "getConfig" | "setConfig" | "export" | "importPreview" | "import" | "packageInspect" | "packageImport" | "createJoining" | "reopen">;
   params: ProtocolClient["params"];
   refs: ProtocolClient["refs"];
   search: ProtocolClient["search"];
@@ -81,6 +81,8 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       info: () => call<WorkspaceInfo>("workspace.info"),
       list: async () => (await call<WorkspacesResult>("app.workspaces")).items,
       create: (name) => call<WorkspaceEntry>("app.createWorkspace", { name }),
+      createJoining: (name) => call<WorkspaceEntry>("app.createWorkspace", { name, join: true }),
+      reopen: () => call<WorkspaceEntry>("app.reopenWorkspace", {}),
       switchTo: (id) => call<WorkspaceEntry>("app.switchWorkspace", { id }),
       rename: async (id, name) => void (await call("app.renameWorkspace", { id, name })),
       remove: async (id) => void (await call("app.deleteWorkspace", { id })),
@@ -136,6 +138,12 @@ export async function createKernelClient(transport: Transport, locale?: () => st
     sync: {
       loosenPending: () => call<LoosenItem[]>("sync.loosenPending", {}),
       confirmLoosen: (p) => call<void>("sync.confirmLoosen", p),
+      status: () => call<SyncStatus>("sync.status", {}),
+      setup: async (boxId) => void (await call("sync.setup", { boxId })),
+      join: (kind) => call<SyncJoinResult>("sync.join", { kind }),
+      now: async () => void (await call("sync.now", {})),
+      handOff: async (name, device) => void (await call("sync.handOff", { name, device })),
+      takeHandOff: async (file, accept) => void (await call("sync.takeHandOff", { file, accept })),
     },
     identity: {
       get: () => call<AppIdentity>("app.identity", {}),

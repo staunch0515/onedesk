@@ -347,6 +347,9 @@ pub enum Command {
     /// Stage 5 §20.1: the sync module's bookkeeping — statements on its own local tables only (book keys sealed, the
     /// other copies, each unit's state; `meta` keys `sync.*`). Never journaled.
     SyncLocal(Vec<(String, Vec<rusqlite::types::Value>)>),
+    /// Stage 5 §10.2: a side record of the workspace the sync module writes (`cutoff` only).
+    #[cfg(feature = "sync")]
+    SyncAux { what: String, data: Value },
     /// Stage 5 §9.3: a unit built from a snapshot (the payload as JSON).
     #[cfg(feature = "sync")]
     LoadSnapshot(Box<Value>),
@@ -684,7 +687,7 @@ impl Writer {
                     cx.tx
                         .execute(
                             "INSERT INTO blobs (hash, type, size, width, height, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                             ON CONFLICT(hash) DO UPDATE SET created_at = excluded.created_at",
+                             ON CONFLICT(hash) DO UPDATE SET created_at = excluded.created_at, type = excluded.type, size = excluded.size, width = excluded.width, height = excluded.height",
                             params![info.blob, info.r#type, info.size as i64, info.width, info.height, cx.at],
                         )
                         .map_err(db_err)?;
@@ -836,6 +839,15 @@ impl Writer {
                     Outcome { changed: !statements.is_empty(), ..Default::default() }
                 }
                 #[cfg(feature = "sync")]
+                Command::SyncAux { what, data } => {
+                    if what != "cutoff" {
+                        return Err(invalid("notSyncAux"));
+                    }
+                    cx.aux_workspace(None, &what, data)?;
+                    cx.audit("sync.cutoff", "workspace", &json!({}))?;
+                    Outcome { changed: true, ..Default::default() }
+                }
+                #[cfg(feature = "sync")]
                 Command::LoadSnapshot(data) => {
                     crate::sync::snapshot::load(&cx, &data)?;
                     cx.audit("sync.snapshot", data["unit"].as_str().unwrap_or_default(), &json!({ "rows": data["rows"].as_array().map(Vec::len) }))?;
@@ -948,6 +960,8 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::CleanJournal { .. } => ("journal.clean".into(), "journal".into()),
         Command::SyncLocal(_) => ("sync.local".into(), String::new()),
         #[cfg(feature = "sync")]
+        Command::SyncAux { what, .. } => (format!("sync.{what}"), "workspace".into()),
+        #[cfg(feature = "sync")]
         Command::LoadSnapshot(d) => ("sync.snapshot".into(), d["unit"].as_str().unwrap_or_default().to_string()),
         Command::WorkspaceName { .. } => ("workspace.name".into(), "workspace".into()),
         #[cfg(feature = "letters")]
@@ -1015,7 +1029,7 @@ impl Tx<'_> {
             let t = crate::refs::update(self.tx, rule, row, changed).map_err(db_err)?;
             self.touched.borrow_mut().extend(t);
             // D484 §16: the files it refers to now (kept for its history too).
-            for b in crate::blobs::record(self.tx, rule, row)? {
+            for b in crate::blobs::record_as(self.tx, rule, row, matches!(self.actor, Actor::Sync))? {
                 // Stage 4 §9.3: which file, so another device can fetch it (stage 5).
                 if let Some((ty, size)) = crate::blobs::describe(self.tx, &b).map_err(db_err)? {
                     if !crate::journal::is_local(self.tx, row).map_err(db_err)? {

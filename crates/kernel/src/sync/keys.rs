@@ -141,7 +141,8 @@ impl Inner {
             .await?
             .iter()
             .filter_map(|n| key_name_parts(n))
-            .filter(|(e, _, _)| *e == key.epoch)
+            // Another device may have issued a key of the same epoch (stage 5 §10.2): only this issuer's count.
+            .filter(|(e, i, _)| *e == key.epoch && i == issuer)
             .map(|(_, _, d)| d)
             .collect();
         let mut n = 0;

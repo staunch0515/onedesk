@@ -610,6 +610,7 @@ impl Host {
             APP_CREATE_WORKSPACE => return self.create_workspace(client, params).await,
             APP_SWITCH_WORKSPACE => return self.switch_workspace(client, params).await,
             APP_RENAME_WORKSPACE => return self.rename_workspace(params).await,
+            onedesk_protocol::APP_REOPEN_WORKSPACE => return self.reopen_workspace(client).await,
             APP_DELETE_WORKSPACE => return self.delete_workspace(client, params).await,
             // A client's rescan (a package copied in by hand) takes the same road as ours: refresh the index, add the
             // built-in list. Its own parameters are ignored; only the main process knows what is built in.
@@ -1054,7 +1055,15 @@ impl Host {
     /// Nothing is switched.
     async fn create_workspace(&self, client: Option<&str>, params: Value) -> Result<Value, ProtocolError> {
         let _one_at_a_time = self.ops.lock().await;
-        let name = workspaces::valid_name(&parse::<CreateWorkspaceParams>(params)?.name).ok_or_else(|| err(ErrorCode::InvalidParams, "name must be 1 to 100 characters"))?;
+        let p = parse::<CreateWorkspaceParams>(params)?;
+        let join = p.join == Some(true);
+        let name = workspaces::valid_name(&p.name).ok_or_else(|| err(ErrorCode::InvalidParams, "name must be 1 to 100 characters"))?;
+        // Stage 5 §11.2: a joining copy gets everything from the box, nothing from here.
+        if join {
+            let (folder, info) = workspaces::create_as(&self.data_dir, &name, None, true).map_err(|e| err(ErrorCode::Internal, e))?;
+            self.changed();
+            return Ok(serde_json::to_value(workspaces::entry(&folder, &info, false)).expect("entry serializes"));
+        }
         // The kernel gives the configuration tree values and plugin enablement (no data). A kernel without the method
         // yields an empty workspace. It answers only the main process itself, so the request carries no `client`.
         let slot = self.slot_for(&self.bound(client)).await?;
@@ -1103,6 +1112,19 @@ impl Host {
         if let Some(slot) = slot {
             slot.stop().await;
         }
+    }
+
+    /// `app.reopenWorkspace`: stops the bound workspace's worker and starts it again (stage 5 §11.2: a joining copy
+    /// took the workspace id of its sync box).
+    async fn reopen_workspace(&self, client: Option<&str>) -> Result<Value, ProtocolError> {
+        let _one_at_a_time = self.ops.lock().await;
+        let folder = self.bound(client);
+        self.stop_slot(&folder).await;
+        wait_unlocked(&workspace_path(&self.data_dir, &folder)).await;
+        self.slot_for(&folder).await?;
+        self.changed();
+        let info = workspaces::read_info(&workspace_path(&self.data_dir, &folder)).ok_or_else(|| err(ErrorCode::NotFound, "workspace"))?;
+        Ok(serde_json::to_value(workspaces::entry(&folder, &info, true)).expect("entry serializes"))
     }
 
     /// `app.renameWorkspace { id, name }`: changes the name in `workspace.json`.

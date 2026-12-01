@@ -1,0 +1,20 @@
+{
+  "plugin.name": "git 同步箱",
+  "plugin.description": "把这个工作区加密后的同步文件放在一个 git 仓库里（自己的服务器或任何 git 托管）；这台电脑上要有 git。你的另一台电脑用同一个仓库。",
+  "kind.box": "同步箱（git）",
+  "kind.box.new": "同步箱",
+  "action.list": "列出",
+  "action.read": "读",
+  "action.write": "写",
+  "action.replace": "覆盖",
+  "action.remove": "删除",
+  "action.about": "说明",
+  "action.save": "保存",
+  "field.remote": "仓库地址（git clone 用的那个）",
+  "field.branch": "分支",
+  "field.auto": "自动对账",
+  "field.every": "多久看一次有没有新的（秒）",
+  "text.hint": "仓库里的东西都是加密的，git 托管方看不到内容。登录仓库用 git 自己的办法（密钥或凭据助手）。",
+  "error.noRemote": "先填仓库地址。",
+  "error.git": "git 没有成功：{line}"
+}

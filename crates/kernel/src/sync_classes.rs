@@ -43,6 +43,7 @@ pub const TABLES: &[(&str, Class, &str)] = &[
     ("unit_keys", Class::Local, "book keys from the box, sealed with this workspace's keyring key (stage 5 §6.2)"),
     ("peers", Class::Local, "the other copies seen in the sync box (stage 5 §10)"),
     ("peer_seen", Class::Local, "how far the other copies have each chain (their seen files)"),
+    ("handoffs", Class::Local, "secrets handed to or received from another device (names only, stage 5 §16)"),
     ("unit_sync", Class::Local, "each unit's sync state and self-check here (stage 5 §12)"),
     ("writers", Class::Derived, "from the aux writer records"),
     ("pending_loosen", Class::Local, "a rule another copy lifted, until this user answers (§12.10)"),
@@ -87,7 +88,7 @@ pub fn class(table: &str) -> Option<Class> {
 /// Stage 5 §20.1: whether `sql` writes only the sync module's local tables (`Command::SyncLocal`).
 pub fn sync_local_statement(sql: &str) -> bool {
     let s = sql.trim_start().to_ascii_lowercase();
-    let tables = ["unit_keys", "peers", "peer_seen", "unit_sync"];
+    let tables = ["unit_keys", "peers", "peer_seen", "unit_sync", "handoffs"];
     // A copy that has just taken the box's workspace id forgets what it wrote under its own (stage 5 §11.2).
     if ["delete from journal ", "delete from journal_seen ", "delete from aux_log "].iter().any(|p| s.starts_with(p)) {
         return true;

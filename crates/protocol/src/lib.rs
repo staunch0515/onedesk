@@ -3551,6 +3551,10 @@ pub mod topic13 {
     pub const APP_WORKSPACES_CHANGED: &str = "app.workspacesChanged";
 }
 
+/// Stage 5 §11.2: the main process's method to open the bound workspace again (after a joining copy took the
+/// workspace id of its sync box). No params → `WorkspaceEntry`.
+pub const APP_REOPEN_WORKSPACE: &str = "app.reopenWorkspace";
+
 /// Round 13 (D400): the file in a new workspace folder holding a `WorkspaceSettingsSnapshot`
 /// (as JSON). The kernel applies it when it opens a new, empty database there, then deletes it.
 pub const INIT_SETTINGS_FILE: &str = "init-settings.json";
@@ -3586,6 +3590,11 @@ pub struct WorkspacesResult {
 pub struct CreateWorkspaceParams {
     /// 1–100 characters.
     pub name: String,
+    /// Stage 5 §11.2: a workspace waiting to join one through its sync box (it makes none of a new workspace's own
+    /// resources and takes no settings from the current one).
+    #[serde(default)]
+    #[ts(optional)]
+    pub join: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -4000,4 +4009,143 @@ pub struct ConfirmLoosenParams {
 pub struct JournalNotice {
     pub code: String,
     pub params: JsonMap,
+}
+
+/* ================================================================== stage 5 (同-23 to 同-43): the sync box */
+
+pub mod method_s5 {
+    /// No params → `SyncStatus`.
+    pub const SYNC_STATUS: &str = "sync.status";
+    /// `SyncSetupParams` → `null`: puts the workspace into the box the resource stands for (or uses it, when the box
+    /// is this workspace's already).
+    pub const SYNC_SETUP: &str = "sync.setup";
+    /// `SyncJoinParams` → `SyncJoinResult`: a joining copy with a box of that kind.
+    pub const SYNC_JOIN: &str = "sync.join";
+    /// No params → `null`: a round with the box now.
+    pub const SYNC_NOW: &str = "sync.now";
+    /// `SyncHandOffParams` → `null`: a secret handed to another device of the person.
+    pub const SYNC_HAND_OFF: &str = "sync.handOff";
+    /// `SyncTakeHandOffParams` → `null`: the user's answer to a handed secret that differs from the one here.
+    pub const SYNC_TAKE_HAND_OFF: &str = "sync.takeHandOff";
+    pub const ALL: &[&str] = &[SYNC_STATUS, SYNC_SETUP, SYNC_JOIN, SYNC_NOW, SYNC_HAND_OFF, SYNC_TAKE_HAND_OFF];
+}
+
+pub mod topic_s5 {
+    /// Payload-less: the sync status changed (a round ended, a box was set up or joined).
+    pub const SYNC_STATUS: &str = "sync:status";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncSetupParams {
+    pub box_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncJoinParams {
+    /// The kind of the box (a kind whose plugin implements `onedesk.store/1`).
+    pub kind: String,
+}
+
+/// `reopen`: the copy took the box's workspace id — open the workspace again (`app.reopenWorkspace`) and ask again;
+/// `waiting`: `"key"` while no other device has given this one its keys; `joined`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct SyncJoinResult {
+    pub reopen: Option<bool>,
+    pub waiting: Option<String>,
+    pub joined: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncHandOffParams {
+    pub name: String,
+    pub device: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncTakeHandOffParams {
+    pub file: String,
+    pub accept: bool,
+}
+
+/// A kind of sync box an installed plugin offers.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncBoxKind {
+    pub kind: String,
+    pub plugin: String,
+    /// The kind's name, in every language the plugin has.
+    pub label: Label,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncBoxResource {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+/// The sync box in use, its last round, each unit, the other devices.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct SyncStatus {
+    /// The resource standing for the box in use.
+    pub box_id: Option<String>,
+    pub joining: bool,
+    /// When the last round ended, whether it went well, and the error code when not.
+    pub last_at: Option<f64>,
+    pub last_ok: Option<bool>,
+    pub last_error: Option<String>,
+    pub box_kinds: Vec<SyncBoxKind>,
+    /// The resources of those kinds (sync boxes made here or come with the workspace).
+    pub boxes: Vec<SyncBoxResource>,
+    pub units: Vec<SyncUnit>,
+    pub devices: Vec<SyncDevice>,
+    /// Kinds of resources here whose plugin is not installed (同-34).
+    pub missing_kinds: Vec<String>,
+    /// Handed secrets waiting for this user (a different value is here): `[file, name]`.
+    pub hand_offs: Vec<SyncHandOff>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct SyncUnit {
+    pub unit: String,
+    pub synced_at: Option<f64>,
+    /// Entries of this copy not in the box yet.
+    pub unsent: f64,
+    /// The self-check found the copies differ (同-43).
+    pub mismatch: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct SyncDevice {
+    pub device: String,
+    pub last_seen: Option<f64>,
+    pub away: bool,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncHandOff {
+    pub file: String,
+    pub name: String,
 }

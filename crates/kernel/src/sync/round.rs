@@ -35,7 +35,7 @@ impl Round {
                 "notices": self.notices, "mismatches": self.mismatches })
     }
 
-    fn notice(&mut self, code: &str, params: Value) {
+    pub(crate) fn notice(&mut self, code: &str, params: Value) {
         self.notices.push(json!({ "code": code, "params": params }));
     }
 }
@@ -54,19 +54,20 @@ impl Inner {
     /// none does). Its signature must be one of this person's devices: `(device, payload)`.
     pub(crate) async fn open_box_file(&self, store: &dyn BoxStore, unit: &str, path: &str, bytes: &[u8]) -> KResult<Option<(String, Vec<u8>)>> {
         let Ok(epoch) = boxfile::epoch_of(bytes) else { return Ok(None) };
-        let mut keys = self.keys_of_epoch(unit, epoch)?;
-        if keys.is_empty() {
-            self.fetch_keys(store, unit).await?;
-            keys = self.keys_of_epoch(unit, epoch)?;
-        }
         let known = |root: &str| self.known_person(root);
-        for k in keys {
-            if let Ok((_, signing, payload)) = boxfile::open_file(&k, path, bytes, &known) {
-                if !self.signed_by_my_device(&signing) {
-                    return Ok(None);
+        // The keys of that epoch kept here; when none opens it (another copy issued that epoch too), the box's.
+        for fetch in [false, true] {
+            if fetch && self.fetch_keys(store, unit).await? == 0 {
+                break;
+            }
+            for k in self.keys_of_epoch(unit, epoch)? {
+                if let Ok((_, signing, payload)) = boxfile::open_file(&k, path, bytes, &known) {
+                    if !self.signed_by_my_device(&signing) {
+                        return Ok(None);
+                    }
+                    let onedesk_formats::Signing::Valid { by: Some(b), .. } = signing else { return Ok(None) };
+                    return Ok(Some((b.device.clone(), payload)));
                 }
-                let onedesk_formats::Signing::Valid { by: Some(b), .. } = signing else { return Ok(None) };
-                return Ok(Some((b.device.clone(), payload)));
             }
         }
         Ok(None)
@@ -134,10 +135,13 @@ impl Inner {
             r.notice("waitingForKey", json!({ "unit": ws }));
             return Ok(r);
         }
+        self.handle_revocations(store, &me).await?;
         self.issue_to_new_devices(store, &me).await?;
         let tips = self.read_tips(store, &ws, &me, &mut r).await?;
+        let acks_seen: Vec<(String, Vec<String>)> = tips.iter().map(|(w, (_, t))| (w.clone(), t.acks.clone())).collect();
+        let acks = self.handle_inbox(store, &me, &acks_seen, &mut r).await?;
         let mut moved: BTreeSet<String> = BTreeSet::new();
-        self.push(store, &me, &ws, &mut r, &mut moved).await?;
+        self.push(store, &me, &ws, &acks, &mut r, &mut moved).await?;
         self.pull(store, &tips, &mut r, &mut moved).await?;
         // The other copies seen this round.
         let now = now_ms();
@@ -150,6 +154,7 @@ impl Inner {
         }
         self.sync_local(st).await?;
         for unit in &moved {
+            self.sync_blobs(store, unit, &mut r).await?;
             self.write_seen(store, &me, unit, &mut r).await?;
         }
         // Stage 5 §25.4: a round that did something leaves one audit row (no run record).
@@ -185,7 +190,7 @@ impl Inner {
     }
 
     /// This copy's new entries out as segments, then its tips.
-    async fn push(&self, store: &dyn BoxStore, me: &str, ws: &str, r: &mut Round, moved: &mut BTreeSet<String>) -> KResult<()> {
+    async fn push(&self, store: &dyn BoxStore, me: &str, ws: &str, acks: &[String], r: &mut Round, moved: &mut BTreeSet<String>) -> KResult<()> {
         let chains: Vec<(String, i64, i64)> = self.read(|c| {
             c.prepare("SELECT s.unit, s.upto, COALESCE(u.sent_to, 0) FROM journal_seen s LEFT JOIN unit_sync u ON u.unit = s.unit WHERE s.writer = ?1")?
                 .query_map([me], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)))?
@@ -231,15 +236,15 @@ impl Inner {
             .await?;
             moved.insert(unit);
         }
-        self.write_tips(store, me, ws).await
+        self.write_tips(store, me, ws, acks).await
     }
 
     /// This copy's tips: how far it has written each unit.
-    pub(crate) async fn write_tips(&self, store: &dyn BoxStore, me: &str, ws: &str) -> KResult<()> {
+    pub(crate) async fn write_tips(&self, store: &dyn BoxStore, me: &str, ws: &str, acks: &[String]) -> KResult<()> {
         let wrote: BTreeMap<String, i64> =
             self.read(|c| c.prepare("SELECT unit, sent_to FROM unit_sync")?.query_map([], |x| Ok((x.get(0)?, x.get(1)?)))?.collect())?;
         let sealer = self.sealer(None, "sync")?;
-        let t = Tips { f: 1, w: me.into(), device: sealer.device_id.clone(), at: now_ms().to_string(), wrote, acks: vec![], moved: None };
+        let t = Tips { f: 1, w: me.into(), device: sealer.device_id.clone(), at: now_ms().to_string(), wrote, acks: acks.to_vec(), moved: None };
         let Some((_, key)) = self.current_key(ws)? else { return Ok(()) };
         let path = tips_path(me);
         let bytes = self.seal_box_file(&key, &path, &serde_json::to_vec(&t).map_err(internal)?)?;
@@ -251,6 +256,9 @@ impl Inner {
         let mut incoming: Vec<Value> = Vec::new();
         for (w, (device, t)) in tips {
             for (unit, upto) in &t.wrote {
+                // A revoked device's: only up to its cutoff (stage 5 §10.2).
+                let limit = self.take_limit(w, unit, device)?;
+                let upto = &limit.map_or(*upto, |l| (*upto).min(l));
                 // A unit this copy has nothing of: built from its newest snapshot first (stage 5 §11.2, §10.3).
                 if !self.has_unit(unit)? {
                     if !self.has_unit_key(unit)? && self.fetch_keys(store, unit).await? == 0 {
@@ -310,7 +318,7 @@ impl Inner {
                         r.notice("badBoxFile", json!({ "file": name }));
                         break;
                     };
-                    incoming.extend(seg.entries.into_iter().filter(|e| e["n"].as_i64().is_some_and(|n| n >= next)));
+                    incoming.extend(seg.entries.into_iter().filter(|e| e["n"].as_i64().is_some_and(|n| n >= next && n <= *upto)));
                     next = b + 1;
                 }
                 moved.insert(unit.clone());
@@ -326,6 +334,43 @@ impl Inner {
         Ok(())
     }
 
+    /// Stage 5 §7.1 step 4: the files the unit's rows use — this copy's go into the box when they are not there, the
+    /// ones not here yet are fetched (and checked against their hash).
+    pub(crate) async fn sync_blobs(&self, store: &dyn BoxStore, unit: &str, r: &mut Round) -> KResult<()> {
+        let hashes = self.read(|c| crate::blobs::of_unit(c, unit))?;
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        let Some((_, key)) = self.current_key(unit)? else { return Ok(()) };
+        let there: BTreeSet<String> = store.list(&format!("{unit}/blob/")).await?.into_iter().collect();
+        for h in hashes {
+            let path = format!("{unit}/blob/{}", key.name_of(&h));
+            let local = crate::blobs::path(&self.ws.dir, &h);
+            match (local.exists(), there.contains(&path)) {
+                (true, false) => {
+                    let bytes = std::fs::read(&local).map_err(internal)?;
+                    let sealed = self.seal_box_file(&key, &path, &bytes)?;
+                    store.write(&path, sealed).await?;
+                }
+                (false, true) => {
+                    let Some(bytes) = store.read(&path).await? else { continue };
+                    let Some((_, plain)) = self.open_box_file(store, unit, &path, &bytes).await? else {
+                        r.notice("badBoxFile", json!({ "file": path }));
+                        continue;
+                    };
+                    if crate::blobs::hash(&plain) != h {
+                        r.notice("badBoxFile", json!({ "file": path }));
+                        continue;
+                    }
+                    let Ok(info) = crate::blobs::prepare(&self.ws.dir, &plain) else { continue };
+                    self.execute(crate::pipeline::Actor::Sync, crate::pipeline::Command::BlobPut { info, cutoff: 0 }).await?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// The progress vector of a unit here: every writer and how far this copy has it.
     pub(crate) fn vector_of(&self, unit: &str) -> KResult<BTreeMap<String, i64>> {
         self.read(|c| c.prepare("SELECT writer, upto FROM journal_seen WHERE unit = ?1")?.query_map([unit], |x| Ok((x.get(0)?, x.get(1)?)))?.collect())
@@ -333,13 +378,15 @@ impl Inner {
 
     /// Writes this copy's `seen` of a unit (with the self-check when nothing of it waits), reads the others', and
     /// compares (同-43).
-    async fn write_seen(&self, store: &dyn BoxStore, me: &str, unit: &str, r: &mut Round) -> KResult<()> {
+    pub(crate) async fn write_seen(&self, store: &dyn BoxStore, me: &str, unit: &str, r: &mut Round) -> KResult<()> {
         let Some((_, key)) = self.current_key(unit)? else { return Ok(()) };
         let vector = self.vector_of(unit)?;
         let waiting: i64 = self.read(|c| c.query_row("SELECT count(*) FROM journal_waiting WHERE unit = ?1", [unit], |x| x.get(0)))?;
         let vhash = boxfile::vector_hash(&vector);
         let digest = if waiting == 0 { Some(self.read(|c| crate::digest::unit(c, unit))?) } else { None };
-        let seen = Seen { f: 1, w: me.into(), at: now_ms().to_string(), seen: vector.clone(), check: digest.clone().map(|d| Check { vector: vhash.clone(), digest: d }) };
+        let snap = self.read(|c| c.query_row("SELECT snapshot FROM unit_sync WHERE unit = ?1", [unit], |x| x.get::<_, Option<String>>(0)).optional())?.flatten();
+        let snap = snap.and_then(|s| serde_json::from_str::<boxfile::SnapRef>(&s).ok());
+        let seen = Seen { f: 1, w: me.into(), at: now_ms().to_string(), seen: vector.clone(), check: digest.clone().map(|d| Check { vector: vhash.clone(), digest: d }), snap };
         let path = seen_path(unit, me);
         let bytes = self.seal_box_file(&key, &path, &serde_json::to_vec(&seen).map_err(internal)?)?;
         store.replace(&path, bytes).await?;
@@ -353,6 +400,9 @@ impl Inner {
             let Ok(other) = serde_json::from_slice::<Seen>(&payload) else { continue };
             if other.w != w {
                 continue;
+            }
+            if let Some(s) = &other.snap {
+                self.note_snapshot(unit, &s.name, &s.vector).await?;
             }
             for (of, upto) in &other.seen {
                 st.push((

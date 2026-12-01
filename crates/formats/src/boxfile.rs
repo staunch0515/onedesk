@@ -332,6 +332,15 @@ pub struct Seen {
     pub seen: std::collections::BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<Check>,
+    /// The newest snapshot of the unit this writer knows of, and how far it goes (copies clean by it, stage 5 §10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snap: Option<SnapRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapRef {
+    pub name: String,
+    pub vector: std::collections::BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

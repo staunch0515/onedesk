@@ -134,6 +134,11 @@ pub fn entry(folder: &str, info: &InfoFile, current: bool) -> WorkspaceEntry {
 
 /// Creates the folder with its `workspace.json` (and the settings to apply at the first open, if any).
 pub fn create(data_dir: &Path, name: &str, init_settings: Option<&serde_json::Value>) -> Result<(String, InfoFile), String> {
+    create_as(data_dir, name, init_settings, false)
+}
+
+/// [`create`]; `joining`: a workspace waiting to join one through its sync box (stage 5 §11.2).
+pub fn create_as(data_dir: &Path, name: &str, init_settings: Option<&serde_json::Value>, joining: bool) -> Result<(String, InfoFile), String> {
     let root = data_dir.join("workspaces");
     std::fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))?;
     // `create_dir` fails when the folder exists, so two creations of one name at once cannot share a folder: the loser
@@ -152,7 +157,7 @@ pub fn create(data_dir: &Path, name: &str, init_settings: Option<&serde_json::Va
             Err(e) => return Err(format!("create {}: {e}", dir.display())),
         }
     };
-    let info = InfoFile { id: new_id(), name: name.to_string(), last_opened_at: 0, window: None, writer: None, clock: None, joining: None };
+    let info = InfoFile { id: new_id(), name: name.to_string(), last_opened_at: 0, window: None, writer: None, clock: None, joining: joining.then_some(true) };
     let done = write_info(&dir, &info).and_then(|_| match init_settings {
         Some(v) => std::fs::write(dir.join(INIT_SETTINGS_FILE), serde_json::to_vec_pretty(v).expect("serializes")),
         None => Ok(()),

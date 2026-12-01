@@ -41,7 +41,7 @@ pub fn shelf() -> Value {
         "kinds": [
             { "id": "book", "label": "Book", "icon": "book", "tree": "resources", "page": "p", "accepts": ["*"], "draggable": true, "unit": true },
             { "id": "page", "label": "Page", "icon": "file", "tree": "resources", "page": "p", "accepts": ["*"], "draggable": true,
-              "defaults": { "text": "", "n": 0 } }
+              "defaults": { "text": "", "n": 0 }, "fields": { "text": { "type": "longtext", "refs": true } } }
         ]
     })
 }

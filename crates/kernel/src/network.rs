@@ -33,7 +33,7 @@ pub const STREAM_KEEP: usize = 8 * 1024;
 /// The configuration / environment parameter that narrows network access (§6.3).
 pub const ALLOW_PARAM: &str = crate::policy::NETWORK_ALLOW;
 /// D316: the methods a plugin may use.
-pub const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+pub const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "PROPFIND", "MKCOL"];
 /// D316: connection-level headers the host sets, never the plugin.
 const FORBIDDEN_HEADERS: &[&str] = &["host", "content-length", "transfer-encoding", "connection"];
 /// D316: dropped on a redirect to another host (with headers that carried a substituted secret).

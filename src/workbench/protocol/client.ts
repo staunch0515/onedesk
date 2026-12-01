@@ -1,4 +1,4 @@
-import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams } from "./generated";
+import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams, SyncStatus, SyncJoinResult } from "./generated";
 import type {
   AssistProvider,
   EmbedActResult,
@@ -129,6 +129,10 @@ export interface ProtocolClient {
     list(): Promise<WorkspaceEntry[]>;
     /** A new empty workspace with this one's settings; does not switch. `invalidParams` for a name that is empty or over 100 characters. */
     create(name: string): Promise<WorkspaceEntry>;
+    /** Stage 5 §11.2: a new empty workspace waiting to join one through its sync box; does not switch. */
+    createJoining?(name: string): Promise<WorkspaceEntry>;
+    /** Stage 5 §11.2: opens the workspace in use again (after a joining copy took the box's workspace id). */
+    reopen?(): Promise<WorkspaceEntry>;
     /** Binds this connection to the workspace. The caller reloads the interface afterwards. */
     switchTo(id: string): Promise<WorkspaceEntry>;
     rename(id: string, name: string): Promise<void>;
@@ -376,6 +380,17 @@ export interface ProtocolClient {
   sync?: {
     loosenPending(): Promise<LoosenItem[]>;
     confirmLoosen(params: ConfirmLoosenParams): Promise<void>;
+    /** Stage 5 §17: the sync box, its last round, each unit, the other devices (topic `sync:status`). */
+    status?(): Promise<SyncStatus>;
+    /** Puts the workspace into the box the resource stands for (or uses it). */
+    setup?(boxId: string): Promise<void>;
+    /** A joining workspace with a box of this kind. */
+    join?(kind: string): Promise<SyncJoinResult>;
+    /** A round with the box now. */
+    now?(): Promise<void>;
+    /** Hands a secret to another device of the person (stage 5 §16). */
+    handOff?(name: string, device: string): Promise<void>;
+    takeHandOff?(file: string, accept: boolean): Promise<void>;
   };
 
   /** D487 §29 (K16): proposals of changes (from AI clients, plugins, the user); absent in the demo. */

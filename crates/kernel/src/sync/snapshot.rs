@@ -49,6 +49,11 @@ pub fn snap_path(unit: &str, ts: &str, writer: &str) -> String {
     format!("{unit}/snap/{ts}-{writer}")
 }
 
+/// What snapshots sort by: their file name (time first).
+fn snap_key(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
 /// A unit's synced content as this copy has it now (read in one transaction).
 pub fn take(c: &rusqlite::Connection, unit: &str, writer: &str, ts: &str) -> rusqlite::Result<Snapshot> {
     let tx = c.unchecked_transaction()?;
@@ -113,13 +118,23 @@ impl Inner {
         let path = snap_path(unit, &ts, &me);
         let bytes = self.seal_box_file(&key, &path, &serde_json::to_vec(&snap).map_err(internal)?)?;
         store.write(&path, bytes).await?;
-        let v = boxfile::vector_hash(&snap.vector);
+        self.note_snapshot(unit, &path, &snap.vector).await?;
+        Ok(Some(path))
+    }
+
+    /// Notes the newest snapshot of a unit known here (`{ name, vector }`), unless a newer one is noted.
+    pub(crate) async fn note_snapshot(&self, unit: &str, name: &str, vector: &BTreeMap<String, i64>) -> KResult<()> {
+        let noted: Option<String> = self.read(|c| c.query_row("SELECT snapshot FROM unit_sync WHERE unit = ?1", [unit], |r| r.get(0)).optional())?.flatten();
+        let newer = noted.and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["name"].as_str().map(String::from)).is_some_and(|n| snap_key(&n) >= snap_key(name));
+        if newer {
+            return Ok(());
+        }
+        let v = serde_json::json!({ "name": name, "vector": vector }).to_string();
         self.sync_local(vec![(
             "INSERT INTO unit_sync (unit, snapshot) VALUES (?1, ?2) ON CONFLICT(unit) DO UPDATE SET snapshot = excluded.snapshot".into(),
-            vec![rusqlite::types::Value::Text(unit.into()), rusqlite::types::Value::Text(format!("{ts} {v}"))],
+            vec![rusqlite::types::Value::Text(unit.into()), rusqlite::types::Value::Text(v)],
         )])
-        .await?;
-        Ok(Some(path))
+        .await
     }
 
     /// The snapshots of a unit in the box, newest first: (name, ts).
@@ -190,7 +205,14 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
     let snap: Snapshot = serde_json::from_value(data.clone()).map_err(|e| invalid_params(e.to_string()))?;
     let db = crate::pipeline::db_err;
     // What this copy had of the unit goes.
-    let old: Vec<String> = c.prepare("SELECT id FROM resources WHERE unit = ?1").map_err(db)?.query_map([&snap.unit], |r| r.get(0)).map_err(db)?.collect::<Result<_, _>>().map_err(db)?;
+    // (Only what is synced: this computer's own rows — plugin states, rows indexed from its files — stay, 同-20.)
+    let old: Vec<String> = c
+        .prepare("SELECT id FROM resources WHERE unit = ?1 AND tree IS NOT ?2 AND external_key IS NULL")
+        .map_err(db)?
+        .query_map(params![snap.unit, store::TREE_PLUGIN_STATE], |r| r.get(0))
+        .map_err(db)?
+        .collect::<Result<_, _>>()
+        .map_err(db)?;
     for id in &old {
         for sql in ["DELETE FROM field_heads WHERE resource_id = ?1", "DELETE FROM field_replaced WHERE resource_id = ?1", "DELETE FROM search WHERE rowid = (SELECT rowid FROM resources WHERE id = ?1)", "DELETE FROM resources WHERE id = ?1"] {
             c.execute(sql, [id]).map_err(db)?;

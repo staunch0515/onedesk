@@ -1,0 +1,20 @@
+{
+  "plugin.name": "Git 同期ボックス",
+  "plugin.description": "このワークスペースの暗号化された同期ファイルを git リポジトリ（自分のサーバーや任意の git ホスティング）に置きます。このコンピュータに git が必要です。ほかのコンピュータでも同じリポジトリを使います。",
+  "kind.box": "同期ボックス（git）",
+  "kind.box.new": "同期ボックス",
+  "action.list": "一覧",
+  "action.read": "読む",
+  "action.write": "書く",
+  "action.replace": "上書き",
+  "action.remove": "削除",
+  "action.about": "説明",
+  "action.save": "保存",
+  "field.remote": "リポジトリのアドレス（git clone に渡すもの）",
+  "field.branch": "ブランチ",
+  "field.auto": "自動で同期する",
+  "field.every": "新しいものを確認する間隔（秒）",
+  "text.hint": "リポジトリの中身はすべて暗号化されており、git ホスティング側には読めません。リポジトリへのサインインは git 自身の方法（鍵や認証ヘルパー）で行います。",
+  "error.noRemote": "先にリポジトリのアドレスを入力してください。",
+  "error.git": "git が失敗しました：{line}"
+}

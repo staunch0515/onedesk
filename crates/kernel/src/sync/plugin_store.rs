@@ -22,6 +22,36 @@ pub struct PluginStore<'a> {
     plugin: &'static Plugin,
     /// The plugin's own data folder (what `from` and `to` are relative to) and the files' folder in it.
     own: PathBuf,
+    /// A run the calls belong to while the store is in use (stage 5 §25.4): `host.transfer` works only in one. It has
+    /// no record (nothing in the run history) and goes with the store.
+    run: String,
+}
+
+impl Drop for PluginStore<'_> {
+    fn drop(&mut self) {
+        self.inner.runs_active.lock().unwrap().remove(&self.run);
+    }
+}
+
+fn open_run(inner: &Inner, plugin: &'static Plugin) -> String {
+    let id = format!("sync-{}", new_id());
+    inner.runs_active.lock().unwrap().insert(
+        id.clone(),
+        crate::runs::ActiveRun {
+            plugin: plugin.id.clone(),
+            token: crate::sandbox::CancelToken::default(),
+            last_progress: None,
+            stopped: None,
+            secrets: vec![],
+            handed: vec![],
+            partial: None,
+            declared: crate::manifest::OutputType::None,
+            partial_sent: None,
+            partial_queued: false,
+            read_run: None,
+        },
+    );
+    id
 }
 
 impl Inner {
@@ -35,7 +65,8 @@ impl Inner {
         }
         let own = self.plugin_data_dir(&plugin.id)?;
         std::fs::create_dir_all(own.join("tmp")).map_err(internal)?;
-        Ok(PluginStore { inner: self, row, plugin, own })
+        let run = open_run(self, plugin);
+        Ok(PluginStore { inner: self, row, plugin, own, run })
     }
 }
 
@@ -73,7 +104,8 @@ impl Inner {
         };
         let own = self.plugin_data_dir(&plugin.id)?;
         std::fs::create_dir_all(own.join("tmp")).map_err(internal)?;
-        Ok(PluginStore { inner: self, row, plugin, own })
+        let run = open_run(self, plugin);
+        Ok(PluginStore { inner: self, row, plugin, own, run })
     }
 }
 
@@ -87,9 +119,9 @@ impl PluginStore<'_> {
         let ctx = json!({
             "target": "core:none",
             "resource": serde_json::to_value(self.inner.resource(&self.row)?).map_err(internal)?,
-            "envId": Value::Null, "params": {}, "runId": Value::Null, "caller": "core",
+            "envId": Value::Null, "params": {}, "runId": self.run, "caller": "core",
         });
-        let info = CallInfo { resource_id: Some(self.row.id.clone()), ..Default::default() };
+        let info = CallInfo { resource_id: Some(self.row.id.clone()), run_id: Some(self.run.clone()), ..Default::default() };
         let res = self.inner.call_version(self.plugin, "actions", &def.id, "", json!([ctx, input]), info, None, Some(self.inner.cfg.action_timeout)).await;
         match res {
             Ok(v) => Ok(v.get("data").cloned().unwrap_or(Value::Null)),

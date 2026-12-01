@@ -4,4 +4,9 @@ export type CreateWorkspaceParams = {
 /**
  * 1–100 characters.
  */
-name: string, };
+name: string, 
+/**
+ * Stage 5 §11.2: a workspace waiting to join one through its sync box (it makes none of a new workspace's own
+ * resources and takes no settings from the current one).
+ */
+join?: boolean, };

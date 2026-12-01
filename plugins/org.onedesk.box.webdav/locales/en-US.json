@@ -1,0 +1,22 @@
+{
+  "plugin.name": "Web address sync box",
+  "plugin.description": "Keeps this workspace's encrypted sync files at a WebDAV address (a NAS, a cloud drive that speaks WebDAV, your own server). Your other computers use the same address.",
+  "kind.box": "Sync box (web address)",
+  "kind.box.new": "Sync box",
+  "action.list": "List",
+  "action.read": "Read",
+  "action.write": "Write",
+  "action.replace": "Replace",
+  "action.remove": "Remove",
+  "action.about": "About",
+  "action.save": "Save",
+  "field.url": "WebDAV address of an empty folder",
+  "field.secret": "Sign-in (the whole Authorization header, kept in the keychain)",
+  "field.auto": "Sync by itself",
+  "field.every": "Look for news every (seconds)",
+  "field.awayDays": "A computer not seen for this many days counts as gone",
+  "text.hint": "Everything at the address is encrypted; whoever keeps the server cannot read it.",
+  "error.noUrl": "Write the WebDAV address first.",
+  "error.badUrl": "The address must start with https:// (or http:// on this computer).",
+  "error.server": "The server answered {status}."
+}

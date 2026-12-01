@@ -1,0 +1,157 @@
+{
+  "id": "org.onedesk.box.git",
+  "version": "0.1.0",
+  "apiVersion": "2",
+  "name": "plugin.name",
+  "description": "plugin.description",
+  "icon": "git-branch",
+  "main": "main.js",
+  "author": "OneDesk",
+  "license": "MIT",
+  "requires": {
+    "files": false,
+    "programs": [
+      {
+        "name": "git",
+        "source": "system"
+      }
+    ]
+  },
+  "implements": {
+    "onedesk.store/1": {
+      "actions": [
+        "list",
+        "read",
+        "write",
+        "replace",
+        "remove",
+        "about"
+      ],
+      "kind": "box"
+    }
+  },
+  "exports": {
+    "kinds": [
+      {
+        "id": "box",
+        "actions": true,
+        "read": true
+      }
+    ],
+    "actions": [
+      "list",
+      "read",
+      "write",
+      "replace",
+      "remove",
+      "about"
+    ]
+  },
+  "contributes": {
+    "kinds": [
+      {
+        "id": "box",
+        "label": "kind.box",
+        "icon": "git-branch",
+        "tree": "resources",
+        "page": "box",
+        "newName": "kind.box.new",
+        "defaults": {
+          "remote": "",
+          "branch": "main",
+          "auto": true,
+          "every": 300,
+          "blobs": "always",
+          "plugins": true,
+          "awayDays": 90
+        },
+        "draggable": true,
+        "accepts": []
+      }
+    ],
+    "actions": [
+      {
+        "id": "list",
+        "label": "action.list",
+        "icon": "git-branch",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "read",
+        "label": "action.read",
+        "icon": "git-branch",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "write",
+        "label": "action.write",
+        "icon": "git-branch",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "replace",
+        "label": "action.replace",
+        "icon": "git-branch",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "remove",
+        "label": "action.remove",
+        "icon": "git-branch",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "about",
+        "label": "action.about",
+        "icon": "git-branch",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      }
+    ],
+    "pages": [
+      {
+        "id": "box",
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      }
+    ],
+    "locales": {
+      "en-US": "locales/en-US.json",
+      "zh-CN": "locales/zh-CN.json",
+      "ja-JP": "locales/ja-JP.json"
+    }
+  }
+}

@@ -5,6 +5,7 @@ import type { PageDescriptor, Resource } from "../protocol";
 import { useQuery, useWorkbench } from "../state/context";
 import type { TabState } from "../state/store";
 import { Frame } from "../parts/frame";
+import { useSyncStatus } from "../parts/sync-section";
 
 const OLD_DAYS = 30;
 
@@ -12,6 +13,8 @@ const OLD_DAYS = 30;
 export function DeletedPage({ tab, descriptor }: { tab: TabState; descriptor: PageDescriptor }) {
   const { client, actions } = useWorkbench();
   const { t, tx, dateTime } = useI18n();
+  // Stage 5 §0.4: with a sync box, its encrypted old records go once every computer has synced.
+  const sync = useSyncStatus();
   const rows = useQuery((c) => c.resource.listDeleted(), [], ["tree:deleted"]);
   // Stage 4 §18.1: how many have been here for more than 30 days (a hint only; nothing is deleted by itself).
   const old = (rows.data ?? []).filter((r) => r.deletedAt !== undefined && Date.now() - r.deletedAt > OLD_DAYS * 86_400_000).length;
@@ -82,7 +85,10 @@ export function DeletedPage({ tab, descriptor }: { tab: TabState; descriptor: Pa
         onOpenChange={(open) => !open && setPurge(null)}
         size="sm"
         title={t("deleted.purgeTitle")}
-        description={referrers > 0 ? t("deleted.purgeBodyRefs", { name: purge?.name ?? "", count: referrers }) : t("deleted.purgeBody", { name: purge?.name ?? "" })}
+        description={
+          (referrers > 0 ? t("deleted.purgeBodyRefs", { name: purge?.name ?? "", count: referrers }) : t("deleted.purgeBody", { name: purge?.name ?? "" })) +
+          (sync.data?.boxId ? ` ${t("deleted.purgeBoxNote")}` : "")
+        }
         footer={
           <>
             <Button onClick={() => setPurge(null)}>{t("common.cancel")}</Button>

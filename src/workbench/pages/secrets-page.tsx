@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Banner, Button, DataGrid, Dialog, EmptyState, FormField, Input, LoadingState, Pane, Section, Text, type DataGridColumn } from "../../design";
+import { Banner, Button, DataGrid, Dialog, EmptyState, FormField, Input, LoadingState, Pane, Section, Text, useToast, type DataGridColumn } from "../../design";
 import { useI18n } from "../i18n";
 import type { PageDescriptor, SecretInfo } from "../protocol";
 import { useQuery, useWorkbench } from "../state/context";
 import type { TabState } from "../state/store";
 import { Frame } from "../parts/frame";
+import { shortDevice, useSyncStatus } from "../parts/sync-section";
 
 export const SECRETS_TARGET = "shell:secrets";
 
@@ -30,7 +31,7 @@ export function secretsDescriptor(title: string): PageDescriptor {
   } as PageDescriptor;
 }
 
-type Ask = { kind: "change"; name: string } | { kind: "delete"; name: string };
+type Ask = { kind: "change"; name: string } | { kind: "delete"; name: string } | { kind: "handOff"; name: string };
 
 /**
  * Secrets (round 4 §6): names, when they were written and what uses them. A value can be written,
@@ -39,6 +40,7 @@ type Ask = { kind: "change"; name: string } | { kind: "delete"; name: string };
 export function SecretsPage({ tab }: { tab: TabState }) {
   const { client, actions } = useWorkbench();
   const { t, dateTime } = useI18n();
+  const { toast } = useToast();
   const list = useQuery((c) => (c.secrets ? c.secrets.list() : Promise.resolve([] as SecretInfo[])), [], ["secrets", "plugins"]);
   // `usedBy` holds resource ids: show their names (an id that is not a resource stays as it is).
   const users = useQuery(
@@ -54,6 +56,18 @@ export function SecretsPage({ tab }: { tab: TabState }) {
   const [value, setValue] = useState("");
   const [ask, setAsk] = useState<Ask | null>(null);
   const [fresh, setFresh] = useState("");
+  // Stage 5 §16 (同-22): a secret handed to another device of this person, one at a time.
+  const sync = useSyncStatus();
+  const others = (sync.data?.boxId ? sync.data.devices : []).filter((d) => !d.revoked);
+  const handOff = async (secretName: string, device: string) => {
+    try {
+      await client.sync!.handOff!(secretName, device);
+      toast({ tone: "success", title: t("secrets.handedOff", { name: secretName }) });
+      setAsk(null);
+    } catch (e) {
+      actions.fail(e);
+    }
+  };
   const descriptor = secretsDescriptor(t("secrets.title"));
 
   const save = async (secretName: string, secretValue: string) => {
@@ -83,6 +97,11 @@ export function SecretsPage({ tab }: { tab: TabState }) {
           <Button size="sm" variant="ghost" icon="trash-2" onClick={() => setAsk({ kind: "delete", name: s.name })}>
             {t("secrets.delete")}
           </Button>
+          {others.length > 0 && (
+            <Button size="sm" variant="ghost" icon="send" onClick={() => setAsk({ kind: "handOff", name: s.name })}>
+              {t("secrets.handOff")}
+            </Button>
+          )}
         </Pane>
       ),
     },
@@ -128,7 +147,7 @@ export function SecretsPage({ tab }: { tab: TabState }) {
       </Pane>
 
       <Dialog
-        open={ask !== null}
+        open={ask !== null && ask.kind !== "handOff"}
         onOpenChange={(open) => {
           if (!open) {
             setAsk(null);
@@ -172,6 +191,26 @@ export function SecretsPage({ tab }: { tab: TabState }) {
           </FormField>
         )}
         {ask?.kind === "delete" && <Text size="sm">{ask.name}</Text>}
+      </Dialog>
+      <Dialog
+        open={ask?.kind === "handOff"}
+        onOpenChange={(open) => !open && setAsk(null)}
+        size="sm"
+        title={t("secrets.handOffTitle", { name: ask?.name ?? "" })}
+        description={t("secrets.handOffBody")}
+        footer={<Button onClick={() => setAsk(null)}>{t("common.cancel")}</Button>}
+      >
+        <Pane gap="xs">
+          {others.map((d) => (
+            <Pane key={d.device} direction="row" gap="sm" align="center">
+              <Pane grow>
+                <Text size="sm" mono>{shortDevice(d.device)}</Text>
+                {d.lastSeen && <Text size="xs" tone="muted">{t("sync.lastSeen", { at: dateTime(d.lastSeen) })}</Text>}
+              </Pane>
+              <Button size="sm" variant="primary" onClick={() => ask && void handOff(ask.name, d.device)}>{t("secrets.handOffTo")}</Button>
+            </Pane>
+          ))}
+        </Pane>
       </Dialog>
     </Frame>
   );

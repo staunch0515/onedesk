@@ -610,7 +610,7 @@ export default {
 
 `request({ url, method?, headers?, body?, timeoutMs?, stream?, onChunk?, idleTimeoutMs?, maxBytes? })` → `{ status, headers, body, truncated }`。
 
-- 方法：`GET`（默认）、`HEAD`、`POST`、`PUT`、`PATCH`、`DELETE`、`OPTIONS`；只认 http/https。
+- 方法：`GET`（默认）、`HEAD`、`POST`、`PUT`、`PATCH`、`DELETE`、`OPTIONS`，以及 WebDAV 的 `PROPFIND`、`MKCOL`（阶段 5，D548）；只认 http/https。
 - 不能设置 `host`、`content-length`、`transfer-encoding`、`connection` 请求头（`invalid/forbiddenHeader`）。
 - 网址、请求头、请求体里的 `{{secret:名字}}` 由宿主代入；回答里出现的密钥值被替换成 `***`。跳到别的主机时凭据和代入的密钥不会带过去。最多 5 次跳转。
 - 时限：默认 30 秒；非运行中最长 60 秒；运行中最长 10 分钟。响应体最多 8 MB。

@@ -1,0 +1,20 @@
+{
+  "plugin.name": "Git sync box",
+  "plugin.description": "Keeps this workspace's encrypted sync files in a git repository (your own server or any git host); needs git on this computer. Your other computers use the same repository.",
+  "kind.box": "Sync box (git)",
+  "kind.box.new": "Sync box",
+  "action.list": "List",
+  "action.read": "Read",
+  "action.write": "Write",
+  "action.replace": "Replace",
+  "action.remove": "Remove",
+  "action.about": "About",
+  "action.save": "Save",
+  "field.remote": "Repository address (what git clone takes)",
+  "field.branch": "Branch",
+  "field.auto": "Sync by itself",
+  "field.every": "Look for news every (seconds)",
+  "text.hint": "Everything in the repository is encrypted; the git host cannot read it. Signing in to the repository is git's own (keys or a credential helper).",
+  "error.noRemote": "Write the repository address first.",
+  "error.git": "git did not succeed: {line}"
+}

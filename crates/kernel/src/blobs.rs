@@ -190,13 +190,29 @@ pub fn exists(conn: &Connection, blob: &str) -> rusqlite::Result<bool> {
 /// a `blob:` in text that is not stored is only text. At most `MAX_PER_RESOURCE`.
 /// Returns the files it did not use before.
 pub fn record(conn: &Connection, rule: &KindRule, row: &Row) -> KResult<Vec<String>> {
+    record_as(conn, rule, row, false)
+}
+
+/// [`record`]; `arriving`: the row came from another copy (stage 5 §7.1): a file it uses that is not here yet is
+/// noted as coming (a row in `blobs` with no type) instead of refused; the sync module fetches it.
+pub fn record_as(conn: &Connection, rule: &KindRule, row: &Row, arriving: bool) -> KResult<Vec<String>> {
     let (fields, texts) = uses_of(rule, row);
     let mut all: BTreeSet<String> = BTreeSet::new();
     for b in fields {
+        if is_blob(&b) && arriving && !exists(conn, &b).map_err(db_err)? {
+            note_coming(conn, &b).map_err(db_err)?;
+        }
         if !is_blob(&b) || !exists(conn, &b).map_err(db_err)? {
             return Err(err_p(ErrorCode::Invalid, &[("reason", "unknownBlob")]));
         }
         all.insert(b);
+    }
+    if arriving {
+        for b in &texts {
+            if !exists(conn, b).map_err(db_err)? {
+                note_coming(conn, b).map_err(db_err)?;
+            }
+        }
     }
     for b in texts {
         if exists(conn, &b).map_err(db_err)? {
@@ -214,6 +230,17 @@ pub fn record(conn: &Connection, rule: &KindRule, row: &Row) -> KResult<Vec<Stri
         }
     }
     Ok(added)
+}
+
+/// Stage 5 §7.1: a file another copy uses, not here yet (no type until it arrives).
+pub fn note_coming(conn: &Connection, blob: &str) -> rusqlite::Result<()> {
+    conn.prepare_cached("INSERT OR IGNORE INTO blobs (hash, type, size, created_at) VALUES (?1, '', 0, ?2)")?.execute(params![blob, crate::util::now_ms()])?;
+    Ok(())
+}
+
+/// Stage 5 §7.1: the files rows of `unit` use that are not here yet, or are here but maybe not in the box.
+pub fn of_unit(conn: &Connection, unit: &str) -> rusqlite::Result<Vec<String>> {
+    conn.prepare("SELECT DISTINCT u.hash FROM blob_uses u JOIN resources r ON r.id = u.resource_id WHERE r.unit = ?1")?.query_map([unit], |r| r.get(0))?.collect()
 }
 
 /// Type and size of a blob, for the journal (stage 4 §9.3, `aux blob`).

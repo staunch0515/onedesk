@@ -6,6 +6,7 @@ import { useQuery, useWorkbench } from "../state/context";
 import type { TabState } from "../state/store";
 import { Frame } from "../parts/frame";
 import { sizeText, useTidyHistory } from "../parts/tidy-history";
+import { SyncSection } from "../parts/sync-section";
 
 export const WORKSPACE_TARGET = "shell:workspace";
 /** Stage 4 §0.1: past these the page suggests tidying the history. */
@@ -39,6 +40,7 @@ export function WorkspacePage({ tab }: { tab: TabState }) {
   return (
     <Frame tab={tab} descriptor={workspaceDescriptor(title)}>
       <Pane grow scroll pad="md" gap="md">
+        <SyncSection />
         {(loosen.data ?? []).length > 0 && (
           <Section title={t("workspace.loosen")} description={t("workspace.loosenHelp")}>
             <Pane gap="sm">

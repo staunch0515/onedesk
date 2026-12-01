@@ -19,9 +19,13 @@
 //! with the other copies' (同-43).
 
 pub mod auto;
+pub mod clean;
+pub mod handoff;
 pub mod keys;
 pub mod plugin_store;
+pub mod revoke;
 pub mod round;
+pub mod rpc;
 pub mod setup;
 pub mod snapshot;
 

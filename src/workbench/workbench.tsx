@@ -139,6 +139,17 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
     [client, actions, toast, t],
   );
 
+  // Stage 5 §11.2: a workspace waiting to join opens on its workspace page (where it joins).
+  useEffect(() => {
+    if (!client.sync?.status) return;
+    client.sync
+      .status()
+      .then((s) => {
+        if (s.joining) actions.open(WORKSPACE_TARGET);
+      })
+      .catch(() => undefined);
+  }, [client, actions]);
+
   // Stage 4 §12.14: what taking in another device's changes did. One notice per kind for a burst, with how many.
   const syncBurst = useRef(new Map<string, number>());
   useEffect(() => {

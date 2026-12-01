@@ -1,0 +1,163 @@
+{
+  "id": "org.onedesk.box.webdav",
+  "version": "0.1.0",
+  "apiVersion": "2",
+  "name": "plugin.name",
+  "description": "plugin.description",
+  "icon": "cloud",
+  "main": "main.js",
+  "author": "OneDesk",
+  "license": "MIT",
+  "requires": {
+    "files": false,
+    "network": {
+      "fromResources": true
+    }
+  },
+  "implements": {
+    "onedesk.store/1": {
+      "actions": [
+        "list",
+        "read",
+        "write",
+        "replace",
+        "remove",
+        "about"
+      ],
+      "kind": "box"
+    }
+  },
+  "exports": {
+    "kinds": [
+      {
+        "id": "box",
+        "actions": true,
+        "read": true
+      }
+    ],
+    "actions": [
+      "list",
+      "read",
+      "write",
+      "replace",
+      "remove",
+      "about"
+    ]
+  },
+  "contributes": {
+    "kinds": [
+      {
+        "id": "box",
+        "label": "kind.box",
+        "icon": "cloud",
+        "tree": "resources",
+        "page": "box",
+        "newName": "kind.box.new",
+        "defaults": {
+          "url": "",
+          "authHeader": "Authorization",
+          "auto": true,
+          "every": 120,
+          "blobs": "always",
+          "plugins": true,
+          "awayDays": 90
+        },
+        "fields": {
+          "url": {
+            "type": "text",
+            "grants": "network"
+          },
+          "secret": {
+            "type": "secret"
+          }
+        },
+        "draggable": true,
+        "accepts": []
+      }
+    ],
+    "actions": [
+      {
+        "id": "list",
+        "label": "action.list",
+        "icon": "cloud",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "read",
+        "label": "action.read",
+        "icon": "cloud",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "write",
+        "label": "action.write",
+        "icon": "cloud",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "replace",
+        "label": "action.replace",
+        "icon": "cloud",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "remove",
+        "label": "action.remove",
+        "icon": "cloud",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      },
+      {
+        "id": "about",
+        "label": "action.about",
+        "icon": "cloud",
+        "kinds": [
+          "box"
+        ],
+        "output": "text",
+        "confirm": null
+      }
+    ],
+    "pages": [
+      {
+        "id": "box",
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      }
+    ],
+    "locales": {
+      "en-US": "locales/en-US.json",
+      "zh-CN": "locales/zh-CN.json",
+      "ja-JP": "locales/ja-JP.json"
+    }
+  }
+}

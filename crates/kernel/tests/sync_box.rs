@@ -412,3 +412,417 @@ async fn two_computers_through_the_folder_box_plugin_from_new() {
     p.ds[0].kernel().sync_now().await.unwrap();
     assert_eq!(text(&p.ds[0], &page).as_deref(), Some("from the laptop"));
 }
+
+fn segments(b: &FolderBox) -> usize {
+    b.bytes().iter().filter(|(n, _)| n.contains("/log/") && !n.contains("._") && !n.contains(".tmp-") && !n.contains(" (")).count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_every_copy_has_is_cleaned_away_and_a_late_copy_starts_from_a_snapshot() {
+    // Stage 5 §9.2, §10 (同-26).
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let page = make(&p.ds[0].c, "page", "Page", None).await;
+    for i in 0..30 {
+        round(&p.ds[i % 2], &bx).await;
+        p.ds[i % 2].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": format!("v{i}") } })).await;
+        round(&p.ds[i % 2], &bx).await;
+    }
+    let all: Vec<&Device> = p.ds.iter().collect();
+    settle(&all, &bx).await;
+    let before = segments(&bx);
+    assert!(before > 0);
+    // Snapshots are written by the copy that wrote last; then everything every copy has goes.
+    for _ in 0..2 {
+        for d in &p.ds {
+            d.kernel().sync_maintain(&*bx, 90).await.unwrap();
+            round(d, &bx).await;
+        }
+    }
+    // Force a snapshot of every unit (the 500-entry mark is far): what is covered and seen by both goes.
+    for d in &p.ds {
+        let units: Vec<String> = d.db().prepare("SELECT unit FROM unit_sync").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        for u in units {
+            d.db().execute("UPDATE unit_sync SET snapshot = NULL WHERE unit = ?1", [&u]).unwrap();
+        }
+    }
+    for _ in 0..3 {
+        for d in &p.ds {
+            round(d, &bx).await;
+            d.kernel().sync_maintain(&*bx, 90).await.unwrap();
+        }
+    }
+    let after = segments(&bx);
+    assert!(after < before, "segments {before} → {after}");
+    let journal: i64 = p.ds[0].db().query_row("SELECT count(*) FROM journal", [], |r| r.get(0)).unwrap();
+    let left: Vec<(String, String, i64)> = p.ds[0].db().prepare("SELECT unit, writer, count(*) FROM journal GROUP BY unit, writer").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
+    let snaps: Vec<(String, Option<String>)> = p.ds[0].db().prepare("SELECT unit, snapshot FROM unit_sync").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+    let seen: Vec<(String, String, String, i64)> = p.ds[0].db().prepare("SELECT writer, unit, of_writer, upto FROM peer_seen").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect();
+    assert!(journal < 30, "this copy's journal was cleaned too: {journal} {left:?} {snaps:?} {seen:?}");
+    assert_same(&p.ds);
+    // A new copy joins after the cleaning: from the snapshots.
+    let c = p.new_device("late").await;
+    assert!(c.kernel().sync_adopt(&*bx).await.unwrap());
+    let c = reopen(c, &p.plugins.clone()).await;
+    round(&p.ds[0], &bx).await;
+    assert_eq!(c.kernel().sync_join(&*bx).await.unwrap()["joined"], true);
+    settle(&[&p.ds[0], &p.ds[1], &c], &bx).await;
+    assert_eq!(text(&c, &page).as_deref(), Some("v29"));
+    assert_pair(&p.ds[0], &c);
+    // A copy away "too long" (0 days here) holds nothing back; when it comes back it starts from a snapshot.
+    let away = p.ds.remove(1);
+    away.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "Named while away" } })).await;
+    for i in 0..5 {
+        p.ds[0].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": format!("w{i}") } })).await;
+        round(&p.ds[0], &bx).await;
+        round(&c, &bx).await;
+    }
+    for d in [&p.ds[0], &c] {
+        d.db().execute("UPDATE unit_sync SET snapshot = NULL", []).unwrap();
+    }
+    for _ in 0..3 {
+        for d in [&p.ds[0], &c] {
+            round(d, &bx).await;
+            d.kernel().sync_maintain(&*bx, 0).await.unwrap();
+        }
+    }
+    settle(&[&p.ds[0], &c, &away], &bx).await;
+    assert_eq!(text(&away, &page).as_deref(), Some("w4"));
+    let name: String = p.ds[0].db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    assert_eq!(name, "Named while away", "what it did while away still arrives");
+    assert_pair(&p.ds[0], &away);
+    assert_pair(&p.ds[0], &c);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_device_is_cut_off_at_what_was_seen_and_cannot_read_what_comes_after() {
+    // Stage 5 §10.2 (身-12, 同-27): device 2 is revoked on device 0 (which keeps the root key).
+    let p = person(3).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let page = make(&p.ds[2].c, "page", "From the lost one", None).await;
+    let all: Vec<&Device> = p.ds.iter().collect();
+    settle(&all, &bx).await;
+    let lost = people(&p.ds[2].env.tmp.path().join("identity"), &p.ds[2].kernel().secrets_for_test()).current().unwrap().device.device;
+    let keeper = people(&p.first.0, &p.first.1);
+    let card = keeper.revoke(&lost, 0, "lost", None).unwrap();
+    // The news reaches device 1 (the registry, in the app); the lost device itself does not hear of it.
+    people(&p.ds[1].env.tmp.path().join("identity"), &p.ds[1].kernel().secrets_for_test()).merge_own(&card).unwrap();
+    round(&p.ds[0], &bx).await;
+    round(&p.ds[1], &bx).await;
+    // The lost device goes on writing (even with a clock set back): nothing of it is taken any more.
+    p.ds[2].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "forged" } })).await;
+    round(&p.ds[2], &bx).await;
+    p.ds[0].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "Kept by the others" } })).await;
+    settle(&[&p.ds[0], &p.ds[1]], &bx).await;
+    for d in &p.ds[..2] {
+        assert_ne!(text(d, &page).as_deref(), Some("forged"));
+    }
+    assert_pair(&p.ds[0], &p.ds[1]);
+    // Every unit has a key of a new epoch, and the lost device was not given it.
+    let newest = |d: &Device| -> i64 { d.db().query_row("SELECT MAX(epoch) FROM unit_keys", [], |r| r.get(0)).unwrap() };
+    round(&p.ds[2], &bx).await;
+    assert_eq!(newest(&p.ds[0]), 2);
+    assert_eq!(newest(&p.ds[1]), 2);
+    assert_eq!(newest(&p.ds[2]), 1, "the lost device has no key of what comes after");
+    let name: String = p.ds[2].db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    assert_ne!(name, "Kept by the others", "it cannot read what was written after");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_in_a_page_travels_with_it() {
+    // Stage 5 §7.1 step 4: the file goes into the box encrypted and comes out checked against its hash.
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend(3u32.to_be_bytes());
+    png.extend(2u32.to_be_bytes());
+    png.extend([8, 6, 0, 0, 0, 42]);
+    let info = p.ds[0].c.call_as(Some("t"), "blob.put", json!({ "data": onedesk_kernel::secrets::base64(&png) })).await.unwrap();
+    let h = info["blob"].as_str().unwrap().to_string();
+    let page = make(&p.ds[0].c, "page", "With a picture", None).await;
+    p.ds[0].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": format!("look: ![x](blob:{h})") } })).await;
+    let all: Vec<&Device> = p.ds.iter().collect();
+    settle(&all, &bx).await;
+    let file = p.ds[1].kernel().db_path().parent().unwrap().join("blobs");
+    let got = walk_find(&file, &h).expect("the picture arrived");
+    assert_eq!(std::fs::read(got).unwrap(), png);
+    let ty: String = p.ds[1].db().query_row("SELECT type FROM blobs WHERE hash = ?1", [&h], |r| r.get(0)).unwrap();
+    assert_eq!(ty, "image/png");
+    assert!(!bx.bytes().iter().any(|(_, b)| b.windows(8).any(|w| w == &png[..8])), "not in the clear in the box");
+    assert_same(&p.ds);
+}
+
+fn walk_find(dir: &Path, name: &str) -> Option<PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = walk_find(&p, name) {
+                return Some(f);
+            }
+        } else if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(name)) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_is_handed_to_one_other_device_and_only_its_name_syncs() {
+    // Stage 5 §16 (同-22).
+    let p = person(3).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    p.ds[0].c.ok("secrets.set", json!({ "name": "api-token", "value": "s3cr3t-v4lue" })).await;
+    let all: Vec<&Device> = p.ds.iter().collect();
+    settle(&all, &bx).await;
+    // The name went everywhere, the value nowhere.
+    for d in &p.ds[1..] {
+        let names: i64 = d.db().query_row("SELECT count(*) FROM secret_names WHERE name = 'api-token'", [], |r| r.get(0)).unwrap();
+        assert_eq!(names, 1);
+        assert!(d.kernel().secrets_for_test().0.get(&format!("{}/api-token", d.kernel().workspace_id())).unwrap().is_none());
+    }
+    let to = people(&p.ds[1].env.tmp.path().join("identity"), &p.ds[1].kernel().secrets_for_test()).current().unwrap().device.device;
+    let file = p.ds[0].kernel().hand_off(&*bx, "api-token", &to).await.unwrap();
+    for (name, bytes) in bx.bytes() {
+        assert!(!bytes.windows(12).any(|w| w == b"s3cr3t-v4lue"), "the value is in the clear in {name}");
+    }
+    round(&p.ds[1], &bx).await;
+    round(&p.ds[2], &bx).await;
+    let got = |d: &Device| d.kernel().secrets_for_test().0.get(&format!("{}/api-token", d.kernel().workspace_id())).unwrap();
+    assert_eq!(got(&p.ds[1]).as_deref(), Some("s3cr3t-v4lue"));
+    assert_eq!(got(&p.ds[2]), None, "only the device it was handed to");
+    // Taken: the sender removes the file.
+    round(&p.ds[0], &bx).await;
+    assert!(!bx.dir.join(&file).exists());
+    for d in &p.ds {
+        let leak: i64 = d.db().query_row("SELECT count(*) FROM journal WHERE CAST(data AS TEXT) LIKE '%s3cr3t%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(leak, 0);
+    }
+}
+
+/* ------------------------------------------------------------------ a small WebDAV server */
+
+/// A WebDAV server on 127.0.0.1 keeping files in `root` (PROPFIND depth 1, GET, PUT with `If-None-Match: *`, MKCOL,
+/// DELETE; keep-alive and chunked bodies): enough for the web address sync box.
+fn dav_server(root: PathBuf) -> u16 {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                let mut w = s.try_clone().unwrap();
+                let mut r = BufReader::new(s);
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut parts = line.split_whitespace();
+                    let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("/").to_string());
+                    let mut headers = BTreeMap::new();
+                    loop {
+                        let mut h = String::new();
+                        r.read_line(&mut h).unwrap();
+                        let h = h.trim_end().to_string();
+                        if h.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = h.split_once(':') {
+                            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                        }
+                    }
+                    let mut body = Vec::new();
+                    if let Some(n) = headers.get("content-length").and_then(|n| n.parse::<usize>().ok()) {
+                        body.resize(n, 0);
+                        r.read_exact(&mut body).unwrap();
+                    } else if headers.get("transfer-encoding").is_some_and(|t| t.contains("chunked")) {
+                        loop {
+                            let mut size = String::new();
+                            r.read_line(&mut size).unwrap();
+                            let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+                            let mut chunk = vec![0; n + 2];
+                            r.read_exact(&mut chunk).unwrap();
+                            if n == 0 {
+                                break;
+                            }
+                            body.extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                    let rel: String = percent_decode(target.split('?').next().unwrap_or("/"));
+                    let path = root.join(rel.trim_start_matches('/'));
+                    let (status, out): (u16, Vec<u8>) = match method.as_str() {
+                        "PROPFIND" if path.is_dir() => {
+                            let mut x = String::from(r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">"#);
+                            let mut add = |href: &str, dir: bool| {
+                                x.push_str(&format!("<D:response><D:href>{href}</D:href><D:propstat><D:prop><D:resourcetype>{}</D:resourcetype></D:prop></D:propstat></D:response>", if dir { "<D:collection/>" } else { "" }));
+                            };
+                            add(&rel, true);
+                            for e in std::fs::read_dir(&path).unwrap().flatten() {
+                                let n = e.file_name().to_string_lossy().to_string();
+                                let dir = e.path().is_dir();
+                                add(&format!("{}/{n}", rel.trim_end_matches('/')), dir);
+                            }
+                            x.push_str("</D:multistatus>");
+                            (207, x.into_bytes())
+                        }
+                        "PROPFIND" => (404, vec![]),
+                        "MKCOL" if path.exists() => (405, vec![]),
+                        "MKCOL" => {
+                            std::fs::create_dir_all(&path).unwrap();
+                            (201, vec![])
+                        }
+                        "PUT" if headers.get("if-none-match").is_some_and(|v| v == "*") && path.exists() => (412, vec![]),
+                        "PUT" => {
+                            std::fs::write(&path, &body).unwrap();
+                            (201, vec![])
+                        }
+                        "GET" => match std::fs::read(&path) {
+                            Ok(b) if path.is_file() => (200, b),
+                            _ => (404, vec![]),
+                        },
+                        "DELETE" => (if std::fs::remove_file(&path).is_ok() { 204 } else { 404 }, vec![]),
+                        _ => (400, vec![]),
+                    };
+                    let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\n\r\n", out.len());
+                    if w.write_all(head.as_bytes()).and_then(|_| w.write_all(&out)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// The app's own plugin that keeps a sync box at a network address (found by what it implements and asks for).
+fn with_web_plugin(plugins: &Path) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    for e in std::fs::read_dir(&root).unwrap().flatten() {
+        let Ok(m) = std::fs::read(e.path().join("manifest.json")) else { continue };
+        let m: Value = serde_json::from_slice(&m).unwrap();
+        let Some(kind) = m["implements"]["onedesk.store/1"]["kind"].as_str() else { continue };
+        if m["requires"]["network"]["fromResources"] != true {
+            continue;
+        }
+        let id = m["id"].as_str().unwrap().to_string();
+        copy_dir(&e.path(), &plugins.join(&id).join(m["version"].as_str().unwrap()));
+        return format!("{id}:{kind}");
+    }
+    panic!("no plugin keeps a sync box at an address");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_computers_through_a_web_address_box() {
+    let p = person(2).await;
+    let kind = with_web_plugin(&p.plugins);
+    let mut p = p;
+    let a = reopen(p.ds.remove(0), &p.plugins.clone()).await;
+    let b = reopen(p.ds.remove(0), &p.plugins.clone()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("dav")).unwrap();
+    let port = dav_server(tmp.path().to_path_buf());
+    let url = format!("http://127.0.0.1:{port}/dav/");
+    let made = a.c.ok("page.save", json!({ "target": format!("new:{kind}"), "changes": { "name": "NAS", "body.url": url } })).await;
+    let box_id = made["page"]["resourceId"].as_str().unwrap().to_string();
+    a.kernel().sync_setup_box(&box_id).await.unwrap();
+    assert!(tmp.path().join("dav/box.json").exists());
+    let page = make(&a.c, "page", "Over the network", None).await;
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "from a" } })).await;
+    a.kernel().sync_now().await.unwrap();
+    // The other copy has the workspace (and so the box's resource): it uses the box too.
+    b.kernel().sync_round(&*FolderBox::new(&tmp.path().join("dav"))).await.unwrap();
+    // A snapshot taken in left this computer's own rows (its plugins' states) alone.
+    let states: i64 = b.db().query_row("SELECT count(*) FROM resources WHERE tree = 'core:plugin-state'", [], |r| r.get(0)).unwrap();
+    assert!(states > 0);
+    b.kernel().sync_setup_box(&box_id).await.unwrap();
+    b.kernel().sync_now().await.unwrap();
+    assert_eq!(text(&b, &page).as_deref(), Some("from a"));
+    b.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "from b" } })).await;
+    b.kernel().sync_now().await.unwrap();
+    a.kernel().sync_now().await.unwrap();
+    assert_eq!(text(&a, &page).as_deref(), Some("from b"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_computers_through_a_git_repository_box() {
+    // 同-1: a bare repository on this computer stands for "any git host".
+    if !Path::new("/usr/bin/git").exists() {
+        return;
+    }
+    let p = person(2).await;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins-external");
+    let mut kind = String::new();
+    for e in std::fs::read_dir(&root).unwrap().flatten() {
+        let Ok(m) = std::fs::read(e.path().join("manifest.json")) else { continue };
+        let m: Value = serde_json::from_slice(&m).unwrap();
+        if m["implements"]["onedesk.store/1"]["kind"].is_string() && m["requires"]["programs"][0]["name"] == "git" {
+            let id = m["id"].as_str().unwrap().to_string();
+            copy_dir(&e.path(), &p.plugins.join(&id).join(m["version"].as_str().unwrap()));
+            kind = format!("{id}:{}", m["implements"]["onedesk.store/1"]["kind"].as_str().unwrap());
+        }
+    }
+    assert!(!kind.is_empty(), "no plugin keeps a sync box in git");
+    let mut p = p;
+    let a = reopen(p.ds.remove(0), &p.plugins.clone()).await;
+    let b = reopen(p.ds.remove(0), &p.plugins.clone()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = std::fs::canonicalize(tmp.path()).unwrap().join("box.git");
+    assert!(std::process::Command::new("/usr/bin/git").args(["init", "--quiet", "--bare", "-b", "main"]).arg(&bare).status().unwrap().success());
+    let made = a.c.ok("page.save", json!({ "target": format!("new:{kind}"), "changes": { "name": "Repo", "body.remote": bare.display().to_string() } })).await;
+    let box_id = made["page"]["resourceId"].as_str().unwrap().to_string();
+    a.kernel().sync_setup_box(&box_id).await.unwrap();
+    let page = make(&a.c, "page", "Through git", None).await;
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "committed" } })).await;
+    a.kernel().sync_now().await.unwrap();
+    // The other computer: a clone of its own reads the box (here first by hand, the way it learns of the box).
+    let peek = tmp.path().join("peek");
+    assert!(std::process::Command::new("/usr/bin/git").args(["clone", "--quiet"]).arg(&bare).arg(&peek).status().unwrap().success());
+    b.kernel().sync_round(&*FolderBox::new(&peek)).await.unwrap();
+    // What it wrote into that clone goes to the repository (as the plugin would have done).
+    for args in [vec!["add", "-A"], vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "b"], vec!["push", "--quiet", "origin", "HEAD:main"]] {
+        assert!(std::process::Command::new("/usr/bin/git").arg("-C").arg(&peek).args(&args).status().unwrap().success(), "{args:?}");
+    }
+    b.kernel().sync_setup_box(&box_id).await.unwrap();
+    b.kernel().sync_now().await.unwrap();
+    assert_eq!(text(&b, &page).as_deref(), Some("committed"));
+    b.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "from b, through git" } })).await;
+    let r = b.kernel().sync_now().await.unwrap();
+    let log = std::process::Command::new("/usr/bin/git").arg("-C").arg(&bare).args(["log", "--oneline", "--stat", "-5"]).output().unwrap();
+    let r2 = a.kernel().sync_now().await.unwrap();
+    assert_eq!(text(&a, &page).as_deref(), Some("from b, through git"), "{r}\n{r2}\n{}", String::from_utf8_lossy(&log.stdout));
+}

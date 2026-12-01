@@ -1,0 +1,22 @@
+{
+  "plugin.name": "Web アドレス同期ボックス",
+  "plugin.description": "このワークスペースの暗号化された同期ファイルを WebDAV アドレス（NAS、WebDAV 対応のクラウドドライブ、自分のサーバー）に置きます。ほかのコンピュータでも同じアドレスを使います。",
+  "kind.box": "同期ボックス（Web アドレス）",
+  "kind.box.new": "同期ボックス",
+  "action.list": "一覧",
+  "action.read": "読む",
+  "action.write": "書く",
+  "action.replace": "上書き",
+  "action.remove": "削除",
+  "action.about": "説明",
+  "action.save": "保存",
+  "field.url": "空のフォルダの WebDAV アドレス",
+  "field.secret": "サインイン（Authorization ヘッダー全体、キーチェーンに保存）",
+  "field.auto": "自動で同期する",
+  "field.every": "新しいものを確認する間隔（秒）",
+  "field.awayDays": "この日数見えないコンピュータは「離れた」とみなす",
+  "text.hint": "アドレス上の内容はすべて暗号化されており、サーバーの管理者にも読めません。",
+  "error.noUrl": "先に WebDAV アドレスを入力してください。",
+  "error.badUrl": "アドレスは https:// で始めてください（このコンピュータなら http:// も可）。",
+  "error.server": "サーバーの応答：{status}。"
+}
