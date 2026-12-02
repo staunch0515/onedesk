@@ -118,6 +118,19 @@ describe("mixed client", () => {
     expect(client.demo?.target((open as { target: string }).target)).toBe(true);
   });
 
+  it("offers joining another computer's workspace and reopening it, when the kernel side can (stage 5 §11.2)", async () => {
+    const kernel = fakeKernel();
+    const calls: string[] = [];
+    (kernel.workspace as any).createJoining = async (name: string) => (calls.push(`join ${name}`), { id: "j", name, folder: "j", current: false });
+    (kernel.workspace as any).reopen = async () => (calls.push("reopen"), { id: "j", name: "J", folder: "j", current: true });
+    const c = createMixedClient(kernel as never, createMockClient({ fresh: true, quiet: true }));
+    await c.workspace.createJoining!("From A");
+    await c.workspace.reopen!();
+    expect(calls).toEqual(["join From A", "reopen"]);
+    const without = createMixedClient(fakeKernel() as never, createMockClient({ fresh: true, quiet: true }));
+    expect(without.workspace.createJoining).toBeUndefined();
+  });
+
   it("sends saves of node: pages (files) to the kernel with the basis", async () => {
     const kernel = fakeKernel();
     let seen: { target: string; basis?: string } | undefined;

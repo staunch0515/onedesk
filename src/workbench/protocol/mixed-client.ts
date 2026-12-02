@@ -98,6 +98,10 @@ export function createMixedClient(kernel: KernelClient, mock: ProtocolClient): P
       // The main process manages the workspaces (D400); no demo tabs are opened on first start.
       list: () => kernel.workspace.list(),
       create: (name) => kernel.workspace.create(name),
+      // Stage 5 §11.2: an empty workspace waiting to join another computer's, and opening it again once its id is
+      // the joined one's (left out here before, so the "join" menu item never showed).
+      createJoining: kernel.workspace.createJoining ? (name) => kernel.workspace.createJoining!(name) : undefined,
+      reopen: kernel.workspace.reopen ? () => kernel.workspace.reopen!() : undefined,
       switchTo: (id) => kernel.workspace.switchTo(id),
       rename: (id, name) => kernel.workspace.rename(id, name),
       remove: (id) => kernel.workspace.remove(id),

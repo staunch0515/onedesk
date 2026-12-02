@@ -392,6 +392,8 @@ async fn two_computers_through_the_folder_box_plugin_from_new() {
     // The other computer: same person, an empty workspace waiting to join, the same folder.
     p.ds.push(a);
     let c = p.new_device("laptop").await;
+    // The interface keeps its settings as soon as it opens the waiting workspace; that must not stop the join.
+    c.c.ok("workspace.setConfig", json!({ "name": "ui.language", "value": "en-US" })).await;
     c.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
     // It has no box resource yet: the folder plugin is asked with the box's kind; the box's own resource comes with
     // the workspace.

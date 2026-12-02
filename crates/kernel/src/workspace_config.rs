@@ -34,6 +34,13 @@ impl Inner {
     }
 
     pub(crate) async fn set_config(&self, p: ConfigSetParams) -> KResult<()> {
+        // Stage 5 §11.2 (同-8): a workspace waiting to join holds nothing of its own — its configuration comes from the
+        // other computer. A setting the interface keeps meanwhile is not made into a configuration here (that would
+        // stop the join: "not empty").
+        let joining: bool = self.read(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'sync.joining')", [], |r| r.get(0)))?;
+        if joining && self.config_holder(&p.name)?.is_none() && self.read(|c| store::children(c, store::TREE_CONFIG, None, 0, 1))?.is_empty() {
+            return Ok(());
+        }
         let node = match self.config_holder(&p.name)? {
             Some((r, _)) => r.id,
             None => match self.read(|c| store::children(c, store::TREE_CONFIG, None, 0, 1))?.into_iter().next() {
