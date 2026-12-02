@@ -454,6 +454,14 @@ jabiz 的数据视图动辄几千行，只能由对方分页（jabiz 答复 §8.
 - **个人信息**：jabiz 的模板和文件版式其实没有 `personal` 标记（jabiz 是把遮蔽和敏感字段遮着导出、遮着存档），插件仍按 `personal` 判断（有标记就只在内存里），这一点在 §10.3 请 jabiz 确认。
 - 测试：`crates/kernel/tests/file_output.rs`、jabiz 的单元测试、`e2e/s45c-jabiz.spec.ts`（列表下载成 Excel 存到路径、出具报表并核对、权限审查从出具到签署）。
 
+### 13.8 a7 不靠真服务器的准备（D569）
+
+- **安装包和安装脚本**：`scripts/build-server-linux.sh` 打包，`deploy/linux/install.sh` 安装和升级；服务器定下来以后只剩：拷包、`sudo ./install.sh --address desk.<主域名> --admin … --registry …`、把 `/opt/onedesk/examples/` 里的代理样例并进已有的反向代理、`admin add` 让人进来（`docs/manual/server.md`“第一次架设”）。
+- **反向代理**：只用 `desk.<主域名>` 一个名字；登记处可以装在同一台，挂在同一个网址的 `/registry/` 下（`--registry here`）。
+- **试装**：OrbStack 的 `od-linux`（没有 systemd，照说明手动启动）和一个跑 systemd 的 Debian 12 容器里各从零装一遍，经 nginx（自签证书）走通“两个人同时用、各进各的、移出名单的进不来”（`e2e/server-installed.spec.ts`）、整台和单人的备份恢复、升级。
+- **两个包**：`dist/server/` 里有 arm64（在 `od-linux` 里打、试装过）和 x86_64（在 Mac 上 `--cross x86_64` 交叉编译，glibc 2.31；这里没有 x86_64 的 Linux 可跑，**没运行过**，第一次装到服务器上时先试）。
+- **还要真服务器才能做的**：§0.1 的地址和机器；证书用现有反向代理的；把网址告诉 jabiz 加进 `passkeys.origins`；大家的电脑怎么指到同一个登记处（现在只能用环境变量，见 todo.md）。
+
 ### 13.3 第一批（按网-30 的顺序）
 
 每一项“做完”都要在 staging 上用 §0.2 的两个账号走一遍：

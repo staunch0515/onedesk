@@ -1,0 +1,28 @@
+# OneDesk web host (stage 4.5). install.sh puts this in /etc/systemd/system/ with @PREFIX@ and @DATA@ filled in.
+[Unit]
+Description=OneDesk web host
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=onedesk
+Group=onedesk
+UMask=0077
+ExecStart=@PREFIX@/onedesk-server serve --data @DATA@
+Restart=on-failure
+RestartSec=3
+# The program and its plugins are root's and read only; it writes only its data folder.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@DATA@
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

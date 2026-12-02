@@ -1,7 +1,8 @@
 //! `onedesk-server` — the web version's host (stage 4.5, 网-3): many people's OneDesk on one Linux machine, used with
 //! a browser.
 //!
-//! - `onedesk-server init --data <dir> --origin https://desk.example.com [--name …] [--admin …]`: a `server.json`;
+//! - `onedesk-server init --data <dir> --origin https://desk.example.com [--name …] [--admin …] [--listen …]
+//!   [--registry …]`: a `server.json` (`web`, `plugins` and `worker` left empty: next to the program);
 //! - `onedesk-server serve --data <dir>`: runs it (prints `READY` when it accepts connections);
 //! - `onedesk-server admin <command> --data <dir>`: the administrator's commands (`admin help`).
 //!
@@ -45,6 +46,13 @@ fn main() {
             }
             if let Some(l) = take(&mut args, "--listen") {
                 cfg.listen = l;
+            }
+            if let Some(r) = take(&mut args, "--registry") {
+                cfg.registry = r;
+            }
+            if let Some(a) = args.first() {
+                eprintln!("onedesk-server: unknown argument {a}");
+                std::process::exit(2);
             }
             if let Err(e) = cfg.check() {
                 eprintln!("onedesk-server: {e}");

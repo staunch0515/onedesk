@@ -1,0 +1,16 @@
+# OneDesk behind Caddy: Caddy gets and renews the certificate itself.
+# install.sh writes a copy with the real address to /opt/onedesk/examples/Caddyfile.
+# If Caddy already serves the main domain (e.g. jabiz), add this block next to the existing ones.
+@DOMAIN@ {
+	# Only with install.sh --registry here: the identity registry under the same address.
+	handle_path /registry/* {
+		reverse_proxy 127.0.0.1:47830
+	}
+	handle {
+		# WebSocket (/ws) passes through by itself; X-Forwarded-For is set by Caddy.
+		reverse_proxy 127.0.0.1:8470
+	}
+	request_body {
+		max_size 100MB
+	}
+}

@@ -1,0 +1,23 @@
+# The identity registry on the same machine (optional: install.sh --registry here). The proxy sends
+# https://@DOMAIN@/registry/ to it; it listens on this machine only.
+[Unit]
+Description=OneDesk identity registry
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=onedesk
+Group=onedesk
+UMask=0077
+ExecStart=@PREFIX@/onedesk-registry --data @REGDATA@ --listen 127.0.0.1:47830
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@REGDATA@
+PrivateTmp=true
+PrivateDevices=true
+
+[Install]
+WantedBy=multi-user.target
