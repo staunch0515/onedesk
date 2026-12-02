@@ -69,5 +69,7 @@
   "error.noConnector": "この接続はコネクタを使っていません。サインインは不要です。",
   "error.noLogin": "コネクタがサインイン方法を示していません。",
   "signIn.state.memory": "サインイン済み。サインイン状態はメモリだけにあり、サインアウトまで有効です。",
-  "signIn.state.keychain": "サインイン済み。サインイン状態はキーチェーンに保存されています。"
+  "signIn.state.keychain": "サインイン済み。サインイン状態はキーチェーンに保存されています。",
+  "signIn.code": "確認コード",
+  "signIn.codeMessage": "認証アプリに表示されているコードを入力してください。"
 }

@@ -1,18 +1,18 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 // @ts-ignore plain JS module, no types
-import plugin, { MAX_TASKS, SOURCE, tasksOf } from "./main.js";
+import plugin, { MAX_TASKS, OWN, SOURCE, tasksOf } from "./main.js";
 import { registry, t } from "../_testing/view-check";
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(`./locales/${f}.json`, import.meta.url), "utf8")) as Record<string, string>;
 
-function ctxOf(answers: Record<string, unknown>, list = [{ plugin: "test.fake", label: "Fake system" }]) {
+function ctxOf(answers: Record<string, unknown>, list = [{ plugin: "test.fake", label: "Fake system" }], pending: unknown[] = []) {
   const call = vi.fn(async (_i: string, _a: string, _in: unknown, o: { plugin: string }) => {
     const a = answers[o.plugin];
     if (a instanceof Error) throw a;
     return { data: a };
   });
-  return { ctx: { tree: "org.onedesk.tasks:tasks", locale: "en-US", t, host: { interfaces: { list: vi.fn(async () => list), call } } }, call };
+  return { ctx: { tree: "org.onedesk.tasks:tasks", locale: "en-US", t, host: { interfaces: { list: vi.fn(async () => list), call }, proposals: { pending: vi.fn(async () => pending) } } }, call };
 }
 
 describe("to do: what other systems want done, by source (stage 4.5 §12.2)", () => {
@@ -20,10 +20,13 @@ describe("to do: what other systems want done, by source (stage 4.5 §12.2)", ()
     const { trees } = registry(plugin);
     const { ctx, call } = ctxOf({ "test.fake": { label: "Fake system", tasks: [{ id: "1", title: "Approve order 7" }, { id: "2", title: "Approve order 8" }] } });
     const top = await trees.tasks.children(ctx, null, 0);
-    expect(top.nodes).toEqual([{ key: "test.fake", label: "Fake system", icon: "inbox", expandable: true, badge: "2" }]);
+    expect(top.nodes).toEqual([
+      { key: OWN, label: "source.proposals", icon: "git-pull-request", expandable: true },
+      { key: "test.fake", label: "Fake system", icon: "inbox", expandable: true, badge: "2" },
+    ]);
     expect(call).toHaveBeenCalledWith(SOURCE, "list", {}, { plugin: "test.fake" });
     const none = await trees.tasks.children(ctxOf({}, []).ctx, null, 0);
-    expect(none.nodes[0]).toMatchObject({ key: "none", label: "source.none", expandable: false });
+    expect(none.nodes[1]).toMatchObject({ key: "none", label: "source.none", expandable: false });
   });
 
   it("a source's tasks open where the source keeps them; newest first", async () => {
@@ -54,6 +57,20 @@ describe("to do: what other systems want done, by source (stage 4.5 §12.2)", ()
     expect(failed.nodes[0].label).toBe("source.failed");
     const empty = await trees.tasks.children(ctxOf({ "test.fake": { tasks: [] } }).ctx, "test.fake", 0);
     expect(empty.nodes[0].label).toBe("source.empty");
+  });
+
+  it("OneDesk's own changes to review are a source: each opens on the proposal's page", async () => {
+    const { trees } = registry(plugin);
+    const pending = [{ id: "p1", title: "Tighten chapter 2", at: 2, proposer: "ai", items: 3 }, { id: "p2", title: "Fix a typo", at: 1, proposer: "user", items: 1 }];
+    const { ctx } = ctxOf({}, [], pending);
+    const top = await trees.tasks.children(ctx, null, 0);
+    expect(top.nodes[0]).toMatchObject({ key: OWN, badge: "2" });
+    const kids = await trees.tasks.children(ctx, OWN, 0);
+    expect(kids.nodes.map((n: { target: string }) => n.target)).toEqual(["resource:p1", "resource:p2"]);
+    expect(kids.nodes[0].label).toBe("proposal.label");
+    expect(kids.nodes[1].label).toBe("Fix a typo");
+    const none = await trees.tasks.children(ctxOf({}, []).ctx, OWN, 0);
+    expect(none.nodes[0].label).toBe("source.empty");
   });
 
   it("cleans what a source answers: titles only, at most MAX_TASKS", () => {

@@ -53,14 +53,39 @@ async function ask(ctx, plugin) {
   }
 }
 
+// OneDesk's own source: the proposals of changes waiting for the person's review ("Changes to review"), opened on the
+// proposal's own page. Its key cannot be a plugin id (no dot-free plugin ids).
+export const OWN = "onedesk:proposals";
+
+async function proposals(ctx) {
+  try {
+    const list = await ctx.host.proposals.pending();
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function proposalNodes(ctx, list) {
+  if (list.length === 0) return [{ key: taskKey(OWN, "!empty"), label: tr(ctx, "source.empty"), icon: "check", expandable: false }];
+  return list.map((p) => ({
+    key: taskKey(OWN, p.id),
+    label: p.items > 1 ? tr(ctx, "proposal.label", { title: p.title, n: p.items }) : p.title,
+    icon: "git-pull-request",
+    expandable: false,
+    target: `resource:${p.id}`,
+  }));
+}
+
 export default {
   activate(host) {
     host.trees.handle("tasks", {
       async children(ctx, parent) {
         if (parent === null || parent === undefined) {
           const list = await sources(ctx);
-          if (list.length === 0) return { nodes: [{ key: "none", label: tr(ctx, "source.none"), icon: "info", expandable: false }] };
-          const nodes = [];
+          const mine = await proposals(ctx);
+          const nodes = [{ key: OWN, label: tr(ctx, "source.proposals"), icon: "git-pull-request", expandable: true, ...(mine.length > 0 ? { badge: String(mine.length) } : {}) }];
+          if (list.length === 0) nodes.push({ key: "none", label: tr(ctx, "source.none"), icon: "info", expandable: false });
           for (const s of list) {
             const got = await ask(ctx, s.plugin);
             const label = got.label || s.plugin;
@@ -69,6 +94,7 @@ export default {
           return { nodes };
         }
         if (parent.includes("\n") || parent === "none") return { nodes: [] };
+        if (parent === OWN) return { nodes: proposalNodes(ctx, await proposals(ctx)) };
         const got = await ask(ctx, parent);
         if (got.error) return { nodes: [{ key: taskKey(parent, "!error"), label: got.error, icon: "triangle-alert", expandable: false }] };
         if (got.tasks.length === 0) return { nodes: [{ key: taskKey(parent, "!empty"), label: tr(ctx, "source.empty"), icon: "check", expandable: false }] };

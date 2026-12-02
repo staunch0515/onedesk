@@ -69,5 +69,7 @@
   "error.noConnector": "这个连接没用连接器，不用登录。",
   "error.noLogin": "连接器没说怎么登录。",
   "signIn.state.memory": "已登录。登录状态只在内存里，到你退出为止。",
-  "signIn.state.keychain": "已登录。登录状态保存在你的钥匙串里。"
+  "signIn.state.keychain": "已登录。登录状态保存在你的钥匙串里。",
+  "signIn.code": "验证码",
+  "signIn.codeMessage": "输入验证器应用里的验证码。"
 }

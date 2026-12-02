@@ -295,6 +295,11 @@ export function TreePanel({ tree }: { tree: TreeInfo }) {
     const node = index.get(key);
     if (!node) return;
     store.set((s) => ({ selected: { ...s.selected, [tree.id]: key } }));
+    // D565: another system's old admin page opens in a new browser tab, in one click.
+    if (node.external) {
+      void actions.openExternal(node.external);
+      return;
+    }
     // A recent run goes back to its query with the values it was run with (E3); when the kernel cannot (the query is gone), the run's own page opens.
     if (tree.id === RUNS_TREE && node.parentKey === RECENT_RUNS) {
       const ctx = { tree: tree.id, nodeKey: key, target: node.target };

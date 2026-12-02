@@ -414,7 +414,7 @@ test("shell: 6000 stored resources at the root — the tree is there within 15 s
                 pending++;
                 ws.send(JSON.stringify({ id: id++, method: "page.save", params: { target: "new:org.onedesk.note:note", changes: { name: `Bulk ${String(n).padStart(5, "0")}`, "body.text": "x" } } }));
               }
-            } else if (--pending === 0) {
+            } else if (msg.id !== undefined && --pending === 0) {
               ws.close();
               resolve();
             }

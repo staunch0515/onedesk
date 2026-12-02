@@ -23,4 +23,9 @@ accepts: Array<string>,
  * Round 12 (D390): dropping any resource node *onto* this node is allowed — its kind decides
  * (`drop`). Before/after it the ordinary rules apply. Absent = false.
  */
-dropAny?: boolean, };
+dropAny?: boolean, 
+/**
+ * D565, provided trees only: an http(s) address opened in a new browser tab when the node is opened (another
+ * system's old admin page). A node has this or `target`, not both.
+ */
+external?: string, };

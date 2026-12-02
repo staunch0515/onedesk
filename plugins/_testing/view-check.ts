@@ -1,7 +1,7 @@
 /** Test helper (not a plugin): mirrors the kernel's strict ViewNode validation. */
 import type { ViewNode } from "../../src/workbench/protocol/generated";
 
-const FIELD_KEYS = new Set(["name", "label", "kind", "bind", "param", "options", "presets", "fill", "language", "hint", "placeholder", "envValue", "envSource", "readOnly", "required", "maxLength", "kinds", "assist", "columns"]);
+const FIELD_KEYS = new Set(["name", "label", "kind", "bind", "param", "options", "presets", "fill", "language", "hint", "placeholder", "envValue", "envSource", "readOnly", "required", "maxLength", "kinds", "assist", "columns", "ephemeral", "value"]);
 // D487 §27 (K15): a column of a `rows` field.
 const COLUMN_KEYS = new Set(["name", "label", "kind", "options", "kinds", "readOnly"]);
 const COLUMN_KINDS = new Set(["text", "number", "date", "enum", "ref", "boolean"]);
@@ -11,7 +11,7 @@ const KINDS = new Set(["text", "longtext", "code", "number", "boolean", "date", 
 const NODE_KEYS: Record<string, string[]> = {
   form: ["type", "id", "layout", "label", "fields"],
   text: ["type", "id", "text", "mono", "language", "tone", "format", "lineTones", "appearance", "refLabels"],
-  table: ["type", "id", "columns", "rows", "rowTargets", "rowKeys", "rowActions", "selectParam"],
+  table: ["type", "id", "columns", "rows", "rowTargets", "rowKeys", "rowActions", "selectParam", "queryParam", "paging", "sortable", "sorts", "filterable", "filters"],
   link: ["type", "id", "label", "target"],
   // D484 §16
   image: ["type", "id", "blob", "alt", "width"],
@@ -155,14 +155,14 @@ export function onlyKeys(obj: Record<string, unknown>, allowed: string[]): strin
 }
 
 /** Mirrors `RenderOut` / `PluginCrumb` / `SaveOut` / tree page validation in crates/kernel. */
-export const RENDER_KEYS = ["view", "values", "basis", "title", "icon", "breadcrumb", "readOnly"];
+export const RENDER_KEYS = ["view", "values", "basis", "title", "icon", "breadcrumb", "readOnly", "actions"];
 export const CRUMB_KEYS = ["label", "key"];
 export const SAVE_KEYS = ["basis"];
 export const TREE_PAGE_KEYS = ["nodes", "next"];
-export const TREE_NODE_KEYS = ["key", "label", "icon", "expandable", "target", "badge", "menu", "draggable", "accepts"];
+export const TREE_NODE_KEYS = ["key", "label", "icon", "expandable", "target", "badge", "menu", "draggable", "accepts", "external"];
 
 /** Mirrors the action result validation in crates/kernel (round 3): output is a RunOutput without `truncated`. */
-export const ACTION_RESULT_KEYS = ["output", "summary", "data"]; // round 18 (D441): `data` goes to a caller of interfaces.call, a run ignores it
+export const ACTION_RESULT_KEYS = ["output", "summary", "data", "ephemeral"]; // round 18 (D441): `data` goes to a caller of interfaces.call, a run ignores it
 export const SUMMARY_KEYS = ["rows", "message"];
 export const OUTPUT_KEYS: Record<string, string[]> = { table: ["type", "columns", "rows", "total", "file", "header", "appearance", "toneColumn", "lineColumn"], text: ["type", "text", "format", "file", "lineTones", "appearance"], link: ["type", "label", "target", "params"], none: ["type"] };
 export const EVENT_RESULT_KEYS = ["changes", "params", "message"];

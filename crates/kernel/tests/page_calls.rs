@@ -173,3 +173,64 @@ async fn a_call_back_into_a_plugin_on_the_chain_only_computes_and_a_node_page_is
     let text = r["output"]["text"].as_str().unwrap_or_default();
     assert!(text.contains("pureCall"), "{r}");
 }
+
+// D565: one tree page drawing several sorts of node.
+const DRAWER: &str = r#"
+export default { activate(host) {
+  host.trees.handle("t", {
+    children: async () => ({ nodes: [
+      { key: "list", label: "List", icon: "table", expandable: false },
+      { key: "old", label: "Old page", icon: "external-link", expandable: false, external: "https://old.example.com/admin/x" },
+      { key: "bad", label: "Bad", icon: "external-link", expandable: false, external: "javascript:alert(1)" }
+    ] }),
+    path: async (ctx, key) => [key],
+  });
+  host.pages.handle("p", {
+    async render(ctx) { return { view: [], actions: ctx.node.key === "list" ? ["b"] : [] }; },
+    async onEvent(ctx, event) {
+      await ctx.host.ui.open("node:t.drawer:t/form", { params: { note: "from the row" } });
+      return undefined;
+    },
+  });
+  host.actions.handle("a", async () => ({ output: { type: "none" } }));
+  host.actions.handle("b", async () => ({ output: { type: "none" } }));
+} };
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_opens_an_old_admin_page_shows_its_own_buttons_and_opens_a_form_filled_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plugins = tmp.path().join("plugins");
+    package(
+        &plugins,
+        "t.drawer",
+        json!({ "contributes": {
+            "trees": [{ "id": "t", "label": "t", "icon": "box", "source": "provided", "page": "p" }],
+            "pages": [{ "id": "p", "actions": [
+                { "id": "a", "role": "run", "action": "a", "label": "a", "icon": "box" },
+                { "id": "b", "role": "run", "action": "b", "label": "b", "icon": "box" },
+                { "id": "go", "role": "event", "label": "go", "icon": "box" }] }],
+            "actions": [{ "id": "a", "label": "a", "output": "none" }, { "id": "b", "label": "b", "output": "none" }] } }),
+        DRAWER,
+    );
+    let env = open_with(tmp, &plugins, test_config());
+    let c = Client::in_proc(env.kernel.clone());
+    c.ok("hello", json!({ "protocol": PROTOCOL_VERSION })).await;
+
+    let kids = c.ok("tree.children", json!({ "tree": "t.drawer:t" })).await;
+    let nodes = kids["nodes"].as_array().unwrap();
+    assert_eq!(nodes[1]["external"], "https://old.example.com/admin/x");
+    assert!(nodes[1].get("target").is_none() && nodes[1]["menu"] == json!([]), "a node with an address opens nothing else: {}", nodes[1]);
+    assert!(nodes[2].get("external").is_none(), "only http(s): {}", nodes[2]);
+    assert!(nodes[0].get("external").is_none() && nodes[0]["target"].is_string());
+
+    let page = c.ok("page.resolve", json!({ "target": "node:t.drawer:t/list" })).await;
+    let ids: Vec<&str> = page["actions"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["b"], "only the buttons this node shows: {page}");
+
+    c.ok("page.event", json!({ "target": "node:t.drawer:t/list", "event": "go" })).await;
+    let e = c.event(|e| e.topic == "ui" && e.payload.as_ref().is_some_and(|p| p["type"] == "open")).await;
+    let p = e.payload.unwrap();
+    assert_eq!(p["target"], "node:t.drawer:t/form");
+    assert_eq!(p["params"], json!({ "note": "from the row" }));
+}

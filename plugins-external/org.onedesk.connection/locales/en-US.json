@@ -69,5 +69,7 @@
   "error.noConnector": "This connection does not use a connector: nothing to sign in to.",
   "error.noLogin": "The connector does not say how to sign in.",
   "signIn.state.memory": "Signed in. The sign-in is kept in memory only, until you sign out.",
-  "signIn.state.keychain": "Signed in. The sign-in is kept in your keychain."
+  "signIn.state.keychain": "Signed in. The sign-in is kept in your keychain.",
+  "signIn.code": "Verification code",
+  "signIn.codeMessage": "Enter the code from your authenticator app."
 }

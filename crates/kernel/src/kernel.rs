@@ -1470,6 +1470,7 @@ impl Inner {
             draggable: meta.draggable && (!copy || copy_root),
             accepts: if copy { vec![] } else { meta.accepts },
             drop_any: (meta.drop_any && !copy).then_some(true),
+            external: None,
         })
     }
 
@@ -1572,6 +1573,15 @@ impl Inner {
                     None if target.is_some() => menu.push(kernel_cmd("node.open", "external-link")),
                     None => {}
                 }
+                // D565: an address for a new browser tab (http/https only); a node with one opens nothing else.
+                let external = n.external.clone().filter(|u| {
+                    let ok = u.len() <= crate::kind_children::MAX_EXTERNAL && (u.starts_with("https://") || u.starts_with("http://")) && !u.chars().any(char::is_whitespace);
+                    if !ok {
+                        self.plugin_warning(plugin, &format!("tree {tree}: node {:?} has an address that is not http(s); dropped", n.key));
+                    }
+                    ok
+                });
+                let (target, menu) = if external.is_some() { (None, Vec::new()) } else { (target, menu) };
                 let accepts: Vec<String> = n
                     .accepts
                     .unwrap_or_default()
@@ -1594,6 +1604,7 @@ impl Inner {
                     draggable: n.draggable.unwrap_or(false),
                     accepts,
                     drop_any: None,
+                    external,
                     key: n.key,
                 }
             })
@@ -1720,6 +1731,7 @@ impl Inner {
                     draggable: false,
                     accepts: vec![],
                     drop_any: None,
+                    external: None,
                 }
             })
             .collect();

@@ -236,6 +236,28 @@ export function connectorRequest(ctx, base, part, name, vars) {
   return out;
 }
 
+// The value at a JSON pointer ("/a/0/b") of a JSON text, as text ("" when absent).
+export function pointerText(text, ptr) {
+  let v;
+  try {
+    v = JSON.parse(text);
+  } catch (e) {
+    return "";
+  }
+  for (const part of String(ptr || "").split("/").slice(1)) {
+    const k = part.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (v === null || typeof v !== "object" || !(k in v)) return "";
+    v = v[k];
+  }
+  return v === null || v === undefined ? "" : typeof v === "string" ? v : JSON.stringify(v);
+}
+
+// Whether a sign-in answer asks for a code: `when: { json: <pointer>, equals: <text> }`.
+export function challengeAsked(when, text) {
+  if (!when || typeof when.json !== "string") return false;
+  return pointerText(text, when.json) === String(when.equals);
+}
+
 async function describe(ctx, connector) {
   if (!connector) return null;
   const r = await ctx.host.interfaces.call(CONNECTOR, "describe", {}, { plugin: connector });
@@ -480,7 +502,22 @@ export default {
       const user = String((asked && asked.values && asked.values.user) || "");
       const req = connectorRequest(ctx, base, login.request || {}, name, { user });
       if (desc.realAddress === true) req.realAddress = true;
-      const r = await ctx.host.network.request({ ...req, captureSession: session });
+      let r = await ctx.host.network.request({ ...req, captureSession: session });
+      // The system asks for a code at sign-in (`challenge`): it answers without a token and with a challenge to
+      // answer; the code goes only to the verification request, which brings the token.
+      const ch = login.challenge;
+      if (r.status < 400 && !(r.session && r.session.captured) && ch && ch.request && challengeAsked(ch.when, r.body)) {
+        const challenge = pointerText(r.body, ch.take || "/challenge");
+        const code = await ctx.host.ui.ask({
+          title: tr(ctx, "signIn.title", { name: label }),
+          message: tr(ctx, "signIn.codeMessage"),
+          fields: [{ name: "code", label: tr(ctx, "signIn.code"), secret: true, kind: "code" }],
+        });
+        if (!code) throw fail(ctx, "signIn.failed", { status: r.status });
+        const verify = connectorRequest(ctx, base, ch.request, name, { user, challenge });
+        if (desc.realAddress === true) verify.realAddress = true;
+        r = await ctx.host.network.request({ ...verify, captureSession: session });
+      }
       if (r.status >= 400 || !r.session || !r.session.captured) throw fail(ctx, "signIn.failed", { status: r.status });
       return { output: { type: "text", text: tr(ctx, "signIn.ok", { name: label }) }, summary: { message: tr(ctx, "signIn.ok", { name: label }) } };
     });

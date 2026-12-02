@@ -8,12 +8,26 @@
   "main": "main.js",
   "author": "OneDesk",
   "license": "MIT",
-  "requires": { "files": false },
-  "uses": ["onedesk.task-source/1"],
+  "requires": {
+    "files": false,
+    "resources": true
+  },
+  "uses": [
+    "onedesk.task-source/1"
+  ],
   "contributes": {
     "trees": [
-      { "id": "tasks", "label": "tree.tasks", "icon": "list-todo", "source": "provided" }
+      {
+        "id": "tasks",
+        "label": "tree.tasks",
+        "icon": "list-todo",
+        "source": "provided"
+      }
     ],
-    "locales": { "en-US": "locales/en-US.json", "zh-CN": "locales/zh-CN.json", "ja-JP": "locales/ja-JP.json" }
+    "locales": {
+      "en-US": "locales/en-US.json",
+      "zh-CN": "locales/zh-CN.json",
+      "ja-JP": "locales/ja-JP.json"
+    }
   }
 }

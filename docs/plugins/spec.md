@@ -381,7 +381,7 @@ export default {
 
 ### 5.3 页面处理函数 `host.pages.handle(id, { render, onEvent?, save? })`
 
-- `render(ctx)` → `{ view, values?, basis?, title?, icon?, breadcrumb?, readOnly? }`（只能有这些键，`RENDER_KEYS`）。`view` 是视图节点数组（§6）；`breadcrumb` 每项 `{ label, key? }`。
+- `render(ctx)` → `{ view, values?, basis?, title?, icon?, breadcrumb?, readOnly?, actions? }`（只能有这些键，`RENDER_KEYS`）。`actions`（D565，只对树节点页）：这个节点显示页面动作里的哪几个（编号），不写就全显示；一个树页面画几种节点时用。`view` 是视图节点数组（§6）；`breadcrumb` 每项 `{ label, key? }`。
 - `onEvent(ctx, event)` → `{ changes?, params?, message? }` 或 `undefined`。`changes`：bind 路径 → 新值，外壳写进草稿（仍未保存；只接受本页显示的、非受保护的字段）；`params`：新的页面参数（每个值是字符串）；`message`：提示（`Label`，可直接给 `ctx.t(...)`）。
 - `save(ctx, changes, basis)`：只有**不编辑资源**的页面（`node:`、`page:` 目标）才会被调用，返回 `{ basis? }`。资源页的保存由内核做：表单字段 `bind: "body.x"` 经写入管线（权限 → 事务 → 修订 → 审计 → 事件）写进资源 body。
 
@@ -420,7 +420,7 @@ export default {
 
 ### 5.6 树 `host.trees.handle(id, { children, path })`（provided 树）
 
-- `children(ctx, parentKey, offset)` → `{ nodes, next? }`。`parentKey` 为 `null` 是顶层；`next` 是下一批的 offset，不给表示没有了。每个节点只能有 `key`、`label`、`icon`、`expandable`、`target?`、`badge?`、`menu?`（自己的命令 id 或 `node.*`）、`draggable?`、`accepts?`（`TREE_NODE_KEYS`）。
+- `children(ctx, parentKey, offset)` → `{ nodes, next? }`。`parentKey` 为 `null` 是顶层；`next` 是下一批的 offset，不给表示没有了。每个节点只能有 `key`、`label`、`icon`、`expandable`、`target?`、`badge?`、`menu?`（自己的命令 id 或 `node.*`）、`draggable?`、`accepts?`、`external?`（`TREE_NODE_KEYS`）。`external`（D565）是一个 http/https 地址（≤ 2048 字）：用户点一下这个节点，就在新的浏览器标签页打开它（别的系统的旧管理页）；有它的节点不打开页面、没有菜单。
 - `path(ctx, key)` → 从顶层到该节点的 key 数组（用于定位）。
 
 ### 5.7 kind 处理函数 `host.kinds.handle(kind, { migrate?, children?, drop?, embed? })`
@@ -598,6 +598,8 @@ export default {
 - 事件：`letter.received` `{ letter, parent }`（给收信那种类型的插件）、`letter.replied` `{ letter, from, response }`（给发件那种类型的插件）、`letter.reply` `{ letter, page, task, data, summary, from }`（给那一页的插件：回件里交回给它的东西）。
 - 接口 `onedesk.letter/1`（`org.onedesk.inbox` 用，各角色实现）：`tasks` → `{ tasks: [{ task, label }] }`、`todo`（输入 `{ task }`）→ `{ state: "todo" | "done", summary }`、`reply`（输入 `{ task }`）→ `{ data, summary }`。参考 `org.onedesk.exercise` 的 `letters.js`、`org.onedesk.document` 的 `signoff.js`。
 
+**`host.proposals.pending()`** → `[{ id, title, at, proposer, items }]`（D565）：等着用户审的修改，新的在前（最多 50 份）；`items` 是还没处理的几处。只给这些，不给改了什么。需 `requires.resources`；纯计算里也能用。打开一份用 `resource:<id>`。
+
 **`host.proposals.create({ title, comment?, items })`** → `{ id }`（D487 §29，K16）：提出一份修订提案，交给用户在“待审的修改”里逐项接受或拒绝；不写任何别的资源。`items` 每项是 `{ op: "update", id, rev?, changes }`、`{ op: "create", kind, parent?, before?, name, values? }` 或 `{ op: "delete", id, rev? }`；只能改名字、说明、标签和页面上可编辑的文字字段（不能碰密钥、保留字段，不能改签了章的、只读副本里的）；最多 50 项。需 `requires.resources`；只在用户的操作里（页面事件、命令、运行），不能在事件处理函数、纯计算、AI 的运行里。比如 AI 工作台把一次回答里的多页修改变成一份提案。
 
 **files**（需 `requires.files`，或相对路径 = 自己的 `plugin-data/<id>/`）
@@ -692,7 +694,7 @@ export default {
 
 | 方法 | 说明 |
 |---|---|
-| `open(target)` | 打开目标（`invalid/badTarget`） |
+| `open(target, { params? })` | 打开目标（`invalid/badTarget`）；`params`（D565）是打开的页面一开始的页面参数（名字 → 字符串，最多 50 个，每个 ≤ 1000 字），例如把一行的值填进表单 |
 | `notify(message, tone?)` | 提示，`message` 是 `Label` |
 | `copy(text)` | 复制到剪贴板 |
 | `openExternal(url)` | 用系统打开 http/https/mailto（≤ 2048 字）；只在运行中或页面事件里（`notInteractive`），每次调用最多 5 次（`tooMany`） |

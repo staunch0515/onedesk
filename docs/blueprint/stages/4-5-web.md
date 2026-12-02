@@ -418,6 +418,22 @@ jabiz 的数据视图动辄几千行，只能由对方分页（jabiz 答复 §8.
 - 列名对照不分大小写（jabiz 返回小写键，答复 §6）。
 - `format` 不认识：不画，提示更新连接器，照样能打开旧管理页；认识但有不认识的字段：跳过（OneDesk 答复 §5 第 6 条）。
 
+### 13.5 开发中定下的（4.5c，D565）
+
+- **对着假的 jabiz 做**：格式全照 jabiz 已有的接口（jabiz 仓库的 OpenAPI）和 `docs/handoff/jabiz-console-api.md` 的答复：登录 `POST /api/auth/login { userName, password, entry: "admin" }`；对方要验证码时回 `status: MFA_REQUIRED` 和 `challenge`，再 `POST /api/auth/challenge/verify { challenge, code }` 拿令牌；操作前要近期验证时回 403，问题的 `violations[0].ruleCode` 是 `MFA_REQUIRED`，`POST /api/auth/step-up { code }` 换新令牌；待办 `GET /api/tasks/mine`；审批用流程 `APPROVAL_DECIDE { requestId, decision, reason }`；错误文字取 `violations[].message`，没有就取 `detail`。
+- **登录时的验证码**交给“连接”插件：连接器的登录方式多一项 `challenge: { when, take, request }`，连接插件发完口令看到对方要验证码，就再问一次（验证码和口令一样只进请求，插件看不到），再发核对请求拿令牌。内核不用改。
+- **树**：每个 jabiz 连接下面是“待办”、按 jabiz 的组分的文件夹、“数据视图”（模板目录里的每个模板一项）和“旧管理页”。列表页画成 §12.1 的表格（jabiz 每页给多少行就是多少，一般 20–100）；点一行开详情页（摘要、各节表格、等审批时一条链接、留在旧管理页的几节）；行上的操作按钮打开那个流程的表单，这一行的值已经填好（`fixed` 的不让改，只显示）；受控设置和不认识的页在树上**点一下就在新标签页打开旧管理页**。
+- **一个树页面画几种东西**：审批页只显示“同意”“驳回”，流程表单只显示“执行”，列表、详情什么按钮都不显示（`render` 返回 `actions`）。
+- **三个目录**（`console`、`queries`、`processes`）带 `If-None-Match` 再问，存在插件的内存里（不是设计稿说的插件存储：画页面时什么都不能写；关掉 OneDesk 再开要重新取一次）。
+- **流程执行的结果“不留”**（只显示，不进运行记录）：jabiz 的流程输出里有没有个人信息目前不知道，先按最严的办。
+- **“待审的修改”是待办的一个来源**：待办插件经新的宿主接口 `proposals.pending()` 读等着审的修改（标题、时间、谁提的、几处），点开是那份修改的页面。
+- **还没做**：
+  - 导出（`/api/queries/{id}/export`）：运行拿不到表格当前的筛选和排序（视图状态不交给运行），等定下怎么传再做；
+  - “查一个对象”按显示字段搜（§13.3 第 2 项）：先由 jabiz 描述的详情页代替（从列表点进去）；按名字搜要 jabiz 实体元数据的显示字段，下一步做；
+  - 受控设置的“提议→审批→发布”表单：现在去旧管理页；
+  - 退出登录：jabiz 的 `/api/auth/logout` 要刷新令牌（`refreshToken`），连接器现在只留访问令牌，所以发出的退出请求只带访问令牌；真 jabiz 上是否算退出要在 staging 上看，不行就也把刷新令牌交给主机保管。
+  - 审批页的“申请的内容、前后对照”：jabiz 的待办只给标题，审批请求的内容现在没有接口给出，要请 jabiz 一方补（或给一个查询模板）。
+
 ### 13.3 第一批（按网-30 的顺序）
 
 每一项“做完”都要在 staging 上用 §0.2 的两个账号走一遍：

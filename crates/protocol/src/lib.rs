@@ -278,6 +278,10 @@ pub struct TreeNode {
     /// (`drop`). Before/after it the ordinary rules apply. Absent = false.
     #[serde(default)]
     pub drop_any: Option<bool>,
+    /// D565, provided trees only: an http(s) address opened in a new browser tab when the node is opened (another
+    /// system's old admin page). A node has this or `target`, not both.
+    #[serde(default)]
+    pub external: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

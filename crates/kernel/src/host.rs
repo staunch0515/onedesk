@@ -4,6 +4,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
+/// D565: most page parameters `ui.open` may start a page with.
+const MAX_OPEN_PARAMS: usize = 50;
+
 use onedesk_protocol::*;
 use serde_json::{json, Value};
 
@@ -139,7 +142,7 @@ impl Inner {
         // D564: what else a pure call made while a page is drawn may do.
         const PAGE_CALL_OK: &[&str] = &["network.request", "network.hasSession"];
         const PURE_OK: &[&str] = &[
-            "resources.get", "resources.list", "resources.tree", "resources.embed", "resources.refs", "util.collate", "sealed.check", "sealed.open", "interfaces.list", "interfaces.resources", "interfaces.call", "files.roots", "files.list", "files.stat", "files.readText",
+            "resources.get", "resources.list", "resources.tree", "resources.embed", "resources.refs", "util.collate", "sealed.check", "sealed.open", "interfaces.list", "interfaces.resources", "interfaces.call", "proposals.pending", "files.roots", "files.list", "files.stat", "files.readText",
             "code.run", "plugins.check", "params.get", "params.config", "storage.get", "storage.keys", "storage.readFrom", "settings.get", "process.ready",
         ];
         // Review #7: `process.*` answers `notInRun` itself (and audits `run`), in `migrate` too;
@@ -210,6 +213,14 @@ impl Inner {
                 let p: ProposalCreateParams = serde_json::from_value(arg(&args, 0)).map_err(|e| invalid_params(e.to_string()))?;
                 let id = self.proposal_create(plugin.actor(), p).await?;
                 Ok(json!({ "id": id }))
+            }
+            // D565: the proposals waiting for the user's review (a to-do list shows them): title, when, by whom, how
+            // many changes — never what they change. A read; pure calls may use it.
+            "proposals" if op == "pending" => {
+                if !plugin.manifest.requires.resources {
+                    return Err(denied("notRequested"));
+                }
+                Ok(self.proposals_pending()?)
             }
             "resources" => self.host_resources(plugin, info, op, &args).await,
             // D487 §13 (K-g): a stored file written to a granted folder.
@@ -1006,7 +1017,15 @@ impl Inner {
                 if !crate::pages::is_target(&target) {
                     return Err(invalid("badTarget"));
                 }
-                CommandEffect::Open { target, params: None, env_id: None }
+                // D565: `{ params }` — the page parameters the opened page starts with (strings; a form filled in).
+                let params = match arg(args, 1).get("params") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(m)) if m.len() <= MAX_OPEN_PARAMS && m.iter().all(|(k, v)| !k.is_empty() && k.len() <= 128 && v.as_str().is_some_and(|t| t.chars().count() <= 1000)) => {
+                        Some(m.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect())
+                    }
+                    Some(_) => return Err(invalid_params("params")),
+                };
+                CommandEffect::Open { target, params, env_id: None }
             }
             "notify" => {
                 let message: Label = serde_json::from_value(arg(args, 0)).map_err(|_| invalid_params("message"))?;

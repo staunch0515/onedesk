@@ -140,6 +140,8 @@ impl Inner {
                 // Round 12 (D389, D395): with `requires.resources` any live resource the user sees
                 // in a stored tree.
                 Ok(Some(r)) if plugin.manifest.requires.resources && self.in_stored_tree(&r) => true,
+                // D565: a proposal waiting for review (a to-do list opens it).
+                Ok(Some(r)) if plugin.manifest.requires.resources && r.kind == store::KIND_PROPOSAL => true,
                 Ok(Some(r)) => {
                     Registry::split(&r.kind).is_some_and(|(p, _)| p == plugin.id) || self.export_allows(plugin, &r.kind, true)
                 }
@@ -170,6 +172,9 @@ fn parent_plugin_key(parent_key: &str) -> Option<&str> {
     parse_child_key(parent_key).map(|(_, k)| k)
 }
 
+/// D565: longest address a provided node may open in a new browser tab.
+pub const MAX_EXTERNAL: usize = 2048;
+
 /// One node as a plugin returns it (provided trees and kind children alike).
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -193,6 +198,9 @@ pub(crate) struct PNode {
     /// Round 17 (D430), provided trees only: what may be dropped on the node (passed on as is).
     #[serde(default)]
     pub accepts: Option<Vec<String>>,
+    /// D565, provided trees only: an http(s) address opened in a new browser tab.
+    #[serde(default)]
+    pub external: Option<String>,
 }
 
 /// Round 17 (D430, D432 / review #14): the only kernel command a provided node's menu may name
@@ -282,5 +290,6 @@ fn blank_node(tree: &str, parent: &str, key: String) -> TreeNode {
         draggable: false,
         accepts: vec![],
         drop_any: None,
+        external: None,
     }
 }

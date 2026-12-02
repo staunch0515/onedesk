@@ -606,6 +606,24 @@ impl Inner {
         Ok(ProposalCount { pending: hits.len() as u32, ids: hits.iter().take(MAX_IDS).map(|r| r.id.clone()).collect() })
     }
 
+    /// D565 `host.proposals.pending()`: the open proposals, newest first (at most `MAX_IDS`), each as
+    /// `{ id, title, at, proposer, items }` (`items`: how many changes still wait).
+    pub(crate) fn proposals_pending(&self) -> KResult<Value> {
+        let rows: Vec<Row> = self.read(|c| store::children(c, store::TREE_PROPOSALS, None, 0, u32::MAX))?;
+        let mut open_rows: Vec<&Row> = rows.iter().filter(|r| r.kind == store::KIND_PROPOSAL && open(&r.body)).collect();
+        open_rows.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+        Ok(Value::Array(
+            open_rows
+                .iter()
+                .take(MAX_IDS)
+                .map(|r| {
+                    let waiting = r.body.get("items").and_then(Value::as_array).map_or(0, |a| a.iter().filter(|i| i.get("result").is_none_or(Value::is_null)).count());
+                    json!({ "id": r.id, "title": r.name, "at": r.created_at, "proposer": r.body.get("proposer").and_then(Value::as_str).unwrap_or_default(), "items": waiting })
+                })
+                .collect(),
+        ))
+    }
+
     /// K17 `resource.at`: a resource as its revision `rev` holds it.
     pub(crate) fn resource_at(&self, id: &str, rev: i64) -> KResult<ResourceAt> {
         let row = self.read(|c| store::get_any(c, id))?.ok_or_else(|| not_found("resource"))?;

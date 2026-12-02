@@ -287,6 +287,23 @@ describe("connection: a connector signs in, the host keeps the token (stage 4.5b
     expect(host.network.oauth.mock.calls[0][0]).toMatchObject({ authorizeUrl: "https://api.example.com/v1/oauth/authorize", tokenUrl: "https://api.example.com/v1/oauth/token", clientId: "desk", captureSession: { name: "c-c1", from: "json:/access_token" } });
   });
 
+  it("signIn: a system that asks for a code at sign-in gets it in a second request that brings the token", async () => {
+    const { actions } = registry(plugin);
+    const challenged = { ...DESC, logins: [{ ...DESC.logins[0], challenge: { when: { json: "/status", equals: "MFA_REQUIRED" }, take: "/challenge", request: { method: "POST", path: "/api/auth/challenge/verify", body: { challenge: "{{challenge}}", code: "{{once:code|json}}" } } } }] };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 200, headers: {}, body: JSON.stringify({ status: "MFA_REQUIRED", challenge: "ch-1" }), session: { name: "c-c1", captured: false } })
+      .mockResolvedValueOnce({ status: 200, headers: {}, body: "{}", session: { name: "c-c1", captured: true } });
+    const host = withConnector({ interfaces: { list: vi.fn(async () => []), call: vi.fn(async () => ({ data: challenged })) }, network: { request } });
+    const res = await actions.signIn(ctxOf(host, fake()), {});
+    expect(res.output.text).toBe("Signed in to Fake.");
+    expect(host.ui.ask.mock.calls[1][0].fields).toEqual([{ name: "code", label: EN["signIn.code"], secret: true, kind: "code" }]);
+    const verify = request.mock.calls[1][0];
+    expect(verify.url).toBe("https://api.example.com/v1/api/auth/challenge/verify");
+    expect(JSON.parse(verify.body)).toEqual({ challenge: "ch-1", code: "{{once:code|json}}" });
+    expect(verify.captureSession).toMatchObject({ name: "c-c1", from: "json:/accessToken" });
+  });
+
   it("signOut: the host signs out and forgets; status says whether signed in", async () => {
     const { actions } = registry(plugin);
     const host = withConnector();

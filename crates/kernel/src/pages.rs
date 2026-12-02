@@ -94,6 +94,10 @@ struct RenderOut {
     breadcrumb: Option<Vec<PluginCrumb>>,
     #[serde(default)]
     read_only: Option<bool>,
+    /// D565, node pages: which of the page's manifest actions this node shows (ids); absent = all. One tree page
+    /// draws several sorts of node (a list, an approval), each with its own buttons.
+    #[serde(default)]
+    actions: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -822,7 +826,13 @@ impl Inner {
                     icon: None,
                 })
                 .collect(),
-            actions: actions(plugin, &page),
+            actions: {
+                let mut all = actions(plugin, &page);
+                if let Some(shown) = &out.actions {
+                    all.retain(|a| shown.contains(&a.id));
+                }
+                all
+            },
             // D564: a node page asked again when its view state changes (another system's table paged), as a resource page is.
             recompute: plugin.page(&page).is_some_and(|pg| pg.recompute),
             read_only: out.read_only.unwrap_or(false),

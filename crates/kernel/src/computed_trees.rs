@@ -50,6 +50,7 @@ impl Inner {
                     draggable: false,
                     accepts: vec![],
                     drop_any: None,
+                    external: None,
                 },
             })
             .collect();
@@ -84,6 +85,7 @@ impl Inner {
             draggable: false,
             accepts: vec![],
             drop_any: None,
+            external: None,
         }
     }
 
@@ -116,6 +118,7 @@ impl Inner {
                     draggable: false,
                     accepts: vec![],
                     drop_any: None,
+                    external: None,
                 })
                 .collect());
         };
@@ -159,6 +162,7 @@ impl Inner {
                     draggable: false,
                     accepts: vec![],
                     drop_any: None,
+                    external: None,
                 }
             })
             .collect())

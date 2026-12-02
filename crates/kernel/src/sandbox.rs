@@ -520,7 +520,7 @@ const BOOTSTRAP: &str = r#"
         requestImport: c("packages.requestImport"), changes: c("packages.changes") }),
       listing: Object.freeze({ write: c("listing.write"), read: c("listing.read"), official: c("listing.official"), identities: c("listing.identities") }),
       sealed: Object.freeze({ check: c("sealed.check"), open: c("sealed.open") }),
-      proposals: Object.freeze({ create: c("proposals.create") }),
+      proposals: Object.freeze({ create: c("proposals.create"), pending: c("proposals.pending") }),
       letters: Object.freeze({ write: c("letters.write"), info: c("letters.info"), contacts: c("letters.contacts") }),
       network: Object.freeze({ request: (opts) => runNetwork(callId, opts), hasSession: c("network.hasSession"),
         endSession: c("network.endSession"), oauth: c("network.oauth") }),

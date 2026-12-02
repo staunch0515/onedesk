@@ -280,6 +280,14 @@ async fn the_switch_and_who_may_propose() {
     let r = c.probe("t.note", "proposals.create", json!([one])).await;
     let pid = r["ok"]["id"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
     assert!(c.ok("proposal.get", json!({ "id": pid })).await["proposer"].as_str().unwrap().starts_with("plugin:t.note"));
+    // D565: a plugin (a to-do list) sees what waits for review — title, how many changes — not what they change.
+    let pending = c.probe("t.note", "proposals.pending", json!([])).await;
+    let list = pending["ok"].as_array().unwrap_or_else(|| panic!("{pending}"));
+    assert_eq!(list.len(), 1, "the withdrawn one is not waiting: {pending}");
+    assert_eq!(list[0]["id"], pid.as_str());
+    assert_eq!(list[0]["title"], "T");
+    assert_eq!(list[0]["items"], 1);
+    assert!(list[0].get("changes").is_none() && !pending.to_string().contains("\"x\""), "{pending}");
     // An AI client may not review.
     let e = c.call_ai("tester", "proposal.review", json!({ "id": pid, "items": [{ "index": 0, "decision": "accept" }] })).await.unwrap_err();
     assert_eq!(e.code, ErrorCode::Denied);
