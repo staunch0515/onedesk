@@ -140,6 +140,8 @@
   --kbd-height: 20px;
   --state-min-height: 240px;
   --state-max-width: 420px;
+  /* The web version's sign-in page (stage 4.5 §8.3): one centred column. */
+  --sign-in-width: 472px;
   --swatch-size: 32px;
   --table-col-xs: 56px;
   --table-col-sm: 104px;

@@ -6,6 +6,8 @@ import type { AppIdentity, DeviceInfo, LoginRequest, RecoveryCard, SignedBy } fr
 import { useQuery, useWorkbench } from "../state/context";
 import type { TabState } from "../state/store";
 import { Frame } from "../parts/frame";
+import { WebBrowserSection } from "../web/browser-section";
+import { webHost } from "../web/web-host";
 
 export const IDENTITY_TARGET = "shell:identity";
 
@@ -767,7 +769,10 @@ export function IdentityPage({ tab }: { tab: TabState }) {
   return (
     <Frame tab={tab} descriptor={descriptor}>
       <Pane grow scroll pad="lg" gap="lg" width="form">
-        {a === undefined || a === null ? (
+        {webHost() ? (
+          // The web version (stage 4.5 §8.3): the browser is the device; the identity itself is managed on a computer.
+          <WebBrowserSection />
+        ) : a === undefined || a === null ? (
           <LoadingState layout="inline" label={t("common.loading")} />
         ) : a.waiting ? (
           <Waiting check={check} onChanged={reload} />

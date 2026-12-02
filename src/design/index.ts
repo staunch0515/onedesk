@@ -34,6 +34,7 @@ export { AppShell, TopBar, SearchTrigger, type AppShellProps, type TopBarProps, 
 export { Sidebar, NavGroup, NavItem, DragHandle, type SidebarProps, type NavGroupProps, type NavItemProps, type DragHandleProps } from "./components/sidebar";
 export { Page, PageHeader, PageBody, Stack, type PageProps, type PageHeaderProps, type PageBodyProps, type StackProps } from "./components/page";
 export { Section, type SectionProps } from "./components/section";
+export { SignInFrame, SignInCode, type SignInFrameProps } from "./components/sign-in-frame";
 export { Text, type TextProps } from "./components/text";
 export { CommandPalette, type CommandPaletteProps, type CommandGroup, type CommandItem } from "./components/command-palette";
 export { isOpenableUrl, normalizeLinkHref } from "./components/open-url";

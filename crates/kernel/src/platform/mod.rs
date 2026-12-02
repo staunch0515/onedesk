@@ -14,6 +14,10 @@
 //! | a process's start time | `proc_pidinfo` | none (no programs) | `/proc/<pid>/stat` |
 
 pub mod sys;
+// Stage 4.5 §6 (网-10): the key store of a multi-person host, an encrypted file (no system call; any Unix).
+pub mod file_store;
+// Stage 4.5 §7.2: Landlock on Linux (nothing elsewhere).
+pub mod confine;
 
 #[cfg(target_os = "macos")]
 mod macos;

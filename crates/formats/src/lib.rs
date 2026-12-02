@@ -19,6 +19,7 @@ pub mod envelope;
 pub mod error;
 pub mod identity;
 pub mod journal;
+pub mod keyfile;
 pub mod keys;
 pub mod package;
 pub mod plugin;

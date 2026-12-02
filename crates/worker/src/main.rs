@@ -34,6 +34,12 @@ struct Args {
     official: Option<String>,
     /// Stage 3: the official release place.
     official_listing: Option<String>,
+    /// Stage 4.5 §6: a multi-person host's person folder holding the key file; the vault key comes on stdin.
+    secret_file: Option<PathBuf>,
+    /// Stage 4.5 §7.2, §7.3: the host's policy.
+    policy: onedesk_kernel::HostPolicy,
+    trash_into: Option<PathBuf>,
+    confine: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -45,6 +51,10 @@ fn parse_args() -> Result<Args, String> {
     let mut identity = None;
     let mut official = None;
     let mut official_listing = None;
+    let mut secret_file = None;
+    let mut policy = onedesk_kernel::HostPolicy::default();
+    let mut trash_into = None;
+    let mut confine = None;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         if a == "--builtin" {
@@ -67,6 +77,26 @@ fn parse_args() -> Result<Args, String> {
             official_listing = Some(it.next().ok_or("--official-listing needs a value")?);
             continue;
         }
+        if a == "--secret-file" {
+            secret_file = Some(PathBuf::from(it.next().ok_or("--secret-file needs a value")?));
+            continue;
+        }
+        if a == "--no-process" {
+            policy.no_process = true;
+            continue;
+        }
+        if a == "--files-only" {
+            policy.files_only = Some(PathBuf::from(it.next().ok_or("--files-only needs a value")?));
+            continue;
+        }
+        if a == "--trash-into" {
+            trash_into = Some(PathBuf::from(it.next().ok_or("--trash-into needs a value")?));
+            continue;
+        }
+        if a == "--confine" {
+            confine = Some(PathBuf::from(it.next().ok_or("--confine needs a value")?));
+            continue;
+        }
         if a == "--official" {
             official = Some(it.next().ok_or("--official needs a value")?);
             continue;
@@ -80,8 +110,8 @@ fn parse_args() -> Result<Args, String> {
         *slot = Some(PathBuf::from(it.next().ok_or_else(|| format!("{a} needs a value"))?));
     }
     match (workspace, plugins, socket) {
-        (Some(workspace), Some(plugins), Some(socket)) => Ok(Args { workspace, plugins, socket, builtin, ai_client, identity, official, official_listing }),
-        _ => Err("usage: onedesk-worker --workspace <dir> --plugins <dir> --socket <path> [--builtin <id>@<version>]… [--ai-client <name>] [--identity <dir>] [--official <fingerprint>] [--official-listing <url>]".into()),
+        (Some(workspace), Some(plugins), Some(socket)) => Ok(Args { workspace, plugins, socket, builtin, ai_client, identity, official, official_listing, secret_file, policy, trash_into, confine }),
+        _ => Err("usage: onedesk-worker --workspace <dir> --plugins <dir> --socket <path> [--builtin <id>@<version>]… [--ai-client <name>] [--identity <dir>] [--official <fingerprint>] [--official-listing <url>] [--secret-file <dir>] [--no-process] [--files-only <dir>] [--trash-into <dir>] [--confine <dir>]".into()),
     }
 }
 
@@ -114,12 +144,33 @@ fn main() -> ExitCode {
         }
         default_hook(info);
     }));
+    // Stage 4.5 §6 (网-10): on a multi-person host the secrets are in the person's key file; the host writes the vault
+    // key (hex, one line) to stdin, so it is never in the arguments or the environment.
+    let secrets = match &args.secret_file {
+        Some(folder) => {
+            let mut line = String::new();
+            if std::io::stdin().read_line(&mut line).is_err() {
+                return fail("cannot read the vault key");
+            }
+            let Some(key) = onedesk_kernel::platform::file_store::Key32::from_hex(&line) else { return fail("bad vault key") };
+            line.replace_range(.., &"0".repeat(line.len()));
+            Some(onedesk_kernel::secrets::SecretStoreHandle(Arc::new(onedesk_kernel::platform::file_store::FileStore::new(folder, key))))
+        }
+        None => None,
+    };
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => return fail(format!("runtime: {e}")),
     };
     rt.block_on(async move {
         let mut cfg = KernelConfig { builtin: args.builtin.clone(), plugin_idle: plugin_idle(), ai_only: args.ai_client.clone(), identity_dir: args.identity.clone(), official: args.official.clone(), official_listing: args.official_listing.clone(), ..KernelConfig::default() };
+        if let Some(s) = secrets {
+            cfg.secrets = s;
+        }
+        cfg.policy = args.policy.clone();
+        if let Some(t) = &args.trash_into {
+            cfg.trash_dir = Some(t.clone());
+        }
         test_hooks(&mut cfg, |k| std::env::var(k).ok());
         // Round 9: listen before opening the workspace. With thousands of plugin packages opening
         // takes seconds; the main process may connect meanwhile (the connection waits in the
@@ -144,6 +195,14 @@ fn main() -> ExitCode {
         // Exactly one peer: stop listening for others.
         drop(listener);
         let _ = std::fs::remove_file(&args.socket);
+        // Stage 4.5 §7.2 (网-4): on a multi-person host, from here on this process (and every plugin in it) reaches only
+        // its person's folder. Before any plugin runs; the connection to the host is already open.
+        if let Some(dir) = &args.confine {
+            if let Err(e) = onedesk_kernel::platform::confine::confine(std::slice::from_ref(dir), &[]) {
+                return fail(format!("cannot shut the worker into {}: {e}", dir.display()));
+            }
+            confine_probe(dir, |k| std::env::var(k).ok());
+        }
         // D340: SIGTERM / SIGHUP end the programs it started before it exits.
         use tokio::signal::unix::{signal, SignalKind};
         let (Ok(mut term), Ok(mut hup)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup())) else {
@@ -173,6 +232,18 @@ fn test_hooks(cfg: &mut KernelConfig, var: impl Fn(&str) -> Option<String>) -> b
         cfg.opener = onedesk_kernel::Opener::log_to(std::path::PathBuf::from(log));
     }
     true
+}
+
+/// Stage 4.5 §16 (tests only, `ONEDESK_TEST_HOOKS=1`): after being shut in, tries to list
+/// `ONEDESK_TEST_CONFINE_PROBE` (another person's folder, say) the way escaped code would, and writes `denied` or
+/// `allowed` to `<own folder>/.tmp/confine-probe.txt`.
+fn confine_probe(own: &std::path::Path, var: impl Fn(&str) -> Option<String>) {
+    if var("ONEDESK_TEST_HOOKS").as_deref() != Some("1") {
+        return;
+    }
+    let Some(probe) = var("ONEDESK_TEST_CONFINE_PROBE").filter(|p| !p.is_empty()) else { return };
+    let seen = std::fs::read_dir(&probe).is_ok() || std::fs::read(std::path::Path::new(&probe).join("secrets.keys.json")).is_ok();
+    let _ = std::fs::write(own.join(".tmp").join("confine-probe.txt"), if seen { "allowed" } else { "denied" });
 }
 
 /// D365: `ONEDESK_PLUGIN_IDLE_MS` (tests and acceptance only; at least 1000) or the default.

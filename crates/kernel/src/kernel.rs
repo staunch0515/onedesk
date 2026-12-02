@@ -68,6 +68,19 @@ pub struct KernelConfig {
     /// Stage 3 (§8.6): the official release place (a URL of the folder holding `releases.json`). Plugins that may ask to
     /// import (`packages.import`) may reach its host; `host.listing.official()` gives it.
     pub official_listing: Option<String>,
+    /// Stage 4.5 §7.3 (网-4): what a multi-person host takes away. The desktop leaves it empty.
+    pub policy: HostPolicy,
+}
+
+/// Stage 4.5 §7.3: the host's policy, given to the worker at its start (not a Cargo feature: the same build serves a
+/// host that allows more).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HostPolicy {
+    /// `host.process` answers `unsupported`, as if the module were not there (§0.3).
+    pub no_process: bool,
+    /// The only folder `host.files` may use: the person's files folder, granted to every plugin that asks for files;
+    /// granting other folders is refused (§0.3).
+    pub files_only: Option<std::path::PathBuf>,
 }
 
 /// Round 17 (X18): what `files.open` (`reveal: false`) and `files.reveal` (`true`) call.
@@ -122,6 +135,7 @@ impl Default for KernelConfig {
             identity_dir: None,
             official: None,
             official_listing: None,
+            policy: HostPolicy::default(),
         }
     }
 }

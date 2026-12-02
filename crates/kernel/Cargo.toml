@@ -25,8 +25,6 @@ getrandom = "0.3"
 url = "2"
 # openat/renameat for writes pinned to an already-resolved folder (review #7)
 libc = "0.2"
-# host.network (D307): system TLS only (native-tls → Security.framework), no rustls/ring.
-reqwest = { version = "0.12", default-features = false, features = ["native-tls"], optional = true }
 # Round 8: the file body of transfer.upload (64 KB chunks), through `reqwest::Body::wrap`. Both are
 # already part of the build (reqwest / hyper use them): no new package in Cargo.lock.
 http-body = { version = "1", optional = true }
@@ -41,6 +39,19 @@ icu_locale_core = { version = "2", optional = true }
 # QuickJS's headers with Xcode's clang (`bindgen`). Only the iOS build has these build-time packages.
 [target.'cfg(target_os = "ios")'.dependencies]
 rquickjs = { workspace = true, features = ["bindgen"] }
+
+# host.network (D307): on Apple systems the system's TLS (native-tls → Security.framework). Elsewhere (Linux, the web
+# version's host) rustls with the `ring` back end and the system's root certificates (D538): OpenSSL does not
+# cross-build from a Mac and is one more system library to patch.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"], optional = true }
+
+[target.'cfg(not(any(target_os = "macos", target_os = "ios")))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"], optional = true }
+
+# Stage 4.5 §7.2 (D538): shutting a worker of a multi-person host into its person's folder (MIT/Apache-2.0).
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Keychain (D305): macOS native backend only.

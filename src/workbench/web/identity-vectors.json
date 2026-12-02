@@ -1,0 +1,33 @@
+{
+  "browser": {
+    "boxKey": "0707070707070707070707070707070707070707070707070707070707070707",
+    "challenge": "00112233445566778899aabbccddeeff",
+    "name": "Chrome",
+    "now": 1800000000000,
+    "origin": "https://desk.example",
+    "seed": "0909090909090909090909090909090909090909090909090909090909090909"
+  },
+  "rust": {
+    "card": "{\n  \"format\": 2,\n  \"signed\": \"{\\\"kind\\\":\\\"person\\\",\\\"name\\\":\\\"Ann\\\",\\\"org\\\":\\\"\\\",\\\"rootKey\\\":\\\"6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1\\\",\\\"fingerprint\\\":\\\"7599 776C 3085 E3F9 DA0D 1307 1EB0 B4AB\\\",\\\"serial\\\":3,\\\"updatedAt\\\":1700000000000,\\\"devices\\\":[{\\\"signed\\\":\\\"{\\\\\\\"root\\\\\\\":\\\\\\\"7599 776C 3085 E3F9 DA0D 1307 1EB0 B4AB\\\\\\\",\\\\\\\"rootKey\\\\\\\":\\\\\\\"6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1\\\\\\\",\\\\\\\"device\\\\\\\":\\\\\\\"7245 6720 4120 37A6 B339 F884 CE6D 91BB\\\\\\\",\\\\\\\"name\\\\\\\":\\\\\\\"Ann's Mac\\\\\\\",\\\\\\\"signKey\\\\\\\":\\\\\\\"8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17\\\\\\\",\\\\\\\"boxKey\\\\\\\":\\\\\\\"0808080808080808080808080808080808080808080808080808080808080808\\\\\\\",\\\\\\\"since\\\\\\\":1700000000000,\\\\\\\"issued\\\\\\\":1700000000000}\\\",\\\"signature\\\":\\\"81bf1e9e7b5652c027066c0aca0fd0890872bb2fedd95846c3bf7b3b127a772bf316c0355bc215abef50e7c3e47eaa4008450882bc5130d4a09669b9e3281d01\\\"}],\\\"revoked\\\":[],\\\"previous\\\":[]}\",\n  \"signature\": \"9cb8a6da834d70a555311f784135ce2b9fda3f2a07c9f006d2fe86ec2523257208c34593a8e7f0d2ccf2ab44ed39b0e5cd624e7ddebc79403b6b8dceaa22200e\"\n}",
+    "macCheckCode": "5P74-32X0-VX1Z",
+    "macDevice": "7245 6720 4120 37A6 B339 F884 CE6D 91BB",
+    "number": "ABCD2345",
+    "recovery": "0M2GN-A185W-0M2G7-A1851-0M2GB-A1858-0M2G5-A185H-0M2GX-A185X-0M2GA-A185N-0M2GT",
+    "rootFingerprint": "7599 776C 3085 E3F9 DA0D 1307 1EB0 B4AB",
+    "rootKey": "6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1",
+    "rootSeed": "0505050505050505050505050505050505050505050505050505050505050505"
+  },
+  "ts": {
+    "publicKey": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+    "device": "DBC2 9825 1C51 321B 7266 E78D 1C15 1C2B",
+    "checkCode": "E1F2-Z5QS-FMA9",
+    "macCheckCode": "5P74-32X0-VX1Z",
+    "pair": {
+      "signed": "{\"number\":\"ABCD2345\",\"name\":\"Chrome\",\"signKey\":\"fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618\",\"boxKey\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"at\":1800000000000}",
+      "signature": "ba1d510932713f69b42ca2289777602b64bbb0bf113190cfa4ff0f3bd1fdfe8848b1736e863fde686d484f7c09e4f3a92626757eda1c123676c35d9728652406"
+    },
+    "answer": "8e03923f50ec13179324e69daa6d8fbbf2982fe5f8672dc47adf655cd5d33d53b49e359f0196f7778bc8713fa18980e24347a850fd72f48e129d52415012f509",
+    "recoveredCard": "{\"format\":2,\"signed\":\"{\\\"kind\\\":\\\"person\\\",\\\"name\\\":\\\"Ann\\\",\\\"org\\\":\\\"\\\",\\\"rootKey\\\":\\\"6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1\\\",\\\"fingerprint\\\":\\\"7599 776C 3085 E3F9 DA0D 1307 1EB0 B4AB\\\",\\\"serial\\\":4,\\\"updatedAt\\\":1800000000000,\\\"devices\\\":[{\\\"signed\\\":\\\"{\\\\\\\"root\\\\\\\":\\\\\\\"7599 776C 3085 E3F9 DA0D 1307 1EB0 B4AB\\\\\\\",\\\\\\\"rootKey\\\\\\\":\\\\\\\"6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1\\\\\\\",\\\\\\\"device\\\\\\\":\\\\\\\"7245 6720 4120 37A6 B339 F884 CE6D 91BB\\\\\\\",\\\\\\\"name\\\\\\\":\\\\\\\"Ann's Mac\\\\\\\",\\\\\\\"signKey\\\\\\\":\\\\\\\"8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17\\\\\\\",\\\\\\\"boxKey\\\\\\\":\\\\\\\"0808080808080808080808080808080808080808080808080808080808080808\\\\\\\",\\\\\\\"since\\\\\\\":1700000000000,\\\\\\\"issued\\\\\\\":1700000000000}\\\",\\\"signature\\\":\\\"81bf1e9e7b5652c027066c0aca0fd0890872bb2fedd95846c3bf7b3b127a772bf316c0355bc215abef50e7c3e47eaa4008450882bc5130d4a09669b9e3281d01\\\"},{\\\"signed\\\":\\\"{\\\\\\\"root\\\\\\\":\\\\\\\"7599 776C 3085 E3F9 DA0D 1307 1EB0 B4AB\\\\\\\",\\\\\\\"rootKey\\\\\\\":\\\\\\\"6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1\\\\\\\",\\\\\\\"device\\\\\\\":\\\\\\\"DBC2 9825 1C51 321B 7266 E78D 1C15 1C2B\\\\\\\",\\\\\\\"name\\\\\\\":\\\\\\\"Chrome\\\\\\\",\\\\\\\"signKey\\\\\\\":\\\\\\\"fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618\\\\\\\",\\\\\\\"boxKey\\\\\\\":\\\\\\\"0707070707070707070707070707070707070707070707070707070707070707\\\\\\\",\\\\\\\"since\\\\\\\":1800000000000,\\\\\\\"issued\\\\\\\":1800000000000}\\\",\\\"signature\\\":\\\"5913dfecde4319534378a3aa9693e348a51070bc2cb3439951531d398a9bad7d36c558ea62d2d99f3f660058bb1e304dd8a312a9f7b47cc1fd753d8588c4de0c\\\"}],\\\"revoked\\\":[],\\\"previous\\\":[]}\",\"signature\":\"3cff4b0a867db3469e24ca6fac820cc241bd535988c5b68c4c1212e2771bd7e82a47fd7af282a5a4a4541f4997af97f5dd2ab58b093c89a4f2c356e45c72bd0a\"}",
+    "registrySignature": "dbc298251c51321b7266e78d1c151c2b 1800000000000 606d861314b53ee4cb402e5e616ff923ea2fa182aabfdb0db55f6864bb9eb22488e1d39b9cc0bea6f1716a3c789ceb9d191df5fbb9a4e07ad9630bf7290f8e09"
+  }
+}

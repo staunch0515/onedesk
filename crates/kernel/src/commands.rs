@@ -391,6 +391,9 @@ impl Inner {
     }
 
     pub async fn grant_folder(&self, p: PluginFolderParams) -> KResult<PluginGrants> {
+        if self.cfg.policy.files_only.is_some() {
+            return Err(crate::util::denied("hostPolicy"));
+        }
         let canon = self.grantable(&p.plugin, &p.path)?;
         self.set_grant(&p.plugin, canon, true).await?;
         self.grants_of(&p.plugin)

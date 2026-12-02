@@ -609,6 +609,8 @@ export default {
 | `writeBlob(blob, path)` | D487：把工作区里存着的一个文件（图片）写到授权文件夹 → `{ path }`。文件号必须被本插件自己的资源用到（有 `requires.contents` 时任何资源都可以）；不覆盖已有文件（`conflict/exists`）；`path` 没有扩展名时按图片类型补上（`.png`、`.jpg`、`.gif`、`.webp`）；事件处理函数里不能用 |
 | `addRoot()`、`replaceRoot(path)`、`removeRoot(path)` | 请用户选择/替换文件夹（系统对话框，用户的选择即同意）；结果稍后以插件事件和树刷新到达 |
 
+在网页版的多人主机上（阶段 4.5 §7.3，D557）：`roots()` 只有这个人的“文件”文件夹（不用授权就有）；`addRoot`、`replaceRoot`、`removeRoot` 和用户的“授权文件夹”都被拒绝（`denied/hostPolicy`）；`trash` 放进这个文件夹里的 `.deleted/`。插件不用为此分两种写法：照旧先看 `roots()`。
+
 **network**（需 `requires.network`）
 
 `request({ url, method?, headers?, body?, timeoutMs?, stream?, onChunk?, idleTimeoutMs?, maxBytes? })` → `{ status, headers, body, truncated }`。
@@ -621,6 +623,8 @@ export default {
 - 事件处理函数里不能联网（`notInRun`）。拒绝原因：`notRequested`、`hostNotAllowed`、`blockedByPolicy`、`localAddress`、`secretNotAllowed`、`badUrl`、`badMethod`、`timeout`。
 
 **process**（需 `requires.programs`）
+
+在网页版的多人主机上（阶段 4.5 §7.2，D557），主机缺省不让运行程序：`process.*` 和 `transfer.capture` 回 `unsupported`。管理员可以在主机配置里打开（`allowProcess`）。
 
 - `ready(name)` → `{ ready: true }` 或 `{ ready: false, reason }`。任何地方可用。
 - `run({ program, args?, env?, cwd?, stdin?, timeoutMs?, lines?, maxLines?, onOutput? })` → `{ code, signal, stdout, stderr, truncated, … }`。参数 ≤ 256 个、总长 ≤ 256 KB；环境变量不得是 `DYLD_*`/`LD_*`；stdin ≤ 8 MB；输出各 ≤ 8 MB；默认时限 60 秒，最长 2 小时；同时最多 4 个。`onOutput(chunk)` 逐块交回输出。等待程序的时间不计入动作的时间预算。

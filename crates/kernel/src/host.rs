@@ -227,6 +227,10 @@ impl Inner {
             "network" if op == "output" => self.stream_poll(plugin, info, &args).await,
             "network" if op == "stop" => self.stream_stop(plugin, info, &args),
             "interfaces" => self.host_interfaces(plugin, info, op, &args).await,
+            // Stage 4.5 §7.2: a multi-person host runs no programs (`transfer.capture` runs one too); it answers as
+            // if the module were not there.
+            "process" if self.cfg.policy.no_process => Err(err_p(ErrorCode::Unsupported, &[("method", method)])),
+            "transfer" if self.cfg.policy.no_process && op == "capture" => Err(err_p(ErrorCode::Unsupported, &[("method", method)])),
             #[cfg(feature = "process")]
             "process" => self.host_process(plugin, info, op, &args).await,
             #[cfg(feature = "network")]
@@ -581,6 +585,11 @@ impl Inner {
     /* ---------------------------------------------------------------- files */
 
     pub fn folder_grants(&self, plugin: &str) -> KResult<Vec<String>> {
+        // Stage 4.5 §7.3: on a multi-person host the person's files folder is the one granted folder.
+        if let Some(only) = &self.cfg.policy.files_only {
+            let wants = self.registry.plugin(plugin).is_some_and(|p| p.manifest.requires.files);
+            return Ok(if wants { vec![only.display().to_string()] } else { vec![] });
+        }
         let row = self.read(|c| store::plugin_state(c, plugin))?;
         Ok(row
             .and_then(|r| r.body.get(crate::kernel::GRANTS_KEY).cloned())
@@ -753,6 +762,9 @@ impl Inner {
         };
         let actor = plugin.actor();
         match op {
+            "addRoot" | "replaceRoot" | "removeRoot" if self.cfg.policy.files_only.is_some() => {
+                return Err(denied("hostPolicy"));
+            }
             "addRoot" | "replaceRoot" => {
                 if !plugin.manifest.requires.files {
                     return Err(denied("notRequested"));

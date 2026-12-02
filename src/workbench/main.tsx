@@ -6,6 +6,7 @@
  * This file is the only place that names the mock and the connection (week1-protocol §2):
  *   - inside the Tauri window: the kernel through the main process (mixed with demo data, D265);
  *   - `?kernel=ws://127.0.0.1:<port>&token=<token>`: the same, through `onedesk-devhost`;
+ *   - served by the web version's host (`onedesk-server`, stage 4.5 §8.3): its sign-in page first, then its `/ws`;
  *   - neither: pure demo data (the look reference; `e2e/workbench.spec.ts` runs this).
  * If a connection was asked for and fails, the interface falls back to demo data and says so.
  */
@@ -16,17 +17,44 @@ import { App, readSettings } from "./app";
 import type { ProtocolClient } from "./protocol";
 import { createMixedClient } from "./protocol/mixed-client";
 import { createMockClient } from "./protocol/mock";
-import { connectKernel } from "./protocol/real";
+import { connectKernel, isTauri } from "./protocol/real";
 import { openStartupPage } from "./state/startup";
 import { createStore, type LayoutState } from "./state/store";
+import { SignInRoot } from "./web/sign-in";
+import { blockSwipeNavigation, hostInfo, session, setWebHost, webSocketBase, type HostInfo } from "./web/web-host";
+
+/** The sign-in page until this browser has a session on the host. */
+function signIn(host: HostInfo): Promise<void> {
+  return new Promise((resolve) => {
+    const root = createRoot(document.getElementById("root")!);
+    root.render(
+      <StrictMode>
+        <SignInRoot
+          host={host}
+          onSignedIn={() => {
+            root.unmount();
+            resolve();
+          }}
+        />
+      </StrictMode>,
+    );
+  });
+}
 
 async function start() {
   const query = new URLSearchParams(window.location.search);
   const reset = query.has("reset");
+  // A long sideways trackpad swipe must not take the page back (Chromium on Linux; stage 4.5 §8.3).
+  blockSwipeNavigation();
+  // Served by a host: sign in first; a session that ends later (signed out, revoked, idle) brings the sign-in back.
+  const host = !isTauri() && !query.get("kernel") ? await hostInfo() : null;
+  setWebHost(host);
+  if (host && !(await session())) await signIn(host);
+  const web = host ? { base: webSocketBase(), onLost: () => void session().then((s) => s || window.location.reload()) } : undefined;
   let client: ProtocolClient;
   let startupError: string | undefined;
   try {
-    const kernel = await connectKernel(query, () => query.get("lang") ?? document.documentElement.lang ?? "en-US");
+    const kernel = await connectKernel(query, () => query.get("lang") ?? document.documentElement.lang ?? "en-US", web);
     client = kernel ? createMixedClient(kernel, createMockClient({ fresh: reset, quiet: true })) : createMockClient({ fresh: reset, quiet: query.has("quiet") });
   } catch (error) {
     startupError = error instanceof Error ? error.message : String(error);

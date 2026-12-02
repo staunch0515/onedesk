@@ -1,0 +1,46 @@
+/* The web version's sign-in page (stage 4.5 §8.3): one column in the middle of the window, scrolling inside. */
+.od-sign-in {
+  position: fixed;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-app);
+  color: var(--fg-default);
+}
+
+.od-sign-in__column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: var(--sign-in-width);
+  margin: 0 auto;
+  padding: var(--space-16) var(--space-4) var(--space-10);
+}
+
+.od-sign-in__title {
+  font-size: var(--text-xl);
+  line-height: var(--leading-xl);
+  font-weight: var(--weight-semibold);
+}
+
+.od-sign-in__lead {
+  color: var(--fg-muted);
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+}
+
+.od-sign-in__code {
+  font-size: var(--text-xl);
+  line-height: var(--leading-xl);
+  text-align: center;
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.od-sign-in__foot {
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}

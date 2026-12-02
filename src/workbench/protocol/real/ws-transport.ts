@@ -2,10 +2,14 @@ import type { EventMessage, Response } from "../generated";
 import { KernelError, toKernelError } from "../errors";
 import type { Transport } from "./transport";
 
-/** Browser against `onedesk-devhost` (D266): `?kernel=ws://127.0.0.1:<port>&token=<token>`. */
-export function createWsTransport(base: string, token: string, client: string, workspace?: string | null): Promise<Transport> {
+/**
+ * Browser against `onedesk-devhost` (D266): `?kernel=ws://127.0.0.1:<port>&token=<token>`; or against the web version's
+ * host (stage 4.5 §8.3): its same-origin `/ws`, no token (the session cookie goes with it). `onLost`: called each time
+ * an open connection closes (the web version checks whether the session ended).
+ */
+export function createWsTransport(base: string, token: string | null, client: string, workspace?: string | null, onLost?: () => void): Promise<Transport> {
   // `workspace`: this tab was opened for a workspace ("new window", D403); the main process binds the connection to it.
-  const url = `${base}${base.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}&client=${encodeURIComponent(client)}${workspace ? `&workspace=${encodeURIComponent(workspace)}` : ""}`;
+  const url = `${base}${base.includes("?") ? "&" : "?"}${token === null ? "" : `token=${encodeURIComponent(token)}&`}client=${encodeURIComponent(client)}${workspace ? `&workspace=${encodeURIComponent(workspace)}` : ""}`;
   let socket: WebSocket;
   let nextId = 1;
   let closed = false;
@@ -47,6 +51,7 @@ export function createWsTransport(base: string, token: string, client: string, w
         failPending();
         if (closed || first) return;
         emit("connection", "lost");
+        onLost?.();
         retry += 1;
         setTimeout(() => void open(false).catch(() => undefined), Math.min(500 * retry, 5000));
       };

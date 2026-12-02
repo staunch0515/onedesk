@@ -33,6 +33,7 @@ pub mod official;
 pub mod open_link;
 pub mod plugins;
 pub mod publishers;
+pub mod server;
 pub mod sign;
 pub mod socket_path;
 pub mod unpack;
@@ -64,6 +65,18 @@ pub struct HostConfig {
     pub official: Option<String>,
     /// Stage 2 (§8.6): the identity registry's address. `None`: the one in the app settings, else the default.
     pub registry: Option<String>,
+}
+
+/// What a multi-person host (`onedesk-server`, stage 4.5) adds to every worker it starts; the desktop leaves it empty.
+#[derive(Debug, Clone, Default)]
+pub struct WorkerExtras {
+    /// The person's folder holding the key file and the vault key that opens it (§6): the worker gets the folder as
+    /// `--secret-file` and the key on stdin, never in its arguments or environment.
+    pub vault: Option<(PathBuf, onedesk_kernel::platform::file_store::Key32)>,
+    /// More arguments for the worker (the host's policy, §7.2, §7.3).
+    pub args: Vec<String>,
+    /// More environment for the worker (`TMPDIR` inside the person's folder).
+    pub env: Vec<(String, String)>,
 }
 
 /// An event of one worker (or of the main process) with the workspace it belongs to; `workspace: None` goes to everyone.
@@ -243,12 +256,29 @@ async fn spawn_worker_once(cfg: &HostConfig, shared: &Shared) -> Result<Started,
     if let Some(l) = official::listing(cfg.official.as_deref()) {
         command.arg("--official-listing").arg(l);
     }
+    let extras = shared.extras.clone();
+    if let Some((folder, _)) = &extras.vault {
+        command.arg("--secret-file").arg(folder);
+    }
+    command.args(&extras.args);
+    command.envs(extras.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(if extras.vault.is_some() { Stdio::piped() } else { Stdio::null() })
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| HostError(format!("cannot start worker {}: {e}", cfg.worker_bin.display())))?;
+    if let (Some((_, key)), Some(mut stdin)) = (&extras.vault, child.stdin.take()) {
+        let mut line = key.to_hex();
+        line.push('\n');
+        let wrote = stdin.write_all(line.as_bytes()).await;
+        line.replace_range(.., &"0".repeat(line.len()));
+        drop(stdin);
+        if let Err(e) = wrote {
+            let _ = child.start_kill();
+            return Err(HostError(format!("cannot hand the vault key to the worker: {e}")));
+        }
+    }
     // The worker's own words go on to our stderr; the last of them explain a start that failed (for example why the database could not be opened).
     let tail = Arc::new(Mutex::new(String::new()));
     if let Some(stderr) = child.stderr.take() {
@@ -326,6 +356,7 @@ struct Shared {
     hello: Mutex<Value>,
     /// `<id>@<version>` of the built-in plugins this process copied (D313); the worker may auto-confirm only these.
     builtin: Arc<Mutex<Vec<String>>>,
+    extras: Arc<WorkerExtras>,
     current: watch::Sender<Option<Arc<Conn>>>,
     shutdown: watch::Sender<bool>,
 }
@@ -443,6 +474,7 @@ pub struct Host {
     /// a switch's worker start and its binding.
     ops: tokio::sync::Mutex<()>,
     secrets: SecretStoreHandle,
+    extras: Arc<WorkerExtras>,
     /// Stage 2: this device's login waiting for another device (identity number, since when).
     login: Mutex<Option<(String, i64)>>,
     /// Stage 2: login requests already announced.
@@ -453,6 +485,12 @@ impl Host {
     /// Prepares the data directory, copies built-in plugins,
     /// starts the worker of the most recently opened workspace and says hello.
     pub async fn start(cfg: HostConfig) -> Result<Arc<Host>, HostError> {
+        Self::start_with(cfg, WorkerExtras::default()).await
+    }
+
+    /// `start` for a multi-person host (stage 4.5): every worker gets `extras`; with a vault, the host's own secrets
+    /// (removed with a workspace) are the person's key file too.
+    pub async fn start_with(cfg: HostConfig, extras: WorkerExtras) -> Result<Arc<Host>, HostError> {
         std::fs::create_dir_all(&cfg.data_dir).map_err(|e| HostError(format!("data dir: {e}")))?;
         workspaces::rename_old_default(&cfg.data_dir);
         let first = match workspaces::sorted(workspaces::scan(&cfg.data_dir)).into_iter().next() {
@@ -475,7 +513,11 @@ impl Host {
         }
         refresh_index(&plugin_root, &builtin);
         let (events, _) = broadcast::channel(1024);
-        let secrets = cfg.secrets.clone().unwrap_or_else(SecretStoreHandle::from_env);
+        let secrets = match (&cfg.secrets, &extras.vault) {
+            (Some(s), _) => s.clone(),
+            (None, Some((folder, key))) => SecretStoreHandle(Arc::new(onedesk_kernel::platform::file_store::FileStore::new(folder, key.clone()))),
+            (None, None) => SecretStoreHandle::from_env(),
+        };
         let host = Arc::new(Host {
             data_dir: cfg.data_dir.clone(),
             cfg,
@@ -488,6 +530,7 @@ impl Host {
             active: Mutex::new(first.clone()),
             ops: tokio::sync::Mutex::new(()),
             secrets,
+            extras: Arc::new(extras),
             login: Mutex::new(None),
             login_seen: Mutex::new(Default::default()),
         });
@@ -560,6 +603,7 @@ impl Host {
             events: self.events.clone(),
             hello: Mutex::new(Value::Null),
             builtin: self.builtin.clone(),
+            extras: self.extras.clone(),
             current: watch::channel(None).0,
             shutdown: watch::channel(false).0,
         });

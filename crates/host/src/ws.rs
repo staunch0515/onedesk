@@ -87,6 +87,27 @@ async fn connection(host: Arc<Host>, stream: TcpStream, token: String, anon: u64
         // An unknown id leaves the tab on the default workspace; the interface then shows that one.
         let _ = host.bind_client(&client, id).await;
     }
+    pump(host, ws, client).await;
+    Ok(())
+}
+
+/// Carries one WebSocket connection: requests to the host as `client`, the events it may see back. Returns when the
+/// connection closes; the client is unbound then (its workspace's worker stops if nobody else uses it). The web
+/// version's host program (stage 4.5) uses the same pump behind its own login.
+pub async fn pump<S>(host: Arc<Host>, ws: tokio_tungstenite::WebSocketStream<S>, client: String)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (_keep, stop) = tokio::sync::watch::channel(false);
+    pump_until(host, ws, client, stop).await
+}
+
+/// `pump`, ending as well when `stop` turns true (the web host: the session was logged out, went idle, or its
+/// browser was revoked).
+pub async fn pump_until<S>(host: Arc<Host>, ws: tokio_tungstenite::WebSocketStream<S>, client: String, mut stop: tokio::sync::watch::Receiver<bool>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let (mut sink, mut source) = ws.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
@@ -111,7 +132,22 @@ async fn connection(host: Arc<Host>, stream: TcpStream, token: String, anon: u64
             }
         }
     });
-    while let Some(Ok(msg)) = source.next().await {
+    loop {
+        if *stop.borrow() {
+            break;
+        }
+        let msg = tokio::select! {
+            m = source.next() => match m {
+                Some(Ok(m)) => m,
+                _ => break,
+            },
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() {
+                    break;
+                }
+                continue;
+            }
+        };
         let Message::Text(text) = msg else {
             if matches!(msg, Message::Close(_)) {
                 break;
@@ -132,7 +168,6 @@ async fn connection(host: Arc<Host>, stream: TcpStream, token: String, anon: u64
     writer.abort();
     // The tab is gone: its workspace's worker stops if nobody else uses it.
     host.unbind_client(&client).await;
-    Ok(())
 }
 
 #[cfg(test)]

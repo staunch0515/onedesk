@@ -256,9 +256,12 @@ fn put_card(state: &State, n: &str, path: &str, sig: Option<&str>, body: &[u8]) 
     let number = number_of(n)?;
     let new = read_card(body)?;
     let old = stored(state, &number)?.ok_or_else(|| refuse(StatusCode::NOT_FOUND, "unknownNumber"))?;
-    // Signed by a device of the stored card, or (a key change) of the new one.
+    // Signed by a device of the stored card, or of the new one when the new one is the same root's or a key change
+    // from it: the root signed the new card and every device on it, so its devices speak for it. A device added
+    // without another device of the person at hand (a browser that used the recovery card, stage 4.5 §8.2) brings
+    // its card in this way.
     if check_sig(state, &old, "PUT", path, sig, body).is_err() {
-        if new.root == old.root || !new.is_or_was(&old.root) {
+        if !new.is_or_was(&old.root) {
             return Err(refuse(StatusCode::FORBIDDEN, "denied"));
         }
         check_sig(state, &new, "PUT", path, sig, body)?;
