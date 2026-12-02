@@ -11,4 +11,10 @@ client?: string,
  * Round 19: `ai:<client name>` when the request comes from an AI client. Set by the main
  * process or the MCP program, never trusted from a window.
  */
-actor?: string, };
+actor?: string, 
+/**
+ * Stage 4.5 §11.1 (D562): the address of the browser this request came from, as the multi-person host saw it.
+ * Set by the main process only (a window cannot set it); the kernel puts it in `X-Forwarded-For` when a plugin
+ * asks for the real address.
+ */
+address?: string, };

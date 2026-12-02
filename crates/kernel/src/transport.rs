@@ -54,6 +54,9 @@ impl Session {
 
     async fn run(&self, r: Request) -> String {
         let hello = r.method == method::HELLO;
+        if let (Some(c), Some(a)) = (&r.client, &r.address) {
+            self.kernel.note_address(c, a);
+        }
         let res = self.kernel.request_as(r.actor.as_deref(), r.client, &r.method, r.params).await;
         if hello && res.is_ok() {
             self.greeted.store(true, Ordering::SeqCst);

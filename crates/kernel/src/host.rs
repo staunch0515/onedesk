@@ -218,9 +218,19 @@ impl Inner {
             #[cfg(feature = "files")]
             "files" => self.host_files(plugin, op, &args).await,
             "ui" if op == "openExternal" => self.host_open_external(plugin, info, &args).await,
+            // Stage 4.5b (D562): a question to the person in a run; secret answers stay in the run.
+            #[cfg(feature = "network")]
+            "ui" if op == "ask" => self.host_ask(info, &args).await,
             "ui" => self.host_ui(info, op, &args),
             // D336: an event handler does what a page handler does, but no network and no programs.
             "network" if op == "request" && info.event => Err(denied("notInRun")),
+            // Stage 4.5b (D562): external sessions and signing in through the other system's page.
+            #[cfg(feature = "network")]
+            "network" if op == "hasSession" => self.host_has_session(plugin, &args),
+            #[cfg(feature = "network")]
+            "network" if op == "endSession" && !info.event && !info.ai => self.host_end_session(plugin, info, &args).await,
+            #[cfg(feature = "network")]
+            "network" if op == "oauth" && !info.event => self.host_oauth(plugin, info, &args).await,
             #[cfg(feature = "network")]
             "network" if op == "request" => self.host_network(plugin, info, &args).await,
             // Round 18 (X16): the pump of `onChunk` (a run only; an event handler has no run).

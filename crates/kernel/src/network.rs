@@ -35,7 +35,8 @@ pub const ALLOW_PARAM: &str = crate::policy::NETWORK_ALLOW;
 /// D316: the methods a plugin may use.
 pub const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "PROPFIND", "MKCOL"];
 /// D316: connection-level headers the host sets, never the plugin.
-const FORBIDDEN_HEADERS: &[&str] = &["host", "content-length", "transfer-encoding", "connection"];
+/// Stage 4.5 §11.1: `x-forwarded-for` is the host's to write (the browser's real address), never a plugin's.
+const FORBIDDEN_HEADERS: &[&str] = &["host", "content-length", "transfer-encoding", "connection", "x-forwarded-for"];
 /// D316: dropped on a redirect to another host (with headers that carried a substituted secret).
 const CREDENTIAL_HEADERS: &[&str] = &["authorization", "cookie", "proxy-authorization"];
 
@@ -105,6 +106,9 @@ pub(crate) struct Request<'a> {
     pub deadline: tokio::time::Instant,
     /// A file sent as the request body (`transfer.upload`), instead of the options' `body`.
     pub file: Option<FileBody>,
+    /// Stage 4.5 §11 (D562): headers the host adds — `Idempotency-Key`, `X-Forwarded-For`; they replace a plugin's
+    /// header of the same name.
+    pub added: Vec<(String, String)>,
 }
 
 /// A file sent as a request body in chunks of at most `CHUNK` bytes, counting what went out.
@@ -173,12 +177,16 @@ pub(crate) struct Sent {
 
 impl Sent {
     pub fn headers(&self) -> Map<String, Value> {
-        let mut out = Map::new();
-        for (k, v) in self.resp.headers() {
-            out.insert(k.as_str().to_string(), json!(String::from_utf8_lossy(v.as_bytes())));
-        }
-        out
+        headers_of(&self.resp)
     }
+}
+
+fn headers_of(resp: &reqwest::Response) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (k, v) in resp.headers() {
+        out.insert(k.as_str().to_string(), json!(String::from_utf8_lossy(v.as_bytes())));
+    }
+    out
 }
 
 /// An error while reading a response body: the client's own time limit is `invalid/timeout` too.
@@ -483,28 +491,53 @@ impl Inner {
             }
         }
         let _close = CloseOnDrop(sink.clone());
-        let sent = self.http_open(p, info, o, Request { default_method: "GET", methods: METHODS, deadline, file: None }).await?;
-        let (status, out_headers) = (sent.resp.status().as_u16(), sent.headers());
+        // Stage 4.5b (D562): a token is taken from, and a second verification read in, a whole answer only.
+        if stream && (o.contains_key("captureSession") || o.contains_key("stepUp")) {
+            return Err(invalid("notWithStream"));
+        }
+        // §11.2: one key for every try of this operation, the one after a second verification too.
+        let key = (o.get("idempotent").and_then(Value::as_bool) == Some(true)).then(new_id);
+        let added = self.added_headers(info, o, key.as_deref());
+        let Sent { resp, mut host, mut method, mut url, mut used } = self.http_open_retrying(p, info, o, deadline, &added).await?;
+        let (mut status, mut out_headers, mut raw_headers) = (resp.status().as_u16(), headers_of(&resp), resp.headers().clone());
         let mut streamed = None;
         // Review #13: what is scrubbed — the secrets as sent and in their usual encodings.
-        let scrub_values = crate::secrets::with_variants(&sent.used);
-        let (bytes, truncated) = if stream {
+        let scrub_values = crate::secrets::with_variants(&used);
+        let (mut bytes, mut truncated) = if stream {
             let idle = Duration::from_millis(o.get("idleTimeoutMs").and_then(Value::as_u64).unwrap_or(DEFAULT_IDLE_MS).clamp(1, MAX_IDLE_MS));
             let max_bytes = o.get("maxBytes").and_then(Value::as_u64).map_or(STREAM_DEFAULT_BYTES, |m| (m as usize).clamp(1, STREAM_MAX_BYTES));
-            let r = read_stream_body(sent.resp, deadline, idle, max_bytes, sink, &scrub_values).await?;
+            let r = read_stream_body(resp, deadline, idle, max_bytes, sink, &scrub_values).await?;
             streamed = Some(r.total);
             (r.head.into_bytes(), r.truncated)
         } else {
-            read_text_body(sent.resp, deadline).await?
+            read_text_body(resp, deadline).await?
         };
-        let url = &sent.url;
-        let mut summary = json!({ "method": sent.method, "pathLength": url.path().len() + url.query().map_or(0, |q| q.len() + 1), "status": status });
+        // §10.4: the other side wants a second verification — do it, then this request again.
+        let mut stepped = false;
+        if let Some(su) = o.get("stepUp").filter(|su| Self::step_up_needed(su, status, &bytes)) {
+            used.extend(self.step_up(p, info, su, deadline).await?);
+            let again = self.http_open_retrying(p, info, o, deadline, &added).await?;
+            (status, out_headers, raw_headers) = (again.resp.status().as_u16(), headers_of(&again.resp), again.resp.headers().clone());
+            (host, method, url) = (again.host, again.method, again.url);
+            used.extend(again.used);
+            (bytes, truncated) = read_text_body(again.resp, deadline).await?;
+            stepped = true;
+        }
+        // §10.1: the token goes into the host's keeping; the plugin sees `***` where it was.
+        let mut session = None;
+        if let Some(cs) = o.get("captureSession").filter(|_| (200..300).contains(&status)) {
+            session = Some(self.capture_session(p, cs, &raw_headers, &bytes, &mut used)?);
+        }
+        let mut summary = json!({ "method": method, "pathLength": url.path().len() + url.query().map_or(0, |q| q.len() + 1), "status": status });
         if stream {
             summary["stream"] = json!(true);
         }
+        if stepped {
+            summary["stepUp"] = json!(true);
+        }
         let _ = self
             .pipeline
-            .execute(p.actor(), Command::CountedAudit { run: info.run_id.clone(), op: "network.request".into(), object: sent.host, summary, failed: status >= 400, error: None })
+            .execute(p.actor(), Command::CountedAudit { run: info.run_id.clone(), op: "network.request".into(), object: host, summary, failed: status >= 400, error: None })
             .await;
         self.emit(onedesk_protocol::topic2::AUDIT, None, None);
         let mut out = json!({
@@ -513,6 +546,12 @@ impl Inner {
             "body": String::from_utf8_lossy(&bytes),
             "truncated": truncated,
         });
+        if stepped {
+            out["steppedUp"] = json!(true);
+        }
+        if let Some((name, captured)) = session {
+            out["session"] = json!({ "name": name, "captured": captured });
+        }
         if let Some(total) = streamed {
             // X16: the body went to `onChunk`; an error response keeps its first 8 KB here.
             let kept = if (200..300).contains(&status) { String::new() } else { String::from_utf8_lossy(&bytes).into_owned() };
@@ -521,8 +560,8 @@ impl Inner {
             out["bytes"] = json!(total);
             out["streamed"] = json!(true);
         }
-        // §7.5: the original value of a substituted secret never reaches the plugin.
-        crate::secrets::scrub(&mut out, &scrub_values);
+        // §7.5: the original value of a substituted secret (and a captured token) never reaches the plugin.
+        crate::secrets::scrub(&mut out, &crate::secrets::with_variants(&used));
         Ok(out)
     }
 
@@ -543,7 +582,12 @@ impl Inner {
         let deadline = r.deadline;
         let allowed_secrets = self.plugin_secret_names(p, info.resource_id.as_deref())?;
         let mut used = Vec::new();
-        let url_text = self.substitute(p, raw_url, &allowed_secrets, &mut used)?;
+        // Secrets first, then the external sessions and the values typed for this run (stage 4.5b).
+        let sub = |t: &str, used: &mut Vec<String>| -> KResult<String> {
+            let t = self.substitute(p, t, &allowed_secrets, used)?;
+            self.substitute_ext(p, info, &t, used)
+        };
+        let url_text = sub(raw_url, &mut used)?;
         // (name, value, carries a substituted secret)
         let mut headers: Vec<(String, String, bool)> = Vec::new();
         if let Some(h) = o.get("headers").and_then(Value::as_object) {
@@ -552,15 +596,19 @@ impl Inner {
                     return Err(err_p(ErrorCode::Invalid, &[("reason", "forbiddenHeader"), ("header", k)]));
                 }
                 let v = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
-                let secret = !crate::secrets::references(&v).is_empty();
-                headers.push((k.clone(), self.substitute(p, &v, &allowed_secrets, &mut used)?, secret));
+                let secret = !crate::secrets::references(&v).is_empty() || crate::ext_session::has_tokens(&v);
+                headers.push((k.clone(), sub(&v, &mut used)?, secret));
             }
+        }
+        for (k, v) in &r.added {
+            headers.retain(|(h, _, _)| !h.eq_ignore_ascii_case(k));
+            headers.push((k.clone(), v.clone(), true));
         }
         let mut body = match o.get("body") {
             _ if r.file.is_some() => None,
             None | Some(Value::Null) => None,
-            Some(Value::String(s)) => Some(self.substitute(p, s, &allowed_secrets, &mut used)?),
-            Some(other) => Some(self.substitute(p, &other.to_string(), &allowed_secrets, &mut used)?),
+            Some(Value::String(s)) => Some(sub(s, &mut used)?),
+            Some(other) => Some(sub(&other.to_string(), &mut used)?),
         };
         let mut file = r.file;
         let granted = self.granted_hosts(p)?;

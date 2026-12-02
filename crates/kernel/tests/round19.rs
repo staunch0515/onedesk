@@ -355,7 +355,7 @@ async fn the_tools_are_the_ais_alone_and_the_envelope_is_checked() {
     assert_eq!(code(&e), "denied/aiOnly");
     // `actor` that is not an AI is not a way to be the user.
     let id = 9_000;
-    let req = onedesk_protocol::Request { id, method: "resource.delete".into(), params: json!({ "id": "x" }), client: None, actor: Some("user".into()) };
+    let req = onedesk_protocol::Request { id, method: "resource.delete".into(), params: json!({ "id": "x" }), client: None, actor: Some("user".into()), address: None };
     let r = c.raw(serde_json::to_string(&req).unwrap(), id).await;
     assert_eq!(r.error.unwrap().code, onedesk_protocol::ErrorCode::InvalidParams);
     // A status any actor may read.

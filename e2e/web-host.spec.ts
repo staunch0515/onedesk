@@ -141,6 +141,20 @@ test("the computer approves this browser; it signs in by itself after that", asy
   await expect(page.getByRole("button", { name: "Create" })).toHaveCount(0);
   await shot(page, "3b-this-browser");
 
+  // §8.4: the host becomes one more device of Ann's, approved on her computer, to sign for her.
+  await expect(page.getByRole("heading", { name: "This host signs for you" })).toBeVisible();
+  await page.getByRole("button", { name: "Ask my computer to approve this host" }).click();
+  const hostCheck = page.getByText(/^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+  await expect(hostCheck).toBeVisible({ timeout: 20_000 });
+  await shot(page, "3c-host-device-waiting");
+  await approveOnComputer(page, (await hostCheck.textContent())!.trim());
+  await expect(page.getByText("Host: Team desk")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/signs only while you are signed in here/)).toBeVisible();
+  await shot(page, "3d-host-device");
+  // On her computer it is one of her devices, named for the host.
+  const devices = (await rpc<{ person: { devices?: Array<{ name: string }> } }>(page, computer, "app.identity", {})).person.devices ?? [];
+  expect(devices.map((d) => d.name)).toContain("Host: Team desk");
+
   // A sideways swipe does not take the page away.
   await page.mouse.move(640, 400);
   await page.mouse.wheel(-2000, 0);

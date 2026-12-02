@@ -81,6 +81,9 @@ pub struct HostPolicy {
     /// The only folder `host.files` may use: the person's files folder, granted to every plugin that asks for files;
     /// granting other folders is refused (§0.3).
     pub files_only: Option<std::path::PathBuf>,
+    /// Stage 4.5 §10.2 (D562): the host's address an external system sends the browser back to after its own sign-in
+    /// page (`https://desk…/oauth/callback`). Without one, `network.oauth` is unsupported.
+    pub oauth_callback: Option<String>,
 }
 
 /// Round 17 (X18): what `files.open` (`reveal: false`) and `files.reveal` (`true`) call.
@@ -220,6 +223,9 @@ pub(crate) struct Inner {
     pub(crate) embed_cache: Mutex<crate::embed::EmbedCache>,
     /// Stage 2: a seed waiting for its recovery code to be copied (an upgrade's key, a new root).
     pub(crate) pending: Mutex<crate::person_rpc::Pending>,
+    /// Stage 4.5b (D562): external sessions, questions to the person, sign-ins waiting for the browser.
+    #[cfg(feature = "network")]
+    pub(crate) ext: crate::ext_session::State,
 }
 
 pub(crate) fn parse<T: DeserializeOwned>(v: Value) -> KResult<T> {
@@ -324,6 +330,8 @@ impl Kernel {
             blob_pending: Default::default(),
             embed_cache: Default::default(),
             pending: Default::default(),
+            #[cfg(feature = "network")]
+            ext: Default::default(),
         });
         // Round 13 (D400): a new workspace copies the settings it was created with, once.
         let init = inner.read(|c| Ok(crate::workspace_settings::take_init_settings(&inner.ws.dir, c))).ok().flatten();
@@ -437,6 +445,20 @@ impl Kernel {
     #[doc(hidden)]
     pub async fn execute_for_test(&self, actor: Actor, cmd: Command) -> KResult<Outcome> {
         self.inner.execute(actor, cmd).await
+    }
+
+    /// Stage 4.5 §11.1: the main process says which browser `client` is (the multi-person host).
+    pub fn note_address(&self, client: &str, address: &str) {
+        #[cfg(feature = "network")]
+        self.inner.note_address(client, address);
+        let _ = (client, address);
+    }
+
+    /// Stage 4.5 §10.1: before stopping, external sessions kept in memory are signed out at the other side and
+    /// forgotten (bounded by a couple of seconds).
+    pub async fn end_sessions(&self) {
+        #[cfg(feature = "network")]
+        self.inner.end_sessions().await;
     }
 
     /// Finishes queued writes and stops the writer thread; drops every plugin runtime.

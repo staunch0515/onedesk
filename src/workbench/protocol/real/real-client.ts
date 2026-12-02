@@ -263,6 +263,7 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       listFor: (resourceId) => call<Run[]>("run.listFor", { id: resourceId }),
       tasks: () => call<Run[]>("run.tasks"),
       clearFinished: async () => void (await call("run.clearFinished")),
+      answer: async (ask, values) => void (await call("run.answer", compact({ ask, values }))),
       render: (id, tabId) => call<ViewNode[]>("run.render", compact({ id, tabId, locale: locale?.() })),
       setKept: async (id, kept, name) => void (await call("run.setKept", compact({ id, kept, name }))),
       rows: (id, offset, limit) => call<{ rows: Array<Array<string | number | null>>; total: number }>("run.rows", { id, offset, limit }),

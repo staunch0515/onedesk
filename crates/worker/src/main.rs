@@ -89,6 +89,10 @@ fn parse_args() -> Result<Args, String> {
             policy.files_only = Some(PathBuf::from(it.next().ok_or("--files-only needs a value")?));
             continue;
         }
+        if a == "--oauth-callback" {
+            policy.oauth_callback = Some(it.next().ok_or("--oauth-callback needs a value")?);
+            continue;
+        }
         if a == "--trash-into" {
             trash_into = Some(PathBuf::from(it.next().ok_or("--trash-into needs a value")?));
             continue;
@@ -111,7 +115,7 @@ fn parse_args() -> Result<Args, String> {
     }
     match (workspace, plugins, socket) {
         (Some(workspace), Some(plugins), Some(socket)) => Ok(Args { workspace, plugins, socket, builtin, ai_client, identity, official, official_listing, secret_file, policy, trash_into, confine }),
-        _ => Err("usage: onedesk-worker --workspace <dir> --plugins <dir> --socket <path> [--builtin <id>@<version>]… [--ai-client <name>] [--identity <dir>] [--official <fingerprint>] [--official-listing <url>] [--secret-file <dir>] [--no-process] [--files-only <dir>] [--trash-into <dir>] [--confine <dir>]".into()),
+        _ => Err("usage: onedesk-worker --workspace <dir> --plugins <dir> --socket <path> [--builtin <id>@<version>]… [--ai-client <name>] [--identity <dir>] [--official <fingerprint>] [--official-listing <url>] [--secret-file <dir>] [--no-process] [--files-only <dir>] [--oauth-callback <url>] [--trash-into <dir>] [--confine <dir>]".into()),
     }
 }
 
@@ -213,6 +217,8 @@ fn main() -> ExitCode {
             _ = term.recv() => eprintln!("onedesk-worker: SIGTERM"),
             _ = hup.recv() => eprintln!("onedesk-worker: SIGHUP"),
         }
+        // Stage 4.5 §10.1: external sessions kept in memory are signed out at the other side first.
+        kernel.end_sessions().await;
         kernel.shutdown();
         ExitCode::SUCCESS
     })

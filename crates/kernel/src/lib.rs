@@ -55,6 +55,8 @@ mod plugin_settings;
 mod subtree;
 #[cfg(feature = "network")]
 pub mod network;
+#[cfg(feature = "network")]
+mod ext_session;
 pub mod secrets;
 mod versions;
 pub mod apply;

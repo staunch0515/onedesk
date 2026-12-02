@@ -48,6 +48,7 @@ fn open_run(inner: &Inner, plugin: &'static Plugin) -> String {
             declared: crate::manifest::OutputType::None,
             partial_sent: None,
             partial_queued: false,
+            once: Default::default(),
             read_run: None,
         },
     );

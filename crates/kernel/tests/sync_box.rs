@@ -1294,3 +1294,49 @@ async fn measure_a_year_through_a_folder_box() {
     });
     println!("SYNC_MEASURE {out}");
 }
+
+/// The trial (2026-12-03): the first computer's person has a device revoked before the box (its cutoff is written
+/// after the snapshot); the second logs in through the box, joins, the app reloads, then "Sync now" again and again.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_joining_through_the_box_sync_now_goes_on_working_after_a_restart() {
+    let p = person(2).await;
+    let (plugin, kind) = with_folder_plugin(&p.plugins);
+    let mut p = p;
+    let gone = p.ds.remove(1);
+    let lost = people(&gone.env.tmp.path().join("identity"), &gone.kernel().secrets_for_test()).current().unwrap().device.device;
+    people(&p.first.0, &p.first.1).revoke(&lost, 0, "old", None).unwrap();
+    let a = reopen(p.ds.remove(0), &p.plugins.clone()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = std::fs::canonicalize(tmp.path()).unwrap().join("OneDesk box");
+    std::fs::create_dir_all(&folder).unwrap();
+    let made = a.c.ok("page.save", json!({ "target": format!("new:{kind}"), "changes": { "name": "同步箱" } })).await;
+    let box_id = made["page"]["resourceId"].as_str().unwrap().to_string();
+    a.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
+    a.c.ok("page.save", json!({ "target": format!("resource:{box_id}"), "changes": { "body.folder": folder.display().to_string() } })).await;
+    let page = make(&a.c, "page", "Written on the first", None).await;
+    a.kernel().sync_setup_box(&box_id).await.unwrap();
+    let b = p.bare_device().await;
+    // The second computer's folder is another path to the same box (a shared folder mounted elsewhere).
+    let link = tmp.path().join("mounted");
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    b.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": link.display().to_string() })).await;
+    b.c.ok("workspace.setConfig", json!({ "name": "ui.language", "value": "zh-CN" })).await;
+    let started = b.c.ok("sync.pairStart", json!({ "kind": kind, "deviceName": "Mac Pro" })).await;
+    let check = started["check"].as_str().unwrap().to_string();
+    a.kernel().sync_now().await.unwrap();
+    let reqs = a.c.ok("sync.pairRequests", json!({})).await;
+    a.c.ok("sync.pairApprove", json!({ "device": reqs[0]["device"], "check": check })).await;
+    assert_eq!(b.c.ok("sync.pairPoll", json!({ "kind": kind })).await["joined"], true);
+    p.ds.push(a);
+    let b = join_through(&p, &p.ds[0], b, &kind).await;
+    let b = reopen(b, &p.plugins.clone()).await;
+    let used: String = b.db().query_row("SELECT value FROM meta WHERE key = 'sync.box'", [], |r| r.get(0)).unwrap();
+    let row: Option<(Option<i64>, String)> = b.db().query_row("SELECT deleted_at, kind FROM resources WHERE id = ?1", [&used], |r| Ok((r.get(0)?, r.get(1)?))).ok();
+    assert!(row.is_some(), "the box's resource {used} is not on the second computer");
+    for i in 0..3 {
+        b.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": format!("from B {i}") } })).await;
+        b.c.ok("sync.now", json!({})).await;
+        p.ds[0].c.ok("sync.now", json!({})).await;
+        assert_eq!(text(&p.ds[0], &page), Some(format!("from B {i}")));
+    }
+}

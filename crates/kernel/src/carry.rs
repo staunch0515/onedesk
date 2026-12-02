@@ -171,7 +171,7 @@ impl Inner {
         let (grants, to) = self.transfer_end(p, &to)?;
         // Checked (and the partial file opened) before anything is sent.
         let mut part = crate::files::part_file(&grants, &to, overwrite)?;
-        let sent = self.http_open(p, info, m, Request { default_method: "GET", methods: METHODS, deadline, file: None }).await?;
+        let sent = self.http_open(p, info, m, Request { default_method: "GET", methods: METHODS, deadline, file: None, added: vec![] }).await?;
         let status = sent.resp.status().as_u16();
         let headers = sent.headers();
         let path = part.path.display().to_string();
@@ -231,7 +231,7 @@ impl Inner {
         let (path, file, size) = crate::files::open_source(&grants, &from)?;
         let counter = Arc::new(AtomicU64::new(0));
         let file = FileBody { file, size, sent: counter.clone() };
-        let req = Request { default_method: "PUT", methods: UPLOAD_METHODS, deadline, file: Some(file) };
+        let req = Request { default_method: "PUT", methods: UPLOAD_METHODS, deadline, file: Some(file), added: vec![] };
         let call = async {
             let sent = self.http_open(p, info, m, req).await?;
             let status = sent.resp.status().as_u16();

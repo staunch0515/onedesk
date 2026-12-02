@@ -77,6 +77,9 @@ pub struct WorkerExtras {
     pub args: Vec<String>,
     /// More environment for the worker (`TMPDIR` inside the person's folder).
     pub env: Vec<(String, String)>,
+    /// Methods this host answers `denied/hostPolicy` to (stage 4.5 §8.4: nothing that would bring the person's root
+    /// key onto a host — making an identity, the recovery card, key changes, revoking with a typed code).
+    pub refuse: Vec<String>,
 }
 
 /// An event of one worker (or of the main process) with the workspace it belongs to; `workspace: None` goes to everyone.
@@ -143,7 +146,7 @@ impl Conn {
         self.closed.load(Ordering::SeqCst)
     }
 
-    async fn send(&self, id: u64, method: &str, params: Value, client: Option<String>, actor: Option<String>) -> Result<Response, SendError> {
+    async fn send(&self, id: u64, method: &str, params: Value, client: Option<String>, actor: Option<String>, address: Option<String>) -> Result<Response, SendError> {
         let (tx, rx) = oneshot::channel();
         {
             let mut pending = self.pending.lock().unwrap();
@@ -152,7 +155,7 @@ impl Conn {
             }
             pending.insert(id, tx);
         }
-        let mut line = serde_json::to_string(&Request { id, method: method.to_string(), params, client, actor }).expect("request serializes");
+        let mut line = serde_json::to_string(&Request { id, method: method.to_string(), params, client, actor, address }).expect("request serializes");
         line.push('\n');
         if self.write.lock().await.write_all(line.as_bytes()).await.is_err() {
             self.pending.lock().unwrap().remove(&id);
@@ -330,7 +333,7 @@ async fn spawn_worker_once(cfg: &HostConfig, shared: &Shared) -> Result<Started,
     let conn = Conn::new(write);
     tokio::spawn(read_loop(read, conn.clone(), shared.events.clone(), shared.folder.clone()));
     let params = serde_json::to_value(HelloParams { protocol: PROTOCOL_VERSION.to_string() }).expect("hello params");
-    let resp = match conn.send(shared.next_id(), "hello", params, None, None).await {
+    let resp = match conn.send(shared.next_id(), "hello", params, None, None, None).await {
         Ok(r) => r,
         Err(_) => return Err(HostError("worker closed the connection during hello".into())),
     };
@@ -422,11 +425,12 @@ impl Slot {
 
     /// Sends one request to the worker (waiting for a restarting one).
     async fn forward(&self, client: Option<&str>, method: &str, params: Value) -> Result<Value, ProtocolError> {
-        self.forward_as(client, None, method, params).await
+        self.forward_as(client, None, None, method, params).await
     }
 
     /// `actor`: the operator the main process vouches for (an AI connection, round 19); the worker trusts it.
-    async fn forward_as(&self, client: Option<&str>, actor: Option<String>, method: &str, params: Value) -> Result<Value, ProtocolError> {
+    /// `address`: the browser's address as a multi-person host saw it (stage 4.5 §11.1).
+    async fn forward_as(&self, client: Option<&str>, actor: Option<String>, address: Option<String>, method: &str, params: Value) -> Result<Value, ProtocolError> {
         let id = self.shared.next_id();
         let mut rx = self.shared.current.subscribe();
         let deadline = tokio::time::Instant::now() + WAIT_FOR_WORKER;
@@ -436,7 +440,7 @@ impl Slot {
                 Ok(Ok(c)) => c.clone().expect("checked by wait_for"),
                 _ => return Err(err(ErrorCode::WorkerGone, "worker is not running")),
             };
-            match conn.send(id, method, params.clone(), client.map(str::to_string), actor.clone()).await {
+            match conn.send(id, method, params.clone(), client.map(str::to_string), actor.clone(), address.clone()).await {
                 Ok(resp) => {
                     return match resp.error {
                         Some(e) => Err(e),
@@ -479,9 +483,33 @@ pub struct Host {
     login: Mutex<Option<(String, i64)>>,
     /// Stage 2: login requests already announced.
     login_seen: Mutex<std::collections::HashSet<String>>,
+    /// Stage 4.5 §11.1: each browser connection's address as the multi-person host saw it (by client id).
+    addresses: Mutex<HashMap<String, String>>,
 }
 
 impl Host {
+    /// Stage 4.5 §10.2: sends one request to every running worker of this person; `Ok` when one of them took it (the
+    /// way back from an external system's sign-in page names no workspace, only the run's random `state`).
+    pub async fn request_any(&self, method: &str, params: Value) -> bool {
+        let slots: Vec<Arc<Slot>> = self.slots.lock().unwrap().values().cloned().collect();
+        for s in slots {
+            if s.forward(None, method, params.clone()).await.is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Stage 4.5 §11.1: the address of the browser behind `client` (the multi-person host, from the connection or its
+    /// trusted proxy). Sent along with that client's requests; `None` forgets it.
+    pub fn set_client_address(&self, client: &str, address: Option<String>) {
+        let mut a = self.addresses.lock().unwrap();
+        match address.filter(|x| !x.is_empty()) {
+            Some(x) => a.insert(client.to_string(), x),
+            None => a.remove(client),
+        };
+    }
+
     /// Prepares the data directory, copies built-in plugins,
     /// starts the worker of the most recently opened workspace and says hello.
     pub async fn start(cfg: HostConfig) -> Result<Arc<Host>, HostError> {
@@ -533,6 +561,7 @@ impl Host {
             extras: Arc::new(extras),
             login: Mutex::new(None),
             login_seen: Mutex::new(Default::default()),
+            addresses: Mutex::new(HashMap::new()),
         });
         host.slot_for(&first).await.map_err(|e| HostError(e.detail.unwrap_or_else(|| format!("{:?}", e.code))))?;
         host.touch_last_opened(&first);
@@ -629,6 +658,9 @@ impl Host {
     pub async fn request_as(&self, client: Option<&str>, actor: Option<String>, method: &str, params: Value) -> Result<Value, ProtocolError> {
         if actor.is_some() {
             return self.forward_as(client, actor, method, params).await;
+        }
+        if self.extras.refuse.iter().any(|m| m == method) {
+            return Err(ProtocolError { code: ErrorCode::Denied, params: [("reason".to_string(), "hostPolicy".to_string())].into(), detail: None });
         }
         if client.is_some_and(|c| c.starts_with(mcp_socket::CLIENT_PREFIX)) {
             return Err(ProtocolError { code: ErrorCode::Denied, params: [("reason".to_string(), "reservedClient".to_string())].into(), detail: None });
@@ -901,7 +933,8 @@ impl Host {
 
     async fn forward_as(&self, client: Option<&str>, actor: Option<String>, method: &str, params: Value) -> Result<Value, ProtocolError> {
         let slot = self.slot_for(&self.bound(client)).await?;
-        slot.forward_as(client, actor, method, params).await
+        let address = client.and_then(|c| self.addresses.lock().unwrap().get(c).cloned());
+        slot.forward_as(client, actor, address, method, params).await
     }
 
     /// Closes every worker connection so they can finish their transactions and exit; kills them after a grace period.

@@ -546,7 +546,7 @@ export default {
 | 声明 | 允许 | 权限原子 |
 |---|---|---|
 | `"files": true` | `host.files.*`，且**只在用户为本插件授权的文件夹里**（路径规范化、解析符号链接，`..` 和相似前缀被拒；数据目录内一律拒绝） | `files` |
-| `"network": { "hosts": ["api.example.com"], "fromResources": true }` | `host.network.request` 和 `transfer.download/upload` 访问这些主机，和/或本插件资源里 `grants: "network"` 字段写的主机。主机写法：`host`、`host:port`、`*.domain`、IPv4；只能小写字母数字 `-` `.`（否则 `badHost`）。本机/链路本地地址默认拒绝，除非资源明确写出该主机和端口（D308）。工作区和环境可以用 `network.allow` 再收窄 | `network:<主机>`、`network:@resources` |
+| `"network": { "hosts": ["api.example.com"], "fromResources": true, "sessionStorage": "memory" }` | `host.network.request` 和 `transfer.download/upload` 访问这些主机，和/或本插件资源里 `grants: "network"` 字段写的主机。`sessionStorage`（阶段 4.5b）：外部会话的令牌可以存在哪里，`memory`（缺省）或 `keychain`，见 7.2“连外部系统”。主机写法：`host`、`host:port`、`*.domain`、IPv4；只能小写字母数字 `-` `.`（否则 `badHost`）。本机/链路本地地址默认拒绝，除非资源明确写出该主机和端口（D308）。工作区和环境可以用 `network.allow` 再收窄 | `network:<主机>`、`network:@resources` |
 | `"secrets": { "names": ["token"], "plaintext": false }` | 可用的密钥**名字**，以 `{{secret:名字}}` 占位符写在网址、请求头、请求体和程序环境变量里，由宿主代入，插件拿不到原值。名字 `[A-Za-z0-9._-]{1,128}`（否则 `badSecretName`）。`plaintext: true` 是另一项更强的权限：可以 `host.secrets.get` 读原值（官方插件不应申请） | `secrets:<名字>`、`secrets.plaintext` |
 | `"programs": [{ "name": "psql", "source": "system", "searchPaths": ["/opt/homebrew/bin"] }]` | `host.process.run` / `transfer.capture` 运行这些程序（按名字）。`name` `[A-Za-z0-9._-]{1,64}` 不重复；`source: "system"` 在固定系统目录（`/usr/bin`、`/bin`、`/usr/sbin`、`/sbin`、`/usr/local/bin`、`/opt/homebrew/bin`）加 `searchPaths`（绝对路径或 `~/…`，≤ 8 个，无 `.`/`..`，最多一个 `*`）里找，不能写 `path`；`source: "plugin"` 必须写 `path`（包内相对路径）。违反 `badPrograms`。`process.allow` 可按工作区/环境收窄 | `programs:<名字>`；每个搜索目录一项 `programs:<名字> in <目录>`（阶段 1） |
 | `"resources": true` | `host.resources.search` 读**所有**资源的基本信息（名字、类型、位置，不含 body）；`host.resources.tree` 读一个资源下面的整棵子树（D487） | `resourcesAll` |
@@ -622,6 +622,19 @@ export default {
 - 流式（仅运行中）：`stream: true` + `onChunk(text)`，按块交回文字（自己解析 SSE/NDJSON），两块之间默认最长 120 秒无数据即超时（`idleTimeoutMs` ≤ 600 000）；总量默认 8 MB、最多 64 MB（`maxBytes`）。用 `runs.partial({ type: "text", text })` 把已生成的文字推给界面。
 - 事件处理函数里不能联网（`notInRun`）。拒绝原因：`notRequested`、`hostNotAllowed`、`blockedByPolicy`、`localAddress`、`secretNotAllowed`、`badUrl`、`badMethod`、`timeout`。
 
+**连外部系统**（阶段 4.5b，D562）：插件从头到尾不碰对方的令牌和用户的口令。
+
+- `captureSession: { name, from, expiresIn?, storage?, logout? }`（`request` 的选项）：回答是 2xx 时，宿主从回答里取出令牌存起来，**插件拿到的回答里那一段已经换成 `***`**，结果多 `session: { name, captured }`。`from`：`json:/指针`、`header:名字`、`cookie:名字`；`expiresIn`：秒数，或同样写法的位置；`logout`：会话结束时宿主替你发的请求（`{ method, url, headers?, body? }`，里面照样写 `{{session:名字}}`）。之后的请求写 `{{session:名字}}`（可加 `|json`、`|url`、`|base64`）；没有或过期了抛 `denied/noSession`（`params.session` 是名字），这时让用户重新登录。
+- 令牌存在哪里由清单 `requires.network.sessionStorage` 定：`memory`（缺省）——只在内存里，工作进程停掉（登出、闲置、作废浏览器）时宿主先替你到对方那里登出（`logout`），再丢掉；`keychain`——存进用户的钥匙串（网页版是他的钥匙文件）。请求里 `storage: "memory"` 可以选得更严，不能更松。都不进数据库、日志、导出、历史。
+- `host.ui.ask({ title, message?, fields: [{ name, label, secret?, kind? }] })`（只在窗口里开始的运行中）：在开始运行的那个窗口弹一个框问用户，→ `{ values }`。`secret: true` 的字段**不回给插件**，只在这次运行里能用：请求里写 `{{once:名字}}`（同样可加 `|json` 等）；运行结束就没了。`kind`：`text`、`password`、`code`（一次性验证码）。用户取消抛 `invalid/cancelled`，5 分钟没答 `invalid/timeout`。表单登录这样写：先 `ask` 用户名和口令，再 `request` 登录接口，带 `captureSession`。
+- `stepUp: { when: { status, json?, equals? }, ask, request, captureSession }`（`request` 的选项）：对方的回答像 `when` 写的那样（例如 403 且 `/error/code` 是 `MFA_REQUIRED`）时，宿主问用户（`ask`），发 `request`（里面写 `{{once:code}}`），把新令牌存进 `captureSession`，**再把原来的请求发一次**；结果多 `steppedUp: true`。验证失败抛 `denied/stepUpFailed`。
+- `idempotent: true`：宿主加 `Idempotency-Key`，这一次操作的所有重发（`Retry-After`、二次验证以后）用同一个。
+- `Retry-After`：对方答 429 或 503 并带秒数的 `Retry-After` 时，宿主等一等再发，最多 3 次，不超过时限；只对 `GET`、`HEAD` 和带 `idempotent` 的请求。
+- `realAddress: true`：网页版上宿主加 `X-Forwarded-For: 用户浏览器的地址`（主机程序看到的，插件改不了；插件自己写这个头是 `invalid/forbiddenHeader`）。桌面上没有就不加。
+- `hasSession(name)` → `true`/`false`（不给值）；`endSession(name)`：发 `logout`、忘掉这个会话（用户点“登出”时用）。
+- `oauth({ authorizeUrl, tokenUrl, clientId, scope?, params?, redirectKey?, title?, captureSession })`（只在运行中，只在网页版的主机上，桌面上是 `unsupported`）：跳转登录（OAuth 授权码 + PKCE）。窗口里弹出“打开登录页”，用户在新标签页登录，对方把浏览器送回主机的 `https://主机/oauth/callback/<redirectKey>`（缺省是这个资源的编号；在对方那里登记的就是这个地址），宿主拿授权码换令牌、存进 `captureSession`（缺省 `from: "json:/access_token"`，自己写上）→ `{ ok, status }`。
+- 在用户替 AI 跑的运行里不能用会话和一次性的值（`denied/aiRun`）。
+
 **process**（需 `requires.programs`）
 
 在网页版的多人主机上（阶段 4.5 §7.2，D557），主机缺省不让运行程序：`process.*` 和 `transfer.capture` 回 `unsupported`。管理员可以在主机配置里打开（`allowProcess`）。
@@ -680,6 +693,7 @@ export default {
 | `notify(message, tone?)` | 提示，`message` 是 `Label` |
 | `copy(text)` | 复制到剪贴板 |
 | `openExternal(url)` | 用系统打开 http/https/mailto（≤ 2048 字）；只在运行中或页面事件里（`notInteractive`），每次调用最多 5 次（`tooMany`） |
+| `ask({ title, message?, fields })` | 阶段 4.5b：在开始运行的窗口问用户几个值，见上面“连外部系统”；`secret` 的字段不回给插件 |
 
 **packages**（D487 §21，K9；要 `requires.files`，只能在运行里，根必须是本插件的类型）：`publish(root, { edition, printing, variant, exclude?, reveal?, path })` 把 `root` 和下面的整棵子树（加上用到的图片）存成第 `edition` 版的存档（每版只存一次，再存是 `conflict/exists`），再印成一个资源包文件（`.odpack`）写到授权文件夹的 `path` → `{ path, resources }`；`reprint(root, 同样的选项)` 从那一版的存档印（没存过是 `notFound/edition`）。`variant` 是 `teacher`（整棵）或 `student`（不带 `exclude` 里的资源和它们下面的；保留字段按类型的 `seal` 处理，`reveal: { 资源: [字段] }` 的原样带上）。用户用“导入资源包”导入，得到只读副本（`Resource.copy` 说明来源和版次；改、往里加、删一部分、拖出都是 `denied/readOnlyCopy`）。参考 `org.onedesk.book` 的 `colophon.js`。
 - **阶段 3（D520、D521）**：`publish/reprint` 的选项多 `starter?: boolean`（发成样本，书-24：读者得到自己的、能改的一份，编号全部重新分配）和 `changed?: string`（这一版改了什么，书-23，≤ 4000 字，导入确认框里显示）；结果多 `requires`（这个包需要的插件：类型所属的插件、版本、出版者的根，书-18，内核自己算）。正文里 `[[名字]]` 发布时连到的编号随包带上，导入后连到同一个资源。`changes(root, { since })` → `[{ id, name, kind, change: "added"|"removed"|"changed" }]`：这棵子树现在和第 `since` 版存档相比（勘误表用它）。`requestImport({ path, source? })`（要 `requires.packages.import`，只在页面事件或运行里）：请用户导入一个资源包文件（在授权文件夹或自己的数据文件夹里），用户看到的是平常的导入确认框；结果 `{ outcome: "imported", root }`、`declined`、`expired`、`failed`，被拒后 30 秒内再请求 `conflict/cooldown`，同一时间一个（`conflict/pendingRequest`）。有 `requires.packages.publishAny` 的插件可以发布**任何**资源（不只是自己的类型），但只能在用户点了的页面事件或页面上的运行里（`notInteractive`）。参考 `org.onedesk.distribution` 的 `listing.js`。

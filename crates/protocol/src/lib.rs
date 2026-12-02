@@ -17,6 +17,9 @@ use serde_json::Value;
 use serde_with::skip_serializing_none;
 use ts_rs::TS;
 
+pub mod web;
+pub use web::*;
+
 /// Both ends compare this in `hello`; a mismatch is `ErrorCode::VersionMismatch`.
 pub const PROTOCOL_VERSION: &str = "1";
 
@@ -78,6 +81,11 @@ pub struct Request {
     /// Round 19: `ai:<client name>` when the request comes from an AI client. Set by the main
     /// process or the MCP program, never trusted from a window.
     pub actor: Option<String>,
+    /// Stage 4.5 §11.1 (D562): the address of the browser this request came from, as the multi-person host saw it.
+    /// Set by the main process only (a window cannot set it); the kernel puts it in `X-Forwarded-For` when a plugin
+    /// asks for the real address.
+    #[serde(default)]
+    pub address: Option<String>,
 }
 
 #[skip_serializing_none]

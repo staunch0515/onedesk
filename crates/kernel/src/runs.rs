@@ -24,7 +24,7 @@ pub const METHODS: &[&str] = &[
     M::RUN_START, M::RUN_GET, M::RUN_CANCEL, M::RUN_LIST_FOR, M::RUN_TASKS, M::RUN_CLEAR_FINISHED, M::RUN_SET_KEPT,
     M::RUN_RENDER, M::PAGE_EVENT, M::PLUGIN_GET, M::PLUGIN_SET_ENABLED, M::PLUGIN_SET_SETTING, M::PLUGIN_RELOAD,
     M::COMMAND_PALETTE, onedesk_protocol::method15::RUN_ROWS, onedesk_protocol::method18::RESULT_ACTIONS,
-    onedesk_protocol::method21::ASSIST_PROVIDER,
+    onedesk_protocol::method21::ASSIST_PROVIDER, onedesk_protocol::method_s45::RUN_ANSWER, onedesk_protocol::method_s45::OAUTH_CALLBACK,
 ];
 
 /// D377: rows of a table output handed to the interface (more → `truncated`, with `total`).
@@ -61,6 +61,9 @@ pub struct ActiveRun {
     /// Round 18 (X5): the run whose result this result-area action was clicked on; the only one
     /// `host.runs.read` gives (to this run's own plugin).
     pub read_run: Option<String>,
+    /// Stage 4.5b (D562): values the person typed into a secret field of `ui.ask` / a second verification step, put
+    /// into this run's requests as `{{once:<name>}}`; gone with the run.
+    pub once: HashMap<String, String>,
 }
 
 pub type ActiveRuns = std::sync::Mutex<HashMap<String, ActiveRun>>;
@@ -214,6 +217,10 @@ impl Inner {
             onedesk_protocol::method15::RUN_ROWS => parse::<RunRowsParams>(params).and_then(|p| self.run_rows(p)).and_then(to_value),
             M::RUN_GET => parse::<RunIdParams>(params).and_then(|p| self.run_get(&p.id, true)).and_then(to_value),
             onedesk_protocol::method21::ASSIST_PROVIDER => to_value(self.assist_provider()),
+            #[cfg(feature = "network")]
+            onedesk_protocol::method_s45::RUN_ANSWER => parse::<RunAnswerParams>(params).and_then(|p| self.run_answer(client.as_deref(), p)),
+            #[cfg(feature = "network")]
+            onedesk_protocol::method_s45::OAUTH_CALLBACK => parse::<OauthCallbackParams>(params).and_then(|p| self.oauth_callback(p)),
             M::RUN_CANCEL => match parse::<RunIdParams>(params) {
                 Ok(p) => self.run_cancel(&p.id).await.map(|_| Value::Null),
                 Err(e) => Err(e),
@@ -466,7 +473,7 @@ impl Inner {
         self.runs_active.lock().unwrap().insert(
             id.clone(),
             ActiveRun { plugin: plugin.id.clone(), token: token.clone(), last_progress: None, stopped: None, secrets: vec![], handed: vec![], partial: None,
-                        declared: action.output, partial_sent: None, partial_queued: false, read_run: p.result_run.clone() },
+                        declared: action.output, partial_sent: None, partial_queued: false, read_run: p.result_run.clone(), once: HashMap::new() },
         );
         let resource = match res {
             // A dependent sees the resource without its secret fields (round 7).

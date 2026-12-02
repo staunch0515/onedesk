@@ -106,9 +106,18 @@ pub fn worker_extras(cfg: &ServerConfig, dir: &Path, vault: Key32) -> WorkerExtr
         args.push("--confine".to_string());
         args.push(dir.display().to_string());
     }
+    // Stage 4.5 §10.2: an external system's sign-in page sends the browser back here.
+    args.push("--oauth-callback".to_string());
+    args.push(format!("{}/oauth/callback", cfg.origin()));
     // Temporary files stay in the person's folder (the only place a shut-in worker may write).
     let env = vec![("TMPDIR".to_string(), dir.join(TMP).display().to_string())];
-    WorkerExtras { vault: Some((dir.to_path_buf(), vault)), args, env }
+    // The root never comes onto a host (§8.4): the host only ever holds a device key the person's computer approved.
+    use onedesk_protocol::method_id as id;
+    let refuse = [id::CREATE, id::UPGRADE, id::RECOVERY_JOIN, id::RECOVERY_CODE, id::RECOVERY_EXPORT, id::CUSTODIAN_JOIN, id::ROTATE_PREPARE, id::ROTATE, id::ORG_CREATE, id::DEVICE_REVOKE, id::LOGIN_APPROVE]
+        .iter()
+        .map(|m| m.to_string())
+        .collect();
+    WorkerExtras { vault: Some((dir.to_path_buf(), vault)), args, env, refuse }
 }
 
 /// Starts the person's `Host` in their folder.
@@ -125,8 +134,9 @@ pub async fn start(cfg: &ServerConfig, data: &Path, number: &str, vault: Key32) 
         builtin_plugins: builtin,
         secrets: None,
         official: None,
-        // The host program talks to the registry for logins itself; a person's Host does not poll it.
-        registry: Some("off".into()),
+        // The person's Host reaches the registry only for this host's own device key (§8.4: asking the person's
+        // computer to approve it, taking in their card); browser logins are the host program's.
+        registry: if cfg.registry.is_empty() { Some("off".into()) } else { Some(cfg.registry.clone()) },
     };
     let host = Host::start_with(host_cfg, worker_extras(cfg, &dir, vault.clone())).await.map_err(|e| e.0)?;
     Ok(Arc::new(PersonHost { number: number.to_string(), host, vault, last_used: Mutex::new(Instant::now()) }))
@@ -154,6 +164,13 @@ mod tests {
         assert!(e.args.contains(&"--no-process".to_string()));
         assert!(e.args.windows(2).any(|w| w[0] == "--files-only" && w[1] == "/srv/od/people/ABCD2345/files"));
         assert!(e.args.windows(2).any(|w| w[0] == "--confine" && w[1] == "/srv/od/people/ABCD2345"));
+        // §8.4: nothing that brings the root key onto the host; logging in as a device (the host device key) is fine.
+        for m in [onedesk_protocol::method_id::CREATE, onedesk_protocol::method_id::RECOVERY_JOIN, onedesk_protocol::method_id::ROTATE, onedesk_protocol::method_id::LOGIN_APPROVE] {
+            assert!(e.refuse.iter().any(|r| r == m), "{m}");
+        }
+        for m in [onedesk_protocol::method_id::LOGIN_START, onedesk_protocol::method_id::LOGIN_POLL] {
+            assert!(!e.refuse.iter().any(|r| r == m), "{m}");
+        }
         let open = ServerConfig { allow_process: true, allow_folders: true, isolation: "none".into(), ..ServerConfig::default() };
         let e = worker_extras(&open, Path::new("/p"), Key32::random());
         assert!(!e.args.iter().any(|a| a == "--no-process" || a == "--files-only" || a == "--confine"));

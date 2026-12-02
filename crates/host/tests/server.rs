@@ -214,6 +214,9 @@ async fn two_people_use_one_host_without_seeing_each_other_and_a_revoked_browser
     // Health, and the login page's facts; nobody's data.
     let mut a = Browser::new(11, &base);
     assert_eq!(a.get("/healthz").await, (200, br#"{"ok":true}"#.to_vec()));
+    // Stage 4.5b: the way back from an external sign-in page needs a run's state; nobody waits for this one.
+    assert_eq!(a.get("/oauth/callback/c1?state=nothex&code=x").await.0, 400);
+    assert_eq!(a.get(&format!("/oauth/callback/c1?state={}&code=x", "ab".repeat(16))).await.0, 404);
     // Bob is not let in yet: his browser cannot even ask.
     let mut b = Browser::new(22, &base);
     let req = PairRequest { number: bob.clone(), name: "Chrome".into(), sign_key: b.public_key(), box_key: "07".repeat(32), at: server::now_ms() };

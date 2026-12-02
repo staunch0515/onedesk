@@ -5,6 +5,7 @@ import { loadChildren, type LanguageInfo } from "./protocol";
 import { CommandDialogs } from "./parts/command-dialogs";
 import { InstallDialogs, startInstall } from "./parts/install-dialogs";
 import { startExport, startImport, startPackageImport, TransferDialogs } from "./parts/transfer-dialogs";
+import { RunAskDialog } from "./parts/run-ask-dialog";
 import { AI_SETTINGS_TARGET } from "./pages/ai-settings-page";
 import { IDENTITY_TARGET } from "./pages/identity-page";
 import { WORKSPACE_TARGET } from "./pages/workspace-page";
@@ -364,6 +365,7 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
       <CommandDialogs />
       <InstallDialogs />
       <TransferDialogs />
+      <RunAskDialog />
     </WorkbenchFrame>
   );
 }

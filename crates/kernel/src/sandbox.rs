@@ -503,7 +503,7 @@ const BOOTSTRAP: &str = r#"
         saveArtifact: c("runs.saveArtifact"), listArtifacts: c("runs.listArtifacts"),
         getArtifact: c("runs.getArtifact"), deleteArtifact: c("runs.deleteArtifact") }),
       interfaces: Object.freeze({ call: c("interfaces.call"), list: c("interfaces.list"), resources: c("interfaces.resources") }),
-      ui: Object.freeze({ open: c("ui.open"), notify: c("ui.notify"), copy: c("ui.copy"), openExternal: c("ui.openExternal") }),
+      ui: Object.freeze({ open: c("ui.open"), notify: c("ui.notify"), copy: c("ui.copy"), openExternal: c("ui.openExternal"), ask: c("ui.ask") }),
       params: Object.freeze({ get: c("params.get"), config: c("params.config") }),
       storage: Object.freeze({
         get: c("storage.get"), set: c("storage.set"), remove: c("storage.remove"), keys: c("storage.keys"),
@@ -517,7 +517,8 @@ const BOOTSTRAP: &str = r#"
       sealed: Object.freeze({ check: c("sealed.check"), open: c("sealed.open") }),
       proposals: Object.freeze({ create: c("proposals.create") }),
       letters: Object.freeze({ write: c("letters.write"), info: c("letters.info"), contacts: c("letters.contacts") }),
-      network: Object.freeze({ request: (opts) => runNetwork(callId, opts) }),
+      network: Object.freeze({ request: (opts) => runNetwork(callId, opts), hasSession: c("network.hasSession"),
+        endSession: c("network.endSession"), oauth: c("network.oauth") }),
       secrets: Object.freeze({ get: c("secrets.get") }),
       plugins: Object.freeze({ requestInstall: c("plugins.requestInstall"), list: c("plugins.list"), check: c("plugins.check"), build: c("plugins.build") }),
       code: Object.freeze({ run: c("code.run") }),

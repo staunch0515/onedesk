@@ -73,7 +73,7 @@ async fn on_a_host_plugins_run_no_programs_and_use_only_the_files_folder() {
     let files = std::fs::canonicalize(&files).unwrap();
     let elsewhere = std::fs::canonicalize(&elsewhere).unwrap();
     let mut cfg = test_config();
-    cfg.policy = HostPolicy { no_process: true, files_only: Some(files.clone()) };
+    cfg.policy = HostPolicy { no_process: true, files_only: Some(files.clone()), ..HostPolicy::default() };
     let env = open_with(tmp, &plugins, cfg);
     let c = Client::in_proc(env.kernel.clone());
     c.hello().await;

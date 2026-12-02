@@ -275,6 +275,8 @@ export interface ProtocolClient {
     render(id: string, tabId: string): Promise<ViewNode[]>;
     /** Keeps a run's result (or stops keeping it); `name` is the readable name a kept result is listed under (kept runs only; keeping again with a new name renames it). */
     setKept(id: string, kept: boolean, name?: string): Promise<void>;
+    /** Stage 4.5b (D562): the person's answer to a running action's question (`run.ask`); no values = cancelled. */
+    answer?(ask: string, values?: Record<string, string>): Promise<void>;
     /** Writes a finished run's table to a new file as CSV (§9.5). */
     export(id: string, path: string): Promise<RunExportResult>;
     /** A page of a `paged` table result (D414): `limit` 1–1000. Absent in the demo, whose tables are whole. */

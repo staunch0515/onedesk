@@ -314,6 +314,11 @@ pub struct NetworkReq {
     /// Hosts of fields declared `"grants": "network"` in its own resources (I.10h).
     #[serde(default)]
     pub from_resources: bool,
+    /// Stage 4.5 §10.1 (D562): where tokens taken with `captureSession` may be kept — `memory` (the default: gone when
+    /// the worker stops, signed out at the other side first) or `keychain` (the person's key file / keychain). A
+    /// request can only choose stricter.
+    #[serde(default)]
+    pub session_storage: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1259,6 +1264,9 @@ pub fn parse_package(dir: &Path, bytes: &[u8], check_folder: bool) -> Result<Plu
             if !valid_host_pattern(h) {
                 return Err(reject(dir, "badHost", h.clone()));
             }
+        }
+        if let Some(s) = n.session_storage.as_deref().filter(|s| !matches!(*s, "memory" | "keychain")) {
+            return Err(reject(dir, "badSessionStorage", s.to_string()));
         }
     }
     if let Some(sec) = &m.requires.secrets {

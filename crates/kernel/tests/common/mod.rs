@@ -204,7 +204,7 @@ impl Client {
     /// A request the main process stamps as an AI client's (`actor: ai:<name>`).
     pub async fn call_ai(&self, name: &str, method: &str, params: Value) -> Result<Value, ProtocolError> {
         let id = NEXT.fetch_add(1, Ordering::SeqCst);
-        let req = Request { id, method: method.into(), params, client: None, actor: Some(format!("ai:{name}")) };
+        let req = Request { id, method: method.into(), params, client: None, actor: Some(format!("ai:{name}")), address: None };
         let r = self.raw(serde_json::to_string(&req).unwrap(), id).await;
         match r.error {
             Some(e) => Err(e),
@@ -214,7 +214,7 @@ impl Client {
 
     pub async fn call_as(&self, client: Option<&str>, method: &str, params: Value) -> Result<Value, ProtocolError> {
         let id = NEXT.fetch_add(1, Ordering::SeqCst);
-        let req = Request { id, method: method.into(), params, client: client.map(String::from), actor: None };
+        let req = Request { id, method: method.into(), params, client: client.map(String::from), actor: None, address: None };
         let r = self.raw(serde_json::to_string(&req).unwrap(), id).await;
         assert_eq!(r.id, id);
         match r.error {

@@ -267,9 +267,35 @@ impl Server {
             ("POST", "/api/session/passphrase") => self.set_passphrase(&req).await,
             ("GET", "/api/files/download") => self.download(&req),
             ("POST", "/api/files/upload") => self.upload(&req),
+            ("GET", p) if p.starts_with("/oauth/callback/") => self.oauth_callback(&req).await,
             ("GET", _) => self.static_file(&path),
             _ => Response::error(404, "notFound"),
         }
+    }
+
+    /// Stage 4.5 §10.2 (D562): an external system's sign-in page sends the browser back here with `state` and `code`.
+    /// The session cookie is `SameSite=Strict`, so it does not come along on this cross-site visit; the run's `state`
+    /// (128 random bits, known only to the one worker waiting for it) finds the worker. The page closes itself (or goes
+    /// to the shell when the browser will not let it).
+    async fn oauth_callback(&self, req: &Request) -> Response {
+        let state = req.query.get("state").cloned().unwrap_or_default();
+        if state.len() != 32 || !state.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Response::error(400, "badState");
+        }
+        let params = json!({ "state": state, "code": req.query.get("code"), "error": req.query.get("error") });
+        let people: Vec<Arc<PersonHost>> = self.people.lock().unwrap().values().cloned().collect();
+        let mut taken = false;
+        for p in people {
+            if p.host.request_any(onedesk_protocol::method_s45::OAUTH_CALLBACK, params.clone()).await {
+                taken = true;
+                break;
+            }
+        }
+        if !taken {
+            return Response::error(404, "unknownState");
+        }
+        let page = "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"1;url=/\"><script>window.close()</script>";
+        Response::new(200, "text/html; charset=utf-8", page.as_bytes().to_vec()).with("cache-control", "no-store").with("referrer-policy", "no-referrer")
     }
 
     fn cookie(&self, value: &str) -> String {
@@ -624,8 +650,9 @@ impl Server {
             let _ = person.host.bind_client(&client, w).await;
         }
         *self.live.lock().unwrap().entry(number.clone()).or_insert(0) += 1;
-        let _ = ip;
-        crate::ws::pump_until(person.host.clone(), ws, client, stop).await;
+        person.host.set_client_address(&client, Some(ip));
+        crate::ws::pump_until(person.host.clone(), ws, client.clone(), stop).await;
+        person.host.set_client_address(&client, None);
         person.touch();
         if let Some(n) = self.live.lock().unwrap().get_mut(&number) {
             *n = n.saturating_sub(1);
