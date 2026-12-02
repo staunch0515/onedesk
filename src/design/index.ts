@@ -109,3 +109,4 @@ export {
 } from "./components/page-frame";
 export { DiffView, valueText, type DiffViewProps, type DiffColumn, type DiffLayout } from "./components/diff-view";
 export { lineDiff, charDiff, diffCounts, type DiffLine, type DiffPart } from "./components/diff";
+export { MarkedArea, anchorMark, selectionIn, areaText, QUOTE_CONTEXT, type MarkedAreaProps, type TextMark, type TextQuote } from "./components/marked-area";

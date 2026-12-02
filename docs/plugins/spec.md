@@ -513,7 +513,9 @@ export default {
 - `items[]`：`{ key, title, level, resource?, args?, book? }`。`key` 不重复（≤ 1000 字）；`title` ≤ 500 字；`level` 1–9（标题大小、目录栏缩进）；有 `resource` 的项，外壳在标题下面显示它的嵌入视图（`resource.embed`，带 `args`，≤ 4 KB），嵌入里的 Markdown 标题下移到这一项之下；`book: true` 表示这一项是一本子书的开头。资源已不在的项只显示标题。最多 20 000 项。
 - `toc`：左边显示目录栏，点了跳过去，当前位置高亮。`mode`：`scroll`（默认，连续，只加载看得见的部分）或 `pages`（一屏一项，“上一页/下一页”和左右键）。`start`：先显示的项。
 - `positionEvent`：读者在某一项停下 1 秒后，外壳发这个页面事件，`ctx.row` 是那一项的 `key`（不能以 `view.` 开头）。
-- 可以出现在嵌入视图里；嵌套最多 3 层，更深的只列标题。参考 `org.onedesk.book` 的 `toc.js`。
+- `selectParam`（D553，阶段 5 §26）：一个视图状态参数 `view.<名字>`。读者在某一项的正文里选中一段字、松开鼠标或按键以后，外壳把它设成 JSON `{ key, exact, prefix, suffix, start, end }`：那一项的 `key`、选中的字、前后最多 32 个字、从这一项显示出来的文字开头数第几个字到第几个字（照 W3C《网页标注数据模型》的 TextQuoteSelector 和 TextPositionSelector）。跨了几项只算第一项；取消选中就清空；太长的从后面截短（参数最多 1000 字）。工具栏的按钮作用于“选中的那段字”时用它（§0.5）。只在最外层的序列上有。
+- `items[].marks`（D553）：画在这一项文字上的读者笔记，每项最多 2000 条 `{ id, exact, prefix?, suffix?, start?, end?, type, color? }`。`type` 是 `highlight`（涂底色，`color` 是 `yellow`、`green`、`blue`、`pink`，默认黄）或 `comment`（批注：字下一道线、页边一个记号；两个词照 W3C 标注模型的 highlighting、commenting）。外壳先按 `start`–`end`（那里的字就是 `exact` 时），再按 `exact` 和前后文，再按唯一一处 `exact` 找；都对不上就不画。点画出来的笔记打开资源 `id`。`exact` 1–1000 字，`prefix`、`suffix` 最多 64 字，`start` 要小于 `end`，否则 `badOutput`。
+- 可以出现在嵌入视图里；嵌套最多 3 层，更深的只列标题。参考 `org.onedesk.book` 的 `toc.js`（划线和批注见它的 `marks.js`）。
 
 ### 6.4a `conversation`（D479）
 

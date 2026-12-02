@@ -1,0 +1,51 @@
+/* D553 (stage 5 §26): a reader's marks, drawn on a layer behind the words. */
+.od-marked {
+  position: relative;
+  isolation: isolate;
+}
+
+.od-marked__layer {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.od-marked__content {
+  position: relative;
+}
+
+.od-marked__mark {
+  position: absolute;
+  border-radius: var(--radius-sm);
+}
+
+.od-marked__mark--yellow {
+  background: var(--mark-sun);
+}
+
+.od-marked__mark--green {
+  background: var(--mark-leaf);
+}
+
+.od-marked__mark--blue {
+  background: var(--mark-sky);
+}
+
+.od-marked__mark--pink {
+  background: var(--mark-rose);
+}
+
+.od-marked__mark--comment {
+  border-radius: 0;
+  border-bottom: calc(2 * var(--border-width)) solid var(--mark-note);
+}
+
+/* A comment's sign in the margin, beside its first line. */
+.od-marked__sign {
+  position: absolute;
+  left: calc(-1 * var(--space-3));
+  width: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--mark-note);
+}

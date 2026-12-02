@@ -18,11 +18,13 @@ const NODE_KEYS: Record<string, string[]> = {
   // D479
   conversation: ["type", "id", "turns", "input", "targetTab"],
   // D487 §13
-  sequence: ["type", "id", "items", "toc", "mode", "start", "positionEvent"],
+  sequence: ["type", "id", "items", "toc", "mode", "start", "positionEvent", "selectParam"],
   // D487 §23 (K4)
   flow: ["type", "id", "text", "fields"],
 };
-const SEQUENCE_ITEM_KEYS = new Set(["key", "title", "level", "resource", "args", "book"]);
+const SEQUENCE_ITEM_KEYS = new Set(["key", "title", "level", "resource", "args", "book", "marks"]);
+/** D553: a mark on an item's words. */
+const MARK_KEYS = new Set(["id", "exact", "prefix", "suffix", "start", "end", "type", "color"]);
 const TURN_KEYS = new Set(["role", "text", "caption", "actions", "steps"]);
 const INPUT_KEYS = new Set(["name", "send", "placeholder"]);
 
@@ -88,7 +90,19 @@ export function checkView(view: unknown): string[] {
         keys.add(String(it.key));
         if (typeof it.title !== "string") errs.push("sequence item needs a title");
         if (!Number.isInteger(it.level) || (it.level as number) < 1 || (it.level as number) > 9) errs.push("sequence item level must be 1 to 9");
+        if (it.marks !== undefined) {
+          const marks = it.marks as Record<string, unknown>[];
+          if (!Array.isArray(marks) || marks.length > 2000) errs.push("sequence item marks: an array of at most 2000");
+          for (const m of Array.isArray(marks) ? marks : []) {
+            for (const k of Object.keys(m)) if (!MARK_KEYS.has(k)) errs.push(`unknown mark key ${k}`);
+            if (typeof m.id !== "string" || !m.id || typeof m.exact !== "string" || !m.exact) errs.push("a mark needs an id and words");
+            if (m.type !== "highlight" && m.type !== "comment") errs.push("mark type must be highlight or comment");
+            if (m.color !== undefined && !["yellow", "green", "blue", "pink"].includes(m.color as string)) errs.push("bad mark color");
+            if (typeof m.start === "number" && typeof m.end === "number" && m.start >= m.end) errs.push("mark start must be before end");
+          }
+        }
       }
+      if (n.selectParam !== undefined && (typeof n.selectParam !== "string" || !n.selectParam.startsWith("view.") || n.selectParam.length <= 5)) errs.push("selectParam must be view.<name>");
       if (n.mode !== undefined && n.mode !== "scroll" && n.mode !== "pages") errs.push("bad sequence mode");
     }
     // The kernel takes a column's label as plain text (translate it first).

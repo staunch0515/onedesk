@@ -188,7 +188,7 @@ export function ViewNodes({
             );
           }
           case "sequence":
-            return <SequenceNodeView key={node.id} node={node} onEvent={onRowAction} />;
+            return <SequenceNodeView key={node.id} node={node} onEvent={onRowAction} params={params} onParam={onParam} />;
           case "image":
             return (
               <Pane key={node.id} pad="md" align="start">

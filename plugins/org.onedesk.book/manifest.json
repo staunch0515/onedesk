@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.book",
-  "version": "0.1.5",
-  "upgradesFrom": ">=0.1.0, <0.1.5",
+  "version": "0.1.6",
+  "upgradesFrom": ">=0.1.0, <0.1.6",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -325,7 +325,9 @@
         "defaults": {},
         "draggable": true,
         "accepts": [
-          "bookmark"
+          "bookmark",
+          "highlight",
+          "note"
         ],
         "readerLayer": true
       },
@@ -340,6 +342,46 @@
           "page": "",
           "current": false,
           "note": ""
+        },
+        "draggable": true,
+        "accepts": [],
+        "readerLayer": true
+      },
+      {
+        "id": "highlight",
+        "label": "kind.highlight",
+        "icon": "highlighter",
+        "tree": "resources",
+        "page": "highlight",
+        "newName": "kind.highlight.new",
+        "defaults": {
+          "page": "",
+          "exact": "",
+          "prefix": "",
+          "suffix": "",
+          "start": 0,
+          "end": 0,
+          "color": "yellow"
+        },
+        "draggable": true,
+        "accepts": [],
+        "readerLayer": true
+      },
+      {
+        "id": "note",
+        "label": "kind.note",
+        "icon": "message-square-text",
+        "tree": "resources",
+        "page": "note",
+        "newName": "kind.note.new",
+        "defaults": {
+          "page": "",
+          "exact": "",
+          "prefix": "",
+          "suffix": "",
+          "start": 0,
+          "end": 0,
+          "text": ""
         },
         "draggable": true,
         "accepts": [],
@@ -384,17 +426,22 @@
         "recompute": true,
         "actions": [
           {
+            "id": "highlight",
+            "role": "event",
+            "label": "action.highlight",
+            "icon": "highlighter"
+          },
+          {
+            "id": "annotate",
+            "role": "event",
+            "label": "action.annotate",
+            "icon": "message-square-text"
+          },
+          {
             "id": "toggle",
             "role": "event",
             "label": "action.pages",
             "icon": "book-open"
-          },
-          {
-            "id": "export",
-            "role": "run",
-            "action": "export",
-            "label": "action.export",
-            "icon": "file-down"
           },
           {
             "id": "save",
@@ -406,6 +453,13 @@
               "Mod",
               "S"
             ]
+          },
+          {
+            "id": "export",
+            "role": "run",
+            "action": "export",
+            "label": "action.export",
+            "icon": "file-down"
           }
         ],
         "resultTabs": [
@@ -648,6 +702,50 @@
               "Mod",
               "S"
             ]
+          }
+        ]
+      },
+      {
+        "id": "highlight",
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          },
+          {
+            "id": "inBook",
+            "role": "event",
+            "label": "action.inBook",
+            "icon": "book-open-text"
+          }
+        ]
+      },
+      {
+        "id": "note",
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          },
+          {
+            "id": "inBook",
+            "role": "event",
+            "label": "action.inBook",
+            "icon": "book-open-text"
           }
         ]
       }

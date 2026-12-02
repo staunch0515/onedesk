@@ -4,12 +4,12 @@
 // Runs in the sandbox: no console, timers or fetch; everything goes through ctx.host.
 
 import { renderAppendix } from "./appendix.js";
-import { renderBookmark, renderMarks } from "./marks.js";
+import { markEvent, renderBookmark, renderMark, renderMarksList } from "./marks.js";
 import { embedBook, onBookCreated, place, renderBook } from "./book.js";
 import { embedCover, renderCover } from "./cover.js";
 import { full, rolesData, split } from "./roles.js";
 import { embedText, outlineOf, renderText, TEXT_KINDS, toggleText } from "./text-page.js";
-import { bookOf, contentsOf, contentsOfBook, embedToc, entriesOf, exportBook, renderToc, settingsOf, tocEvent } from "./toc.js";
+import { bookOf, contentsOf, contentsOfBook, embedToc, entriesOf, exportBook, readingOrder, renderToc, settingsOf, tocEvent, tocPageOf } from "./toc.js";
 import { citeLabels, embedReference, embedReferences, renderReference, renderReferences } from "./references.js";
 import { embedIndex, renderIndex } from "./index.js";
 import { embedFigures, renderFigures } from "./figures.js";
@@ -39,8 +39,11 @@ export default {
     host.kinds.handle("conventions", { embed: embedConventions });
 
     host.pages.handle("book", { render: renderBook });
-    host.pages.handle("marks", { render: renderMarks });
+    host.pages.handle("marks", { render: (ctx) => renderMarksList(ctx, readingOrder) });
     host.pages.handle("bookmark", { render: renderBookmark });
+    // Stage 5 §26: a highlight and a note, each its own role.
+    host.pages.handle("highlight", { render: (ctx) => renderMark(ctx, "highlight"), onEvent: (ctx, e) => markEvent(ctx, e, tocPageOf) });
+    host.pages.handle("note", { render: (ctx) => renderMark(ctx, "note"), onEvent: (ctx, e) => markEvent(ctx, e, tocPageOf) });
     host.pages.handle("cover", { render: renderCover });
     host.pages.handle("toc", { render: renderToc, onEvent: tocEvent });
     host.pages.handle("text", {

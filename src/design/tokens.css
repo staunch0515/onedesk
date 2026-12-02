@@ -301,6 +301,13 @@
   --info-text: #275f80;
   --info-subtle: #ecf3f7;
   --info-border: #bcd7e6;
+  /* D553: the reader's marks — highlighter colours (sun = yellow, leaf = green, sky = blue, rose = pink) drawn behind
+     the words, and a comment's underline and margin sign. */
+  --mark-sun: #f6e6a3;
+  --mark-leaf: #d7ebc9;
+  --mark-sky: #d0e3f1;
+  --mark-rose: #f4d4de;
+  --mark-note: #a9661a;
 
   --focus-ring: #2f6bd8;
   --focus-ring-soft: rgba(47, 107, 216, 0.22);
@@ -382,6 +389,13 @@
   --info-text: #86c0e3;
   --info-subtle: #1c2a33;
   --info-border: #2b4a5e;
+  /* D553: the reader's marks — highlighter colours (sun = yellow, leaf = green, sky = blue, rose = pink) drawn behind
+     the words, and a comment's underline and margin sign. */
+  --mark-sun: #5a4d1d;
+  --mark-leaf: #2f4a33;
+  --mark-sky: #26405a;
+  --mark-rose: #553140;
+  --mark-note: #e2a75b;
 
   --focus-ring: #7ea3f0;
   --focus-ring-soft: rgba(126, 163, 240, 0.28);
@@ -462,6 +476,13 @@
     --info-text: #86c0e3;
     --info-subtle: #1c2a33;
     --info-border: #2b4a5e;
+    /* D553: the reader's marks — highlighter colours (sun = yellow, leaf = green, sky = blue, rose = pink) drawn behind
+     the words, and a comment's underline and margin sign. */
+    --mark-sun: #5a4d1d;
+    --mark-leaf: #2f4a33;
+    --mark-sky: #26405a;
+    --mark-rose: #553140;
+    --mark-note: #e2a75b;
 
     --focus-ring: #7ea3f0;
     --focus-ring-soft: rgba(126, 163, 240, 0.28);

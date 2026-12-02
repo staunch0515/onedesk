@@ -44,6 +44,9 @@ export const OWN_ROLES = {
   // Part `reader`: after everything, never read as the book.
   marks: { role: "marks", part: "reader", single: true, container: true, numbering: "none" },
   bookmark: { role: "bookmark", part: "reader", single: false, container: false, numbering: "none" },
+  // Stage 5 §26: a highlight and a note on the words of a page.
+  highlight: { role: "highlight", part: "reader", single: false, container: false, numbering: "none" },
+  note: { role: "note", part: "reader", single: false, container: false, numbering: "none" },
 };
 
 /** A group (篇, 章) and any resource that says nothing: body, numbered by depth, what is below it read too. */

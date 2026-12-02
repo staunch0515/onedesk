@@ -71,6 +71,9 @@ const pairs: Array<[fg: string, bg: string, min: number]> = [
     [`--${tone}-text`, "--bg-surface", TEXT],
     ["--fg-default", `--${tone}-subtle`, TEXT],
   ]),
+  // D553: words stay readable on every highlighter colour; a note's underline shows on the page.
+  ...["sun", "leaf", "sky", "rose"].map((c): [string, string, number] => ["--fg-default", `--mark-${c}`, TEXT]),
+  ["--mark-note", "--bg-surface", UI],
   // Control boundaries (WCAG 1.4.11): input/select/checkbox borders, switch track vs knob.
   ...["--bg-inset", "--bg-surface", "--bg-subtle", "--bg-elevated", "--bg-app"].map((bg): [string, string, number] => ["--border-control", bg, UI]),
   ["--bg-knob", "--border-control", UI],

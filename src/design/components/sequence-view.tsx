@@ -28,6 +28,8 @@ export interface SequenceViewProps {
   /** Called once the reader has stopped on an item for a second. */
   onPosition?: (key: string) => void;
   labels: { toc: string; previous: string; next: string; page: (n: number, total: number) => string };
+  /** D553: the reader let go of the mouse or a key — a selection of words may have been made (or cleared) inside. */
+  onSelectEnd?: (root: HTMLElement) => void;
 }
 
 /** Items loaded on each side of those in view. */
@@ -39,7 +41,7 @@ const SETTLE_MS = 1000;
  * D487 §13: a run of items read one after another — a book, or a part of one. Only the items in view (and a few on
  * each side) are drawn with their content; the list of titles jumps to an item and marks where the reader is.
  */
-export function SequenceView({ label, items, toc, mode = "scroll", startKey, renderContent, renderActions, onPosition, labels }: SequenceViewProps) {
+export function SequenceView({ label, items, toc, mode = "scroll", startKey, renderContent, renderActions, onPosition, labels, onSelectEnd }: SequenceViewProps) {
   const startIndex = Math.max(0, items.findIndex((x) => x.key === startKey));
   const [current, setCurrent] = useState(startIndex);
   const [visible, setVisible] = useState<Set<number>>(() => new Set([startIndex]));
@@ -157,7 +159,12 @@ export function SequenceView({ label, items, toc, mode = "scroll", startKey, ren
   );
 
   return (
-    <div className="od-sequence" aria-label={label}>
+    <div
+      className="od-sequence"
+      aria-label={label}
+      onMouseUp={onSelectEnd ? (e) => onSelectEnd(e.currentTarget) : undefined}
+      onKeyUp={onSelectEnd ? (e) => onSelectEnd(e.currentTarget) : undefined}
+    >
       {toc && (
         <nav className="od-sequence__toc" aria-label={labels.toc}>
           <ol>

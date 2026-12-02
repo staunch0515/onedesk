@@ -161,7 +161,9 @@ test("export prints the book to a granted folder, with its images beside it", as
   await page.getByRole("treeitem", { name: "Collected", exact: true }).click();
   await page.getByRole("button", { name: /reading/ }).click();
   await expect(contents(page)).toBeVisible({ timeout: 15_000 });
-  await action(page, "Export").click();
+  // Stage 5 §26: the reader's two pens come first; Export is under "More actions".
+  await page.locator(".od-titlebar__actions").getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Export" }).click();
   await expect.poll(() => existsSync(path.join(out, "Collected.md")), { timeout: 30_000 }).toBe(true);
   const md = readFileSync(path.join(out, "Collected.md"), "utf8");
   expect(md).toContain("# Collected");

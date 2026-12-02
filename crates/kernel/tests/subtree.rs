@@ -90,6 +90,12 @@ export default {
         if (b.mode === "labels") return { view: [{ type: "text", id: "t", text: "[[a]]", format: "markdown", refLabels: { a: "Chapter 3" } }] };
         if (b.mode === "manyLabels") { const l = {}; for (let i = 0; i < 501; i++) l["n" + i] = "x"; return { view: [{ type: "text", id: "t", text: "x", refLabels: l }] }; }
         if (b.mode === "longLabel") return { view: [{ type: "text", id: "t", text: "x", refLabels: { a: "y".repeat(201) } }] };
+        if (b.mode === "marks") { node.selectParam = "view.sel"; items[0].marks = [{ id: "m1", exact: "words", prefix: "the ", start: 4, end: 9, type: "highlight", color: "green" }, { id: "m2", exact: "a comment", type: "comment" }]; }
+        if (b.mode === "badSelect") node.selectParam = "sel";
+        if (b.mode === "badMark") items[0].marks = [{ id: "m1", exact: "", type: "highlight" }];
+        if (b.mode === "backwardMark") items[0].marks = [{ id: "m1", exact: "x", start: 9, end: 4, type: "highlight" }];
+        if (b.mode === "badColor") items[0].marks = [{ id: "m1", exact: "x", type: "highlight", color: "red" }];
+        if (b.mode === "manyMarks") { items[0].marks = []; for (let i = 0; i < 2001; i++) items[0].marks.push({ id: "m" + i, exact: "x", type: "comment" }); }
         if (b.mode === "many") { node.items = []; for (let i = 0; i < 20001; i++) node.items.push({ key: "k" + i, title: "t", level: 1 }); }
         return { view: [node] };
       },
@@ -346,7 +352,13 @@ async fn a_sequence_is_checked_and_items_whose_resource_is_gone_keep_only_their_
     c.probe("test.binder", "resources.update", json!([seq, { "body.mode": "labels" }])).await;
     let p = c.ok("page.resolve", json!({ "target": format!("resource:{seq}"), "context": {} })).await;
     assert_eq!(p["view"][0]["refLabels"], json!({ "a": "Chapter 3" }));
-    for mode in ["level0", "dupKey", "bigArgs", "viewEvent", "unknown", "many", "manyLabels", "longLabel"] {
+    // D553 (stage 5 §26): the reader's selection and marks.
+    c.probe("test.binder", "resources.update", json!([seq, { "body.mode": "marks" }])).await;
+    let p = c.ok("page.resolve", json!({ "target": format!("resource:{seq}"), "context": {} })).await;
+    assert_eq!(p["view"][0]["selectParam"], "view.sel");
+    assert_eq!(p["view"][0]["items"][0]["marks"][0]["color"], "green");
+    assert_eq!(p["view"][0]["items"][0]["marks"][1]["type"], "comment");
+    for mode in ["level0", "dupKey", "bigArgs", "viewEvent", "unknown", "many", "manyLabels", "longLabel", "badSelect", "badMark", "backwardMark", "badColor", "manyMarks"] {
         // Written by the plugin itself (saving through the page would draw the broken page first).
         let w = c.probe("test.binder", "resources.update", json!([seq, { "body.mode": mode }])).await;
         assert!(w.get("ok").is_some(), "{w}");

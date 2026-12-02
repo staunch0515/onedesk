@@ -3,7 +3,7 @@
 // the reader stopped, sub-books, a chapter shown elsewhere, and printing the book to a file.
 
 import { allNodes, childrenMap, full, GROUP, IFACE, PART_RANK, PLUGIN, roleFinder, split, teacherOnly } from "./roles.js";
-import { moveReadUpTo, readUpTo } from "./marks.js";
+import { addMark, marksByPage, moveReadUpTo, readUpTo, selectionOf } from "./marks.js";
 import { outlineOf, TEXT_KINDS } from "./text-page.js";
 import { chineseNumber, letter, say, usesChineseNumerals } from "./words.js";
 import { citeLabels, REFERENCES } from "./references.js";
@@ -409,8 +409,17 @@ export async function renderToc(ctx) {
   // Stage 5 §15: "read up to here" (the reader's bookmark, on every computer of theirs); this computer's last place
   // when there is none yet.
   const pos = (await readUpTo(ctx, book.id)) || (await ctx.host.storage.get(`pos:${ctx.resource.id}`));
-  const node = { type: "sequence", id: "book", items, toc: true, mode: ctx.params && ctx.params["view.mode"] === "pages" ? "pages" : "scroll", positionEvent: "position" };
+  // Stage 5 §26 (D553): the reader picks words to highlight or annotate (`view.sel`); their marks are drawn on the words.
+  const marks = await marksByPage(ctx, book.id);
+  for (const it of items) if (marks.has(it.key)) it.marks = marks.get(it.key);
+  const node = { type: "sequence", id: "book", items, toc: true, mode: ctx.params && ctx.params["view.mode"] === "pages" ? "pages" : "scroll", positionEvent: "position", selectParam: "view.sel" };
   if (typeof pos === "string" && items.some((x) => x.key === pos)) node.start = pos;
+  // "Look in the book" from a highlight or a note opens the contents at that page (once).
+  const asked = await ctx.host.storage.get(`goto:${ctx.resource.id}`);
+  if (typeof asked === "string" && asked) {
+    await ctx.host.storage.remove(`goto:${ctx.resource.id}`);
+    if (items.some((x) => x.key === asked)) node.start = asked;
+  }
   return { view: [settingsForm, node] };
 }
 
@@ -422,6 +431,16 @@ export async function tocEvent(ctx, event) {
       if (book) await moveReadUpTo(ctx, book.id, ctx.row, Date.now());
     }
     return undefined;
+  }
+  // Stage 5 §26: the reader's two pens, on the words selected in the book.
+  if (event === "highlight" || event === "annotate") {
+    const sel = selectionOf(ctx);
+    if (!sel) return { message: ctx.t("pen.select") };
+    const book = await bookOf(ctx, ctx.resource);
+    if (!book) return { message: ctx.t("pen.select") };
+    const id = await addMark(ctx, book.id, event === "highlight" ? "highlight" : "note", sel);
+    if (event === "annotate" && id) await ctx.host.ui.open(`resource:${id}`);
+    return { params: { "view.sel": "" }, message: ctx.t(event === "highlight" ? "pen.highlighted" : "pen.annotated") };
   }
   if (event === "toggle") {
     const next = ctx.params && ctx.params["view.mode"] === "pages" ? "scroll" : "pages";
@@ -618,4 +637,16 @@ export function whereOf(contents, key) {
   const i = contents.items.findIndex((x) => x.key === key);
   if (i < 0) return "";
   return contents.meta[i].full || contents.meta[i].name;
+}
+
+/** The contents page of a book (a highlight's "look in the book" opens it). */
+export async function tocPageOf(ctx, bookId) {
+  const kids = await ctx.host.resources.tree(bookId, { limit: 2000 });
+  return kids.nodes.find((n) => n.depth === 1 && n.kind === TOC) || null;
+}
+
+/** The book's pages in reading order, with their titles (the order "My notes" lists in). */
+export async function readingOrder(ctx, bookId) {
+  const { items } = await contentsOfBook(ctx, bookId);
+  return items.map((x) => ({ key: x.key, title: x.title }));
 }

@@ -79,6 +79,10 @@ pub const MAX_ROW_KEY: usize = 1000;
 /// D487 §13 (K-d): items one sequence may list, and the longest title.
 pub const MAX_SEQUENCE_ITEMS: usize = 20_000;
 pub const MAX_SEQUENCE_TITLE: usize = 500;
+/// D553: the reader's marks on one item of a sequence, the words a mark quotes, and the words before and after it.
+pub const MAX_ITEM_MARKS: usize = 2000;
+pub const MAX_MARK_WORDS: usize = 1000;
+pub const MAX_MARK_CONTEXT: usize = 64;
 
 impl Inner {
     /// D395: the stored trees the user sees resources in — the kernel's resource tree and the
@@ -161,7 +165,7 @@ impl Inner {
                 continue;
             }
             // D487 §13 (K-d): a sequence — sizes, levels and arguments; items whose resource is gone show only their title.
-            if let ViewNode::Sequence { id, items, start, position_event, .. } = node {
+            if let ViewNode::Sequence { id, items, start, position_event, select_param, .. } = node {
                 let bad = |what: &str| {
                     let mut e = err_p(ErrorCode::PluginError, &[("reason", "badOutput"), ("plugin", &plugin.id)]);
                     e.detail = Some(format!("sequence {id}: {what}"));
@@ -176,6 +180,9 @@ impl Inner {
                 if start.as_ref().is_some_and(|s| s.chars().count() > MAX_ROW_KEY) {
                     return Err(bad("start is too long"));
                 }
+                if select_param.as_ref().is_some_and(|p| !p.starts_with("view.") || p.len() <= "view.".len()) {
+                    return Err(bad("selectParam must be a view.<name> parameter"));
+                }
                 let mut keys = std::collections::HashSet::new();
                 for it in items.iter_mut() {
                     if it.key.is_empty() || it.key.chars().count() > MAX_ROW_KEY || !keys.insert(it.key.clone()) {
@@ -189,6 +196,22 @@ impl Inner {
                     }
                     if it.args.as_ref().is_some_and(|a| crate::runs::json_size(a) > crate::embed::MAX_EMBED_ARGS) {
                         return Err(bad("args over 4 KB"));
+                    }
+                    // D553: the reader's marks — at most 2000 an item, words of a sensible size, a span that is one.
+                    if let Some(marks) = &it.marks {
+                        let wrong = marks.len() > MAX_ITEM_MARKS
+                            || marks.iter().any(|m| {
+                                m.id.is_empty()
+                                    || m.id.chars().count() > MAX_ROW_KEY
+                                    || m.exact.is_empty()
+                                    || m.exact.chars().count() > MAX_MARK_WORDS
+                                    || m.prefix.as_ref().is_some_and(|x| x.chars().count() > MAX_MARK_CONTEXT)
+                                    || m.suffix.as_ref().is_some_and(|x| x.chars().count() > MAX_MARK_CONTEXT)
+                                    || matches!((m.start, m.end), (Some(a), Some(b)) if a >= b)
+                            });
+                        if wrong {
+                            return Err(bad(&format!("marks: at most {MAX_ITEM_MARKS} an item, each with an id and 1–{MAX_MARK_WORDS} words, context at most {MAX_MARK_CONTEXT}, start before end")));
+                        }
                     }
                     if let Some(r) = &it.resource {
                         let live = self.read(|c| store::get(c, r))?.is_some_and(|row| crate::refs::referenceable(&row));

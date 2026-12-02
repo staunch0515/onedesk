@@ -62,4 +62,10 @@ selectParam?: string, } | { "type": "link", id: string, label: Label, target: st
  * The tab whose unsaved values and description go along with every run started on this page
  * (as `input["target.draft"]` and `input["target.description"]`); a tab that is not open adds nothing.
  */
-targetTab?: string, } | { "type": "sequence", id: string, items: Array<SequenceItem>, toc?: boolean, mode?: SequenceMode, start?: string, positionEvent?: string, };
+targetTab?: string, } | { "type": "sequence", id: string, items: Array<SequenceItem>, toc?: boolean, mode?: SequenceMode, start?: string, positionEvent?: string, 
+/**
+ * D553 (stage 5 §26): a view-state page parameter (`view.<x>`) the interface sets when the reader selects
+ * words inside one item: `{key, exact, prefix, suffix, start, end}` as JSON (W3C Web Annotation's text quote
+ * and position); cleared when nothing is selected. A selection over two items counts in the first only.
+ */
+selectParam?: string, };

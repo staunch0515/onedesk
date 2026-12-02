@@ -743,6 +743,10 @@ pub enum ViewNode {
         mode: Option<SequenceMode>,
         start: Option<String>,
         position_event: Option<String>,
+        /// D553 (stage 5 §26): a view-state page parameter (`view.<x>`) the interface sets when the reader selects
+        /// words inside one item: `{key, exact, prefix, suffix, start, end}` as JSON (W3C Web Annotation's text quote
+        /// and position); cleared when nothing is selected. A selection over two items counts in the first only.
+        select_param: Option<String>,
     },
 }
 
@@ -760,6 +764,48 @@ pub struct SequenceItem {
     #[ts(type = "unknown")]
     pub args: Option<Value>,
     pub book: Option<bool>,
+    /// D553 (stage 5 §26): the reader's marks drawn on this item's words; clicking one opens the resource `id`.
+    pub marks: Option<Vec<SequenceMark>>,
+}
+
+/// D553 (stage 5 §26): one mark on an item's words. Found by `start`–`end` when the words there are `exact`, else by
+/// `exact` with its `prefix` and `suffix`, else by the one place `exact` is; not drawn when none fits.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export, optional_fields)]
+pub struct SequenceMark {
+    pub id: String,
+    pub exact: String,
+    pub prefix: Option<String>,
+    pub suffix: Option<String>,
+    pub start: Option<u32>,
+    pub end: Option<u32>,
+    #[serde(rename = "type")]
+    #[ts(rename = "type")]
+    pub kind: MarkType,
+    pub color: Option<MarkColor>,
+}
+
+/// D553: what a mark is (W3C Web Annotation motivations): highlighting (the words coloured) or commenting (underlined,
+/// a sign in the margin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum MarkType {
+    Highlight,
+    Comment,
+}
+
+/// D553: a highlighter's colour (design tokens, a light and a dark one each).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum MarkColor {
+    Yellow,
+    Green,
+    Blue,
+    Pink,
 }
 
 /// D487 §13: how a `sequence` is read.
