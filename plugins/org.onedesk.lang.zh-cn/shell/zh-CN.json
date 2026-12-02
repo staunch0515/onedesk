@@ -1597,5 +1597,15 @@
   "web.browser.passphraseNew": "新口令",
   "web.browser.passphraseSave": "设口令",
   "web.browser.passphraseRemove": "去掉口令",
-  "web.browser.passphraseShort": "至少 12 个字符。"
+  "web.browser.passphraseShort": "至少 12 个字符。",
+  "sync.pairHelp": "这台电脑还没登录身份？选你另一台电脑用的同一个文件夹，请它同意就行，不需要身份登记处。",
+  "sync.pairDeviceName": "这台电脑的名字",
+  "sync.pairDeviceNameHint": "它会以明文放进同步箱，不要写隐私的内容。",
+  "sync.pairDefaultName": "新电脑",
+  "sync.pairAsk": "选文件夹，请另一台电脑同意（{kind}）",
+  "sync.pairWaiting": "去你的另一台电脑：它会弹出“一台新电脑想用你的身份登录”。核对码是 {check}，一样就点同意。这一页会自己接着走。",
+  "sync.pairUseCode": "改用恢复卡",
+  "sync.pairNoCode": "改成请另一台电脑同意",
+  "sync.pairCode": "恢复码",
+  "sync.pairRecover": "用恢复卡登录并加入（{kind}）"
 }

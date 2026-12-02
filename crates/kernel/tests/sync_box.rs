@@ -212,6 +212,29 @@ impl Person {
     }
 }
 
+impl Person {
+    /// A new computer of nobody yet, waiting to join (stage 5 §27: it logs in through the box).
+    pub async fn bare_device(&mut self) -> Device {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("workspace.json"), serde_json::to_vec(&json!({ "id": "joining-copy", "name": "Work", "joining": true })).unwrap()).unwrap();
+        let (h, _) = SecretStoreHandle::memory();
+        let mut cfg = config_for(&self.plugins);
+        cfg.secrets = h.clone();
+        let env = open_with(tmp, &self.plugins, cfg);
+        let c = Client::in_proc(env.kernel.clone());
+        c.hello().await;
+        self.secrets.push(h);
+        Device { env, c, name: "new".into() }
+    }
+
+    /// The first device's recovery code (what is on the person's recovery card).
+    pub fn recovery_code(&self) -> String {
+        people(&self.first.0, &self.first.1).recovery_code(None).unwrap().join(" ")
+    }
+}
+
 /// Opens a device's workspace again (after it took another workspace's id).
 pub async fn reopen(d: Device, plugins: &Path) -> Device {
     let Device { env, c, name } = d;
@@ -887,6 +910,103 @@ async fn random_change(d: &Device, rng: &mut Rng, n: usize) {
         let id = pick(rng, &live).unwrap();
         d.c.call("resource.setFavorite", json!({ "id": id, "favorite": rng.chance(60) })).await.map(|_| ())
     };
+}
+
+/// The first computer with a folder box from "new" (the folder plugin), one page in it; the plugin and the box's kind.
+async fn first_with_box() -> (Person, Device, PathBuf, String, String, String, tempfile::TempDir) {
+    let p = person(1).await;
+    let (plugin, kind) = with_folder_plugin(&p.plugins);
+    let mut p = p;
+    let a = reopen(p.ds.remove(0), &p.plugins.clone()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = std::fs::canonicalize(tmp.path()).unwrap().join("OneDesk box");
+    std::fs::create_dir_all(&folder).unwrap();
+    let made = a.c.ok("page.save", json!({ "target": format!("new:{kind}"), "changes": { "name": "My box" } })).await;
+    let box_id = made["page"]["resourceId"].as_str().unwrap().to_string();
+    a.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
+    a.c.ok("page.save", json!({ "target": format!("resource:{box_id}"), "changes": { "body.folder": folder.display().to_string() } })).await;
+    let page = make(&a.c, "page", "Written on the first", None).await;
+    a.kernel().sync_setup_box(&box_id).await.unwrap();
+    (p, a, folder, plugin, kind, page, tmp)
+}
+
+/// The second computer, logged in already: joins through the box (asking again while its keys are on their way).
+async fn join_through(p: &Person, a: &Device, c: Device, kind: &str) -> Device {
+    let r = c.c.ok("sync.join", json!({ "kind": kind })).await;
+    assert_eq!(r["reopen"], true, "{r}");
+    let c = reopen(c, &p.plugins.clone()).await;
+    let mut r = json!(null);
+    for _ in 0..5 {
+        a.kernel().sync_now().await.unwrap();
+        r = c.c.ok("sync.join", json!({ "kind": kind })).await;
+        if r["joined"] == true {
+            break;
+        }
+    }
+    assert_eq!(r["joined"], true, "{r}");
+    c
+}
+
+/// Stage 5 §27 (D560): a new computer logs in through the box — its request, the check code compared and agreed on
+/// the first, the answer only it opens — then joins; no identity registry anywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_computer_logs_in_through_the_box_and_joins() {
+    let (mut p, a, folder, plugin, kind, page, _tmp) = first_with_box().await;
+    let b = p.bare_device().await;
+    b.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
+    // The interface keeps a setting at once (§26.13); and nobody is logged in here yet.
+    b.c.ok("workspace.setConfig", json!({ "name": "ui.language", "value": "en-US" })).await;
+    let started = b.c.ok("sync.pairStart", json!({ "kind": kind, "deviceName": "Laptop" })).await;
+    let check = started["check"].as_str().unwrap().to_string();
+    assert!(folder.join("pair").join(onedesk_formats::identity::compact(started["device"].as_str().unwrap())).exists());
+    assert_eq!(b.c.ok("sync.pairPoll", json!({ "kind": kind })).await["joined"], false);
+    // The first computer sees the request with the same check code; a wrong code is refused.
+    let reqs = a.c.ok("sync.pairRequests", json!({})).await;
+    assert_eq!(reqs.as_array().unwrap().len(), 1, "{reqs}");
+    assert_eq!(reqs[0]["check"], json!(check));
+    assert_eq!(reqs[0]["name"], "Laptop");
+    let device = reqs[0]["device"].as_str().unwrap().to_string();
+    assert!(a.c.call("sync.pairApprove", json!({ "device": device, "check": "AAAA-AAAA-AAAA" })).await.is_err());
+    a.c.ok("sync.pairApprove", json!({ "device": device, "check": check })).await;
+    assert_eq!(a.c.ok("sync.pairRequests", json!({})).await.as_array().unwrap().len(), 0, "admitted: no longer asking");
+    // The second computer opens the answer: logged in; its request is gone from the box.
+    assert_eq!(b.c.ok("sync.pairPoll", json!({ "kind": kind })).await["joined"], true);
+    assert!(!folder.join("pair").join(onedesk_formats::identity::compact(&device)).exists());
+    let b = join_through(&p, &a, b, &kind).await;
+    let name: Option<String> = b.db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).ok();
+    assert_eq!(name.as_deref(), Some("Written on the first"));
+    // And changes go both ways.
+    b.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "from the laptop" } })).await;
+    b.kernel().sync_now().await.unwrap();
+    a.kernel().sync_now().await.unwrap();
+    assert_eq!(text(&a, &page).as_deref(), Some("from the laptop"));
+}
+
+/// Stage 5 §27, 身-6 step 4: with the recovery card, a new computer logs itself in and puts the person's card into the
+/// box; the first computer takes it in by itself and gives it its keys. A card of someone else is not taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_the_recovery_card_a_new_computer_logs_itself_in_and_the_first_takes_its_card() {
+    let (mut p, a, folder, plugin, kind, page, _tmp) = first_with_box().await;
+    // Somebody else's card in the box: not taken.
+    let other = tempfile::tempdir().unwrap();
+    let (os, _) = SecretStoreHandle::memory();
+    let stranger = people(other.path(), &os).create("Stranger", "", "x", None, &[]).unwrap();
+    std::fs::create_dir_all(folder.join("pair")).unwrap();
+    std::fs::write(folder.join("pair").join("0000000000000000-card"), serde_json::to_vec(&stranger.card).unwrap()).unwrap();
+    let b = p.bare_device().await;
+    b.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
+    b.c.ok("sync.pairRecover", json!({ "kind": kind, "code": p.recovery_code(), "deviceName": "New laptop" })).await;
+    let before = a.c.ok("app.identity", json!({})).await;
+    let b = join_through(&p, &a, b, &kind).await;
+    let after = a.c.ok("app.identity", json!({})).await;
+    assert_eq!(after["person"]["devices"].as_array().unwrap().len(), before["person"]["devices"].as_array().unwrap().len() + 1, "{after}");
+    assert!(!after.to_string().contains("Stranger"));
+    let name: Option<String> = b.db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).ok();
+    assert_eq!(name.as_deref(), Some("Written on the first"));
+    // Its card leaves the box once it has its keys.
+    b.kernel().sync_now().await.unwrap();
+    let left: Vec<String> = std::fs::read_dir(folder.join("pair")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with("0000")).collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// Three copies change at random and do rounds at random through a cloudy box (late files, litter); a fourth joins

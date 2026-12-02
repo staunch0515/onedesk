@@ -4073,7 +4073,18 @@ pub mod method_s5 {
     pub const SYNC_HAND_OFF: &str = "sync.handOff";
     /// `SyncTakeHandOffParams` → `null`: the user's answer to a handed secret that differs from the one here.
     pub const SYNC_TAKE_HAND_OFF: &str = "sync.takeHandOff";
-    pub const ALL: &[&str] = &[SYNC_STATUS, SYNC_SETUP, SYNC_JOIN, SYNC_NOW, SYNC_HAND_OFF, SYNC_TAKE_HAND_OFF];
+    /// Stage 5 §27 (D560), a new device without an identity: `SyncPairStartParams` → `SyncPairStart`: puts a login
+    /// request into the box of that kind; the check code to compare on the other device.
+    pub const SYNC_PAIR_START: &str = "sync.pairStart";
+    /// `SyncJoinParams` → `SyncPairPoll`: whether the other device agreed (this device is logged in then).
+    pub const SYNC_PAIR_POLL: &str = "sync.pairPoll";
+    /// `SyncPairRecoverParams` → `null`: logs in with the recovery code and puts the person's card into the box.
+    pub const SYNC_PAIR_RECOVER: &str = "sync.pairRecover";
+    /// No params → `LoginRequest[]`: the login requests in the box in use (on a device that can agree).
+    pub const SYNC_PAIR_REQUESTS: &str = "sync.pairRequests";
+    /// `SyncPairApproveParams` → `null`: agrees to a request whose check code the user compared.
+    pub const SYNC_PAIR_APPROVE: &str = "sync.pairApprove";
+    pub const ALL: &[&str] = &[SYNC_STATUS, SYNC_SETUP, SYNC_JOIN, SYNC_NOW, SYNC_HAND_OFF, SYNC_TAKE_HAND_OFF, SYNC_PAIR_START, SYNC_PAIR_POLL, SYNC_PAIR_RECOVER, SYNC_PAIR_REQUESTS, SYNC_PAIR_APPROVE];
 }
 
 pub mod topic_s5 {
@@ -4086,6 +4097,47 @@ pub mod topic_s5 {
 #[ts(export)]
 pub struct SyncSetupParams {
     pub box_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncPairStartParams {
+    pub kind: String,
+    /// This device's name (it is in the box in the clear, stage 5 §27.5).
+    pub device_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncPairStart {
+    pub check: String,
+    pub device: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncPairPoll {
+    pub joined: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncPairRecoverParams {
+    pub kind: String,
+    pub code: String,
+    pub device_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncPairApproveParams {
+    pub device: String,
+    pub check: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

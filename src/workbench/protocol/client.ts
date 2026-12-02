@@ -391,6 +391,12 @@ export interface ProtocolClient {
     /** Hands a secret to another device of the person (stage 5 §16). */
     handOff?(name: string, device: string): Promise<void>;
     takeHandOff?(file: string, accept: boolean): Promise<void>;
+    /** Stage 5 §27 (D560): a new computer without an identity asks through the box; the check code to compare. */
+    pairStart?(kind: string, deviceName: string): Promise<{ check: string; device: string }>;
+    /** Whether the other computer agreed (this one is logged in then). */
+    pairPoll?(kind: string): Promise<{ joined: boolean }>;
+    /** Logs in with the recovery code and puts the person's card into the box. */
+    pairRecover?(kind: string, code: string, deviceName: string): Promise<void>;
   };
 
   /** D487 §29 (K16): proposals of changes (from AI clients, plugins, the user); absent in the demo. */

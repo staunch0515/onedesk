@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.lang.zh-cn",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "upgradesFrom": ">=0.1.0, <0.1.7",
   "apiVersion": "2",
   "name": "plugin.name",

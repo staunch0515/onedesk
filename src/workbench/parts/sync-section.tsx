@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Badge, Banner, Button, Pane, Section, Text, useToast } from "../../design";
+import { useEffect, useState } from "react";
+import { Badge, Banner, Button, FormField, Input, Pane, Section, Text, Textarea, useToast } from "../../design";
 import { useI18n } from "../i18n";
 import type { SyncStatus } from "../protocol/generated";
 import { useQuery, useWorkbench } from "../state/context";
@@ -8,6 +8,9 @@ import { useQuery, useWorkbench } from "../state/context";
 export function useSyncStatus() {
   return useQuery((c) => (c.sync?.status ? c.sync.status() : Promise.resolve(null as SyncStatus | null)), [], ["sync:status", "plugins", "tree:resources"]);
 }
+
+/** How often a computer asking through the box looks for the answer (stage 5 §27). */
+const PAIR_POLL_MS = 3000;
 
 /** A device id as people see it: its first characters. */
 export function shortDevice(id: string): string {
@@ -26,8 +29,35 @@ export function SyncSection() {
   const status = useSyncStatus();
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
+  // Stage 5 §27 (D560): a computer not logged in yet asks through the box, or uses the recovery card.
+  const me = useQuery((c) => (c.identity ? c.identity.get() : Promise.resolve(null)), [], ["app.identityChanged"]);
+  const [deviceName, setDeviceName] = useState("");
+  const [asking, setAsking] = useState<{ kind: string; plugin: string; check: string } | null>(null);
+  const [recovering, setRecovering] = useState(false);
+  const [code, setCode] = useState("");
   const s = status.data;
+  // While asking: look for the other computer's answer every few seconds, then go on joining.
+  useEffect(() => {
+    if (!asking || !client.sync?.pairPoll) return;
+    let stop = false;
+    const timer = setInterval(() => {
+      void client.sync!.pairPoll!(asking.kind).then((r) => {
+        if (!r.joined || stop) return;
+        stop = true;
+        clearInterval(timer);
+        setAsking(null);
+        me.reload();
+        void join(asking.kind, asking.plugin, false);
+      }).catch(() => undefined);
+    }, PAIR_POLL_MS);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asking]);
   if (!s || !client.sync) return null;
+  const signedIn = !!me.data?.person && !me.data.waiting;
 
   const run = async (f: () => Promise<unknown>) => {
     setBusy(true);
@@ -42,14 +72,17 @@ export function SyncSection() {
   };
 
   // Stage 5 §11.2: a workspace waiting to join. The folder is given to the box's plugin first, then the box is asked.
-  const join = (kind: string, plugin: string) =>
+  const pickFolder = async (plugin: string): Promise<boolean> => {
+    const pick = client.platform?.pickFolder;
+    if (!pick) return true;
+    const folder = await pick();
+    if (!folder) return false;
+    await client.plugin.grantFolder(plugin, folder);
+    return true;
+  };
+  const join = (kind: string, plugin: string, choose = true) =>
     run(async () => {
-      const pick = client.platform?.pickFolder;
-      if (pick) {
-        const folder = await pick();
-        if (!folder) return;
-        await client.plugin.grantFolder(plugin, folder);
-      }
+      if (choose && !(await pickFolder(plugin))) return;
       let r = await client.sync!.join!(kind);
       if (r.reopen && client.workspace.reopen) {
         await client.workspace.reopen();
@@ -65,19 +98,65 @@ export function SyncSection() {
       }
     });
 
+  // Stage 5 §27: not logged in — ask the other computer through the box (or use the recovery card), then join.
+  const ask = (kind: string, plugin: string) =>
+    run(async () => {
+      if (!(await pickFolder(plugin))) return;
+      const r = await client.sync!.pairStart!(kind, deviceName.trim() || t("sync.pairDefaultName"));
+      setAsking({ kind, plugin, check: r.check });
+    });
+  const recover = (kind: string, plugin: string) =>
+    run(async () => {
+      if (!(await pickFolder(plugin))) return;
+      await client.sync!.pairRecover!(kind, code, deviceName.trim() || t("sync.pairDefaultName"));
+      me.reload();
+      await join(kind, plugin, false);
+    });
+
   if (s.joining) {
+    const canAsk = !signedIn && !!client.sync.pairStart;
     return (
-      <Section title={t("sync.joinTitle")} description={t("sync.joinHelp")}>
+      <Section title={t("sync.joinTitle")} description={canAsk ? t("sync.pairHelp") : t("sync.joinHelp")}>
         <Pane gap="sm">
           {waiting && <Banner tone="info">{t("sync.waitingForKey")}</Banner>}
+          {asking && <Banner tone="info">{t("sync.pairWaiting", { check: asking.check })}</Banner>}
           {s.boxKinds.length === 0 && <Text size="sm" tone="muted">{t("sync.noBoxKinds")}</Text>}
+          {canAsk && !asking && (
+            <FormField label={t("sync.pairDeviceName")} description={t("sync.pairDeviceNameHint")}>
+              <Input value={deviceName} onChange={(e) => setDeviceName(e.target.value)} placeholder={t("sync.pairDefaultName")} />
+            </FormField>
+          )}
+          {canAsk && recovering && (
+            <FormField label={t("sync.pairCode")}>
+              <Textarea mono rows={3} value={code} onChange={(e) => setCode(e.target.value)} />
+            </FormField>
+          )}
           {s.boxKinds.map((k) => (
             <Pane key={k.kind} direction="row" gap="sm" align="center">
-              <Button icon="log-in" variant="primary" disabled={busy} onClick={() => join(k.kind, k.plugin)}>
-                {waiting ? t("sync.joinAgain") : t("sync.joinWith", { kind: tx(k.label) })}
-              </Button>
+              {!canAsk && (
+                <Button icon="log-in" variant="primary" disabled={busy} onClick={() => join(k.kind, k.plugin)}>
+                  {waiting ? t("sync.joinAgain") : t("sync.joinWith", { kind: tx(k.label) })}
+                </Button>
+              )}
+              {canAsk && !recovering && !asking && (
+                <Button icon="log-in" variant="primary" disabled={busy} onClick={() => ask(k.kind, k.plugin)}>
+                  {t("sync.pairAsk", { kind: tx(k.label) })}
+                </Button>
+              )}
+              {canAsk && recovering && (
+                <Button icon="key-round" variant="primary" disabled={busy || code.trim() === ""} onClick={() => recover(k.kind, k.plugin)}>
+                  {t("sync.pairRecover", { kind: tx(k.label) })}
+                </Button>
+              )}
             </Pane>
           ))}
+          {canAsk && !asking && (
+            <Pane direction="row">
+              <Button size="sm" variant="ghost" onClick={() => setRecovering(!recovering)}>
+                {recovering ? t("sync.pairNoCode") : t("sync.pairUseCode")}
+              </Button>
+            </Pane>
+          )}
         </Pane>
       </Section>
     );

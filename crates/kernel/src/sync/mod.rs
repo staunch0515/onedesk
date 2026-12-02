@@ -22,6 +22,7 @@ pub mod auto;
 pub mod clean;
 pub mod handoff;
 pub mod keys;
+pub mod pair;
 pub mod plugin_store;
 pub mod revoke;
 pub mod round;

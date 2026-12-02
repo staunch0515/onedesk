@@ -1597,5 +1597,15 @@
   "web.browser.passphraseNew": "新しいパスフレーズ",
   "web.browser.passphraseSave": "パスフレーズを設定",
   "web.browser.passphraseRemove": "パスフレーズを削除",
-  "web.browser.passphraseShort": "12 文字以上にしてください。"
+  "web.browser.passphraseShort": "12 文字以上にしてください。",
+  "sync.pairHelp": "このコンピュータでまだ ID にログインしていませんか？ もう一台と同じフォルダを選んで、そちらで同意してもらえば済みます。ID 登録所はいりません。",
+  "sync.pairDeviceName": "このコンピュータの名前",
+  "sync.pairDeviceNameHint": "同期ボックスに暗号化されずに入ります。私的なことは書かないでください。",
+  "sync.pairDefaultName": "新しいコンピュータ",
+  "sync.pairAsk": "フォルダを選んで、もう一台に同意を求める（{kind}）",
+  "sync.pairWaiting": "もう一台のコンピュータへ：「新しいコンピュータがあなたの ID でログインしようとしています」と出ます。確認コードが {check} なら同意してください。このページは自動で続きます。",
+  "sync.pairUseCode": "代わりに回復カードを使う",
+  "sync.pairNoCode": "代わりにもう一台に同意を求める",
+  "sync.pairCode": "回復コード",
+  "sync.pairRecover": "回復カードでログインして参加（{kind}）"
 }

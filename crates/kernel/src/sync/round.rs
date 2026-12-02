@@ -140,6 +140,8 @@ impl Inner {
             return Ok(r);
         }
         self.handle_revocations(store, &me).await?;
+        // Stage 5 §27: devices logging in through the box (their cards first, so their keys follow at once).
+        self.pair_round(store, &mut r).await?;
         self.issue_to_new_devices(store, &me).await?;
         // Whether the other copies may have counted this one as gone (its last tips older than the "away" days):
         // only then can what it lacks have been cleaned away. Otherwise a missing segment is one the box shows late.

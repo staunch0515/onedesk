@@ -46,6 +46,39 @@ impl Inner {
                 self.take_handoff(&store, &p.file, p.accept).await?;
                 Value::Null
             }
+            // Stage 5 §27 (D560): logging another device in through the box.
+            method_s5::SYNC_PAIR_START => {
+                let p: SyncPairStartParams = parse(params)?;
+                let store = self.plugin_store_of_kind(&p.kind)?;
+                let (check, device) = self.pair_start(&store, &p.device_name).await?;
+                v(serde_json::to_value(SyncPairStart { check, device }))?
+            }
+            method_s5::SYNC_PAIR_POLL => {
+                let p: SyncJoinParams = parse(params)?;
+                let store = self.plugin_store_of_kind(&p.kind)?;
+                let joined = self.pair_poll(&store).await?;
+                v(serde_json::to_value(SyncPairPoll { joined }))?
+            }
+            method_s5::SYNC_PAIR_RECOVER => {
+                let p: SyncPairRecoverParams = parse(params)?;
+                let store = self.plugin_store_of_kind(&p.kind)?;
+                self.pair_recover(&store, &p.code, &p.device_name).await?;
+                Value::Null
+            }
+            method_s5::SYNC_PAIR_REQUESTS => {
+                let Some(box_id) = self.box_in_use()? else { return Ok(Value::Array(vec![])) };
+                let store = self.plugin_store(&box_id)?;
+                let list: Vec<LoginRequest> = self.pair_requests(&store).await?.into_iter().map(|(r, _)| r).collect();
+                return v(serde_json::to_value(list));
+            }
+            method_s5::SYNC_PAIR_APPROVE => {
+                let p: SyncPairApproveParams = parse(params)?;
+                let box_id = self.box_in_use()?.ok_or_else(|| invalid("noBox"))?;
+                let _one = self.sync_state.busy.lock().await;
+                let store = self.plugin_store(&box_id)?;
+                self.pair_approve(&store, &p.device, &p.check).await?;
+                Value::Null
+            }
             _ => return Err(err_p(ErrorCode::UnknownMethod, &[("method", m)])),
         };
         self.emit(topic_s5::SYNC_STATUS, None, None);

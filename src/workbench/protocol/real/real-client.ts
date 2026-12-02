@@ -144,6 +144,9 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       now: async () => void (await call("sync.now", {})),
       handOff: async (name, device) => void (await call("sync.handOff", { name, device })),
       takeHandOff: async (file, accept) => void (await call("sync.takeHandOff", { file, accept })),
+      pairStart: (kind, deviceName) => call<{ check: string; device: string }>("sync.pairStart", { kind, deviceName }),
+      pairPoll: (kind) => call<{ joined: boolean }>("sync.pairPoll", { kind }),
+      pairRecover: async (kind, code, deviceName) => void (await call("sync.pairRecover", { kind, code, deviceName })),
     },
     identity: {
       get: () => call<AppIdentity>("app.identity", {}),
@@ -161,8 +164,25 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       loginStart: (number, deviceName) => call("app.loginStart", { number, deviceName }),
       loginPoll: () => call<AppIdentity>("app.loginPoll", {}),
       loginCancel: async () => void (await call("app.loginCancel", {})),
-      loginRequests: () => call<LoginRequest[]>("app.loginRequests", {}),
-      loginApprove: (device, check) => call<AppIdentity>("app.loginApprove", { device, check }),
+      // Stage 5 §27 (D560): requests come through the identity registry or the sync box; both are listed, and an
+      // agreement goes back the way the request came. No registry reachable is no error here: the box may have some.
+      loginRequests: async () => {
+        const [viaRegistry, viaBox] = await Promise.all([
+          call<LoginRequest[]>("app.loginRequests", {}).catch(() => [] as LoginRequest[]),
+          call<LoginRequest[]>("sync.pairRequests", {}).catch(() => [] as LoginRequest[]),
+        ]);
+        const seen = new Set(viaBox.map((r) => r.device.replace(/\s+/g, "").toLowerCase()));
+        return [...viaBox, ...viaRegistry.filter((r) => !seen.has(r.device.replace(/\s+/g, "").toLowerCase()))];
+      },
+      loginApprove: async (device, check) => {
+        const viaBox = await call<LoginRequest[]>("sync.pairRequests", {}).catch(() => [] as LoginRequest[]);
+        const key = device.replace(/\s+/g, "").toLowerCase();
+        if (viaBox.some((r) => r.device.replace(/\s+/g, "").toLowerCase() === key)) {
+          await call("sync.pairApprove", { device, check });
+          return call<AppIdentity>("app.identity", {});
+        }
+        return call<AppIdentity>("app.loginApprove", { device, check });
+      },
       loginReject: async (device) => void (await call("app.loginReject", { device })),
       recoveryJoin: (p) => call<AppIdentity>("app.recoveryJoin", p),
       revoke: (device, at, reason, code) => call<AppIdentity>("app.deviceRevoke", { device, at, reason, ...(code ? { code } : {}) }),
