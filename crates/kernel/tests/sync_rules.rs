@@ -103,6 +103,29 @@ async fn entries_out_of_order_wait_and_duplicates_are_skipped() {
     assert_same(&ds);
 }
 
+/// Stage 5 §25.12: an entry that waited and is here meanwhile (a snapshot holding it was loaded) waits no more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_entry_that_came_meanwhile_waits_no_more() {
+    let (ds, _) = devices(2).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    let page = make(&a.c, "page", "P", None).await;
+    send(a, b).await;
+    rename(a, &page, "P2").await;
+    rename(a, &page, "P3").await;
+    let last = a.news_for(b).last().cloned().unwrap();
+    b.take(vec![last.clone()]).await;
+    assert_eq!(b.waiting(), 1);
+    // As loading a snapshot does: the chain is here up to that entry.
+    b.db()
+        .execute(
+            "UPDATE journal_seen SET upto = ?1 WHERE unit = ?2 AND writer = ?3",
+            rusqlite::params![last["n"].as_i64().unwrap(), last["unit"].as_str().unwrap(), last["w"].as_str().unwrap()],
+        )
+        .unwrap();
+    let r = b.take(vec![]).await;
+    assert_eq!(b.waiting(), 0, "{r}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broken_chain_is_refused_and_a_newer_format_or_a_clock_far_ahead_waits() {
     let (ds, _) = devices(2).await;

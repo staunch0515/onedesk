@@ -229,6 +229,11 @@ fn wait(c: &Connection, e: &Incoming, reason: &str, at: i64) -> rusqlite::Result
     Ok(())
 }
 
+fn unwait(c: &Connection, e: &Incoming) -> rusqlite::Result<()> {
+    c.prepare_cached("DELETE FROM journal_waiting WHERE unit = ?1 AND writer = ?2 AND seq = ?3")?.execute(params![e.unit, e.writer, e.seq])?;
+    Ok(())
+}
+
 fn waiting(c: &Connection) -> rusqlite::Result<Vec<Incoming>> {
     let mut st = c.prepare("SELECT data, packed FROM journal_waiting ORDER BY unit, writer, seq")?;
     let rows = st.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, bool>(1)?)))?;
@@ -265,8 +270,13 @@ pub(crate) fn apply(cx: &Tx<'_>, st: &mut State, incoming: &[Value]) -> KResult<
         queue.dedup_by(|a, b| a.unit == b.unit && a.writer == b.writer && a.seq == b.seq);
         for e in queue {
             match verdict(c, &e, now).map_err(db_err)? {
-                Verdict::Skip => rep.skipped += 1,
+                Verdict::Skip => {
+                    // A waiting one may be here meanwhile (a snapshot that holds it was loaded): it waits no more.
+                    unwait(c, &e).map_err(db_err)?;
+                    rep.skipped += 1;
+                }
                 Verdict::Refuse(code) => {
+                    unwait(c, &e).map_err(db_err)?;
                     rep.refused += 1;
                     rep.notices.push(json!({ "code": code, "params": { "writer": e.writer, "unit": e.unit } }));
                 }

@@ -90,9 +90,7 @@ impl Inner {
             ));
         }
         self.sync_local(st).await?;
-        for unit in &units {
-            self.write_snapshot(store, unit).await?;
-        }
+        self.write_snapshot_set(store).await?;
         self.use_box(box_id).await?;
         let r = self.sync_round(store).await?;
         Ok(json!({ "units": units.len(), "round": r.json() }))
@@ -151,8 +149,9 @@ impl Inner {
             return Ok(json!({ "waiting": "key" }));
         }
         self.use_box(&info.box_id).await?;
-        // Every unit from its newest snapshot, the oldest snapshot first: a resource moved between units meanwhile is
-        // in two of them, and the newer one wins (§25.12). Then the entries after them.
+        // Every unit from the newest whole set of snapshots (§11.2, §25.12 item 15): one copy at one moment. A unit the
+        // set lacks (made after it) comes from its entries, or its own newest snapshot, in the round. Should a set
+        // fail to open whole, the snapshots are loaded oldest first and the newer one wins for a resource two hold.
         let me = self.my_writer()?;
         let mut units: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         units.insert(ws.clone());
@@ -164,13 +163,24 @@ impl Inner {
                 }
             }
         }
-        let mut snaps = Vec::new();
+        let mut names: Vec<(String, Vec<String>)> = Vec::new();
         for unit in &units {
             if !self.has_unit_key(unit)? {
                 self.fetch_keys(store, unit).await?;
             }
-            if let Some(s) = self.read_snapshot(store, unit).await? {
-                snaps.push(s);
+            names.push((unit.clone(), self.snapshots(store, unit).await?));
+        }
+        let set = names.iter().filter_map(|(_, n)| n.first()).map(|n| super::snapshot::snap_key(n).to_string()).max();
+        let mut snaps = Vec::new();
+        for (unit, ns) in &names {
+            let Some(name) = ns.iter().find(|n| Some(super::snapshot::snap_key(n)) == set.as_deref()) else { continue };
+            match self.read_snapshot_named(store, unit, name).await? {
+                Some(s) => snaps.push(s),
+                None => {
+                    if let Some(s) = self.read_snapshot(store, unit).await? {
+                        snaps.push(s);
+                    }
+                }
             }
         }
         snaps.sort_by(|a, b| a.ts.cmp(&b.ts));

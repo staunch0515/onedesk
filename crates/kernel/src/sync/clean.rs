@@ -75,16 +75,24 @@ impl Inner {
         .await?;
         let units: Vec<String> = self.read(|c| c.prepare("SELECT unit FROM unit_sync")?.query_map([], |r| r.get(0))?.collect())?;
         let (mut snaps, mut removed, mut cleaned) = (0, 0, 0);
-        for unit in units {
-            // The newest snapshot in the box and how far it goes (its writer says so in its `seen`, or it is ours).
-            // Every copy's `seen` (and the snapshot it knows of) is read again, and this copy's written.
+        // The newest snapshot of each unit in the box and how far it goes (its writer says so in its `seen`, or it is
+        // ours): every copy's `seen` (and the snapshot it knows of) is read again, and this copy's written. One unit
+        // due is enough for a whole set (§9.2, §25.12 item 15).
+        let mut due = false;
+        for unit in &units {
             let mut r = super::round::Round::default();
-            self.write_seen(store, me, &unit, &mut r).await?;
-            let covered = self.snapshot_vector(store, &unit).await?;
-            if self.snapshot_due(&unit, me, covered.as_ref())? && self.write_snapshot(store, &unit).await?.is_some() {
-                snaps += 1;
-                self.write_seen(store, me, &unit, &mut r).await?;
+            self.write_seen(store, me, unit, &mut r).await?;
+            let covered = self.snapshot_vector(store, unit).await?;
+            due = due || self.snapshot_due(unit, me, covered.as_ref())?;
+        }
+        if due {
+            snaps = self.write_snapshot_set(store).await?;
+            for unit in &units {
+                let mut r = super::round::Round::default();
+                self.write_seen(store, me, unit, &mut r).await?;
             }
+        }
+        for unit in units {
             let Some((_, vector)) = self.snapshot_vector(store, &unit).await? else { continue };
             let everyone = self.everyone_has(&unit, me)?;
             // Segments every known copy has taken and a snapshot covers.
