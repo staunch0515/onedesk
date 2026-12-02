@@ -428,6 +428,8 @@ pub enum OutputType {
     Table,
     Text,
     Link,
+    /// D567: a file (`RunOutput::File`), given as `output.file`.
+    File,
     None,
 }
 

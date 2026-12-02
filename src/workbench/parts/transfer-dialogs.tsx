@@ -64,7 +64,7 @@ export async function previewFolder(client: ProtocolClient, store: Store, folder
 }
 
 /** Exporting a run's table: the system "save as" dialog on the desktop, a path box in the browser. */
-export async function startRunExport(client: ProtocolClient, store: Store, actions: Fail, run: string, suggested: string, done: (rows: number, path: string) => void): Promise<void> {
+export async function startRunExport(client: ProtocolClient, store: Store, actions: Fail, run: string, suggested: string, done: (rows: number, path: string) => void, format: "csv" | "file" = "csv"): Promise<void> {
   try {
     // The first export asks where; the folder is remembered (per client) and later exports go straight there under a fresh name.
     // A remembered folder that is gone (the kernel answers `noParent`) is forgotten and asked for again, once.
@@ -81,10 +81,10 @@ export async function startRunExport(client: ProtocolClient, store: Store, actio
         fixed = await client.platform.pickSaveFile(suggested);
         if (!fixed) return;
       } else {
-        return void store.set({ exportCsv: { run } });
+        return void store.set({ exportCsv: { run, format } });
       }
       try {
-        const result = await exportNamed(client, run, folder, fixed, suggested);
+        const result = await exportNamed(client, run, folder, fixed, suggested, format);
         await client.ui.set(EXPORT_DIR_KEY, folder ?? (fixed!.slice(0, fixed!.lastIndexOf("/")) || "/")).catch(() => undefined);
         done(result.rows, result.path);
         return;
@@ -103,13 +103,13 @@ export async function startRunExport(client: ProtocolClient, store: Store, actio
 }
 
 /** Exports into `folder` under a fresh name (a counter is added when the name is taken, as in two exports within one second), or to the exact path picked. */
-async function exportNamed(client: ProtocolClient, run: string, folder: string | null, fixed: string | null, suggested: string) {
-  if (fixed) return client.run.export(run, fixed);
+async function exportNamed(client: ProtocolClient, run: string, folder: string | null, fixed: string | null, suggested: string, format: "csv" | "file") {
+  if (fixed) return client.run.export(run, fixed, format);
   const base = uniqueName(suggested);
   for (let n = 1; ; n++) {
     const name = n === 1 ? base : base.replace(/(\.[^.]*)?$/, `-${n}$1`);
     try {
-      return await client.run.export(run, `${folder!.replace(/\/+$/, "")}/${name}`);
+      return await client.run.export(run, `${folder!.replace(/\/+$/, "")}/${name}`, format);
     } catch (error) {
       if (n >= 50 || kernelErrorCode(error)?.params.reason !== "exists") throw error;
     }
@@ -179,9 +179,10 @@ export function TransferDialogs() {
     else if (transfer?.stage === "package-path") void run(() => inspectPackage(client, store, folder));
     else if (exportCsv)
       void run(async () => {
-        const result = await client.run.export(exportCsv.run, folder);
+        const result = await client.run.export(exportCsv.run, folder, exportCsv.format);
         await client.ui.set(EXPORT_DIR_KEY, folder.slice(0, folder.lastIndexOf("/")) || "/").catch(() => undefined);
-        toast({ tone: "success", title: t("result.exported", { rows: result.rows, path: result.path }) });
+        const saved = exportCsv.format === "file" ? t("result.saved", { name: result.path.slice(result.path.lastIndexOf("/") + 1), path: result.path }) : t("result.exported", { rows: result.rows, path: result.path });
+        toast({ tone: "success", title: saved });
         close();
       });
   };

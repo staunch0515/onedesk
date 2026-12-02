@@ -1738,6 +1738,15 @@ pub enum RunOutput {
         /// `CommandEffect::Open.params` (§9.1, D292); kept only in the window's memory (D419).
         params: Option<BTreeMap<String, String>>,
     },
+    /// Stage 4.5c (D567): a file the action made (an export, a report, an issued document). The kernel keeps
+    /// it beside the run (`run-files/<id>.file`) or, for a “not kept” run, in the worker's memory; the shell saves
+    /// it with `run.export` (`format: "file"`). `mediaType` is one of `datafile::FILE_TYPES` and matches the
+    /// content (the kernel looks); `name` is a plain file name.
+    File {
+        name: String,
+        media_type: String,
+        bytes: u64,
+    },
     None,
 }
 
@@ -3363,7 +3372,7 @@ pub struct RunExportParams {
     pub run: String,
     /// Absolute path of the file to create; an existing file is refused.
     pub path: String,
-    /// Only `csv` in round 5.
+    /// `csv` (a table), or `file` (D567: a file output, written as it is).
     pub format: String,
 }
 

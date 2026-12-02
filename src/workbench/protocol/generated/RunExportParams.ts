@@ -9,6 +9,6 @@ export type RunExportParams = { run: string,
  */
 path: string, 
 /**
- * Only `csv` in round 5.
+ * `csv` (a table), or `file` (D567: a file output, written as it is).
  */
 format: string, };

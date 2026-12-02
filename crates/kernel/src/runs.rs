@@ -155,6 +155,7 @@ fn check_output(declared: OutputType, out: Value) -> Result<RunOutput, String> {
         OutputType::Table => "table",
         OutputType::Text => "text",
         OutputType::Link => "link",
+        OutputType::File => "file",
         OutputType::None => "none",
     };
     if ty != want {
@@ -614,7 +615,13 @@ impl Inner {
     async fn output_from_file(&self, p: &'static Plugin, run: &str, mut v: Value) -> Result<Value, String> {
         let eph = v.get("ephemeral").and_then(Value::as_bool) == Some(true);
         let Some(out) = v.get_mut("output").and_then(Value::as_object_mut) else { return Ok(v) };
-        let Some(file) = out.remove("file") else { return Ok(v) };
+        let is_file = out.get("type").and_then(Value::as_str) == Some("file");
+        let Some(file) = out.remove("file") else {
+            return if is_file { Err("a file output names its file (`file`)".into()) } else { Ok(v) };
+        };
+        if is_file {
+            return self.file_output(p, run, v, file, eph).await;
+        }
         if eph {
             return Err("an output that is not kept cannot be a data file".into());
         }
@@ -643,6 +650,70 @@ impl Inner {
         .await
         .map_err(|e| e.to_string())??;
         v["output"] = serde_json::to_value(read.output).map_err(|e| e.to_string())?;
+        Ok(v)
+    }
+
+    /// D567: a file output. Checked (name, media type against the content, size), then kept beside the run, or for
+    /// a “not kept” run held in memory; recorded in the audit log either way.
+    async fn file_output(&self, p: &'static Plugin, run: &str, mut v: Value, file: Value, eph: bool) -> Result<Value, String> {
+        use std::io::Read as _;
+        let out = v.get("output").and_then(Value::as_object).cloned().unwrap_or_default();
+        if let Some(k) = out.keys().find(|k| !matches!(k.as_str(), "type" | "name" | "mediaType")) {
+            return Err(format!("a file output has no {k:?}"));
+        }
+        let name = out.get("name").and_then(Value::as_str).ok_or("a file output needs a name")?.to_string();
+        let media = out.get("mediaType").and_then(Value::as_str).ok_or("a file output needs a mediaType")?.to_string();
+        let raw = file.as_str().ok_or("file must be a path")?.to_string();
+        let (grants, abs) = self.transfer_end(p, &raw).map_err(|e| format!("file {raw}: {:?}", e.params))?;
+        let real = crate::files::resolve(&grants, &abs).map_err(|e| format!("file {raw}: {:?}", e.params))?;
+        let own = self.plugin_data_dir(&p.id).and_then(|d| d.canonicalize().map_err(internal)).map_err(|e| format!("{e:?}"))?;
+        let take = real.starts_with(&own);
+        let gone = |r: Result<Value, String>| {
+            if take {
+                let _ = std::fs::remove_file(&real);
+            }
+            r
+        };
+        let bytes = match std::fs::metadata(&real) {
+            Ok(m) if m.is_file() => m.len(),
+            _ => return gone(Err(format!("file {raw} is not a file"))),
+        };
+        let most = if eph { crate::datafile::MAX_HELD_FILE_BYTES } else { crate::datafile::MAX_FILE_BYTES };
+        if bytes > most {
+            return gone(Err(format!("file {raw} is {bytes} bytes (at most {most})")));
+        }
+        let mut head = Vec::with_capacity(8192);
+        if let Err(e) = std::fs::File::open(&real).and_then(|f| f.take(8192).read_to_end(&mut head)) {
+            return gone(Err(format!("file {raw}: {e}")));
+        }
+        if let Err(e) = crate::datafile::check_file(&name, &media, &head) {
+            return gone(Err(e));
+        }
+        if eph {
+            let content = match std::fs::read(&real) {
+                Ok(c) => c,
+                Err(e) => return gone(Err(format!("file {raw}: {e}"))),
+            };
+            let mut held = self.held_files.lock().unwrap();
+            held.retain(|(id, _)| id != run);
+            held.push_back((run.to_string(), content));
+            while held.len() > crate::datafile::HELD_FILES {
+                held.pop_front();
+            }
+            drop(held);
+            if take {
+                let _ = std::fs::remove_file(&real);
+            }
+        } else if let Err(e) = crate::datafile::keep_file(&self.ws.dir, run, &real, take) {
+            return gone(Err(format!("could not keep {name}: {e}")));
+        } else if take {
+            let _ = std::fs::remove_file(&real);
+        }
+        let summary = json!({ "name": name, "mediaType": media, "bytes": bytes, "kept": !eph });
+        if let Err(e) = self.execute(p.actor(), Command::Audit { op: "run.file".into(), object: run.to_string(), summary }).await {
+            eprintln!("onedesk: could not record the file of run {run}: {e:?}");
+        }
+        v["output"] = json!({ "type": "file", "name": name, "mediaType": media, "bytes": bytes });
         Ok(v)
     }
 
@@ -815,6 +886,7 @@ impl Inner {
         self.pipeline.execute(Actor::User, Command::RunDelete { id: id.into() }).await?;
         crate::datafile::remove_kept(&self.ws.dir, id);
         self.ephemeral.lock().unwrap().retain(|(r, _)| r != id);
+        self.held_files.lock().unwrap().retain(|(r, _)| r != id);
         self.run_events(id);
         Ok(())
     }

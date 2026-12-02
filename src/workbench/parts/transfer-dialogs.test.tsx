@@ -76,7 +76,7 @@ describe("result export", () => {
     const { store } = renderInShell(client, <TransferDialogs />);
     const done = vi.fn();
     await act(async () => startRunExport(client, store, { fail: () => undefined }, "run1", "r.csv", done));
-    expect(exportFn).toHaveBeenCalledWith("run1", "/tmp/r.csv");
+    expect(exportFn).toHaveBeenCalledWith("run1", "/tmp/r.csv", "csv");
     expect(done).toHaveBeenCalledWith(7, "/tmp/r.csv");
   });
 

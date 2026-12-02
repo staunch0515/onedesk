@@ -407,6 +407,7 @@ fn run_value(row: &store::RunRow, offset: usize, max_rows: usize) -> (Value, boo
                 json!({ "type": "text", "text": s, "truncated": cut, "totalChars": text.chars().count() })
             }
             Some("link") => json!({ "type": "link", "label": o.get("label"), "target": o.get("target") }),
+            Some("file") => json!({ "type": "file", "name": o.get("name"), "mediaType": o.get("mediaType"), "bytes": o.get("bytes") }),
             _ => json!({ "type": "none" }),
         };
         v["output"] = out;

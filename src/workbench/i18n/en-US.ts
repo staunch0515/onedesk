@@ -669,6 +669,8 @@ export const enUS = {
   "result.exportGo": "Export",
   "result.exported": "Wrote {rows} row(s) to {path}",
   "result.exportNeedsTable": "Only a table result can be exported",
+  "result.saveFile": "Save the file",
+  "result.saved": "Saved {name} to {path}",
   // Words for what the kernel names by id (D387): the keys are mapped from kernel ids in kernel-texts.ts.
   "kernel.label.node.open": "Open",
   "kernel.label.node.rename": "Rename",
@@ -966,6 +968,7 @@ export const enUS = {
   "kernel.audit.workspace.export": "Export workspace",
   "kernel.audit.workspace.import": "Import into workspace",
   "kernel.audit.run.export": "Export result",
+  "kernel.audit.run.file": "Keep a result file",
   "kernel.audit.run.end": "End run",
   "kernel.audit.params.set": "Change parameter",
   "kernel.audit.params.unset": "Remove parameter value",

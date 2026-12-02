@@ -120,7 +120,7 @@ export interface UiState extends LayoutState {
   /** Exporting / importing the workspace (round 5). */
   transfer: TransferState | null;
   /** Exporting a run's table as CSV: the run, while the file path is being asked for (browser mode). */
-  exportCsv: { run: string } | null;
+  exportCsv: { run: string; format?: "csv" | "file" } | null;
   /** A command that asked to be confirmed before it runs again with `confirmed: true`. */
   confirmCommand: ConfirmState | null;
   /** Most recently active tab that uses an environment. */

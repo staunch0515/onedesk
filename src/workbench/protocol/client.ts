@@ -278,7 +278,8 @@ export interface ProtocolClient {
     /** Stage 4.5b (D562): the person's answer to a running action's question (`run.ask`); no values = cancelled. */
     answer?(ask: string, values?: Record<string, string>): Promise<void>;
     /** Writes a finished run's table to a new file as CSV (§9.5). */
-    export(id: string, path: string): Promise<RunExportResult>;
+    /** `format`: `csv` (a table, the default) or `file` (D567: a file output, written as it is). */
+    export(id: string, path: string, format?: "csv" | "file"): Promise<RunExportResult>;
     /** A page of a `paged` table result (D414): `limit` 1–1000. Absent in the demo, whose tables are whole. */
     rows?(id: string, offset: number, limit: number): Promise<{ rows: Array<Array<string | number | null>>; total: number }>;
   };

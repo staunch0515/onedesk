@@ -267,7 +267,7 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       render: (id, tabId) => call<ViewNode[]>("run.render", compact({ id, tabId, locale: locale?.() })),
       setKept: async (id, kept, name) => void (await call("run.setKept", compact({ id, kept, name }))),
       rows: (id, offset, limit) => call<{ rows: Array<Array<string | number | null>>; total: number }>("run.rows", { id, offset, limit }),
-      export: (id, path) => call<RunExportResult>("run.export", { run: id, path, format: "csv" }),
+      export: (id, path, format) => call<RunExportResult>("run.export", { run: id, path, format: format ?? "csv" }),
     },
     command: {
       palette: () => call<PaletteCommand[]>("command.palette"),

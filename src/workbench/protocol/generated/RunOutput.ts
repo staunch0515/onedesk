@@ -50,4 +50,4 @@ format?: TextFormat, } | { "type": "link", label: string, target: string,
  * Round 16 (D423): initial page state for the tab the link opens, as
  * `CommandEffect::Open.params` (§9.1, D292); kept only in the window's memory (D419).
  */
-params?: { [key in string]: string }, } | { "type": "none" };
+params?: { [key in string]: string }, } | { "type": "file", name: string, mediaType: string, bytes: number, } | { "type": "none" };

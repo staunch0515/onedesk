@@ -1,4 +1,4 @@
-//! `run.export`: a run's table written to a CSV file outside the data folder.
+//! `run.export`: a run's table written to a CSV file outside the data folder, or its file output as it is (D567).
 
 use std::io::Write as _;
 
@@ -30,9 +30,26 @@ fn cell_text(v: Option<&Value>) -> String {
     }
 }
 
+/// Creates `path` (an existing file is refused) with `content`, synced; removed again when the write fails.
+fn write_new(path: &std::path::Path, content: &[u8]) -> KResult<()> {
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            invalid("exists")
+        } else {
+            write_failed(e)
+        }
+    })?;
+    if let Err(e) = f.write_all(content).and_then(|_| f.sync_all()) {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(write_failed(e));
+    }
+    Ok(())
+}
+
 impl Inner {
     pub async fn run_export(&self, p: RunExportParams) -> KResult<RunExportResult> {
-        if p.format != "csv" {
+        if p.format != "csv" && p.format != "file" {
             return Err(invalid("badFormat"));
         }
         let run = self.read(|c| store::run_get(c, &p.run))?.ok_or_else(|| not_found("run"))?;
@@ -48,7 +65,27 @@ impl Inner {
         // chose (it is not written into the workspace).
         let held = || self.ephemeral.lock().unwrap().iter().find(|(id, _)| id == &p.run).map(|(_, v)| v.clone());
         let Some(raw) = run.output.clone().filter(|o| !o.is_null()).or_else(held) else { return Err(invalid("noOutput")) };
-        let Ok(RunOutput::Table { columns, rows, .. }) = serde_json::from_value::<RunOutput>(raw) else { return Err(invalid("notTable")) };
+        let out = serde_json::from_value::<RunOutput>(raw).map_err(|_| invalid("notTable"))?;
+        // D567: a file output is written as it is, from beside the run or from memory.
+        if let RunOutput::File { name, media_type, bytes } = &out {
+            if p.format != "file" {
+                return Err(invalid("notTable"));
+            }
+            let path = self.outside_path(&p.path)?;
+            let content = match crate::datafile::kept_file(&self.ws.dir, &p.run) {
+                Some(f) => std::fs::read(f).map_err(internal)?,
+                None => self.held_files.lock().unwrap().iter().find(|(id, _)| id == &p.run).map(|(_, c)| c.clone()).ok_or_else(|| invalid("noOutput"))?,
+            };
+            write_new(&path, &content)?;
+            let shown = path.to_string_lossy().into_owned();
+            let summary = json!({ "format": "file", "name": name, "mediaType": media_type, "bytes": bytes });
+            self.execute(Actor::User, Command::Audit { op: "run.export".into(), object: p.run.clone(), summary }).await?;
+            return Ok(RunExportResult { path: shown, rows: 0 });
+        }
+        if p.format != "csv" {
+            return Err(invalid("notFile"));
+        }
+        let RunOutput::Table { columns, rows, .. } = out else { return Err(invalid("notTable")) };
         let path = self.outside_path(&p.path)?;
         let mut text = String::from("\u{feff}");
         let line = |cells: Vec<String>| cells.iter().map(|c| csv_field(c)).collect::<Vec<_>>().join(",") + "\r\n";
@@ -78,18 +115,7 @@ impl Inner {
                 }
             }
         }
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                invalid("exists")
-            } else {
-                write_failed(e)
-            }
-        })?;
-        if let Err(e) = f.write_all(text.as_bytes()).and_then(|_| f.sync_all()) {
-            drop(f);
-            let _ = std::fs::remove_file(&path);
-            return Err(write_failed(e));
-        }
+        write_new(&path, text.as_bytes())?;
         let shown = path.to_string_lossy().into_owned();
         let summary = json!({ "rows": count, "format": "csv" });
         self.execute(Actor::User, Command::Audit { op: "run.export".into(), object: p.run.clone(), summary }).await?;

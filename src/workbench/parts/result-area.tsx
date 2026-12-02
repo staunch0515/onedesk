@@ -6,6 +6,7 @@ import { useQuery, useUi, useWorkbench } from "../state/context";
 import type { TabState } from "../state/store";
 import { startRunExport } from "./transfer-dialogs";
 import { partialLinesOf, terminalLinesOf } from "./terminal-lines";
+import { sizeText } from "./tidy-history";
 import { ViewNodes } from "./view-nodes";
 
 export const STATUS_TONE: Record<RunStatus, Tone> = { running: "accent", success: "success", error: "danger", cancelled: "neutral" };
@@ -325,6 +326,7 @@ export function OutputTab({ tab, run, widthKey }: { tab: TabState; run: Run | nu
       </Pane>
     );
   }
+  if (run.output?.type === "file") return <FileOutput run={run} name={run.output.name} bytes={Number(run.output.bytes)} />;
   if (run.output?.type === "link") {
     // A link to another page; `params` (D423) are that page's starting state, held in memory only (D419), like `Open.params`.
     const link = run.output;
@@ -337,6 +339,23 @@ export function OutputTab({ tab, run, widthKey }: { tab: TabState; run: Run | nu
     );
   }
   return <EmptyState layout="inline" icon="circle-check" message={run.summary?.message ?? t("result.noOutput")} />;
+}
+
+/** D567: a file the action made: its name, type and size, and saving it where the person chooses. */
+function FileOutput({ run, name, bytes }: { run: Run; name: string; bytes: number }) {
+  const { client, store, actions } = useWorkbench();
+  const { t } = useI18n();
+  const { toast } = useToast();
+  return (
+    <Pane grow pad="md" gap="sm" align="start">
+      <Text weight="medium">{name}</Text>
+      <Text tone="muted" tabular>{sizeText(bytes)}</Text>
+      {run.summary?.message && <Text>{run.summary.message}</Text>}
+      <Button icon="download" onClick={() => void startRunExport(client, store, actions, run.id, name, (_rows, path) => toast({ tone: "success", title: t("result.saved", { name, path }) }), "file")}>
+        {t("result.saveFile")}
+      </Button>
+    </Pane>
+  );
 }
 
 function HistoryTab({ resourceId }: { resourceId: string }) {
@@ -437,6 +456,7 @@ export function ResultArea({ tab, descriptor }: { tab: TabState; descriptor: Pag
 
   const noExport = descriptor.restrictions?.includes("noExport") ?? false;
   const hasTable = r?.status === "success" && r.output?.type === "table";
+  const file = r?.status === "success" && r.output?.type === "file" ? r.output : null;
   const canCopy = r?.status === "success" && (r.output?.type === "table" || r.output?.type === "text");
   return (
     <BottomPanel
@@ -455,11 +475,13 @@ export function ResultArea({ tab, descriptor }: { tab: TabState; descriptor: Pag
           <IconButton
             icon="download"
             size="sm"
-            label={noExport ? t("restrict.noExportShort") : r && !hasTable ? t("result.exportNeedsTable") : t("result.exportCsv")}
-            disabled={!hasTable || noExport || !r}
+            label={noExport ? t("restrict.noExportShort") : file ? t("result.saveFile") : r && !hasTable ? t("result.exportNeedsTable") : t("result.exportCsv")}
+            disabled={(!hasTable && !file) || noExport || !r}
             onClick={() =>
               r &&
-              void startRunExport(client, store, actions, r.id, `${descriptor.title.replace(/[\\/:]/g, "-") || "result"}-${r.seq}.csv`, (rows, path) => toast({ tone: "success", title: t("result.exported", { rows, path }) }))
+              (file
+                ? void startRunExport(client, store, actions, r.id, file.name, (_rows, path) => toast({ tone: "success", title: t("result.saved", { name: file.name, path }) }), "file")
+                : void startRunExport(client, store, actions, r.id, `${descriptor.title.replace(/[\\/:]/g, "-") || "result"}-${r.seq}.csv`, (rows, path) => toast({ tone: "success", title: t("result.exported", { rows, path }) })))
             }
           />
           <IconButton icon="copy" size="sm" label={noExport ? t("restrict.noExportShort") : t("result.copy")} disabled={!canCopy || noExport} onClick={() => {

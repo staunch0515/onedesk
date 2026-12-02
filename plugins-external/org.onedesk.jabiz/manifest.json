@@ -96,6 +96,41 @@
             "action": "withdraw",
             "label": "action.withdraw",
             "icon": "undo-2"
+          },
+          {
+            "id": "download",
+            "role": "run",
+            "action": "download",
+            "label": "action.download",
+            "icon": "file-down"
+          },
+          {
+            "id": "verify",
+            "role": "run",
+            "action": "verify",
+            "label": "action.verify",
+            "icon": "shield-check"
+          },
+          {
+            "id": "issue",
+            "role": "run",
+            "action": "issue",
+            "label": "action.issue",
+            "icon": "file-plus"
+          },
+          {
+            "id": "issueAccess",
+            "role": "run",
+            "action": "issueAccess",
+            "label": "action.issueAccess",
+            "icon": "file-plus"
+          },
+          {
+            "id": "signOff",
+            "role": "run",
+            "action": "signOff",
+            "label": "action.signOff",
+            "icon": "pen-line"
           }
         ],
         "resultTabs": [
@@ -161,6 +196,36 @@
         "id": "withdraw",
         "label": "action.withdraw",
         "icon": "undo-2",
+        "output": "text"
+      },
+      {
+        "id": "download",
+        "label": "action.download",
+        "icon": "file-down",
+        "output": "file"
+      },
+      {
+        "id": "verify",
+        "label": "action.verify",
+        "icon": "shield-check",
+        "output": "text"
+      },
+      {
+        "id": "issue",
+        "label": "action.issue",
+        "icon": "file-plus",
+        "output": "link"
+      },
+      {
+        "id": "issueAccess",
+        "label": "action.issueAccess",
+        "icon": "file-plus",
+        "output": "text"
+      },
+      {
+        "id": "signOff",
+        "label": "action.signOff",
+        "icon": "pen-line",
         "output": "text"
       }
     ],

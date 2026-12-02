@@ -199,7 +199,7 @@ export function createMixedClient(kernel: KernelClient, mock: ProtocolClient): P
         return id;
       },
       get: (id) => runSide(id).run.get(id),
-      export: (id, path) => runSide(id).run.export(id, path),
+      export: (id, path, format) => runSide(id).run.export(id, path, format),
       rows: (id, offset, limit) => (runSide(id).run.rows ? runSide(id).run.rows!(id, offset, limit) : Promise.reject(new Error("run.rows"))),
       cancel: (id) => runSide(id).run.cancel(id),
       render: (id, tabId) => runSide(id).run.render(id, tabId),

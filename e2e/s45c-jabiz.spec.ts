@@ -7,12 +7,13 @@
  *
  * From “New → API connection”: sign in (password, then a code), the approval from “To do” decided with a fresh code,
  * the tree grown from jabiz's description, a list jabiz pages, a row's detail, a row's process form filled in, the
- * table exported whole with its sort (D566), an object found by its name, a controlled setting proposed and
+ * table exported whole with its sort (D566), the list downloaded as Excel and saved, a report issued and checked, the
+ * access review signed (D567), an object found by its name, a controlled setting proposed and
  * published, the old admin page in one click, sign out with the refresh token. At the end no password, code or
  * token is in the data folder. Nothing real is contacted.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -55,7 +56,15 @@ const CONSOLE = {
 const QUERIES = [
   { id: "so.list", title: "Orders", results: [{ name: "orderId", label: "Order", operators: ["eq", "in"] }, { name: "customerCode", label: "Customer", operators: ["eq", "like"] }, { name: "status", label: "Status", operators: ["eq", "ne"] }], sorts: ["orderId"], filters: ["customerCode", "status"], defaultSort: { field: "orderId", asc: true } },
   { id: "so.summary", title: "Order", results: [{ name: "orderId", label: "Order" }, { name: "customerCode", label: "Customer" }, { name: "approvalRequestId", label: "Approval" }] },
+  { id: "fin.monthly", title: "Monthly sales", report: { period: null, landscape: false }, params: { type: "object", properties: { month: { type: "string", title: "Month", maxLength: 7 } } }, results: [], sorts: [], filters: [] },
+  { id: "jabiz.security.access_review", title: "Access", report: { period: { from: null, to: "asOf" }, landscape: true }, params: { type: "object", required: ["asOf"], properties: { asOf: { type: "string", format: "date-time" } } }, results: [], sorts: [], filters: [] },
 ];
+// D567: what jabiz's files start with (the kernel looks at the content before it keeps a file).
+const XLSX = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from("fake workbook")]);
+const PDF = Buffer.from("%PDF-1.4 fake report\n");
+type ReportRun = { runId: string; templateId: string; title: string; period: string; asOf: string; rowCount: number; issuedBy: string; issuedTime: string; supersededBy: null };
+const reportRuns: ReportRun[] = [];
+let signed: Record<string, unknown> | null = null;
 const PROCESSES = [{ name: "SO_SHIP", version: 1, latest: true, label: "Ship the order", requiresMfa: false, input: { type: "object", required: ["orderId"], properties: { orderId: { type: "string", title: "Order" }, note: { type: "string", title: "Note", maxLength: 100 }, boxes: { type: "integer", title: "Boxes" } } } }];
 const ORDERS = Array.from({ length: 57 }, (_, i) => ({ orderid: `SO-${String(i + 1).padStart(3, "0")}`, customercode: `C${String((i % 9) + 1).padStart(3, "0")}`, status: i % 3 === 0 ? "SHIPPED" : "PLACED" }));
 
@@ -179,6 +188,40 @@ function startJabiz(): Promise<void> {
         return json(200, { output: { status: "APPROVED" } });
       }
       if (url === "/api/processes/SO_SHIP/1") return json(200, { output: { shipped: JSON.parse(body || "{}").orderId } });
+      // D567: files, reports and the access review
+      const file = (bytes: Buffer, type: string) => (res.writeHead(200, { "content-type": type }), res.end(bytes));
+      if (url === "/api/queries/so.list/export?format=xlsx") return file(XLSX, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      if (url === "/api/processes/REPORT_ISSUE/latest") {
+        const b = JSON.parse(body || "{}");
+        const access = b.templateId === "jabiz.security.access_review";
+        const run: ReportRun = { runId: `rr-${reportRuns.length + 1}`, templateId: b.templateId, title: access ? "Access" : "Monthly sales", period: access ? "" : String(b.params?.month ?? ""), asOf: access ? b.params.asOf : new Date().toISOString(), rowCount: access ? 7 : 12, issuedBy: "ann", issuedTime: new Date().toISOString(), supersededBy: null };
+        reportRuns.push(run);
+        return json(200, { processSeqId: reportRuns.length, output: { runId: run.runId, rowCount: run.rowCount, contentHash: "h", templateVersion: "1", recomputable: true } });
+      }
+      if (url.startsWith("/api/reports/runs?")) {
+        const t = new URL(`http://x${url}`).searchParams.get("template");
+        return json(200, reportRuns.filter((r) => !t || r.templateId === t).slice().reverse());
+      }
+      const rr = /^\/api\/reports\/runs\/([^/?]+)(\/verify|\/export\?format=(\w+))?$/.exec(url);
+      if (rr) {
+        const run = reportRuns.find((r) => r.runId === rr[1]);
+        if (!run) return problem(res, 404, "NOT_FOUND", "Unknown report run.");
+        if (rr[2] === "/verify") return json(200, { verdict: "identical", recomputable: true, contentHash: "h", currentHash: "h" });
+        if (rr[3]) return rr[3] === "pdf" ? file(PDF, "application/pdf") : file(XLSX, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        return json(200, { run, params: {}, parameters: [{ label: "Month", value: run.period }], columns: [] });
+      }
+      if (url.startsWith("/api/documents/runs?")) return json(200, []);
+      if (url.startsWith("/api/security/access-reviews/changes?")) return json(200, { hash: "h", items: [{ recordNo: 1, recordedTime: "2026-11-05T10:00:00Z", actorId: "root", entityType: "SecUserRole", entityId: "bob", action: "INSERT", changes: { roleId: { before: null, after: "payer" } } }] });
+      if (url === "/api/security/access-reviews/conflicts") return json(200, { hash: "h", items: [{ userId: "bob", userName: "Bob", ruleCode: "PAY-APPROVE", left: [], right: [], roles: ["payer", "approver"], wildcard: false }] });
+      if (url === "/api/security/access-reviews") return json(200, signed ? [signed] : []);
+      if (url === "/api/processes/ACCESS_REVIEW_SIGN_OFF/latest") {
+        if (auth !== `Bearer ${STEPPED}`) return problem(res, 403, "MFA_REQUIRED", "A recent verification is needed.");
+        const b = JSON.parse(body || "{}");
+        const run = reportRuns.find((r) => r.runId === b.reportRunId);
+        if (!run || run.asOf !== b.periodTo) return problem(res, 422, "ACCESS_REVIEW_REPORT", "Not the access report of this period.");
+        signed = { reviewId: "rv-1", periodFrom: b.periodFrom, periodTo: b.periodTo, reviewer: "ann", signedAt: new Date().toISOString(), comment: b.reviewComment, conflicts: [] };
+        return json(200, { output: { reviewId: "rv-1", changesCount: 1, conflictsCount: 1 } });
+      }
       res.writeHead(404);
       res.end();
     });
@@ -355,6 +398,53 @@ test("jabiz: sign in with a code, approve with a fresh code, the pages jabiz des
     reason: "Winter rates",
   });
   await page.screenshot({ path: path.join(OUT, "s45c-controlled.png") });
+
+  // D567: the list as Excel: a file kept beside the run, saved where the person says (a path box in the browser).
+  await treeItem(page, "Sales orders").click();
+  await expect(page.getByText(/of 57/)).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Download", exact: true }).click();
+  const result = page.getByRole("region", { name: "Result area" });
+  await expect(result.getByText("Orders.xlsx", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await result.getByRole("button", { name: "Save the file" }).last().click();
+  const saved = path.join(base, "Orders.xlsx");
+  await page.getByRole("textbox", { name: "File path" }).fill(saved);
+  await page.getByRole("button", { name: "Export", exact: true }).last().click();
+  await expect.poll(() => existsSync(saved), { timeout: 15_000 }).toBe(true);
+  expect(readFileSync(saved).equals(XLSX)).toBe(true);
+  await page.screenshot({ path: path.join(OUT, "s45c-download.png") });
+
+  // A report: issued (jabiz keeps it), opened from the result, checked, downloaded as PDF.
+  await treeItem(page, "Reports").click();
+  await treeItem(page, "Monthly sales").click();
+  await page.getByRole("textbox", { name: "Month" }).fill("2026-11");
+  await page.getByRole("button", { name: "Issue", exact: true }).click();
+  await page.getByRole("region", { name: "Result area" }).getByRole("button", { name: "Monthly sales: issued (12 rows). Open it." }).first().click();
+  await expect(page.getByRole("cell", { name: "Data as of" })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Check it still matches", exact: true }).click();
+  await expect(page.getByText(/It matches/).first()).toBeVisible({ timeout: 15_000 });
+  await page.screenshot({ path: path.join(OUT, "s45c-report.png") });
+
+  // The access review: the period, the access report as of its end, the changes and conflicts, the signature
+  // (jabiz always asks for a recent code; the token from the approval above is still fresh in this fake).
+  await treeItem(page, "Access review").click();
+  await page.getByLabel("First day").fill("2026-11-01");
+  await page.getByLabel("Last day").fill("2026-11-30");
+  await expect(page.getByRole("cell", { name: "PAY-APPROVE" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("roleId:  → payer")).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Issue the access report", exact: true }).click();
+  await expect(page.getByText(/The access report is issued \(7 rows\)/).first()).toBeVisible({ timeout: 15_000 });
+  expect(JSON.parse(seen.filter((s) => s.url === "/api/processes/REPORT_ISSUE/latest").at(-1)!.body)).toEqual({ templateId: "jabiz.security.access_review", params: { asOf: "2026-12-01T00:00:00Z" } });
+  await page.getByRole("textbox", { name: "Conclusion" }).fill("Bob's payer role was approved by finance.");
+  await page.getByRole("button", { name: "Sign the review", exact: true }).click();
+  await expect(page.getByText("Signed: 1 changes and 1 conflicts reviewed.").first()).toBeVisible({ timeout: 15_000 });
+  expect(JSON.parse(seen.filter((s) => s.url === "/api/processes/ACCESS_REVIEW_SIGN_OFF/latest").at(-1)!.body)).toEqual({
+    periodFrom: "2026-11-01T00:00:00Z",
+    periodTo: "2026-12-01T00:00:00Z",
+    reportRunId: "rr-2",
+    reviewComment: "Bob's payer role was approved by finance.",
+  });
+  await expect(page.getByRole("cell", { name: "Bob's payer role was approved by finance." })).toBeVisible({ timeout: 15_000 });
+  await page.screenshot({ path: path.join(OUT, "s45c-access-review.png") });
 
   // The old admin page: one click on the tree.
   const admin = context.waitForEvent("page");

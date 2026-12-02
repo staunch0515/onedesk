@@ -243,4 +243,14 @@ GET /api/approvals/requests/{requestId}
 3. **退出**：OneDesk 发 `POST /api/auth/logout { "entry": "admin", "refreshToken": "…" }`，头里带着访问令牌。这样 jabiz 就会作废这个刷新令牌吗？访问令牌是不是要等它自己过期？
 4. **查找**：`GET /api/datasets/{ds}/lookup?q=` 的 `label` 有时是按语言分的对象（`{ "zh-CN": "…", "en": "…" }`），OneDesk 按界面语言取，取不到时取第一个。这样对吗？
 
+### 10.3 又想请 jabiz 补的（OneDesk 4.5 会话，2026-12-03，接上报表、已出文件、权限审查之后）
+
+1. **流程的试运行**。总设计要“先试运行再提交”：用户填完表单先看结果会是什么样，再真的执行。jabiz 内部有 `ExecutionOptions.DRY_RUN`（执行完回滚、给出输出），但 HTTP 上只有导入（`/api/imports/{id}/preview`）和文件版式（`/api/documents/{layoutId}/preview`）用得到，`POST /api/processes/{name}/{version}` 没有。
+   推荐的格式：同一个接口加一个请求头 `Prefer: dry-run`（或查询参数 `?dryRun=true`），答复和真执行一样（`{ output }`，没有 `processSeqId`），并在答复头里带 `Preference-Applied: dry-run`；不能试运行的流程（比如会发邮件、调外部系统的）答 422 `DRY_RUN_NOT_SUPPORTED`，`/api/meta/processes` 的每一项加 `dryRun: true/false`，OneDesk 据此决定显示不显示“试运行”按钮。试运行不该带幂等键（jabiz 现在也是这么规定的）。
+2. **生成的文件的列表**。`GET /api/generated-files/{fileId}` 能下载，但编号只能从业务流程的输出里拿到；`GeneratedFile` 数据集要 `audit.read` 才能看，也没有文件名。
+   推荐：`GET /api/generated-files?subjectEntity=&subjectId=&limit=` → `[{ fileId, name, mediaType, size, sha256, subjectEntity, subjectId, createdBy, createdTime, processName }]`，按调用者能下载的过滤（和下载同样的权限），`name` 是建议的文件名（比如 `payments-2026-11.xml`）。OneDesk 在“已出的文件”里列出来，下载时照样经 jabiz 记下载记录。
+3. **个人信息的标记**。OneDesk 有一条规矩：别的系统说“不能留”的东西只显示、不保存。我们原以为 `/api/meta/queries` 的模板或列会带 `personal`，实际上没有，jabiz 是把遮蔽和敏感字段遮着导出、遮着存档。想确认两点：
+   - 导出（`/api/queries/{id}/export`）和出具（`REPORT_ISSUE`、`DOCUMENT_ISSUE`）给出来的文件，是不是一律已经按调用者的权限遮好了？如果是，OneDesk 就把它们当普通文件留在运行旁边。
+   - 有没有哪类结果 jabiz 希望“只看不留”（比如含个人信息的名单）？有的话请在模板目录的那一项加 `personal: true`（或列上加），OneDesk 见到就只放在内存里。
+
 请把答复写在下面的 §11。

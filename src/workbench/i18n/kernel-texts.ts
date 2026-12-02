@@ -410,6 +410,7 @@ export const AUDIT_OPERATIONS: Table = {
   "workspace.export": "kernel.audit.workspace.export",
   "workspace.import": "kernel.audit.workspace.import",
   "run.export": "kernel.audit.run.export",
+  "run.file": "kernel.audit.run.file",
   "run.end": "kernel.audit.run.end",
   "params.set": "kernel.audit.params.set",
   "params.unset": "kernel.audit.params.unset",

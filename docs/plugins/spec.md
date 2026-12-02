@@ -266,7 +266,7 @@
 | 字段 | 说明 |
 |---|---|
 | `id`、`label`（必填） | 短名、语言键 |
-| `output`（必填） | `table`、`text`、`link`、`none`；动作返回的 `output.type` 必须与之相同（否则运行失败 `badOutput`） |
+| `output`（必填） | `table`、`text`、`link`、`file`（D567）、`none`；动作返回的 `output.type` 必须与之相同（否则运行失败 `badOutput`） |
 | `kinds` | 适用的资源类型（自己的短名，或依赖插件导出的 kind 全名）。不写 = 不绑定资源（可在命令面板运行）。未知 `unknownKind` |
 | `icon` | 可选 |
 | `shortcut`、`saveFirst` | **不起作用，不要再写**（D491）。内核仍然接受这两个键，只是为了不让已有的清单被拒；下一个清单版本会去掉。快捷键写在页面按钮上（§4.2 的 `shortcut`）；“先保存再运行”用页面按钮的 `role: "save-run"` |
@@ -319,7 +319,7 @@
 | `locales` | `{ "en-US": "locales/en-US.json", "zh-CN": "locales/zh-CN.json" }`。写了就必须有 `en-US`（`localeMissing`）；每个文件必须存在于包内且是 `{ "键": "文字" }` 的平面 JSON（`badLocale`）。见 §8 |
 | `languages` | 语言包插件专用：`[{ "locale", "name", "shell": "shell/<locale>.json" }]`，翻译外壳自己的文字。最多 64 个；`locale` 是 BCP 47（字母数字和 `-`，≤ 35）；`name` 非空 ≤ 100 字；`shell` 是包内 `.json` 文件；不得重复。违反 `badLanguages`。参考 `org.onedesk.lang.zh-cn` |
 | `events` | 订阅的事件，只能是 `resource.changed`、`run.ended`、`letter.received`、`letter.replied`、`letter.reply`（D487 §35），不得重复（`badEvents`）。用 `host.events.on` 注册处理函数 |
-| `resultActions` | 加到别的运行结果区的按钮：`{ id, label, icon?, outputTypes, action }`；`outputTypes` 非空不重复（`table`/`text`/`link`/`none`）；`action` 必须是自己的**不带 `kinds`** 的动作。违反 `badResultActions`。被点时动作的 `input.runId` 是那次运行，只有这次点击期间能 `runs.read` 它（D439） |
+| `resultActions` | 加到别的运行结果区的按钮：`{ id, label, icon?, outputTypes, action }`；`outputTypes` 非空不重复（`table`/`text`/`link`/`file`/`none`）；`action` 必须是自己的**不带 `kinds`** 的动作。违反 `badResultActions`。被点时动作的 `input.runId` 是那次运行，只有这次点击期间能 `runs.read` 它（D439） |
 
 ### 4.9 给外部 AI 客户端（MCP）的动作：`actions[].ai` 与 `aiTools`
 
@@ -393,7 +393,7 @@ export default {
 
 | 键 | 说明 |
 |---|---|
-| `output` | 必须有（除非给了 `failed`）。`type` 必须等于清单的 `output`：<br>`{ type: "text", text, format?: "plain"\|"markdown", lineTones?, appearance?: "plain"\|"terminal" }`<br>`{ type: "table", columns: [{ key, label, numeric? }], rows: [[…]], total?, truncated?, appearance?, toneColumn?, lineColumn? }`（行数上限 10 000，多的被截断并标 `truncated`）<br>`{ type: "link", label, target, params? }`（`label` 是纯文字，要自己翻译）<br>`{ type: "none" }` |
+| `output` | 必须有（除非给了 `failed`）。`type` 必须等于清单的 `output`：<br>`{ type: "text", text, format?: "plain"\|"markdown", lineTones?, appearance?: "plain"\|"terminal" }`<br>`{ type: "table", columns: [{ key, label, numeric? }], rows: [[…]], total?, truncated?, appearance?, toneColumn?, lineColumn? }`（行数上限 10 000，多的被截断并标 `truncated`）<br>`{ type: "link", label, target, params? }`（`label` 是纯文字，要自己翻译）<br>`{ type: "file", file, name, mediaType }`（D567：动作做出的一个文件，例如导出的 Excel、出具的 PDF。`file` 写法同表格的数据文件；`name` 是单纯的文件名；`mediaType` 只能是 `text/csv`、`text/plain`、`application/json`、`application/pdf`、xlsx、docx、`application/zip`、`image/png`、`image/jpeg`，名字结尾要对应，内核会看文件内容核对，对不上是 `badOutput`；最大 100 MB。内核把它留在运行旁边，用户在结果区按“保存文件”存到自己选的地方；和 `ephemeral` 一起用时不写盘，只在内存里，≤ 20 MB）<br>`{ type: "none" }` |
 | `summary` | 可选 `{ rows?, message? }`（`message` 是纯文字，自己翻译） |
 | `failed` | 可选 `{ message }`：标记运行失败但保留 `output`/`summary`（例如程序非零退出但有有用输出）；不给 `output` 时保留最后一次部分输出。`message` 最长 2000 字 |
 | `data` | 可选，任意 JSON（≤ 1 MB），只交给 `actions.call` / `interfaces.call` 的调用方，不随运行保存（D441） |

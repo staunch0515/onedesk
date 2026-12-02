@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-ignore plain JS module, no types
-import plugin, { CHANGES_DATASET, PARAMS_DATASET, cell, changeOf, describe as signInOf, forgetMeta, keyOf, legacyUrl, localized, meta, parseCsv, partsOf, personalTemplate, prefill, schemaFields, taskKey, toJabizFilter, typedInput } from "./main.js";
+import plugin, { ACCESS_TEMPLATE, CHANGES_DATASET, FILE_FORMATS, PARAMS_DATASET, cell, fileName, periodOf, changeOf, describe as signInOf, forgetMeta, keyOf, legacyUrl, localized, meta, parseCsv, partsOf, personalTemplate, prefill, schemaFields, taskKey, toJabizFilter, typedInput } from "./main.js";
 import { ACTION_RESULT_KEYS, RENDER_KEYS, TREE_NODE_KEYS, checkActionResult, checkView, onlyKeys, registry } from "../../plugins/_testing/view-check";
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(`./locales/${f}.json`, import.meta.url), "utf8")) as Record<string, string>;
@@ -34,7 +34,12 @@ const QUERIES = [
   { id: "so.list", title: "Orders", results: [{ name: "orderId", label: "Order", operators: ["eq", "in", "isNull"] }, { name: "customerCode", label: "Customer", operators: ["eq", "like"] }], sorts: ["orderId"], filters: ["customerCode"], defaultSort: { field: "orderId", asc: true } },
   { id: "so.summary", title: "Order", results: [{ name: "orderId", label: "Order" }, { name: "approvalRequestId", label: "Approval" }] },
   { id: "cu.list", title: "Customers", personal: true, results: [{ name: "code", label: "Code" }, { name: "email", label: "Email", personal: true }], sorts: [], filters: [] },
+  { id: "fin.monthly", title: "Monthly sales", report: { period: null, landscape: false }, params: { type: "object", properties: { month: { type: "string", title: "Month", maxLength: 7 } } }, results: [], sorts: [], filters: [] },
+  { id: "jabiz.security.access_review", title: "Access", report: { period: { from: null, to: "asOf" } }, params: { type: "object", properties: { asOf: { type: "string", format: "date-time" } } }, results: [] },
 ];
+const REPORT_RUN = { runId: "rr-1", templateId: "fin.monthly", templateVersion: "3", title: "Monthly sales", period: "2026-11", asOf: "2026-12-01T00:00:00Z", rowCount: 12, contentHash: "abc", recomputable: true, issuedBy: "ann", issuedTime: "2026-12-02T09:00:00Z", supersededBy: null };
+const ACCESS_RUN = { ...REPORT_RUN, runId: "ra-1", templateId: "jabiz.security.access_review", title: "Access", asOf: "2026-12-01T00:00:00Z" };
+const DOC_RUN = { runId: "dr-1", layoutId: "inv", title: "Invoice", documentNo: "INV-9", subjectEntity: "SalesOrder", subjectId: "SO-7", issuedBy: "ann", issuedTime: "2026-12-02T09:00:00Z", pages: 2, recipients: ["a@example.com"], pdfHash: "p1" };
 const DATASETS = [
   { id: "urn:jabiz:dataset:default:SalesOrder", entity: "SalesOrder", label: "Sales orders", isDefault: true },
   { id: "urn:jabiz:dataset:default:Customer", entity: "Customer", label: "Customers", isDefault: true },
@@ -70,6 +75,17 @@ function jabiz(over: (req: any) => any = () => undefined) {
       ] });
     if (req.path === `/api/datasets/${encodeURIComponent(CHANGES_DATASET)}/entities/ch-1`) return answer(200, { id: "ch-1", attributes: { targetEntity: "SysParam", targetId: "p-1", changeAction: "UPSERT", changeValues: '{"paramKey":"so.freight.rate","value":"0.12"}', reason: "Fuel", status: "PROPOSED", proposedBy: "ann" } });
     if (req.path?.endsWith("/export?format=csv")) return { output: { type: "text", file: "tmp/call-1.csv" }, data: { status: 200, headers: {}, body: "", bytes: 10 } };
+    if (/\/export\?format=(xlsx|pdf)$/.test(req.path) || req.path?.endsWith("/pdf")) return { output: { type: "text", file: "tmp/call-2.bin" }, data: { status: 200, headers: {}, body: "", bytes: 2048 } };
+    if (req.path === "/api/reports/runs?limit=200") return answer(200, [REPORT_RUN, ACCESS_RUN]);
+    if (req.path === `/api/reports/runs?template=${encodeURIComponent(ACCESS_TEMPLATE)}&limit=200`) return answer(200, [ACCESS_RUN]);
+    if (req.path === "/api/reports/runs/rr-1") return answer(200, { run: REPORT_RUN, params: { month: "2026-11" }, parameters: [{ label: "Month", value: "November 2026" }], columns: [{ name: "a", label: "A" }] });
+    if (req.path === "/api/reports/runs/rr-1/verify") return answer(200, { verdict: "identical", recomputable: true });
+    if (req.path === "/api/documents/runs?limit=200") return answer(200, [DOC_RUN]);
+    if (req.path === "/api/documents/runs/dr-1") return answer(200, { run: DOC_RUN, sources: [{ templateId: "inv.lines", columns: [{ name: "item", label: "Item" }], rows: [["Box"]] }], deliveries: [{ address: "a@example.com", createdTime: "2026-12-02T09:01:00Z", outcome: "SENT" }] });
+    if (req.path?.startsWith("/api/security/access-reviews/changes")) return answer(200, { hash: "h", items: [{ recordedTime: "2026-11-05T10:00:00Z", actorId: "root", entityType: "SecUserRole", entityId: "u1", action: "INSERT", changes: { roleId: { before: null, after: "admin" } } }] });
+    if (req.path === "/api/security/access-reviews/conflicts") return answer(200, { hash: "h", items: [{ userId: "u1", userName: "Ann", ruleCode: "PAY-APPROVE", roles: ["payer", "approver"] }] });
+    if (req.path === "/api/security/access-reviews") return answer(200, []);
+    if (req.path === "/api/processes/REPORT_ISSUE/latest") return answer(200, { processSeqId: 1, output: { runId: "rr-1", rowCount: 12 } });
     if (req.path === "/api/queries/so.summary") return answer(200, { items: [{ orderid: "SO-7", approvalrequestid: "R9" }], offset: 0, limit: 1 });
     return answer(200, { output: { ok: true } });
   });
@@ -150,8 +166,8 @@ describe("jabiz: the tree grows from jabiz's description", () => {
     const top = await trees.jabiz.children(ctxOf(host), null, 0);
     expect(top.nodes).toEqual([{ key: keyOf("c", "c1"), label: "QuizBuks staging", icon: "building-2", expandable: true }]);
     const kids = await trees.jabiz.children(ctxOf(host), keyOf("c", "c1"), 0);
-    expect(kids.nodes.map((n: any) => n.label)).toEqual(["To-dos", "Sales", "Find", "Data views", "Old admin page"]);
-    expect(kids.nodes[4].external).toBe("https://staging.example.com/admin/");
+    expect(kids.nodes.map((n: any) => n.label)).toEqual(["To-dos", "Sales", "Find", "Data views", "Reports", "Access review", "Old admin page"]);
+    expect(kids.nodes[6].external).toBe("https://staging.example.com/admin/");
     for (const n of kids.nodes) expect(onlyKeys(n, TREE_NODE_KEYS)).toEqual([]);
     const sales = await trees.jabiz.children(ctxOf(host), keyOf("g", "c1", "sales"), 0);
     // the detail page is opened from a row, not from the tree; controlled settings are drawn here
@@ -167,7 +183,7 @@ describe("jabiz: the tree grows from jabiz's description", () => {
     const { trees } = registry(plugin);
     const { host } = jabiz((req) => (req.path === "/api/meta/console" ? { data: { status: 200, headers: {}, body: JSON.stringify({ format: 2, pages: [] }) } } : undefined));
     const kids = await trees.jabiz.children(ctxOf(host), keyOf("c", "c1"), 0);
-    expect(kids.nodes.map((n: any) => n.label)).toEqual(["To-dos", EN["error.format"], "Find", "Data views", "Old admin page"]);
+    expect(kids.nodes.map((n: any) => n.label)).toEqual(["To-dos", EN["error.format"], "Find", "Data views", "Reports", "Access review", "Old admin page"]);
   });
 
   it("not signed in: says so where the pages would be", async () => {
@@ -186,7 +202,7 @@ describe("jabiz: pages", () => {
     const out = await pages.item.render(ctxOf(host, { ...node(keyOf("p", "c1", "so.orders")), params: { "view.q0": q } }));
     expect(onlyKeys(out, RENDER_KEYS)).toEqual([]);
     expect(checkView(out.view)).toEqual([]);
-    expect(out.actions).toEqual(["export"]);
+    expect(out.actions).toEqual(["export", "download"]);
     const asked = sent.find((s) => s.req.path === "/api/queries/so.list")!.req;
     expect(asked.body).toEqual({ params: { status: "PLACED" }, filters: [{ field: "customerCode", op: "like", value: "%C0%" }], sorts: [{ field: "orderId", asc: false }], offset: 50, limit: 50, count: true });
     const table = out.view.find((n: any) => n.id === "t0");
@@ -400,6 +416,96 @@ describe("jabiz: controlled settings", () => {
     expect(sent.at(-1)!.req).toMatchObject({ path: "/api/processes/CONTROL_CHANGE_PUBLISH/latest", body: { changeId: "ch-1" }, idempotent: true });
     await actions.withdraw(ctxOf(host, node(kc)), {});
     expect(sent.at(-1)!.req).toMatchObject({ path: "/api/processes/CONTROL_CHANGE_WITHDRAW/latest", body: { changeId: "ch-1" } });
+  });
+});
+
+describe("jabiz: files, reports, issued documents, the access review (D567)", () => {
+  it("the table on screen as Excel or PDF, with its filters and sorts; personal information is held, not kept", async () => {
+    const { actions } = registry(plugin);
+    const { host, sent } = jabiz();
+    const q = JSON.stringify({ offset: 0, sorts: [{ column: "orderId", asc: false }], filters: [] });
+    const res = await actions.download(ctxOf(host, { ...node(keyOf("q", "c1", "so.list")), params: { "view.q0": q, exportFormat: "pdf" } }), {});
+    expect(checkActionResult(res)).toEqual([]);
+    expect(sent.at(-1)!.req).toMatchObject({ method: "POST", path: "/api/queries/so.list/export?format=pdf", toFile: true, body: { sorts: [{ field: "orderId", asc: false }] } });
+    expect(res.output).toEqual({ type: "file", file: "tmp/call-2.bin", name: "Orders.pdf", mediaType: "application/pdf" });
+    expect(res.ephemeral).toBeUndefined();
+    // Excel unless said otherwise; a personal template is held in memory only
+    const held = await actions.download(ctxOf(host, node(keyOf("q", "c1", "cu.list"))), {});
+    expect(held.output).toMatchObject({ name: "Customers.xlsx", mediaType: FILE_FORMATS.xlsx.type });
+    expect(held.ephemeral).toBe(true);
+    expect(fileName("a/b: c?.", ".pdf")).toBe("a-b- c-.pdf");
+    expect(fileName("..", ".pdf")).toBe("jabiz.pdf");
+  });
+
+  it("reports: issued (kept by jabiz) or downloaded now; the issued ones are listed, opened, downloaded and checked", async () => {
+    const { trees, pages, actions } = registry(plugin);
+    const { host, sent } = jabiz();
+    const kids = await trees.jabiz.children(ctxOf(host), keyOf("reports", "c1"), 0);
+    // the access report belongs to the access review
+    expect(kids.nodes.map((n: any) => n.label)).toEqual(["Monthly sales", "Issued reports", "Issued documents"]);
+    const r = keyOf("r", "c1", "fin.monthly");
+    const page = await pages.item.render(ctxOf(host, node(r)));
+    expect(checkView(page.view)).toEqual([]);
+    expect(page.actions).toEqual(["issue", "download"]);
+    expect(page.view.find((n: any) => n.id === "params").fields.map((f: any) => f.name)).toEqual(["month"]);
+    const issued = await actions.issue(ctxOf(host, { ...node(r), params: { month: "2026-11" } }), {});
+    expect(checkActionResult(issued)).toEqual([]);
+    expect(sent.at(-1)!.req).toMatchObject({ path: "/api/processes/REPORT_ISSUE/latest", idempotent: true, body: { templateId: "fin.monthly", params: { month: "2026-11" } } });
+
+    const list = await pages.item.render(ctxOf(host, node(keyOf("iR", "c1"))));
+    expect(checkView(list.view)).toEqual([]);
+    expect(list.view[0].rows[0].slice(0, 2)).toEqual(["Monthly sales", "2026-11"]);
+    const ir = keyOf("ir", "c1", "rr-1");
+    expect(decodeURIComponent(list.view[0].rowTargets[0])).toBe(`node:org.onedesk.jabiz:jabiz/${ir}`);
+    const run = await pages.item.render(ctxOf(host, node(ir)));
+    expect(checkView(run.view)).toEqual([]);
+    expect(run.actions).toEqual(["download", "verify"]);
+    expect(run.view.find((n: any) => n.id === "params").rows).toEqual([["Month", "November 2026"]]);
+    const file = await actions.download(ctxOf(host, { ...node(ir), params: { exportFormat: "xlsx" } }), {});
+    expect(sent.find((x) => x.req.path === "/api/reports/runs/rr-1/export?format=xlsx")!.req.toFile).toBe(true);
+    expect(file.output.name).toBe("Monthly sales.xlsx");
+    const v = await actions.verify(ctxOf(host, node(ir)), {});
+    expect(v.output.text).toBe(EN["verify.identical"]);
+    expect(await trees.jabiz.path(ctxOf(host), ir)).toEqual([keyOf("c", "c1"), keyOf("reports", "c1"), keyOf("iR", "c1"), ir]);
+
+    // an issued document: its data, where it was sent, its PDF as kept
+    const docs = await pages.item.render(ctxOf(host, node(keyOf("iD", "c1"))));
+    expect(checkView(docs.view)).toEqual([]);
+    const dd = keyOf("dd", "c1", "dr-1");
+    const doc = await pages.item.render(ctxOf(host, node(dd)));
+    expect(checkView(doc.view)).toEqual([]);
+    expect(doc.view.find((n: any) => n.id === "source-0").rows).toEqual([["Box"]]);
+    expect(doc.view.find((n: any) => n.id === "deliveries").rows[0][2]).toBe("SENT");
+    const pdf = await actions.download(ctxOf(host, node(dd)), {});
+    expect(sent.at(-2)!.req).toMatchObject({ path: "/api/documents/runs/dr-1/pdf", toFile: true });
+    expect(pdf.output).toMatchObject({ name: "Invoice INV-9.pdf", mediaType: "application/pdf" });
+  });
+
+  it("the access review: the period, the access report as of its end, the changes and conflicts, the signature", async () => {
+    const { pages, actions } = registry(plugin);
+    const { host, sent } = jabiz();
+    expect(periodOf({ periodFrom: "2026-11-01", periodTo: "2026-11-30" })).toEqual({ from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z" });
+    expect(periodOf({ periodFrom: "2026-11-30", periodTo: "2026-11-01" })).toBeNull();
+    const ar = keyOf("ar", "c1");
+    const params = { periodFrom: "2026-11-01", periodTo: "2026-11-30" };
+    const page = await pages.item.render(ctxOf(host, { ...node(ar), params }));
+    expect(checkView(page.view)).toEqual([]);
+    expect(page.actions).toEqual(["issueAccess", "signOff"]);
+    expect(page.view.find((n: any) => n.id === "changes").rows[0][4]).toBe("roleId:  → admin");
+    expect(page.view.find((n: any) => n.id === "conflicts").rows).toEqual([["Ann", "PAY-APPROVE", "payer, approver"]]);
+    expect(sent.some((x) => x.req.path === "/api/security/access-reviews/changes?from=2026-11-01T00%3A00%3A00Z&to=2026-12-01T00%3A00%3A00Z")).toBe(true);
+
+    await actions.issueAccess(ctxOf(host, { ...node(ar), params }), {});
+    expect(sent.at(-1)!.req).toMatchObject({ path: "/api/processes/REPORT_ISSUE/latest", body: { templateId: ACCESS_TEMPLATE, params: { asOf: "2026-12-01T00:00:00Z" } } });
+    await expect(actions.issueAccess(ctxOf(host, { ...node(ar), params: { periodFrom: "2026-11-01", periodTo: "2999-01-01" } }), {})).rejects.toThrow(EN["review.notEnded"]);
+    await expect(actions.signOff(ctxOf(host, { ...node(ar), params }), {})).rejects.toThrow(EN["review.commentNeeded"]);
+    await actions.signOff(ctxOf(host, { ...node(ar), params: { ...params, reviewComment: "No findings." } }), {});
+    expect(sent.at(-1)!.req).toMatchObject({
+      path: "/api/processes/ACCESS_REVIEW_SIGN_OFF/latest",
+      body: { periodFrom: "2026-11-01T00:00:00Z", periodTo: "2026-12-01T00:00:00Z", reportRunId: "ra-1", reviewComment: "No findings." },
+    });
+    // no access report for that period: say to issue it first
+    await expect(actions.signOff(ctxOf(host, { ...node(ar), params: { periodFrom: "2026-10-01", periodTo: "2026-10-31", reviewComment: "x" } }), {})).rejects.toThrow(EN["review.reportMissing"]);
   });
 });
 

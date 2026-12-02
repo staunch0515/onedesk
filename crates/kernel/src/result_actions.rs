@@ -16,6 +16,7 @@ fn output_type_of(row: &RunRow) -> Option<OutputType> {
         "table" => Some(OutputType::Table),
         "text" => Some(OutputType::Text),
         "link" => Some(OutputType::Link),
+        "file" => Some(OutputType::File),
         "none" => Some(OutputType::None),
         _ => None,
     }

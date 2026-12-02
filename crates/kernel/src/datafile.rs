@@ -318,7 +318,7 @@ pub fn kept_index(ws: &Path, run: &str) -> Option<Vec<u64>> {
 /// Removes all retained result files for a run after its database row has been deleted.
 pub fn remove_kept(ws: &Path, run: &str) {
     let dir = ws.join(RUN_FILES);
-    for name in [format!("{run}.csv"), format!("{run}.h.csv"), format!("{run}.idx")] {
+    for name in [format!("{run}.csv"), format!("{run}.h.csv"), format!("{run}.idx"), format!("{run}.file")] {
         let _ = std::fs::remove_file(dir.join(name));
     }
 }
@@ -328,6 +328,93 @@ pub fn keep(ws: &Path, run: &str, from: &Path, header: bool, take: bool, offsets
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join(format!("{run}.idx")), serde_json::to_vec(offsets).unwrap_or_default())?;
     let to = dir.join(if header { format!("{run}.h.csv") } else { format!("{run}.csv") });
+    if take && std::fs::rename(from, &to).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(from, &to).map(|_| ())
+}
+
+// ---- D567: a file output (`RunOutput::File`) ----
+
+/// Largest file output kept beside a run. A table's data file is kept whole for export; a file is the same, with a
+/// ceiling so that one action cannot fill the disk (jabiz's own exports stop at 100 000 rows).
+pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
+/// Largest “not kept” file held in the worker's memory, and how many are held (the oldest goes first).
+pub const MAX_HELD_FILE_BYTES: u64 = 20 * 1024 * 1024;
+pub const HELD_FILES: usize = 5;
+/// Longest file name.
+pub const MAX_FILE_NAME: usize = 200;
+
+/// The media types a file output may have, with how the kernel recognizes the content and the name endings that go
+/// with it. The type the plugin names must be here and match the content: the shell (and a browser on the web
+/// version) is handed only these.
+pub const FILE_TYPES: &[(&str, Sniff, &[&str])] = &[
+    ("text/csv", Sniff::Text, &[".csv"]),
+    ("text/plain", Sniff::Text, &[".txt", ".log"]),
+    ("application/json", Sniff::Text, &[".json"]),
+    ("application/pdf", Sniff::Magic(b"%PDF-"), &[".pdf"]),
+    ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Sniff::Magic(b"PK\x03\x04"), &[".xlsx"]),
+    ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", Sniff::Magic(b"PK\x03\x04"), &[".docx"]),
+    ("application/zip", Sniff::Magic(b"PK\x03\x04"), &[".zip"]),
+    ("image/png", Sniff::Magic(b"\x89PNG\r\n\x1a\n"), &[".png"]),
+    ("image/jpeg", Sniff::Magic(b"\xff\xd8\xff"), &[".jpg", ".jpeg"]),
+];
+
+#[derive(Debug, Clone, Copy)]
+pub enum Sniff {
+    /// UTF-8 without NUL (the first 8 KB; a character cut at the end is fine).
+    Text,
+    /// Starts with these bytes.
+    Magic(&'static [u8]),
+}
+
+/// A plain file name: no folders, no control characters, not hidden, at most `MAX_FILE_NAME` characters.
+pub fn file_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_FILE_NAME
+        && !name.starts_with('.')
+        && !name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+}
+
+/// Checks a file output: its name, its declared media type against `FILE_TYPES`, its ending and its first bytes.
+pub fn check_file(name: &str, media: &str, head: &[u8]) -> Result<(), String> {
+    if !file_name_ok(name) {
+        return Err(format!("file name {name:?} is not a plain file name"));
+    }
+    let Some((_, sniff, ends)) = FILE_TYPES.iter().find(|(t, _, _)| *t == media) else {
+        return Err(format!("media type {media:?} is not allowed"));
+    };
+    let lower = name.to_lowercase();
+    if !ends.iter().any(|e| lower.ends_with(e)) {
+        return Err(format!("{name:?} does not end like a {media} file"));
+    }
+    let ok = match sniff {
+        Sniff::Magic(m) => head.starts_with(m),
+        Sniff::Text => {
+            !head.contains(&0)
+                && match std::str::from_utf8(head) {
+                    Ok(_) => true,
+                    Err(e) => e.error_len().is_none() && head.len() - e.valid_up_to() < 4,
+                }
+        }
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("the content of {name:?} is not {media}"))
+    }
+}
+
+/// Where a run's kept file output is (`<id>.file`).
+pub fn kept_file(ws: &Path, run: &str) -> Option<PathBuf> {
+    Some(ws.join(RUN_FILES).join(format!("{run}.file"))).filter(|p| p.is_file())
+}
+
+/// Keeps a file output beside its run (moved when the plugin hands it over, copied otherwise).
+pub fn keep_file(ws: &Path, run: &str, from: &Path, take: bool) -> std::io::Result<()> {
+    let dir = ws.join(RUN_FILES);
+    std::fs::create_dir_all(&dir)?;
+    let to = dir.join(format!("{run}.file"));
     if take && std::fs::rename(from, &to).is_ok() {
         return Ok(());
     }
