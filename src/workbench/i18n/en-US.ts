@@ -3,6 +3,8 @@
  * Text supplied by the kernel or plugins (kind names, action labels, tree names) does not live here:
  * it arrives through the protocol as a Label.
  */
+import { enUSWeb } from "./en-US-web";
+
 export const enUS = {
   "common.loading": "Loading…",
   "common.cancel": "Cancel",
@@ -1571,6 +1573,7 @@ export const enUS = {
   "kernel.audit.sync.snapshot": "Took a book from the sync box",
   "kernel.audit.sync.cutoff": "Cut off a revoked computer's changes",
   "kernel.audit.secrets.handOff": "Handed a secret to another computer",
+  ...enUSWeb,
 } as const;
 
 export type MessageKey = keyof typeof enUS;
