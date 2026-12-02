@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 // @ts-ignore plain JS module, no types
-import plugin, { authParts, buildRequest, joinUrl, paramNames, fillParams } from "./main.js";
+import plugin, { authParts, buildRequest, joinUrl, paramNames, fillParams, keepOf, loginOf } from "./main.js";
 import { RENDER_KEYS, checkActionResult, checkView, onlyKeys, registry } from "../../plugins/_testing/view-check";
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(`./locales/${f}.json`, import.meta.url), "utf8")) as Record<string, string>;
@@ -108,7 +108,7 @@ describe("connection: plugin", () => {
   it("registers what the manifest declares", () => {
     const r = registry(plugin);
     expect(Object.keys(r.pages)).toEqual(["editor"]);
-    expect(Object.keys(r.actions).sort()).toEqual(["request", "test"]);
+    expect(Object.keys(r.actions).sort()).toEqual(["request", "signIn", "signOut", "status", "test"]);
   });
 
   it("render: the secret field is a secret field and the saved resource never holds a value", async () => {
@@ -178,6 +178,121 @@ describe("connection: plugin", () => {
     const host = fakeHost();
     await actions.test(ctxOf(host, conn({})), { "body.url": "https://other.example.com" });
     expect(host.network.request.mock.calls[0][0].url).toBe("https://other.example.com");
+  });
+});
+
+describe("connection: a connector signs in, the host keeps the token (stage 4.5b)", () => {
+  const DESC = {
+    label: "Fake",
+    logins: [
+      { id: "pw", kind: "password", label: "Password", request: { method: "POST", path: "/api/auth/login", body: { user: "{{user}}", password: "{{once:password|json}}" } }, capture: { from: "json:/accessToken", expiresIn: "json:/expiresIn" } },
+      { id: "sso", kind: "oauth", label: "SSO", authorize: "/oauth/authorize", token: "/oauth/token", clientId: "desk" },
+    ],
+    sessionStorage: "memory",
+    auth: { header: "Authorization", value: "Bearer {{session}}" },
+    logout: { method: "POST", path: "/api/auth/logout", headers: { Authorization: "Bearer {{session}}" } },
+    stepUp: { when: { status: 403, json: "/code", equals: "MFA_REQUIRED" }, ask: { title: "Code", fields: [{ name: "code", label: "Code", secret: true, kind: "code" }] }, request: { method: "POST", path: "/api/auth/step-up", body: { code: "{{once:code|json}}" } }, capture: { from: "json:/accessToken" } },
+    realAddress: true,
+  };
+  const withConnector = (over: Host = {}) =>
+    fakeHost({
+      interfaces: { list: vi.fn(async () => [{ plugin: "test.fake", label: "Fake system" }]), call: vi.fn(async () => ({ data: DESC })) },
+      network: {
+        request: vi.fn(async () => ({ status: 200, statusText: "OK", headers: {}, body: '{"ok":true}', session: { name: "c-c1", captured: true } })),
+        hasSession: vi.fn(async () => false),
+        endSession: vi.fn(async () => null),
+        oauth: vi.fn(async () => ({ ok: true, status: 200 })),
+      },
+      ui: { ask: vi.fn(async () => ({ values: { user: 'ann "a"' } })) },
+      ...over,
+    });
+  const fake = (body: Record<string, unknown> = {}) => conn({ connector: "test.fake", ...body });
+
+  it("the sign-in way and where the token is kept: only what the connector allows, stricter at most", () => {
+    expect(loginOf(DESC, { login: "sso" }).id).toBe("sso");
+    expect(loginOf(DESC, { login: "nope" }).id).toBe("pw");
+    expect(keepOf(DESC, { keep: "keychain" })).toBe("memory");
+    expect(keepOf({ ...DESC, sessionStorage: "keychain" }, { keep: "" })).toBe("keychain");
+    expect(keepOf({ ...DESC, sessionStorage: "keychain" }, { keep: "memory" })).toBe("memory");
+  });
+
+  it("render: the system and sign-in way instead of an authentication method; signed in or not in words", async () => {
+    const { pages } = registry(plugin);
+    const host = withConnector();
+    const out = await pages.editor.render(ctxOf(host, fake()));
+    expect(checkView(out.view)).toEqual([]);
+    const ids = out.view.map((n: any) => n.id);
+    expect(ids).toContain("connector");
+    expect(ids).not.toContain("auth");
+    const fields = out.view.find((n: any) => n.id === "connector").fields;
+    expect(fields.map((f: any) => f.name)).toEqual(["connector", "login"]);
+    expect(fields[0].options.map((o: any) => o.value)).toEqual(["", "test.fake"]);
+    expect(out.view.find((n: any) => n.id === "connector-note").text).toBe(EN["signIn.state.out"]);
+    expect(host.network.hasSession).toHaveBeenCalledWith("c-c1");
+  });
+
+  it("request: the session in the connector's header, the second verification and the real address go along; the caller's own idempotency too", async () => {
+    const { actions } = registry(plugin);
+    const host = withConnector();
+    const res = await actions.request(ctxOf(host, fake()), { method: "POST", path: "/api/approve", body: { id: 7 }, idempotent: true, inline: true });
+    const sent = host.network.request.mock.calls[0][0];
+    expect(sent.headers.Authorization).toBe("Bearer {{session:c-c1}}");
+    expect(sent.realAddress).toBe(true);
+    expect(sent.idempotent).toBe(true);
+    expect(sent.stepUp.request).toEqual({ method: "POST", url: "https://api.example.com/v1/api/auth/step-up", body: '{"code":"{{once:code|json}}"}' });
+    expect(sent.stepUp.captureSession).toEqual({ name: "c-c1", from: "json:/accessToken", storage: "memory" });
+    expect(res.data).toMatchObject({ status: 200, body: '{"ok":true}' });
+  });
+
+  it("request: a caller cannot name the session or a once value itself", async () => {
+    const { actions } = registry(plugin);
+    for (const bad of [{ path: "/x/{{session:c-c1}}" }, { headers: { a: "{{once:password}}" } }]) {
+      await expect(actions.request(ctxOf(withConnector(), fake()), bad)).rejects.toThrow(EN["error.secretRef"]);
+    }
+  });
+
+  it("request: not signed in is data the connector shows as words, not a failure", async () => {
+    const { actions } = registry(plugin);
+    const host = withConnector({ network: { request: async () => { throw Object.assign(new Error("x"), { code: "denied", params: { reason: "noSession" } }); } } });
+    const res = await actions.request(ctxOf(host, fake()), { inline: true });
+    expect(res.data).toEqual({ status: 0, error: "noSession" });
+  });
+
+  it("signIn: asks the person; the password goes only as {{once:password}}; the token is captured with the sign-out request", async () => {
+    const { actions } = registry(plugin);
+    const host = withConnector();
+    const res = await actions.signIn(ctxOf(host, fake()), {});
+    expect(checkActionResult(res)).toEqual([]);
+    const ask = host.ui.ask.mock.calls[0][0];
+    expect(ask.fields[1]).toMatchObject({ name: "password", secret: true, kind: "password" });
+    const sent = host.network.request.mock.calls[0][0];
+    expect(sent).toMatchObject({ method: "POST", url: "https://api.example.com/v1/api/auth/login", realAddress: true });
+    expect(JSON.parse(sent.body)).toEqual({ user: 'ann "a"', password: "{{once:password|json}}" });
+    expect(sent.captureSession).toEqual({
+      name: "c-c1",
+      from: "json:/accessToken",
+      expiresIn: "json:/expiresIn",
+      storage: "memory",
+      logout: { method: "POST", url: "https://api.example.com/v1/api/auth/logout", headers: { Authorization: "Bearer {{session:c-c1}}" } },
+    });
+    expect(res.output.text).toBe("Signed in to Fake.");
+  });
+
+  it("signIn: a refused sign-in fails in the result area; the other system's page for SSO", async () => {
+    const { actions } = registry(plugin);
+    const bad = withConnector({ network: { request: vi.fn(async () => ({ status: 401, headers: {}, body: "" })) } });
+    await expect(actions.signIn(ctxOf(bad, fake()), {})).rejects.toThrow("401");
+    const host = withConnector();
+    await actions.signIn(ctxOf(host, fake({ login: "sso" })), {});
+    expect(host.network.oauth.mock.calls[0][0]).toMatchObject({ authorizeUrl: "https://api.example.com/v1/oauth/authorize", tokenUrl: "https://api.example.com/v1/oauth/token", clientId: "desk", captureSession: { name: "c-c1", from: "json:/access_token" } });
+  });
+
+  it("signOut: the host signs out and forgets; status says whether signed in", async () => {
+    const { actions } = registry(plugin);
+    const host = withConnector();
+    await actions.signOut(ctxOf(host, fake()), {});
+    expect(host.network.endSession).toHaveBeenCalledWith("c-c1");
+    expect((await actions.status(ctxOf(host, fake()), {})).data).toEqual({ signedIn: false, connector: "test.fake" });
   });
 });
 

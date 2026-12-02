@@ -1,0 +1,19 @@
+{
+  "id": "org.onedesk.tasks",
+  "version": "0.1.0",
+  "apiVersion": "2",
+  "name": "plugin.name",
+  "description": "plugin.description",
+  "icon": "list-todo",
+  "main": "main.js",
+  "author": "OneDesk",
+  "license": "MIT",
+  "requires": { "files": false },
+  "uses": ["onedesk.task-source/1"],
+  "contributes": {
+    "trees": [
+      { "id": "tasks", "label": "tree.tasks", "icon": "list-todo", "source": "provided" }
+    ],
+    "locales": { "en-US": "locales/en-US.json", "zh-CN": "locales/zh-CN.json", "ja-JP": "locales/ja-JP.json" }
+  }
+}

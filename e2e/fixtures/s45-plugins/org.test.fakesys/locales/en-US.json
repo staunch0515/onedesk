@@ -1,0 +1,9 @@
+{
+  "plugin.name": "Fake ERP connector",
+  "plugin.description": "A connector for the fake ERP the stage 4.5b interface test starts. Test only.",
+  "tree.fake": "Fake ERP",
+  "tab.result": "Result",
+  "action.approve": "Approve",
+  "action.describe": "Describe",
+  "action.list": "List tasks"
+}

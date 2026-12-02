@@ -195,6 +195,8 @@ pub(crate) struct Inner {
     pub activations: AtomicU64,
     pub me: Weak<Inner>,
     pub runs_active: crate::runs::ActiveRuns,
+    /// Stage 4.5 §10.3 (D563): outputs marked “not kept”, by run, in memory only (the newest `runs::EPHEMERAL_KEPT`).
+    pub ephemeral: std::sync::Mutex<std::collections::VecDeque<(String, serde_json::Value)>>,
     /// Stage 5 §7.1: one round with the sync box at a time, and how the last one went.
     #[cfg(feature = "sync")]
     pub sync_state: crate::sync::auto::SyncState,
@@ -314,6 +316,7 @@ impl Kernel {
             activations: AtomicU64::new(0),
             me: me.clone(),
             runs_active: Default::default(),
+            ephemeral: Default::default(),
             #[cfg(feature = "sync")]
             sync_state: Default::default(),
             secret_cache: Default::default(),

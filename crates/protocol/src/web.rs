@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 use ts_rs::TS;
 
-use crate::Label;
+use crate::{FieldOption, Label};
+use serde_json::Value;
 
 pub mod method_s45 {
     /// The person's answer to a `run.ask` event (or that they cancelled). Params `RunAnswerParams`, result null.
@@ -74,4 +75,65 @@ pub struct OauthCallbackParams {
     pub state: String,
     pub code: Option<String>,
     pub error: Option<String>,
+}
+
+/* ---------------------------------------------- stage 4.5b step 2 (§12.1, D563): tables another system pages */
+
+/// Stage 4.5 §12.1 (D563): which rows of a table another system gave — the shell draws a pager.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export, optional_fields)]
+pub struct TablePaging {
+    pub offset: u64,
+    pub limit: u32,
+    /// Absent when the other system does not say.
+    pub total: Option<u64>,
+}
+
+/// Stage 4.5 §12.1 (D563): one sort of a server-paged table, first = most important.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct TableSort {
+    pub column: String,
+    pub asc: bool,
+}
+
+/// Stage 4.5 §12.1 (D563): the comparisons a filter may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum FilterOp {
+    Eq,
+    Ne,
+    In,
+    Empty,
+    NotEmpty,
+    Contains,
+    Between,
+}
+
+/// Stage 4.5 §12.1 (D563): a column the person may filter on, and how.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export, optional_fields)]
+pub struct TableFilterable {
+    pub column: String,
+    pub operators: Vec<FilterOp>,
+    /// Values to pick from (for `eq`, `ne`, `in`); free text without.
+    pub values: Option<Vec<FieldOption>>,
+}
+
+/// Stage 4.5 §12.1 (D563): one condition in force. `value`: absent for `empty` / `notEmpty`, a list of two for
+/// `between`, a list for `in`, else text.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export, optional_fields)]
+pub struct TableFilter {
+    pub column: String,
+    pub op: FilterOp,
+    pub value: Option<Value>,
 }

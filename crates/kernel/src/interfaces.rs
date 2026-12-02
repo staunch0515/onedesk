@@ -118,14 +118,17 @@ impl Inner {
         }
         let mut callers = info.callers.clone();
         callers.push(p.id.clone());
-        if callers.len() > crate::calls::MAX_DEPTH || callers.iter().any(|c| c == &callee.id) {
+        if callers.len() > crate::calls::MAX_DEPTH {
             return Err(err_p(ErrorCode::Denied, &[("reason", "callDepth"), ("action", &full)]));
         }
+        // D564: back into a plugin already on the chain (a connection asks the connector that called it how to sign in)
+        // only computes — a pure call, even inside a run — so a cycle can write nothing; the depth above still ends it.
+        let reenters = callers.iter().any(|c| c == &callee.id);
         // The caller's own budget waits (like a program): the callee has one of its own.
         let _hold = info.hold.enter_wait();
         match run {
-            Some(run) => self.invoke_callee(p, info, run, callee, action, resource, callers, input, "interfaces.call", full).await,
-            None => self.invoke_pure(p, info, callee, action, resource, callers, input, full).await,
+            Some(run) if !reenters => self.invoke_callee(p, info, run, callee, action, resource, callers, input, "interfaces.call", full).await,
+            _ => self.invoke_pure(p, info, callee, action, resource, callers, input, full).await,
         }
     }
 

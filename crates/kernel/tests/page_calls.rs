@@ -1,0 +1,175 @@
+#![cfg_attr(not(feature = "network"), allow(dead_code, unused_imports))]
+//! Stage 4.5b step 3 (D564): a page shows another system's data through the plugin that holds the connection — the
+//! interface call made while the page is drawn may use the network (and still writes nothing) — and a plugin that
+//! uses an interface may point at the tree of a plugin that implements it (a to-do list opens the item where its
+//! source keeps it).
+
+mod common;
+
+use std::path::Path;
+
+use common::*;
+use onedesk_protocol::PROTOCOL_VERSION;
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const HOLDER: &str = r#"
+export default { activate(host) {
+  host.actions.handle("get", async (ctx, input) => {
+    const r = await ctx.host.network.request({ method: "GET", url: input.url });
+    let wrote = "no";
+    try { await ctx.host.storage.set("x", "1"); wrote = "yes"; } catch (e) { wrote = e.params && e.params.reason; }
+    return { data: { status: r.status, body: r.body, wrote } };
+  });
+  host.trees.handle("things", { children: async () => ({ nodes: [{ key: "a", label: "A", expandable: false }] }), path: async (ctx, key) => [key] });
+  host.pages.handle("thing", { async render() { return { view: [] }; } });
+} };
+"#;
+
+const SHOWER: &str = r#"
+export default { activate(host) {
+  host.pages.handle("p", { async render(ctx) {
+    if (!ctx.params["view.url"]) return { view: [] };
+    const r = await ctx.host.interfaces.call("t.conn/1", "get", { url: ctx.params["view.url"] }, { plugin: "t.holder" });
+    return { view: [
+      { type: "text", id: "got", text: JSON.stringify(r.data) },
+      { type: "table", id: "t", columns: [{ key: "a", label: "A" }], rows: [["a"], ["b"]], rowTargets: ["node:t.holder:things/a", "node:t.other:things/a"] }
+    ] };
+  } });
+} };
+"#;
+
+fn package(root: &Path, id: &str, manifest: Value, main: &str) {
+    let dir = root.join(id).join("0.1.0");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut m = json!({ "id": id, "version": "0.1.0", "apiVersion": "2", "name": id, "icon": "box", "main": "main.js" });
+    m.as_object_mut().unwrap().extend(manifest.as_object().unwrap().clone());
+    std::fs::write(dir.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    std::fs::write(dir.join("main.js"), main).unwrap();
+}
+
+async fn tiny_server() -> u16 {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else { break };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let _ = s.read(&mut buf).await;
+                let body = "hello from the other system";
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+            });
+        }
+    });
+    port
+}
+
+#[cfg(feature = "network")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_shows_another_systems_data_through_the_plugin_that_holds_the_connection() {
+    let port = tiny_server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let plugins = tmp.path().join("plugins");
+    let tree = json!({ "trees": [{ "id": "things", "label": "t", "icon": "box", "source": "provided", "page": "thing" }], "pages": [{ "id": "thing" }] });
+    let mut holder = json!({
+        "requires": { "network": { "hosts": [format!("127.0.0.1:{port}")] } },
+        "implements": { "t.conn/1": { "actions": ["get"] } },
+        "exports": { "actions": ["get"] },
+        "contributes": tree.clone()
+    });
+    holder["contributes"]["actions"] = json!([{ "id": "get", "label": "g", "output": "none" }]);
+    package(&plugins, "t.holder", holder, HOLDER);
+    // another plugin with a tree, implementing nothing the shower uses
+    package(&plugins, "t.other", json!({ "contributes": tree }), HOLDER);
+    package(
+        &plugins,
+        "t.shower",
+        json!({ "uses": ["t.conn/1"], "contributes": {
+            "kinds": [{ "id": "k", "label": "k", "icon": "box", "tree": "resources", "page": "p", "newName": "k" }],
+            "pages": [{ "id": "p", "recompute": true }] } }),
+        SHOWER,
+    );
+    let env = open_with(tmp, &plugins, test_config());
+    let c = Client::in_proc(env.kernel.clone());
+    c.ok("hello", json!({ "protocol": PROTOCOL_VERSION })).await;
+    let id = c.ok("page.save", json!({ "target": "new:t.shower:k", "changes": { "name": "Shows" } })).await["page"]["resourceId"].as_str().unwrap().to_string();
+    let url = format!("http://127.0.0.1:{port}/x");
+    let page = c.ok("page.resolve", json!({ "target": format!("resource:{id}"), "context": { "params": { "view.url": url } } })).await;
+    let got: Value = serde_json::from_str(page["view"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(got["status"], 200, "{got}");
+    assert_eq!(got["body"], "hello from the other system");
+    assert_eq!(got["wrote"], "pureCall", "a page call still writes nothing: {got}");
+    // the implementer's tree may be pointed at; another plugin's may not
+    assert_eq!(page["view"][1]["rowTargets"], json!(["node:t.holder:things/a", null]));
+}
+
+// A connector calls the connection that holds its sign-in; the connection asks the connector back how to sign in.
+const CONNECTOR: &str = r#"
+export default { activate(host) {
+  host.actions.handle("describe", async (ctx) => {
+    let wrote = "no";
+    try { await ctx.host.storage.set("x", "1"); wrote = "yes"; } catch (e) { wrote = e.params && e.params.reason; }
+    return { data: { header: "x-token", wrote } };
+  });
+  const ask = async (ctx) => (await ctx.host.interfaces.call("t.conn/1", "send", {}, { plugin: "t.conn" })).data;
+  host.actions.handle("go", async (ctx) => ({ output: { type: "text", text: JSON.stringify(await ask(ctx)) } }));
+  host.pages.handle("p", { async render(ctx) { return { view: [{ type: "text", id: "got", text: JSON.stringify(await ask(ctx)) }] }; } });
+  host.trees.handle("things", { children: async () => ({ nodes: [] }), path: async (ctx, key) => [key] });
+} };
+"#;
+
+const CONN: &str = r#"
+export default { activate(host) {
+  host.actions.handle("send", async (ctx) => {
+    const d = await ctx.host.interfaces.call("t.connector/1", "describe", {}, { plugin: ctx.caller });
+    return { data: d.data };
+  });
+} };
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_back_into_a_plugin_on_the_chain_only_computes_and_a_node_page_is_asked_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plugins = tmp.path().join("plugins");
+    package(
+        &plugins,
+        "t.conn",
+        json!({ "uses": ["t.connector/1"], "implements": { "t.conn/1": { "actions": ["send"] } }, "exports": { "actions": ["send"] },
+                "contributes": { "actions": [{ "id": "send", "label": "s", "output": "none" }] } }),
+        CONN,
+    );
+    package(
+        &plugins,
+        "t.connector",
+        json!({ "uses": ["t.conn/1"], "implements": { "t.connector/1": { "actions": ["describe"] } }, "exports": { "actions": ["describe"] },
+                "contributes": {
+                    "actions": [{ "id": "describe", "label": "d", "output": "none" }, { "id": "go", "label": "g", "output": "text" }],
+                    "trees": [{ "id": "things", "label": "t", "icon": "box", "source": "provided", "page": "p" }],
+                    "pages": [{ "id": "p", "recompute": true }] } }),
+        CONNECTOR,
+    );
+    let env = open_with(tmp, &plugins, test_config());
+    let c = Client::in_proc(env.kernel.clone());
+    c.ok("hello", json!({ "protocol": PROTOCOL_VERSION })).await;
+
+    // drawing a page: connector → connection → connector again, which may read but not write
+    let page = c.ok("page.resolve", json!({ "target": "node:t.connector:things/a" })).await;
+    assert_eq!(page["recompute"], true, "a node page whose manifest asks to be recomputed is: {page}");
+    let got: Value = serde_json::from_str(page["view"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(got, json!({ "header": "x-token", "wrote": "pureCall" }));
+
+    // in a run the call back is a pure call too: the cycle writes nothing
+    let id = c.ok("run.start", json!({ "action": "t.connector:go", "target": "core:none", "tabId": "t", "input": {} })).await;
+    let mut r = Value::Null;
+    for _ in 0..500 {
+        r = c.ok("run.get", json!({ "id": id })).await;
+        if r["status"] != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(r["status"], "success", "{r}");
+    let text = r["output"]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("pureCall"), "{r}");
+}

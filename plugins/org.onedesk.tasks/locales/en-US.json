@@ -1,0 +1,8 @@
+{
+  "plugin.name": "To do",
+  "plugin.description": "What other systems want you to do, in one place, grouped by where it comes from. Each item opens where it is done.",
+  "tree.tasks": "To do",
+  "source.none": "Nothing gives you tasks yet. Connect a system whose connector lists them.",
+  "source.empty": "Nothing to do here.",
+  "source.failed": "Could not ask this source."
+}

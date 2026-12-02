@@ -343,7 +343,9 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
   };
   // A stored secret is never put back into the box: it shows only what is typed now, and "saved" as a hint.
   const secretOf = (f: ViewField) => (kernelPage && f.kind === "secret" ? { saved: Boolean(values[f.bind ?? f.name]) } : undefined);
-  const fieldValue = (f: ViewField) => (secretOf(f) ? String(draft[f.bind ?? f.name] ?? "") : bound(f.bind ?? f.name));
+  // D563: a “not kept” field shows the value the page gave with it and is never a page value.
+  const fieldValue = (f: ViewField) => (f.ephemeral ? (f.value ?? "") : secretOf(f) ? String(draft[f.bind ?? f.name] ?? "") : bound(f.bind ?? f.name));
+  const hintOf = (f: ViewField) => (f.hint ? tx(f.hint) : f.ephemeral ? t("field.ephemeral") : undefined);
   const setParam = (name: string, value: string) => actions.updateTab(tab.id, { params: { ...tab.params, [name]: value } });
 
   const latest = useRef({ descriptor, draft, tab });
@@ -621,7 +623,7 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
               <StripField
                 key={f.name}
                 label={tx(f.label)}
-                hint={f.hint ? tx(f.hint) : undefined}
+                hint={hintOf(f)}
                 source={f.param && f.envSource && !tab.params[f.name] ? t("field.fromEnv", { name: pageTitle(f.envSource) }) : undefined}
                 wide={f.kind === "date" || f.kind === "datetime" || f.kind === "time"}
                 required={f.required}
@@ -632,7 +634,7 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
                   id={id}
                   field={f}
                   size="sm"
-                  readOnly={readOnly && !f.param}
+                  readOnly={(readOnly && !f.param) || Boolean(f.ephemeral)}
                   value={f.param ? (tab.params[f.name] ?? "") : fieldValue(f)}
                   secret={secretOf(f)}
                   onChange={(v) => (f.param ? setParam(f.name, v) : setBound(f.bind ?? f.name, v))}
@@ -657,7 +659,7 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
         {rest.length > 0 && (
           <Pane grow={!fill && !stacked} scroll={!stacked} pad="lg" gap="md" width="form">
             {rest.map((f) => (
-              <FormField key={f.name} label={tx(f.label)} required={f.required} requiredMark="*" description={f.hint ? tx(f.hint) : undefined}>
+              <FormField key={f.name} label={tx(f.label)} required={f.required} requiredMark="*" description={hintOf(f)}>
                 {f.kind === "rows" ? (
                   // D487 §27 (K15): the value is an array of lines, not text.
                   <RowsField
@@ -679,7 +681,7 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
                   <FieldControl
                     field={f}
                     size="md"
-                    readOnly={readOnly && !f.param}
+                    readOnly={(readOnly && !f.param) || Boolean(f.ephemeral)}
                     value={f.param ? (tab.params[f.name] ?? "") : fieldValue(f)}
                     secret={secretOf(f)}
                     onChange={(v) => (f.param ? setParam(f.name, v) : setBound(f.bind ?? f.name, v))}

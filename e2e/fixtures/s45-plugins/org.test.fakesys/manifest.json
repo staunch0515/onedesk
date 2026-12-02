@@ -1,0 +1,36 @@
+{
+  "id": "org.test.fakesys",
+  "version": "0.1.0",
+  "apiVersion": "2",
+  "name": "plugin.name",
+  "description": "plugin.description",
+  "icon": "server",
+  "main": "main.js",
+  "author": "OneDesk tests",
+  "license": "MIT",
+  "requires": { "files": false },
+  "uses": ["onedesk.connection/1"],
+  "implements": {
+    "onedesk.connector/1": { "actions": ["describe"] },
+    "onedesk.task-source/1": { "actions": ["list"] }
+  },
+  "exports": { "actions": ["describe", "list"] },
+  "contributes": {
+    "trees": [{ "id": "fake", "label": "tree.fake", "icon": "server", "source": "provided", "page": "item" }],
+    "pages": [
+      {
+        "id": "item",
+        "recompute": true,
+        "usesEnv": false,
+        "actions": [{ "id": "approve", "role": "run", "action": "approve", "label": "action.approve", "icon": "check" }],
+        "resultTabs": [{ "id": "out", "type": "output", "label": "tab.result", "icon": "file-text" }]
+      }
+    ],
+    "actions": [
+      { "id": "describe", "label": "action.describe", "icon": "info", "output": "none" },
+      { "id": "list", "label": "action.list", "icon": "list", "output": "none" },
+      { "id": "approve", "label": "action.approve", "icon": "check", "output": "text" }
+    ],
+    "locales": { "en-US": "locales/en-US.json" }
+  }
+}

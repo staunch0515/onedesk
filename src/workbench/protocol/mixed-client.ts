@@ -208,6 +208,8 @@ export function createMixedClient(kernel: KernelClient, mock: ProtocolClient): P
         return (await ownerOf(resourceId)) === "kernel" ? kernel.run.listFor(resourceId) : mock.run.listFor(resourceId);
       },
       tasks: () => kernel.run.tasks(),
+      // Stage 4.5b (D562): only kernel runs ask the person anything.
+      ...(kernel.run.answer ? { answer: (ask: string, values?: Record<string, string>) => kernel.run.answer!(ask, values) } : {}),
       async clearFinished() {
         await Promise.all([kernel.run.clearFinished(), mock.run.clearFinished()]);
       },

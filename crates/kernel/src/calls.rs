@@ -34,6 +34,8 @@ use crate::util::*;
 pub const MAX_DEPTH: usize = 4;
 /// D487 §13 (K-f): how long an interface action called outside a run may compute.
 pub const PURE_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// D564: a pure call made while a page is drawn may wait on another system (`CallInfo::page_call`).
+pub const PAGE_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Inner {
     pub(crate) async fn host_actions(&self, p: &'static Plugin, info: &CallInfo, op: &str, args: &Value) -> KResult<Value> {
@@ -105,16 +107,20 @@ impl Inner {
             "resource": match &resource { Some(r) => Some(serde_json::to_value(self.resource(r)?).map_err(internal)?), None => None },
             "envId": info.env_id, "params": {}, "runId": Value::Null, "caller": p.id,
         });
+        // D564: drawing something for the person (not inside a run, an event handler, an AI's call or another pure call).
+        // A pure call such a call makes is one too (a to-do list asks its sources, which ask their connections).
+        let page_call = info.page_call || (!info.pure && !info.event && !info.ai && info.run_id.is_none() && info.drop_writes.is_none());
         let sub = CallInfo {
             client: info.client.clone(),
             env_id: info.env_id.clone(),
             pure: true,
+            page_call,
             resource_id: resource.as_ref().map(|r| r.id.clone()),
             callers,
             ai: info.ai,
             ..Default::default()
         };
-        let res = self.call_version(callee, "actions", &action.id, "", json!([ctx, input]), sub, None, Some(PURE_CALL_TIMEOUT)).await;
+        let res = self.call_version(callee, "actions", &action.id, "", json!([ctx, input]), sub, None, Some(if page_call { PAGE_CALL_TIMEOUT } else { PURE_CALL_TIMEOUT })).await;
         match res {
             Ok(v) => {
                 let data = v.get("data").cloned().unwrap_or(Value::Null);

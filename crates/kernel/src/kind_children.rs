@@ -153,7 +153,11 @@ impl Inner {
                 .ok()
                 .flatten()
                 .is_some_and(|p| p == plugin.id),
-            Target::Node { tree, .. } => self.registry.tree(&tree).is_some_and(|(p, _)| p.id == plugin.id),
+            // D564: or a tree of a plugin that implements an interface this one uses (a to-do list opens the
+            // item where its source keeps it).
+            Target::Node { tree, .. } => self.registry.tree(&tree).is_some_and(|(p, _)| {
+                p.id == plugin.id || (self.plugin_enabled(&p.id) && p.manifest.implements.keys().any(|i| plugin.manifest.uses.contains(i)))
+            }),
             Target::Plugin(id) => id == plugin.id,
             Target::Page { plugin: p, .. } => p == plugin.id,
             _ => false,

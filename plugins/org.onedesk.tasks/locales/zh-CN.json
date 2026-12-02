@@ -1,0 +1,8 @@
+{
+  "plugin.name": "待办",
+  "plugin.description": "别的系统要你办的事，汇在一处，按来源分组。点开一条，到它原来的地方去办。",
+  "tree.tasks": "待办",
+  "source.none": "还没有地方给你派待办。连上一个系统，它的连接器会列出来。",
+  "source.empty": "这里没有要办的。",
+  "source.failed": "没能问到这个来源。"
+}

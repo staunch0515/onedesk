@@ -145,6 +145,11 @@ pub struct CallInfo {
     /// parameters), directly or through `actions.call` / `interfaces.call`: the kernel limits
     /// its host calls to reads, whatever the plugin says about itself.
     pub ai: bool,
+    /// Stage 4.5b (D564): a pure call (`interfaces.call` outside a run) made while something is drawn for the person —
+    /// a page, an embed, a tree. The callee may also use the network (`network.request`, `network.hasSession`): another
+    /// system's data on a page comes through the plugin that holds the connection. Writes are refused as for any
+    /// pure call.
+    pub page_call: bool,
 }
 
 /// The only capability a plugin has. One instance per plugin version.

@@ -389,7 +389,7 @@ export default {
 
 `input` 是运行时的输入快照：页面的绑定值（`{ "body.text": "…" }`，**不含密钥字段**）；结果区动作还有 `input.runId`。取值顺序建议：`input` → `ctx.draft` → `ctx.resource.body`（见 §12 示例的 `textOf`）。
 
-返回值只能有 `output`、`summary`、`failed`、`data`：
+返回值只能有 `output`、`summary`、`failed`、`data`、`ephemeral`：
 
 | 键 | 说明 |
 |---|---|
@@ -397,6 +397,7 @@ export default {
 | `summary` | 可选 `{ rows?, message? }`（`message` 是纯文字，自己翻译） |
 | `failed` | 可选 `{ message }`：标记运行失败但保留 `output`/`summary`（例如程序非零退出但有有用输出）；不给 `output` 时保留最后一次部分输出。`message` 最长 2000 字 |
 | `data` | 可选，任意 JSON（≤ 1 MB），只交给 `actions.call` / `interfaces.call` 的调用方，不随运行保存（D441） |
+| `ephemeral` | 阶段 4.5b（D563）：`true` = **不留**。结果区照常显示（标“不留”），历史里只记这一次运行（状态、时间、摘要），输出不写进数据库和结果文件，只在工作进程内存里（最近 50 个），工作进程停了就没了。不能和数据文件（`output.file`）一起用。对方声明不让保存的内容用它；`summary.message` 照样会保存，别把那些内容写进去 |
 
 动作输入、参数、输出各不超过 8 MB。抛出错误即运行失败（§10）。
 
@@ -470,6 +471,7 @@ export default {
 | `hint`、`placeholder` | `Label` |
 | `envValue`、`envSource` | 来自环境的值和来源名（只显示） |
 | `readOnly`、`required`、`maxLength` | 只读；必填（外壳检查，内核不查）；最多字符数 |
+| `ephemeral`、`value` | 阶段 4.5b（D563）：**不留**的字段，只在这一次画的时候显示 `value`（文字，≤ 64 KB），不进页面的值、没保存的修改和保存；不能写 `bind`、`param`，内核把它设成只读。用来显示对方系统里不让保存的东西（例如遮蔽字段的明文）。别的字段不能写 `value` |
 | `kinds` | `ref` 字段可指向的 kind（全名，或本插件短名） |
 | `columns` | 只用于 `rows`：表的列（见上） |
 | `assist` | `{ off?, hint?, format? }`：`off: true` 时 AI 对话的“应用到”不写这个字段；`hint` 说这个字段该装什么 |
@@ -492,10 +494,11 @@ export default {
 | 字段 | 说明 |
 |---|---|
 | `type: "table"`、`id`、`columns`、`rows`（必填） | `columns: [{ key, label, numeric? }]`（`label` 是纯字符串）；`rows` 是值的数组的数组 |
-| `rowTargets` | 与 `rows` 等长，点行打开的目标；`null` = 不打开 |
+| `rowTargets` | 与 `rows` 等长，点行打开的目标；`null` = 不打开。`node:` 目标只能指向自己的树，或自己 `uses` 的接口的实现者的树（D564），别的变成 `null` |
 | `rowKeys` | 与 `rows` 等长的字符串（≤ 1000 字），作为 `ctx.row` 交回 |
 | `rowActions` | 每行的按钮，最多 4 个 `{ id, label, icon? }`；点击发送名为 `id` 的页面事件 |
 | `selectParam` | 让用户在表格里**选一行**（D474）：一个视图状态参数名 `view.<名字>`（必须同时有 `rowKeys`）。点一行（或用方向键移到行上按空格/回车）就把它设为那一行的 `rowKeys` 值，那一行显示为选中；`render` 和 `onEvent` 的 `ctx.params` 里都能读到。操作栏的按钮作用于“选中的那一行”时用它，不要另放一个选择框（§0.5） |
+| `queryParam`、`paging`、`sortable`、`sorts`、`filterable`、`filters` | 阶段 4.5b（D563）：**行由别的系统分页、排序、筛选**的大表。`queryParam` 是一个视图状态参数 `view.<名字>`（页面要 `recompute: true`）；`paging: { offset, limit, total? }`（每页 1–500 行，`total` 不知道就不写）；`sortable` 是能点表头排序的列，`sorts: [{ column, asc }]` 是现在的排序；`filterable: [{ column, operators, values? }]` 是能筛选的列和比较（`eq`、`ne`、`in`、`empty`、`notEmpty`、`contains`、`between`；`values` 是可选的值 `[{ value, label }]`），`filters: [{ column, op, value? }]` 是现在的筛选（`empty`/`notEmpty` 不带值，`between` 两个值，`in` 一串）。用户翻页、排序、筛选时外壳把 `queryParam` 设成 JSON 文字 `{ "offset", "sorts", "filters" }`，页面带着它重新画：`render` 里 `JSON.parse(ctx.params["view.q"] \|\| "{}")`，去对方那里取这一页，原样把 `paging`/`sorts`/`filters` 写回来。等的时候外壳保留旧的行。排序、筛选各最多 20 个；写错是 `badOutput` |
 
 ### 6.4 `link`
 
@@ -674,8 +677,8 @@ export default {
 | 方法 | 说明 |
 |---|---|
 | `list(接口)` | → `[{ plugin, kind, label }]`，已启用的实现者 |
-| `resources(接口)` | → 实现者锚点资源 `[{ id, name, kind, fields }]`（不含密钥） |
-| `call(接口, 动作, input, { resource?, plugin? })` | 接口有锚点 kind 时给资源 id（按资源的类型找实现者，`kind` 和 `kinds` 都算）；`plugin`（D487）直接指定实现者。没有实现者 `invalid/noImplementation`；资源不是该接口的 `invalid/wrongInterface`。**不在运行中**（页面、嵌入、`place` 里，D487）也能调用：对方以纯计算方式执行（只能读，写被拒 `pureCall`），5 秒内返回，结果是 `{ data }` |
+| `resources(接口)` | → 实现者锚点资源 `[{ id, name, kind, fields }]`（不含密钥）；纯计算里也能用（D564） |
+| `call(接口, 动作, input, { resource?, plugin? })` | 接口有锚点 kind 时给资源 id（按资源的类型找实现者，`kind` 和 `kinds` 都算）；`plugin`（D487）直接指定实现者。没有实现者 `invalid/noImplementation`；资源不是该接口的 `invalid/wrongInterface`。**不在运行中**（页面、嵌入、`place` 里，D487）也能调用：对方以纯计算方式执行（只能读，写被拒 `pureCall`），5 秒内返回，结果是 `{ data }`。画页面、展开树时发起的这种调用（和它往下的调用）还可以用 `network.request`、`network.hasSession`，30 秒内返回（D564）。调用回到调用链上已有的插件时（例如连接问正在等它的连接器“怎么登录”），那一次按纯计算执行，运行中也一样；深度最多 4 层（`denied/callDepth`）。 |
 
 **events**：`on(name, handler)`，只在 `activate` 里注册（§5.8）。
 

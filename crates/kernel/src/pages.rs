@@ -250,6 +250,8 @@ fn param_form(r: &Row, ref_options: &dyn Fn(&str) -> Option<Vec<FieldOption>>) -
             columns: None,
             assist: None,
             refs: None,
+            ephemeral: None,
+            value: None,
         });
     }
     (vec![ViewNode::Form { id: "params".into(), layout: FormLayout::Stack, label: None, fields }], values)
@@ -821,6 +823,8 @@ impl Inner {
                 })
                 .collect(),
             actions: actions(plugin, &page),
+            // D564: a node page asked again when its view state changes (another system's table paged), as a resource page is.
+            recompute: plugin.page(&page).is_some_and(|pg| pg.recompute),
             read_only: out.read_only.unwrap_or(false),
             values: out.values.unwrap_or_default(),
             basis: out.basis,

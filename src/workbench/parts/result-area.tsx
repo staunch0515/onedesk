@@ -425,6 +425,11 @@ export function ResultArea({ tab, descriptor }: { tab: TabState; descriptor: Pag
       {r.status === "error" && <span>{r.error ? runError(r.error) : null}</span>}
       {r.summary?.rows !== undefined && <span>{plural("result.rows", r.summary.rows, { count: number(r.summary.rows) })}</span>}
       {r.summary?.durationMs !== undefined && <span>{duration(r.summary.durationMs)}</span>}
+      {r.summary?.ephemeral && (
+        <span title={t("result.ephemeral")}>
+          <Badge tone="neutral">{t("result.ephemeralShort")}</Badge>
+        </span>
+      )}
       {r.envName && <span>{pageTitle(r.envName)}</span>}
       <span>{time(r.startedAt)}</span>
     </>

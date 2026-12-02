@@ -8,7 +8,11 @@ import type { LineTone } from "./LineTone";
 import type { OutputColumn } from "./OutputColumn";
 import type { SequenceItem } from "./SequenceItem";
 import type { SequenceMode } from "./SequenceMode";
+import type { TableFilter } from "./TableFilter";
+import type { TableFilterable } from "./TableFilterable";
+import type { TablePaging } from "./TablePaging";
 import type { TableRowAction } from "./TableRowAction";
+import type { TableSort } from "./TableSort";
 import type { TextAppearance } from "./TextAppearance";
 import type { TextFormat } from "./TextFormat";
 import type { Tone } from "./Tone";
@@ -57,7 +61,26 @@ rowKeys?: Array<string>,
  * row's key (needs `rowKeys`); the row whose key it holds is shown selected. The page's
  * render and events get it in `ctx.params` like any view state.
  */
-selectParam?: string, } | { "type": "link", id: string, label: Label, target: string, } | { "type": "image", id: string, blob: string, alt?: string, width?: ImageWidth, } | { "type": "conversation", id: string, turns: Array<ConversationTurn>, input?: ConversationInput, 
+selectParam?: string, 
+/**
+ * Stage 4.5 §12.1 (D563): the rows come from another system, a page at a time. A view-state page
+ * parameter (`view.<x>`) the shell sets to `{"offset":…,"sorts":[…],"filters":[…]}` (JSON text) when the
+ * person turns a page, sorts or filters; the page renders again with it in `ctx.params` (the page needs
+ * `recompute`). Needed with `paging`, `sortable` or `filterable`.
+ */
+queryParam?: string, 
+/**
+ * D563: which rows these are; the shell draws previous / next and “1–50 of 1,234”.
+ */
+paging?: TablePaging, 
+/**
+ * D563: column keys the person may sort by (clicking the header); `sorts` is the order in force.
+ */
+sortable?: Array<string>, sorts?: Array<TableSort>, 
+/**
+ * D563: columns the person may filter on and with which comparisons; `filters` are the ones in force.
+ */
+filterable?: Array<TableFilterable>, filters?: Array<TableFilter>, } | { "type": "link", id: string, label: Label, target: string, } | { "type": "image", id: string, blob: string, alt?: string, width?: ImageWidth, } | { "type": "conversation", id: string, turns: Array<ConversationTurn>, input?: ConversationInput, 
 /**
  * The tab whose unsaved values and description go along with every run started on this page
  * (as `input["target.draft"]` and `input["target.description"]`); a tab that is not open adds nothing.

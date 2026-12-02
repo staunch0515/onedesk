@@ -1,6 +1,7 @@
 {
   "id": "org.onedesk.connection",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "upgradesFrom": ">=0.1.0, <0.2.0",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -12,11 +13,24 @@
   "requires": {
     "files": false,
     "network": {
-      "fromResources": true
+      "fromResources": true,
+      "sessionStorage": "keychain"
     },
     "secrets": {
       "names": [],
       "plaintext": false
+    }
+  },
+  "uses": [
+    "onedesk.connector/1"
+  ],
+  "implements": {
+    "onedesk.connection/1": {
+      "actions": [
+        "request",
+        "status"
+      ],
+      "kind": "connection"
     }
   },
   "exports": {
@@ -28,7 +42,8 @@
       }
     ],
     "actions": [
-      "request"
+      "request",
+      "status"
     ]
   },
   "contributes": {
@@ -46,7 +61,10 @@
           "authName": "",
           "headers": "",
           "testPath": "",
-          "username": ""
+          "username": "",
+          "connector": "",
+          "login": "",
+          "keep": ""
         },
         "fields": {
           "url": {
@@ -83,6 +101,39 @@
         "output": "text",
         "saveFirst": false,
         "confirm": null
+      },
+      {
+        "id": "status",
+        "label": "action.status",
+        "icon": "plug",
+        "kinds": [
+          "connection"
+        ],
+        "output": "none",
+        "saveFirst": false,
+        "confirm": null
+      },
+      {
+        "id": "signIn",
+        "label": "action.signIn",
+        "icon": "log-in",
+        "kinds": [
+          "connection"
+        ],
+        "output": "text",
+        "saveFirst": true,
+        "confirm": null
+      },
+      {
+        "id": "signOut",
+        "label": "action.signOut",
+        "icon": "log-out",
+        "kinds": [
+          "connection"
+        ],
+        "output": "text",
+        "saveFirst": false,
+        "confirm": null
       }
     ],
     "pages": [
@@ -102,6 +153,20 @@
               "Mod",
               "Enter"
             ]
+          },
+          {
+            "id": "signIn",
+            "role": "run",
+            "action": "signIn",
+            "label": "action.signIn",
+            "icon": "log-in"
+          },
+          {
+            "id": "signOut",
+            "role": "run",
+            "action": "signOut",
+            "label": "action.signOut",
+            "icon": "log-out"
           },
           {
             "id": "save",

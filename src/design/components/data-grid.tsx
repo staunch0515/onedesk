@@ -38,6 +38,12 @@ export interface DataGridProps<Row> {
   onWidthsChange?: (widths: Record<string, number>) => void;
   /** Uncontrolled initial sort. */
   defaultSort?: DataGridSort;
+  /**
+   * Stage 4.5 §12.1: another system sorts the rows. With `onSortChange` the grid shows `sort` and leaves the rows in
+   * the order given; clicking a header asks for the next sort instead of sorting here.
+   */
+  sort?: DataGridSort;
+  onSortChange?: (sort: DataGridSort) => void;
   /** Shows a leading row-number column. */
   rowNumbers?: boolean;
   /** dense: result grids. regular: lists with controls inside the cells. */
@@ -107,6 +113,8 @@ export function DataGrid<Row>({
   widths,
   onWidthsChange,
   defaultSort = null,
+  sort: sortProp,
+  onSortChange,
   rowNumbers = false,
   size = "dense",
   selectedKey,
@@ -122,7 +130,8 @@ export function DataGrid<Row>({
   lastRow,
   className,
 }: DataGridProps<Row>) {
-  const [sort, setSort] = useState<DataGridSort>(defaultSort);
+  const [ownSort, setOwnSort] = useState<DataGridSort>(defaultSort);
+  const sort = onSortChange ? (sortProp ?? null) : ownSort;
   const [localWidths, setLocalWidths] = useState<Record<string, number>>({});
   const [resizing, setResizing] = useState<string | null>(null);
   const current = widths ?? localWidths;
@@ -132,7 +141,7 @@ export function DataGrid<Row>({
   const widthOf = (c: DataGridColumn<Row>) => current[c.key] ?? c.width ?? (c.actionCount ? c.actionCount * ACTION_WIDTH : DEFAULT_WIDTH);
 
   const sorted = useMemo(() => {
-    if (!sort) return rows;
+    if (!sort || onSortChange) return rows;
     const col = columns.find((c) => c.key === sort.key);
     if (!col?.value) return rows;
     const sign = sort.direction === "asc" ? 1 : -1;
@@ -140,10 +149,10 @@ export function DataGrid<Row>({
       .map((row, i) => ({ row, i }))
       .sort((a, b) => sign * compare(col.value!(a.row), col.value!(b.row)) || a.i - b.i)
       .map((x) => x.row);
-  }, [rows, columns, sort]);
+  }, [rows, columns, sort, onSortChange]);
 
-  const cycleSort = (key: string) =>
-    setSort((s) => (s?.key !== key ? { key, direction: "asc" } : s.direction === "asc" ? { key, direction: "desc" } : null));
+  const nextSort = (s: DataGridSort, key: string): DataGridSort => (s?.key !== key ? { key, direction: "asc" } : s.direction === "asc" ? { key, direction: "desc" } : null);
+  const cycleSort = (key: string) => (onSortChange ? onSortChange(nextSort(sort, key)) : setOwnSort((s) => nextSort(s, key)));
 
   const startResize = (e: ReactPointerEvent, col: DataGridColumn<Row>) => {
     if (e.button !== 0) return;

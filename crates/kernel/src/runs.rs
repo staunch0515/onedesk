@@ -83,6 +83,9 @@ fn run_error_reason(code: &str, params: &BTreeMap<String, String>, detail: Optio
     v
 }
 
+/// D563: how many “not kept” outputs a worker holds (the newest).
+pub const EPHEMERAL_KEPT: usize = 50;
+
 /// What an action handler returns (D285).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,6 +98,9 @@ struct ActionOut {
     /// D435: the run failed, but its output and summary are kept.
     #[serde(default)]
     failed: Option<FailedIn>,
+    /// Stage 4.5 §10.3 (D563): the output is shown but never kept (history, files, log).
+    #[serde(default)]
+    ephemeral: Option<bool>,
     /// Round 18 (D441): for whoever called the action (`interfaces.call`, `actions.call`); a run ignores it.
     #[serde(default)]
     #[allow(dead_code)]
@@ -530,6 +536,7 @@ impl Inner {
             };
             let plugin = me.registry.plugin(&pid);
             let ms = started.elapsed().as_millis() as i64;
+            let mut ephemeral = false;
             let (status, summary, error, output) = match (stopped, res) {
                 (Some("pluginDisabled"), _) => ("error", None, Some(run_error("pluginDisabled", "", None)), None),
                 (Some(_), _) | (None, Err(SandboxError::Cancelled)) => ("cancelled", None, None, None),
@@ -540,9 +547,10 @@ impl Inner {
                         (None, Some(_)) => partial,
                         (None, None) => return Err("missing field `output`".to_string()),
                     };
-                    Ok((out, o.summary, o.failed))
+                    Ok((out, o.summary, o.failed, o.ephemeral == Some(true)))
                 }) {
-                    Ok((out, s, failed)) => {
+                    Ok((out, s, failed, eph)) => {
+                        ephemeral = eph;
                         let rows = match &out {
                             Some(RunOutput::Table { total, .. }) => Some(*total),
                             _ => None,
@@ -551,6 +559,7 @@ impl Inner {
                             rows: s.as_ref().and_then(|s| s.rows).or(rows),
                             message: s.and_then(|s| s.message),
                             duration_ms: Some(ms),
+                            ephemeral: eph.then_some(true),
                         };
                         let output = out.map(|o| json!(o));
                         match failed {
@@ -581,7 +590,7 @@ impl Inner {
                     ("error", None, Some(err), None)
                 }
             };
-            let mut summary = summary.or_else(|| Some(json!(RunSummary { rows: None, message: None, duration_ms: Some(ms) })));
+            let mut summary = summary.or_else(|| Some(json!(RunSummary { rows: None, message: None, duration_ms: Some(ms), ephemeral: None })));
             let (mut output, mut error) = (output, error);
             for v in [&mut summary, &mut output, &mut error].into_iter().flatten() {
                 crate::secrets::scrub(v, &secrets);
@@ -590,6 +599,12 @@ impl Inner {
             for f in handed {
                 let _ = std::fs::remove_file(f);
             }
+            // D563: a “not kept” output stays in memory; the run's row records that there was one.
+            if ephemeral {
+                if let Some(o) = output.take() {
+                    me.keep_ephemeral(&run_id, o);
+                }
+            }
             me.run_end(&run_id, plugin, status, summary, error, output).await;
         });
         Ok(())
@@ -597,8 +612,12 @@ impl Inner {
 
     /// X2 (round 15): an output that names a data file is read by the kernel (`datafile`).
     async fn output_from_file(&self, p: &'static Plugin, run: &str, mut v: Value) -> Result<Value, String> {
+        let eph = v.get("ephemeral").and_then(Value::as_bool) == Some(true);
         let Some(out) = v.get_mut("output").and_then(Value::as_object_mut) else { return Ok(v) };
         let Some(file) = out.remove("file") else { return Ok(v) };
+        if eph {
+            return Err("an output that is not kept cannot be a data file".into());
+        }
         let raw = file.as_str().ok_or("file must be a path")?.to_string();
         let (grants, abs) = self.transfer_end(p, &raw).map_err(|e| format!("data file {raw}: {:?}", e.params))?;
         let real = crate::files::resolve(&grants, &abs).map_err(|e| format!("data file {raw}: {:?}", e.params))?;
@@ -683,6 +702,16 @@ impl Inner {
     /// Round 17 (X17): `ctx.host.runs.partial(output)` — the output so far, checked against the
     /// declared type and scrubbed, kept in memory; `run:<id>` at most every 100 ms, the last one
     /// always sent (a trailing send is queued when throttled).
+    /// D563: holds a “not kept” output in memory; the oldest goes when there are more than `EPHEMERAL_KEPT`.
+    fn keep_ephemeral(&self, run: &str, output: Value) {
+        let mut held = self.ephemeral.lock().unwrap();
+        held.retain(|(id, _)| id != run);
+        held.push_back((run.to_string(), output));
+        while held.len() > EPHEMERAL_KEPT {
+            held.pop_front();
+        }
+    }
+
     pub fn run_partial(&self, id: &str, output: Value) -> KResult<()> {
         let declared = {
             let active = self.runs_active.lock().unwrap();
@@ -785,6 +814,7 @@ impl Inner {
         }
         self.pipeline.execute(Actor::User, Command::RunDelete { id: id.into() }).await?;
         crate::datafile::remove_kept(&self.ws.dir, id);
+        self.ephemeral.lock().unwrap().retain(|(r, _)| r != id);
         self.run_events(id);
         Ok(())
     }
@@ -794,6 +824,7 @@ impl Inner {
             Some(a) if r.status == "running" => (true, if with_output { a.partial.clone() } else { None }),
             _ => (false, None),
         };
+        let held_id = r.id.clone();
         Run {
             status: match r.status.as_str() {
                 "running" => RunStatus::Running,
@@ -820,7 +851,10 @@ impl Inner {
             progress: r.progress.and_then(|v| serde_json::from_value(v).ok()),
             summary: r.summary.and_then(|v| serde_json::from_value(v).ok()),
             error: r.error.and_then(|v| serde_json::from_value(v).ok()),
-            output: if with_output {
+            output: if with_output && r.output.is_none() {
+                // D563: a “not kept” output, while this worker still holds it.
+                self.ephemeral.lock().unwrap().iter().find(|(id, _)| id == &held_id).and_then(|(_, v)| serde_json::from_value(v.clone()).ok())
+            } else if with_output {
                 // D414: a paged table goes out with its first rows only (`run.rows` has the rest).
                 r.output.and_then(|v| serde_json::from_value(v).ok()).map(|mut o: RunOutput| {
                     if let RunOutput::Table { rows, paged: Some(true), .. } = &mut o {

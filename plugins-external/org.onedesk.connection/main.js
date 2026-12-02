@@ -2,6 +2,12 @@
 // authentication method and a secret that lives in the keychain. Other plugins call the exported action `request`
 // on one connection. Sandbox rules: no console, timers or fetch; the network is ctx.host.network.
 // The secret is only ever written as {{secret:name}}; the host fills it in, so it never reaches this code.
+//
+// 0.2.0 (stage 4.5b, docs/blueprint/stages/4-5-web.md §9, §10): a connection may name a *connector* — a plugin that
+// implements "onedesk.connector/1" and says how its system signs in (`describe`). Signing in, the token, a second
+// verification and signing out are the host's: this code never sees a password or a token; it writes
+// {{once:password}} and {{session:c-<connection id>}} and the host fills them in. Connectors draw their pages from
+// the data `request` hands back (through "onedesk.connection/1", also while a page is drawn, D564).
 
 export const AUTH = ["none", "bearer", "basic", "header", "query"];
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
@@ -100,7 +106,8 @@ export function authParts(body) {
 
 // The caller (another plugin) must not name secrets: only the connection's own authentication may.
 export function hasSecretRef(text) {
-  return String(text === undefined || text === null ? "" : text).includes("{{secret:");
+  const t = String(text === undefined || text === null ? "" : text);
+  return t.includes("{{secret:") || t.includes("{{session:") || t.includes("{{once:");
 }
 
 export function assertNoSecretRefs(ctx, i) {
@@ -175,15 +182,165 @@ async function paramValues(ctx, text) {
   return values;
 }
 
+// ---- connectors (0.2.0) ----------------------------------------------------------------------------------------
+
+export const CONNECTOR = "onedesk.connector/1";
+export const KEEP = ["memory", "keychain"];
+const LOGIN_KINDS = ["password", "oauth", "apiKey"];
+// The reasons a call through a signed-in connection is refused that a connector shows as words (not as a failure).
+const SESSION_REASONS = ["noSession", "stepUpFailed", "cancelled", "timeout", "noOnceValue"];
+
+// The session the host keeps for one connection.
+export const sessionName = (resource) => `c-${resource.id}`;
+
+// The sign-in way of the connector the connection picked (or its first).
+export function loginOf(desc, body) {
+  const ways = (desc && Array.isArray(desc.logins) ? desc.logins : []).filter((l) => l && typeof l.id === "string" && LOGIN_KINDS.includes(l.kind));
+  return ways.find((l) => l.id === body.login) || ways[0] || null;
+}
+
+// Where the token is kept: what the connector allows, the connection's choice only stricter.
+export function keepOf(desc, body) {
+  const allowed = desc && desc.sessionStorage === "keychain" ? "keychain" : "memory";
+  return allowed === "keychain" && body.keep !== "memory" ? "keychain" : "memory";
+}
+
+// `{{name}}` in a connector's template: what the person typed that is not secret (the user name). `{{once:…}}` and
+// `{{session}}` stay for later.
+export function fillTemplate(value, vars) {
+  if (typeof value === "string") return value.replace(/\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}/g, (all, k) => (k in vars ? vars[k] : all));
+  if (Array.isArray(value)) return value.map((v) => fillTemplate(v, vars));
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const k of Object.keys(value)) out[k] = fillTemplate(value[k], vars);
+    return out;
+  }
+  return value;
+}
+
+// A request the connector describes (`{ method, path, headers?, body? }`) on this connection's address.
+export function connectorRequest(ctx, base, part, name, vars) {
+  const url = joinUrl(base, part.path);
+  if (url === null) throw fail(ctx, "error.badPath");
+  const session = `{{session:${name}}}`;
+  const fill = (v) => fillTemplate(typeof v === "string" ? v.split("{{session}}").join(session) : v, vars || {});
+  const out = { method: String(part.method || "GET").toUpperCase(), url };
+  if (part.headers && typeof part.headers === "object") {
+    out.headers = {};
+    for (const k of Object.keys(part.headers)) out.headers[k] = fill(String(part.headers[k]));
+  }
+  if (part.body !== undefined && part.body !== null) {
+    const b = fill(part.body);
+    out.body = typeof b === "string" ? b : JSON.stringify(b);
+  }
+  return out;
+}
+
+async function describe(ctx, connector) {
+  if (!connector) return null;
+  const r = await ctx.host.interfaces.call(CONNECTOR, "describe", {}, { plugin: connector });
+  return (r && r.data) || null;
+}
+
+function baseOf(ctx, body, values) {
+  const base = fillParams(body.url, values || {}).trim();
+  if (!base) throw fail(ctx, "error.noUrl");
+  if (!/^https?:\/\//i.test(base)) throw fail(ctx, "error.badUrl");
+  return base;
+}
+
+// The request with what the connector says: the session in its header, the second verification, the real address.
+export function withConnector(ctx, request, desc, body, resource, base, input) {
+  const login = loginOf(desc, body);
+  const name = sessionName(resource);
+  if (login && login.kind !== "apiKey") {
+    const auth = (desc && desc.auth) || {};
+    const header = typeof auth.header === "string" && auth.header ? auth.header : "Authorization";
+    const value = typeof auth.value === "string" && auth.value ? auth.value : "Bearer {{session}}";
+    request.headers = { ...(request.headers || {}) };
+    for (const k of Object.keys(request.headers)) if (k.toLowerCase() === header.toLowerCase()) delete request.headers[k];
+    request.headers[header] = value.split("{{session}}").join(`{{session:${name}}}`);
+  }
+  const su = desc && desc.stepUp;
+  if (su && su.when && su.request && su.capture) {
+    request.stepUp = {
+      when: su.when,
+      ask: su.ask,
+      request: connectorRequest(ctx, base, su.request, name, {}),
+      captureSession: { name, from: su.capture.from, ...(su.capture.expiresIn ? { expiresIn: su.capture.expiresIn } : {}), storage: keepOf(desc, body) },
+    };
+  }
+  if (desc && desc.realAddress === true) request.realAddress = true;
+  if (input && input.idempotent === true) request.idempotent = true;
+  return request;
+}
+
 async function send(ctx, body, input) {
   const values = await paramValues(ctx, body.url);
-  const request = buildRequest(ctx, body, input, values);
+  const desc = body.connector && ctx.resource ? await describe(ctx, body.connector) : null;
+  const login = desc ? loginOf(desc, body) : null;
+  // A connection whose connector signs in: its own authentication is the session (an API key still uses the secret).
+  const own = desc && login && login.kind !== "apiKey" ? { ...body, auth: "none" } : body;
+  let request = buildRequest(ctx, own, input, values);
+  if (desc) request = withConnector(ctx, request, desc, body, ctx.resource, baseOf(ctx, body, values), input);
   try {
     return await ctx.host.network.request(request);
   } catch (err) {
     const reason = err && err.params && err.params.reason ? `/${err.params.reason}` : "";
     throw Object.assign(new Error(`${tr(ctx, "error.network")} (${(err && err.code) || "error"}${reason})`), { code: err && err.code, params: err && err.params });
   }
+}
+
+// What a connection with a connector shows: the sign-in way, where the token is kept, signed in or not.
+async function connectorFields(ctx, b, ro) {
+  let list = [];
+  try {
+    list = await ctx.host.interfaces.list(CONNECTOR);
+  } catch (e) {
+    list = [];
+  }
+  if (list.length === 0 && !b.connector) return { view: [], desc: null };
+  const f = (name, kind, extra) => ({ name, label: ctx.t(`field.${name}`), kind, bind: `body.${name}`, ...ro, ...(extra || {}) });
+  // Each connector names its system in its own words (`describe().label`).
+  const named = [];
+  for (const c of list) {
+    let label = c.plugin;
+    try {
+      const d = await describe(ctx, c.plugin);
+      if (d && typeof d.label === "string" && d.label) label = d.label;
+    } catch (e) {
+      label = c.plugin;
+    }
+    named.push({ value: c.plugin, label });
+  }
+  const options = [{ value: "", label: ctx.t("connector.none") }, ...named];
+  const fields = [f("connector", "enum", { options })];
+  let desc = null;
+  let note = null;
+  if (b.connector) {
+    try {
+      desc = await describe(ctx, b.connector);
+    } catch (e) {
+      note = { type: "text", id: "connector-note", text: tr(ctx, "connector.missing"), tone: "danger" };
+    }
+  }
+  if (desc) {
+    const ways = (Array.isArray(desc.logins) ? desc.logins : []).filter((l) => l && LOGIN_KINDS.includes(l.kind));
+    if (ways.length > 1) fields.push(f("login", "enum", { options: ways.map((l) => ({ value: l.id, label: typeof l.label === "string" ? l.label : l.id })) }));
+    const login = loginOf(desc, b);
+    if (login && login.kind !== "apiKey" && desc.sessionStorage === "keychain") fields.push(f("keep", "enum", { options: KEEP.map((k) => ({ value: k, label: ctx.t(`keep.${k}`) })) }));
+    if (login && login.kind !== "apiKey" && ctx.resource && ctx.resource.id) {
+      let signedIn = false;
+      try {
+        signedIn = await ctx.host.network.hasSession(sessionName(ctx.resource));
+      } catch (e) {
+        signedIn = false;
+      }
+      const state = signedIn ? (keepOf(desc, b) === "keychain" ? "signIn.state.keychain" : "signIn.state.memory") : "signIn.state.out";
+      note = { type: "text", id: "connector-note", text: tr(ctx, state), tone: signedIn ? "default" : "muted" };
+    }
+  }
+  return { view: [{ type: "form", id: "connector", layout: "strip", fields }, ...(note ? [note] : [])], desc };
 }
 
 export default {
@@ -221,13 +378,17 @@ export default {
           }
           view.push({ type: "form", id: "params", layout: "strip", fields });
         }
-        const authFields = [
-          f("auth", "enum", { options: AUTH.map((a) => ({ value: a, label: ctx.t(`auth.${a}`) })) }),
-        ];
-        if (auth === "basic") authFields.push(f("username", "text", { placeholder: ctx.t("field.username.placeholder") }));
-        if (auth === "header" || auth === "query") authFields.push(f("authName", "text", { placeholder: ctx.t(auth === "header" ? "field.authName.header" : "field.authName.query") }));
-        if (auth !== "none") authFields.push(f("secret", "secret", { hint: ctx.t(auth === "basic" ? "field.secret.hintBasic" : "field.secret.hint") }));
-        view.push({ type: "form", id: "auth", layout: "strip", fields: authFields });
+        const conn = await connectorFields(ctx, b, ro);
+        view.push(...conn.view);
+        const login = conn.desc ? loginOf(conn.desc, b) : null;
+        // With a connector that signs in, the connection's own authentication is the session: no method, no secret.
+        if (!login || login.kind === "apiKey") {
+          const authFields = [f("auth", "enum", { options: AUTH.map((a) => ({ value: a, label: ctx.t(`auth.${a}`) })) })];
+          if (auth === "basic") authFields.push(f("username", "text", { placeholder: ctx.t("field.username.placeholder") }));
+          if (auth === "header" || auth === "query") authFields.push(f("authName", "text", { placeholder: ctx.t(auth === "header" ? "field.authName.header" : "field.authName.query") }));
+          if (auth !== "none") authFields.push(f("secret", "secret", { hint: ctx.t(auth === "basic" ? "field.secret.hintBasic" : "field.secret.hint") }));
+          view.push({ type: "form", id: "auth", layout: "strip", fields: authFields });
+        }
         view.push({ type: "form", id: "headers", layout: "stack", fields: [f("headers", "longtext", { placeholder: ctx.t("field.headers.placeholder") })] });
         view.push({ type: "text", id: "note", text: tr(ctx, "note.host"), tone: "muted" });
         return { view };
@@ -243,19 +404,92 @@ export default {
       return { output: { type: "text", text: tr(ctx, "test.ok", { status: res.status, ms }) }, summary: { message: tr(ctx, "summary.test", { status: res.status, ms }) } };
     });
 
-    // Called by other plugins on one connection (`ctx.resource`, chosen by the caller):
-    // { method?, path?, query?: {name: value}, headers?: {name: value}, body?: string|object, inline?: boolean }
-    // → the response body as text; with `inline: true` a JSON text { status, statusText, headers, body }.
+    // Called by other plugins on one connection (`ctx.resource`, chosen by the caller), with `actions.call` or
+    // through "onedesk.connection/1" (also while a page is drawn):
+    // { method?, path?, query?: {name: value}, headers?: {name: value}, body?: string|object, inline?: boolean, idempotent?: boolean }
+    // → the response body as text; with `inline: true` a JSON text { status, statusText, headers, body }. `data` always
+    // carries { status, statusText, headers, body, truncated, steppedUp? } — or, when the connection is not signed in
+    // (or the person cancelled a verification), { status: 0, error: "noSession" | "stepUpFailed" | "cancelled" | … }.
     host.actions.handle("request", async (ctx, input) => {
       if (!ctx.resource) throw fail(ctx, "error.noConnection");
       const body = bodyOf(ctx, null);
-      const res = await send(ctx, body, input);
-      const text = String(res.body || "");
-      if (input && input.inline === true) {
-        const data = { status: res.status, statusText: res.statusText || "", headers: res.headers || {}, body: text, truncated: res.truncated === true };
-        return { output: { type: "text", text: JSON.stringify(data) }, summary: { message: tr(ctx, "summary.request", { status: res.status }) } };
+      let res;
+      try {
+        res = await send(ctx, body, input);
+      } catch (err) {
+        const reason = err && err.params && err.params.reason;
+        if (body.connector && SESSION_REASONS.includes(reason)) {
+          const data = { status: 0, error: reason };
+          return { output: { type: "text", text: JSON.stringify(data) }, data, summary: { message: tr(ctx, `signIn.error.${reason === "noSession" ? "noSession" : "other"}`) } };
+        }
+        throw err;
       }
-      return { output: { type: "text", text }, summary: { message: tr(ctx, "summary.request", { status: res.status }) } };
+      const text = String(res.body || "");
+      const data = { status: res.status, statusText: res.statusText || "", headers: res.headers || {}, body: text, truncated: res.truncated === true, ...(res.steppedUp ? { steppedUp: true } : {}) };
+      const summary = { message: tr(ctx, "summary.request", { status: res.status }) };
+      if (input && input.inline === true) return { output: { type: "text", text: JSON.stringify(data) }, data, summary };
+      return { output: { type: "text", text }, data, summary };
+    });
+
+    // "onedesk.connection/1": is this connection signed in? → data { signedIn, connector }.
+    host.actions.handle("status", async (ctx) => {
+      if (!ctx.resource) throw fail(ctx, "error.noConnection");
+      const body = bodyOf(ctx, null);
+      const signedIn = body.connector ? await ctx.host.network.hasSession(sessionName(ctx.resource)) : false;
+      return { output: { type: "none" }, data: { signedIn, connector: body.connector || "" } };
+    });
+
+    // Signing in the way the connector says: the password is asked here and goes only to the sign-in request; the
+    // token the system answers with is kept by the host.
+    host.actions.handle("signIn", async (ctx, input) => {
+      const body = bodyOf(ctx, input);
+      if (!body.connector) throw fail(ctx, "error.noConnector");
+      const desc = await describe(ctx, body.connector);
+      const login = loginOf(desc, body);
+      if (!desc || !login) throw fail(ctx, "error.noLogin");
+      const name = sessionName(ctx.resource);
+      const values = await paramValues(ctx, body.url);
+      const base = baseOf(ctx, body, values);
+      const keep = keepOf(desc, body);
+      const label = typeof desc.label === "string" ? desc.label : body.connector;
+      if (login.kind === "apiKey") return { output: { type: "text", text: tr(ctx, "signIn.apiKey") } };
+      const capture = login.capture || {};
+      const session = { name, from: capture.from || (login.kind === "oauth" ? "json:/access_token" : "json:/accessToken"), storage: keep };
+      if (capture.expiresIn) session.expiresIn = capture.expiresIn;
+      if (desc.logout && desc.logout.path !== undefined) session.logout = connectorRequest(ctx, base, desc.logout, name, {});
+      if (login.kind === "oauth") {
+        const abs = (p) => (/^https:\/\//i.test(String(p || "")) ? String(p) : joinUrl(base, p));
+        const r = await ctx.host.network.oauth({
+          authorizeUrl: abs(login.authorize),
+          tokenUrl: abs(login.token),
+          clientId: String(login.clientId || ""),
+          ...(login.scope ? { scope: String(login.scope) } : {}),
+          title: tr(ctx, "signIn.title", { name: label }),
+          captureSession: session,
+        });
+        if (!r || !r.ok) throw fail(ctx, "signIn.failed", { status: (r && r.status) || 0 });
+        return { output: { type: "text", text: tr(ctx, "signIn.ok", { name: label }) }, summary: { message: tr(ctx, "signIn.ok", { name: label }) } };
+      }
+      const asked = await ctx.host.ui.ask({
+        title: tr(ctx, "signIn.title", { name: label }),
+        fields: [
+          { name: "user", label: tr(ctx, "signIn.user") },
+          { name: "password", label: tr(ctx, "signIn.password"), secret: true, kind: "password" },
+        ],
+      });
+      const user = String((asked && asked.values && asked.values.user) || "");
+      const req = connectorRequest(ctx, base, login.request || {}, name, { user });
+      if (desc.realAddress === true) req.realAddress = true;
+      const r = await ctx.host.network.request({ ...req, captureSession: session });
+      if (r.status >= 400 || !r.session || !r.session.captured) throw fail(ctx, "signIn.failed", { status: r.status });
+      return { output: { type: "text", text: tr(ctx, "signIn.ok", { name: label }) }, summary: { message: tr(ctx, "signIn.ok", { name: label }) } };
+    });
+
+    // Signing out: the host sends the system's sign-out request and forgets the token.
+    host.actions.handle("signOut", async (ctx) => {
+      if (!ctx.resource) throw fail(ctx, "error.noConnection");
+      await ctx.host.network.endSession(sessionName(ctx.resource));
+      return { output: { type: "text", text: tr(ctx, "signOut.ok") }, summary: { message: tr(ctx, "signOut.ok") } };
     });
   },
 };

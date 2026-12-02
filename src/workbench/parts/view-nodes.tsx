@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { Button, Chat, ChatInput, ChatTurn, CodeEditor, DataGrid, EmptyState, IconButton, MarkdownText, Pane, Text, TerminalText, TextBlock, type DataGridColumn } from "../../design";
+import { Button, Chat, ChatInput, ChatTurn, CodeEditor, DataGrid, EmptyState, IconButton, MarkdownText, Pane, TableFilterBar, TablePager, Text, TerminalText, TextBlock, type DataGridColumn } from "../../design";
 import { useI18n } from "../i18n";
 import type { OutputCell, RefInfo, ViewNode } from "../protocol";
 import { RefMarkdown, useTabEnv } from "./embeds";
@@ -8,6 +8,7 @@ import { SequenceNodeView } from "./sequence";
 import { useQuery, useUi, useWorkbench } from "../state/context";
 import { textLines } from "./terminal-lines";
 import { TOKENIZERS } from "./sql-tokens";
+import { barFilters, fromBarFilters, fromGridSort, gridSort, queryText, shownQuery, waiting } from "./table-query";
 
 /** `key` travels with the row (not looked up when a button is clicked) so a button always acts on the row it was drawn for. */
 type Indexed = { cells: OutputCell[]; index: number; key: string };
@@ -77,7 +78,7 @@ export function ViewNodes({
 }) {
   const openHere = useOpenHere();
   const { actions } = useWorkbench();
-  const { t, tx } = useI18n();
+  const { t, tx, number } = useI18n();
   return (
     <>
       {nodes.map((node) => {
@@ -134,7 +135,17 @@ export function ViewNodes({
             const targets = node.rowTargets;
             const selectParam = onSelectRow && node.selectParam && node.rowKeys ? node.selectParam : undefined;
             const selectedIndex = selectParam ? (node.rowKeys ?? []).indexOf(params?.[selectParam] ?? "") : -1;
-            return (
+            // Stage 4.5 §12.1 (D563): another system pages, sorts and filters; asking for other rows sets the query
+            // parameter and the page renders again — the old rows stay until it has.
+            const queryParam = onParam && node.queryParam ? node.queryParam : undefined;
+            const shown = shownQuery(node);
+            const ask = (q: Partial<typeof shown>) => queryParam && onParam?.(queryParam, queryText({ ...shown, ...q }));
+            const pending = queryParam ? waiting(node, params) : false;
+            if (queryParam) {
+              const sortable = new Set(node.sortable ?? []);
+              for (const c of columns) if (c.key !== "__actions") c.sortable = sortable.has(c.key);
+            }
+            const grid = (
               <DataGrid
                 key={node.id}
                 label={node.id}
@@ -146,7 +157,50 @@ export function ViewNodes({
                 selectedKey={selectedIndex >= 0 ? String(selectedIndex) : null}
                 onRowSelect={selectParam ? (row) => onSelectRow?.(selectParam, row.key) : targets ? () => undefined : undefined}
                 onRowActivate={targets ? (row) => { const to = targets[row.index]; if (to) openHere(to); } : undefined}
+                {...(queryParam ? { sort: gridSort(shown.sorts), onSortChange: (s) => !pending && ask({ offset: 0, sorts: fromGridSort(s) }) } : {})}
               />
+            );
+            if (!queryParam) return grid;
+            const filterable = node.filterable ?? [];
+            return (
+              <Pane key={node.id} grow={!compactTables} gap="none">
+                {filterable.length > 0 && (
+                  <Pane fixed pad="sm">
+                    <TableFilterBar
+                      columns={filterable.map((c) => ({ column: c.column, label: node.columns.find((x) => x.key === c.column)?.label ?? c.column, operators: c.operators, values: c.values?.map((v) => ({ value: v.value, label: tx(v.label) })) }))}
+                      filters={barFilters(shown.filters)}
+                      onChange={(f) => ask({ offset: 0, filters: fromBarFilters(f) })}
+                      disabled={pending}
+                      words={{
+                        op: Object.fromEntries((["eq", "ne", "in", "empty", "notEmpty", "contains", "between"] as const).map((o) => [o, t(`table.op.${o}`)])),
+                        add: t("table.filter.add"),
+                        apply: t("table.filter.apply"),
+                        remove: t("table.filter.remove"),
+                        value: t("table.filter.value"),
+                        to: t("table.filter.to"),
+                      }}
+                    />
+                  </Pane>
+                )}
+                {grid}
+                {node.paging && (
+                  <Pane fixed pad="sm">
+                    <TablePager
+                      offset={node.paging.offset}
+                      limit={node.paging.limit}
+                      total={node.paging.total ?? undefined}
+                      shown={node.rows.length}
+                      busy={pending}
+                      onPage={(offset) => ask({ offset })}
+                      words={{
+                        range: (from, to, total) => (total === undefined ? t("table.page.range", { from: number(from), to: number(to) }) : t("table.page.rangeOf", { from: number(from), to: number(to), total: number(total) })),
+                        previous: t("table.page.previous"),
+                        next: t("table.page.next"),
+                      }}
+                    />
+                  </Pane>
+                )}
+              </Pane>
             );
           }
           case "conversation": {

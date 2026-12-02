@@ -136,8 +136,10 @@ impl Inner {
         let (cap, op) = method.split_once('.').ok_or_else(|| err_p(ErrorCode::UnknownMethod, &[("method", method)]))?;
         // D301: `migrate` is pure computation — only reads; `storage.readFrom` only there.
         // D487 §13: also reading the subtree and embeds, and calling interfaces (the callee computes only, too).
+        // D564: what else a pure call made while a page is drawn may do.
+        const PAGE_CALL_OK: &[&str] = &["network.request", "network.hasSession"];
         const PURE_OK: &[&str] = &[
-            "resources.get", "resources.list", "resources.tree", "resources.embed", "resources.refs", "util.collate", "sealed.check", "sealed.open", "interfaces.list", "interfaces.call", "files.roots", "files.list", "files.stat", "files.readText",
+            "resources.get", "resources.list", "resources.tree", "resources.embed", "resources.refs", "util.collate", "sealed.check", "sealed.open", "interfaces.list", "interfaces.resources", "interfaces.call", "files.roots", "files.list", "files.stat", "files.readText",
             "code.run", "plugins.check", "params.get", "params.config", "storage.get", "storage.keys", "storage.readFrom", "settings.get", "process.ready",
         ];
         // Review #7: `process.*` answers `notInRun` itself (and audits `run`), in `migrate` too;
@@ -145,7 +147,7 @@ impl Inner {
         let res = if info.ai && !ai_allows(method, &args) {
             // Round 19 (D450): an AI's run reads; nothing else, whatever the plugin declared.
             Err(err_p(ErrorCode::Denied, &[("reason", "aiRun"), ("method", method)]))
-        } else if info.pure && !PURE_OK.contains(&method) && !method.starts_with("process.") && !method.starts_with("transfer.") {
+        } else if info.pure && !PURE_OK.contains(&method) && !(info.page_call && PAGE_CALL_OK.contains(&method)) && !method.starts_with("process.") && !method.starts_with("transfer.") {
             Err(denied("pureCall"))
         } else if !info.pure && method == "storage.readFrom" {
             Err(denied("notInMigrate"))

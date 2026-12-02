@@ -593,6 +593,11 @@ pub struct ViewField {
     /// written in it are references, and the interface offers the candidates while typing.
     #[serde(default)]
     pub refs: Option<bool>,
+    /// Stage 4.5 §10.3 (D563): “not kept” — shown in this rendering only: the field carries its own `value`, has no
+    /// `bind` or `param`, is read-only and never goes into the page's values, unsaved changes or a save.
+    pub ephemeral: Option<bool>,
+    /// D563: the text an `ephemeral` field shows.
+    pub value: Option<String>,
 }
 
 /// Round 21 (D462, docs/redesign/ai-assist.md §5): how the shell's writing help treats one field.
@@ -714,6 +719,19 @@ pub enum ViewNode {
         /// row's key (needs `rowKeys`); the row whose key it holds is shown selected. The page's
         /// render and events get it in `ctx.params` like any view state.
         select_param: Option<String>,
+        /// Stage 4.5 §12.1 (D563): the rows come from another system, a page at a time. A view-state page
+        /// parameter (`view.<x>`) the shell sets to `{"offset":…,"sorts":[…],"filters":[…]}` (JSON text) when the
+        /// person turns a page, sorts or filters; the page renders again with it in `ctx.params` (the page needs
+        /// `recompute`). Needed with `paging`, `sortable` or `filterable`.
+        query_param: Option<String>,
+        /// D563: which rows these are; the shell draws previous / next and “1–50 of 1,234”.
+        paging: Option<TablePaging>,
+        /// D563: column keys the person may sort by (clicking the header); `sorts` is the order in force.
+        sortable: Option<Vec<String>>,
+        sorts: Option<Vec<TableSort>>,
+        /// D563: columns the person may filter on and with which comparisons; `filters` are the ones in force.
+        filterable: Option<Vec<TableFilterable>>,
+        filters: Option<Vec<TableFilter>>,
     },
     Link {
         id: String,
@@ -1738,6 +1756,9 @@ pub struct RunSummary {
     pub rows: Option<u64>,
     pub message: Option<String>,
     pub duration_ms: Option<i64>,
+    /// Stage 4.5 §10.3 (D563): the action marked its output “not kept” (`ephemeral: true`): the output was held in
+    /// memory only — shown while this worker runs, never written to the history, a file or the log.
+    pub ephemeral: Option<bool>,
 }
 
 /// Why a run failed (§8: failures never leave the result area).
@@ -3841,6 +3862,8 @@ mod tests {
                 columns: None,
                 assist: None,
                 refs: None,
+                ephemeral: None,
+                value: None,
             }],
         };
         assert_eq!(

@@ -55,4 +55,13 @@ assist?: FieldAssist,
  * D482: set by the kernel (never by a plugin) on a bound field whose kind declares it `refs: true`: `[[…]]`
  * written in it are references, and the interface offers the candidates while typing.
  */
-refs?: boolean, };
+refs?: boolean, 
+/**
+ * Stage 4.5 §10.3 (D563): “not kept” — shown in this rendering only: the field carries its own `value`, has no
+ * `bind` or `param`, is read-only and never goes into the page's values, unsaved changes or a save.
+ */
+ephemeral?: boolean, 
+/**
+ * D563: the text an `ephemeral` field shows.
+ */
+value?: string, };

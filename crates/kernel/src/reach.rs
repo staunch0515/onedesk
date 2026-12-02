@@ -20,6 +20,79 @@ use crate::sandbox::CallInfo;
 use crate::store::{self, Row, TREE_RESOURCES};
 use crate::util::*;
 
+/// Stage 4.5 §10.3 (D563): the longest text a “not kept” field shows.
+pub const MAX_EPHEMERAL_VALUE: usize = 64 * 1024;
+/// Stage 4.5 §12.1 (D563): the most rows one page of a server-paged table may ask for.
+pub const MAX_PAGE_ROWS: u32 = 500;
+/// D563: the most sorts and filters a table may carry, and the most values one filter may hold.
+pub const MAX_TABLE_CONDITIONS: usize = 20;
+
+/// D563: a table whose rows another system pages, sorts and filters — the kernel only checks the shape: a view-state
+/// parameter for the query, a page no larger than asked, sorts and filters on columns it has and offers, values that
+/// fit the comparison.
+#[allow(clippy::too_many_arguments)]
+fn table_query(
+    _id: &str,
+    columns: &[OutputColumn],
+    rows: usize,
+    query_param: &Option<String>,
+    paging: &Option<TablePaging>,
+    sortable: &Option<Vec<String>>,
+    sorts: &Option<Vec<TableSort>>,
+    filterable: &Option<Vec<TableFilterable>>,
+    filters: &Option<Vec<TableFilter>>,
+) -> Result<(), String> {
+    let used = paging.is_some() || sortable.is_some() || filterable.is_some() || sorts.is_some() || filters.is_some();
+    match query_param {
+        Some(p) if !p.starts_with("view.") || p.len() <= "view.".len() => return Err("queryParam must be a view.<name> parameter".into()),
+        None if used => return Err("paging, sorts and filters need a queryParam".into()),
+        _ => {}
+    }
+    let has = |c: &str| columns.iter().any(|x| x.key == c);
+    if let Some(pg) = paging {
+        if pg.limit == 0 || pg.limit > MAX_PAGE_ROWS || rows > pg.limit as usize {
+            return Err(format!("paging.limit is 1 to {MAX_PAGE_ROWS} and no smaller than the rows given"));
+        }
+        if pg.total.is_some_and(|t| t < pg.offset + rows as u64) {
+            return Err("paging.total is smaller than the rows shown".into());
+        }
+    }
+    let sortable = sortable.as_deref().unwrap_or_default();
+    if sortable.len() > columns.len() || sortable.iter().any(|c| !has(c)) {
+        return Err("sortable names columns of the table".into());
+    }
+    let sorts = sorts.as_deref().unwrap_or_default();
+    if sorts.len() > MAX_TABLE_CONDITIONS || sorts.iter().any(|s| !sortable.contains(&s.column)) {
+        return Err("sorts are on sortable columns".into());
+    }
+    let filterable = filterable.as_deref().unwrap_or_default();
+    if filterable.len() > columns.len() || filterable.iter().any(|f| !has(&f.column) || f.operators.is_empty() || f.values.as_ref().is_some_and(|v| v.len() > 1000)) {
+        return Err("filterable names columns of the table, each with at least one comparison".into());
+    }
+    let filters = filters.as_deref().unwrap_or_default();
+    if filters.len() > MAX_TABLE_CONDITIONS {
+        return Err(format!("at most {MAX_TABLE_CONDITIONS} filters"));
+    }
+    for f in filters {
+        let Some(col) = filterable.iter().find(|c| c.column == f.column) else { return Err("filters are on filterable columns".into()) };
+        if !col.operators.contains(&f.op) {
+            return Err(format!("{}: a comparison the column does not offer", f.column));
+        }
+        let text = |v: &Value| v.is_string() || v.is_number() || v.is_boolean();
+        let ok = match (f.op, &f.value) {
+            (FilterOp::Empty | FilterOp::NotEmpty, v) => v.is_none(),
+            (FilterOp::Between, Some(Value::Array(a))) => a.len() == 2 && a.iter().all(text),
+            (FilterOp::In, Some(Value::Array(a))) => !a.is_empty() && a.len() <= MAX_TABLE_CONDITIONS * 50 && a.iter().all(text),
+            (FilterOp::Eq | FilterOp::Ne | FilterOp::Contains, Some(v)) => text(v),
+            _ => false,
+        };
+        if !ok {
+            return Err(format!("{}: the value does not fit the comparison", f.column));
+        }
+    }
+    Ok(())
+}
+
 /// `limit` when none is given, and its upper bound.
 pub const SEARCH_DEFAULT_LIMIT: u32 = 200;
 pub const SEARCH_MAX_LIMIT: u32 = 500;
@@ -141,6 +214,24 @@ impl Inner {
                     e.detail = Some(format!("{id}: a rows field has 1 to {} columns (text, number, date, enum, ref, boolean); other fields none", crate::pages::MAX_COLUMNS));
                     return Err(e);
                 }
+                // Stage 4.5 §10.3 (D563): a “not kept” field carries its own value, binds nothing and is read-only;
+                // a value without it is refused.
+                for f in fields.iter_mut() {
+                    let eph = f.ephemeral == Some(true);
+                    let wrong = if eph {
+                        f.bind.is_some() || f.param == Some(true) || f.value.as_ref().is_some_and(|v| v.len() > MAX_EPHEMERAL_VALUE)
+                    } else {
+                        f.value.is_some()
+                    };
+                    if wrong {
+                        let mut e = err_p(ErrorCode::PluginError, &[("reason", "badOutput"), ("plugin", &plugin.id)]);
+                        e.detail = Some(format!("{id}.{}: an ephemeral field has a value (at most {MAX_EPHEMERAL_VALUE} bytes) and no bind or param; only it has a value", f.name));
+                        return Err(e);
+                    }
+                    if eph {
+                        f.read_only = Some(true);
+                    }
+                }
             }
             // D487 §23 (K4): every field of a flow once in its text, at `{{field:<name>}}`.
             if let ViewNode::Flow { id, text, fields } = node {
@@ -251,7 +342,12 @@ impl Inner {
                 }
                 continue;
             }
-            let ViewNode::Table { id, rows, row_targets, row_actions, row_keys, select_param, .. } = node else { continue };
+            let ViewNode::Table { id, rows, row_targets, row_actions, row_keys, select_param, columns, query_param, paging, sortable, sorts, filterable, filters } = node else { continue };
+            table_query(id, columns, rows.len(), query_param, paging, sortable, sorts, filterable, filters).map_err(|what| {
+                let mut e = err_p(ErrorCode::PluginError, &[("reason", "badOutput"), ("plugin", &plugin.id)]);
+                e.detail = Some(format!("{id}: {what}"));
+                e
+            })?;
             if let Some(p) = select_param {
                 if !p.starts_with("view.") || p.len() <= "view.".len() || row_keys.is_none() {
                     return Err(bad(&format!("{id}: selectParam must be a view.<name> parameter, with rowKeys")));
@@ -519,5 +615,53 @@ impl Inner {
         cmds.push(Command::Audit { op: "tree.drop".into(), object: t.id.clone(), summary: json!({ "sources": sources.len() }) });
         self.execute(plugin.actor(), Command::Batch(cmds)).await?;
         Ok(Some(TreeMoveResult { handled: Some(true), message: answer.message }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cols() -> Vec<OutputColumn> {
+        ["name", "state"].iter().map(|k| OutputColumn { key: k.to_string(), label: k.to_string(), numeric: None }).collect()
+    }
+    fn q(paging: Option<TablePaging>, sorts: Value, filters: Value) -> Result<(), String> {
+        let filterable: Vec<TableFilterable> =
+            serde_json::from_value(json!([{ "column": "state", "operators": ["eq", "in", "empty", "between"] }])).unwrap();
+        table_query(
+            "t",
+            &cols(),
+            2,
+            &Some("view.q".into()),
+            &paging,
+            &Some(vec!["name".into()]),
+            &serde_json::from_value(sorts).unwrap(),
+            &Some(filterable),
+            &serde_json::from_value(filters).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_server_paged_table_is_checked_for_shape_only() {
+        let page = |offset, limit, total| Some(TablePaging { offset, limit, total });
+        assert_eq!(q(page(0, 50, Some(1234)), json!([{ "column": "name", "asc": false }]), json!([{ "column": "state", "op": "in", "value": ["a", "b"] }])), Ok(()));
+        assert_eq!(q(None, json!(null), json!([{ "column": "state", "op": "empty" }, { "column": "state", "op": "between", "value": [1, 9] }])), Ok(()));
+        // a page smaller than the rows given, or than allowed; a total smaller than what is shown
+        assert!(q(page(0, 1, None), json!(null), json!(null)).is_err());
+        assert!(q(page(0, MAX_PAGE_ROWS + 1, None), json!(null), json!(null)).is_err());
+        assert!(q(page(10, 50, Some(5)), json!(null), json!(null)).is_err());
+        // sorting or filtering where the table does not offer it, or with a value that does not fit
+        assert!(q(None, json!([{ "column": "state", "asc": true }]), json!(null)).is_err());
+        assert!(q(None, json!(null), json!([{ "column": "name", "op": "eq", "value": "x" }])).is_err());
+        assert!(q(None, json!(null), json!([{ "column": "state", "op": "ne", "value": "x" }])).is_err());
+        assert!(q(None, json!(null), json!([{ "column": "state", "op": "empty", "value": "x" }])).is_err());
+        assert!(q(None, json!(null), json!([{ "column": "state", "op": "between", "value": [1] }])).is_err());
+        assert!(q(None, json!(null), json!([{ "column": "state", "op": "eq", "value": { "a": 1 } }])).is_err());
+        // without a query parameter, or with one that is not view state
+        let none = table_query("t", &cols(), 0, &None, &Some(TablePaging { offset: 0, limit: 5, total: None }), &None, &None, &None, &None);
+        assert!(none.is_err());
+        let bad = table_query("t", &cols(), 0, &Some("q".into()), &None, &None, &None, &None, &None);
+        assert!(bad.is_err());
+        assert_eq!(table_query("t", &cols(), 0, &None, &None, &None, &None, &None, &None), Ok(()));
     }
 }

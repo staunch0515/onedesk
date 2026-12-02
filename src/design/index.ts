@@ -58,6 +58,7 @@ export { Splitter, Sized, type SplitterProps, type SizedProps } from "./componen
 export { DragGhost, type DragGhostProps } from "./components/drag-ghost";
 export { Tree, type TreeProps, type TreeRow, type TreeNodeState, type TreeDropPosition } from "./components/tree";
 export { TabStrip, type TabStripProps, type TabStripItem } from "./components/tab-strip";
+export { TableFilterBar, TablePager, type TableFilterBarProps, type TableFilterColumn, type TableFilterValue, type TablePagerProps } from "./components/table-controls";
 export { DataGrid, type DataGridProps, type DataGridColumn, type DataGridSort, type DataGridValue } from "./components/data-grid";
 export { CodeEditor, type CodeEditorProps, type CodeToken, type CodeTokenKind } from "./components/code-editor";
 export { ContextMenu, type ContextMenuProps } from "./components/context-menu";
