@@ -1296,9 +1296,11 @@ async fn measure_a_year_through_a_folder_box() {
 }
 
 /// The trial (2026-12-03): the first computer's person has a device revoked before the box (its cutoff is written
-/// after the snapshot); the second logs in through the box, joins, the app reloads, then "Sync now" again and again.
+/// after the snapshot); the second logs in through the box, joins, and the app is quit and opened again: it is the
+/// same writer (taking the other's entries in does not look like a database put back from a backup), and what it
+/// writes reaches the first, again and again.
 #[tokio::test(flavor = "multi_thread")]
-async fn after_joining_through_the_box_sync_now_goes_on_working_after_a_restart() {
+async fn after_joining_through_the_box_and_a_restart_the_second_still_sends() {
     let p = person(2).await;
     let (plugin, kind) = with_folder_plugin(&p.plugins);
     let mut p = p;
@@ -1309,34 +1311,74 @@ async fn after_joining_through_the_box_sync_now_goes_on_working_after_a_restart(
     let tmp = tempfile::tempdir().unwrap();
     let folder = std::fs::canonicalize(tmp.path()).unwrap().join("OneDesk box");
     std::fs::create_dir_all(&folder).unwrap();
-    let made = a.c.ok("page.save", json!({ "target": format!("new:{kind}"), "changes": { "name": "同步箱" } })).await;
+    let made = a.c.ok("page.save", json!({ "target": format!("new:{kind}"), "changes": { "name": "Box" } })).await;
     let box_id = made["page"]["resourceId"].as_str().unwrap().to_string();
     a.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
     a.c.ok("page.save", json!({ "target": format!("resource:{box_id}"), "changes": { "body.folder": folder.display().to_string() } })).await;
     let page = make(&a.c, "page", "Written on the first", None).await;
     a.kernel().sync_setup_box(&box_id).await.unwrap();
     let b = p.bare_device().await;
-    // The second computer's folder is another path to the same box (a shared folder mounted elsewhere).
+    // The second computer reaches the same folder by another path (a shared folder, mounted).
     let link = tmp.path().join("mounted");
     std::os::unix::fs::symlink(&folder, &link).unwrap();
     b.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": link.display().to_string() })).await;
-    b.c.ok("workspace.setConfig", json!({ "name": "ui.language", "value": "zh-CN" })).await;
     let started = b.c.ok("sync.pairStart", json!({ "kind": kind, "deviceName": "Mac Pro" })).await;
     let check = started["check"].as_str().unwrap().to_string();
-    a.kernel().sync_now().await.unwrap();
     let reqs = a.c.ok("sync.pairRequests", json!({})).await;
     a.c.ok("sync.pairApprove", json!({ "device": reqs[0]["device"], "check": check })).await;
     assert_eq!(b.c.ok("sync.pairPoll", json!({ "kind": kind })).await["joined"], true);
     p.ds.push(a);
     let b = join_through(&p, &p.ds[0], b, &kind).await;
-    let b = reopen(b, &p.plugins.clone()).await;
-    let used: String = b.db().query_row("SELECT value FROM meta WHERE key = 'sync.box'", [], |r| r.get(0)).unwrap();
-    let row: Option<(Option<i64>, String)> = b.db().query_row("SELECT deleted_at, kind FROM resources WHERE id = ?1", [&used], |r| Ok((r.get(0)?, r.get(1)?))).ok();
-    assert!(row.is_some(), "the box's resource {used} is not on the second computer");
+    let writer = |d: &Device| -> String { d.db().query_row("SELECT value FROM meta WHERE key = 'journal.writer'", [], |r| r.get(0)).unwrap() };
+    let before = writer(&b);
+    let mut b = reopen(b, &p.plugins.clone()).await;
+    assert_eq!(writer(&b), before, "a new writer after the restart");
     for i in 0..3 {
         b.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": format!("from B {i}") } })).await;
         b.c.ok("sync.now", json!({})).await;
         p.ds[0].c.ok("sync.now", json!({})).await;
         assert_eq!(text(&p.ds[0], &page), Some(format!("from B {i}")));
+        b.c.ok("sync.now", json!({})).await;
+        b = reopen(b, &p.plugins.clone()).await;
     }
+}
+
+/// A copy whose writer changes (its database put back from a backup) sends the new writer's entries from the first:
+/// what was sent before was the old writer's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_writer_sends_its_entries_from_the_first() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let page = make(&p.ds[0].c, "page", "Shared", None).await;
+    let all: Vec<&Device> = p.ds.iter().collect();
+    settle(&all, &bx).await;
+    let mut p = p;
+    let a = p.ds.remove(0);
+    // As if the database were put back: the clock noted in workspace.json is ahead of its journal.
+    let file = a.env.tmp.path().join("ws").join("workspace.json");
+    let a = {
+        let Device { env, c, name } = a;
+        drop(c);
+        let secrets = env.kernel.secrets_for_test();
+        let Env { tmp, kernel } = env;
+        kernel.shutdown();
+        drop(kernel);
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        v["clock"] = json!("ffffffffffff0000-x");
+        std::fs::write(&file, serde_json::to_vec(&v).unwrap()).unwrap();
+        let mut cfg = config_for(&p.plugins);
+        cfg.secrets = secrets;
+        let env = open_with(tmp, &p.plugins, cfg);
+        let c = Client::in_proc(env.kernel.clone());
+        c.hello().await;
+        Device { env, c, name }
+    };
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "after the restore" } })).await;
+    round(&a, &bx).await;
+    round(&p.ds[0], &bx).await;
+    assert_eq!(text(&p.ds[0], &page).as_deref(), Some("after the restore"));
 }

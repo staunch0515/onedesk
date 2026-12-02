@@ -37,6 +37,10 @@ pub struct Clock {
     ms: u64,
     count: u32,
     writer: String,
+    /// The largest timestamp of an entry this copy keeps (given here or taken in): what `workspace.json` notes
+    /// (§6.3). Not the clock itself, which moves on to the computer's time when it takes an entry in: noted, that
+    /// would be ahead of the journal at the next opening and look like a database put back from a backup.
+    top: (u64, u32),
 }
 
 /// The (milliseconds, count) of a timestamp, `None` when it is not one. `"0"` (the opening balance) is (0, 0).
@@ -51,7 +55,7 @@ pub fn parse_ts(ts: &str) -> Option<(u64, u32)> {
 impl Clock {
     pub fn new(writer: &str, last: Option<&str>) -> Clock {
         let (ms, count) = last.and_then(parse_ts).unwrap_or((0, 0));
-        Clock { ms, count, writer: writer.to_string() }
+        Clock { ms, count, writer: writer.to_string(), top: (ms, count) }
     }
 
     fn text(&self) -> String {
@@ -71,6 +75,7 @@ impl Clock {
                 self.count = 0;
             }
         }
+        self.top = (self.ms, self.count);
         self.text()
     }
 
@@ -81,15 +86,16 @@ impl Clock {
             self.ms = ms;
             self.count = count;
         }
+        self.top = self.top.max((ms, count));
         if now > self.ms {
             self.ms = now;
             self.count = 0;
         }
     }
 
-    /// The last timestamp given.
+    /// The largest timestamp of a kept entry (given here or taken in).
     pub fn last(&self) -> String {
-        self.text()
+        format!("{:012x}{:04x}-{}", self.top.0, self.top.1, self.writer)
     }
 }
 
@@ -140,6 +146,11 @@ pub fn writer_on_open(c: &Connection, file_writer: Option<&str>, file_clock: Opt
             )?;
             // The device is filled in by the writer thread, which knows it (`announce`).
             c.execute("INSERT INTO writers (writer, device, since) VALUES (?1, '', ?2)", params![w, at])?;
+            // A new writer's entries start at 1 in every unit: what the sync box was sent so far was the old
+            // writer's (stage 5 §25.14), so the new one sends from its first.
+            if c.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unit_sync'", [], |_| Ok(())).optional()?.is_some() {
+                c.execute("UPDATE unit_sync SET sent_to = 0", [])?;
+            }
             w
         }
     };
