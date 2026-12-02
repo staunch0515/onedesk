@@ -91,7 +91,8 @@ test("select words while reading: highlight them, write a note on its own page; 
 
   // Nothing selected: the pen says so.
   await action(page, "Highlight").click();
-  await expect(page.getByText("Select some words in the book first.")).toBeVisible();
+  // Exactly: the screen-reader announcement of the same notice says "Notification …" around it.
+  await expect(page.getByText("Select some words in the book first.", { exact: true })).toBeVisible();
 
   await select(page, "some grapes hanging high");
   await action(page, "Highlight").click();
