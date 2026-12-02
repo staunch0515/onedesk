@@ -389,7 +389,7 @@ export default {
 
 `input` 是运行时的输入快照：页面的绑定值（`{ "body.text": "…" }`，**不含密钥字段**）；结果区动作还有 `input.runId`。取值顺序建议：`input` → `ctx.draft` → `ctx.resource.body`（见 §12 示例的 `textOf`）。
 
-返回值只能有 `output`、`summary`、`failed`、`data`、`ephemeral`：
+返回值只能有 `output`、`summary`、`failed`、`data`、`ephemeral`（“不留”的输出用户也能在结果区存成自己选的文件，`run.export` 取工作进程内存里那份，D566）：
 
 | 键 | 说明 |
 |---|---|
@@ -534,7 +534,7 @@ export default {
 
 ### 6.5 界面状态
 
-**页面的视图状态（D467）**：不由字段显示、只属于这个标签页的状态（例如笔记的“阅读/编辑”），用名为 `view.<名字>` 的页面参数保存。页面事件可以在返回的 `params` 里设置它（不需要对应的字段），之后 `render` 和 `onEvent` 的 `ctx.params` 里都有它；它**不会**交给运行。值是字符串，最长 1000 个字符。操作栏的切换按钮就用它，页面里不要再放同作用的控件（§0.5）。
+**页面的视图状态（D467）**：不由字段显示、只属于这个标签页的状态（例如笔记的“阅读/编辑”），用名为 `view.<名字>` 的页面参数保存。页面事件可以在返回的 `params` 里设置它（不需要对应的字段），之后 `render` 和 `onEvent` 的 `ctx.params` 里都有它；它**不会**交给运行——只有一个例外（D566）：页面里服务器分页的表格的 `queryParam`（翻页、排序、筛选那段 JSON）会交给运行，所以页面动作（例如“导出”）能按用户眼前的筛选和排序做。值是字符串，最长 1000 个字符。操作栏的切换按钮就用它，页面里不要再放同作用的控件（§0.5）。
 
 插件自己负责用这些节点表达**空状态、错误状态、加载/未就绪状态**：例如没有数据时给一条 `tone: "muted"` 的 `text` 说明下一步；出错时给 `tone: "danger"` 的 `text`；需要用户先授权文件夹或配置连接时说明并提供按钮（页面 `event`/`command`）。颜色、间距、明暗主题由外壳和设计 token 负责，插件不管。
 
@@ -629,7 +629,7 @@ export default {
 
 **连外部系统**（阶段 4.5b，D562）：插件从头到尾不碰对方的令牌和用户的口令。
 
-- `captureSession: { name, from, expiresIn?, storage?, logout? }`（`request` 的选项）：回答是 2xx 时，宿主从回答里取出令牌存起来，**插件拿到的回答里那一段已经换成 `***`**，结果多 `session: { name, captured }`。`from`：`json:/指针`、`header:名字`、`cookie:名字`；`expiresIn`：秒数，或同样写法的位置；`logout`：会话结束时宿主替你发的请求（`{ method, url, headers?, body? }`，里面照样写 `{{session:名字}}`）。之后的请求写 `{{session:名字}}`（可加 `|json`、`|url`、`|base64`）；没有或过期了抛 `denied/noSession`（`params.session` 是名字），这时让用户重新登录。
+- `captureSession: { name, from, expiresIn?, storage?, logout? }`（`request` 的选项）：回答是 2xx 时，宿主从回答里取出令牌存起来，**插件拿到的回答里那一段已经换成 `***`**，结果多 `session: { name, captured }`。`from`：`json:/指针`、`header:名字`、`cookie:名字`；`expiresIn`：秒数，或同样写法的位置；`logout`：会话结束时宿主替你发的请求（`{ method, url, headers?, body? }`，里面照样写 `{{session:名字}}`）。之后的请求写 `{{session:名字}}`（可加 `|json`、`|url`、`|base64`）；没有或过期了抛 `denied/noSession`（`params.session` 是名字），这时让用户重新登录。`also: { 小名: 位置 }`（D566，最多 4 个，小名是字母数字和 `_-`，≤ 32 字）：同一个回答里还要留的值（例如刷新令牌 `refresh: "json:/refreshToken"`），和令牌一起由宿主保管，插件同样看不到；用 `{{session:名字.小名}}`（`network.hasSession("名字.小名")` 也认），会话结束时一起没有。二次验证换来的新令牌不带某个小名时，原来的值留着。
 - 令牌存在哪里由清单 `requires.network.sessionStorage` 定：`memory`（缺省）——只在内存里，工作进程停掉（登出、闲置、作废浏览器）时宿主先替你到对方那里登出（`logout`），再丢掉；`keychain`——存进用户的钥匙串（网页版是他的钥匙文件）。请求里 `storage: "memory"` 可以选得更严，不能更松。都不进数据库、日志、导出、历史。
 - `host.ui.ask({ title, message?, fields: [{ name, label, secret?, kind? }] })`（只在窗口里开始的运行中）：在开始运行的那个窗口弹一个框问用户，→ `{ values }`。`secret: true` 的字段**不回给插件**，只在这次运行里能用：请求里写 `{{once:名字}}`（同样可加 `|json` 等）；运行结束就没了。`kind`：`text`、`password`、`code`（一次性验证码）。用户取消抛 `invalid/cancelled`，5 分钟没答 `invalid/timeout`。表单登录这样写：先 `ask` 用户名和口令，再 `request` 登录接口，带 `captureSession`。
 - `stepUp: { when: { status, json?, equals? }, ask, request, captureSession }`（`request` 的选项）：对方的回答像 `when` 写的那样（例如 403 且 `/error/code` 是 `MFA_REQUIRED`）时，宿主问用户（`ask`），发 `request`（里面写 `{{once:code}}`），把新令牌存进 `captureSession`，**再把原来的请求发一次**；结果多 `steppedUp: true`。验证失败抛 `denied/stepUpFailed`。

@@ -21,6 +21,7 @@ const PASSWORD: &str = "pa\"ss-7Q";
 const TOKEN: &str = "TOK-a1b2c3d4e5";
 const STEPPED: &str = "TOK2-f6g7h8i9";
 const CODE: &str = "908172";
+const REFRESH: &str = "REF-n5o6p7q8";
 const OAUTH_TOKEN: &str = "OAUTH-j1k2l3m4";
 
 /* ------------------------------------------------------------------ the external system */
@@ -92,7 +93,7 @@ async fn fake_system() -> (u16, Fake) {
                     "/login" => {
                         let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                         if v["password"] == PASSWORD && v["user"] == "ann" {
-                            reply("200 OK", "", &json!({ "accessToken": TOKEN, "expiresIn": 3600 }).to_string())
+                            reply("200 OK", "", &json!({ "accessToken": TOKEN, "refreshToken": REFRESH, "expiresIn": 3600 }).to_string())
                         } else {
                             reply("401 Unauthorized", "", r#"{"error":{"code":"BAD_LOGIN"}}"#)
                         }
@@ -151,7 +152,9 @@ export default { activate(host) {
       method: "POST", url: input.base + "/login", headers: { "content-type": "application/json" },
       body: '{"user":' + JSON.stringify(a.values.user) + ',"password":"{{once:password|json}}"}',
       captureSession: { name: "jb", from: "json:/accessToken", expiresIn: "json:/expiresIn",
-        logout: { method: "POST", url: input.base + "/logout", headers: { authorization: "Bearer {{session:jb}}" } } } });
+        also: { refresh: "json:/refreshToken" },
+        logout: { method: "POST", url: input.base + "/logout", headers: { authorization: "Bearer {{session:jb}}" },
+          body: '{"refreshToken":"{{session:jb.refresh|json}}"}' } } });
     return { output: { type: "text", text: JSON.stringify({ asked: a, answer: r }) } };
   });
 } };
@@ -270,7 +273,7 @@ async fn a_plugin_works_with_an_external_system_without_holding_its_secrets() {
     assert_eq!(out["answer"]["status"], 200, "{out}");
     assert_eq!(out["answer"]["session"], json!({ "name": "jb", "captured": true }));
     let text = out.to_string();
-    assert!(!text.contains(TOKEN) && !text.contains("pa\\\"ss"), "the plugin sees neither: {text}");
+    assert!(!text.contains(TOKEN) && !text.contains(REFRESH) && !text.contains("pa\\\"ss"), "the plugin sees neither: {text}");
     assert!(out["answer"]["body"].as_str().unwrap().contains("***"));
     let login: Value = serde_json::from_str(&fake.seen("/login")[0].body).unwrap();
     assert_eq!(login["password"], PASSWORD, "sent as typed (JSON-escaped in the body)");
@@ -280,6 +283,7 @@ async fn a_plugin_works_with_an_external_system_without_holding_its_secrets() {
 
     // 2. The session in a request; the real address of the browser comes along when asked for.
     assert_eq!(call(&c, "network.hasSession", json!(["jb"])).await["ok"], true);
+    assert_eq!(call(&c, "network.hasSession", json!(["jb.refresh"])).await["ok"], true, "the extra value of the same answer");
     let r = call(&c, "network.request", json!([{ "url": format!("{base}/me"), "headers": { "authorization": "Bearer {{session:jb}}" }, "realAddress": true }])).await;
     assert_eq!(r["ok"]["status"], 200, "{r}");
     assert!(!r.to_string().contains(TOKEN), "the echoed token is scrubbed: {r}");
@@ -346,11 +350,14 @@ async fn a_plugin_works_with_an_external_system_without_holding_its_secrets() {
     let out = fake.seen("/logout");
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].headers.get("authorization").map(String::as_str), Some(format!("Bearer {STEPPED}").as_str()), "the session as it was last");
+    // D566: the refresh token the sign-in answer gave (kept through the second verification) goes with the sign-out.
+    assert_eq!(serde_json::from_str::<Value>(&out[0].body).unwrap()["refreshToken"], REFRESH, "{}", out[0].body);
+    assert_eq!(call(&c, "network.hasSession", json!(["jb.refresh"])).await["ok"], false, "ended with its session");
     assert_eq!(call(&c, "network.hasSession", json!(["jb"])).await["ok"], false);
 
     // 7. Nothing of it anywhere in the data folder (交接 A3.5).
     env.kernel.shutdown();
-    let hits = files_containing(&env.path(), &[TOKEN, STEPPED, OAUTH_TOKEN, "pa\"ss-7Q", "pa\\\"ss-7Q", CODE, "C0DE"]);
+    let hits = files_containing(&env.path(), &[TOKEN, STEPPED, REFRESH, OAUTH_TOKEN, "pa\"ss-7Q", "pa\\\"ss-7Q", CODE, "C0DE"]);
     assert!(hits.is_empty(), "{hits:?}");
 }
 

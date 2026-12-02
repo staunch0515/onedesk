@@ -18,6 +18,7 @@ const ROWS = Array.from({ length: 23 }, (_, i) => ({ name: "row " + String(i).pa
 export default { activate(host) {
   host.actions.handle("reveal", async (ctx, input) => ({ output: { type: "text", text: "the value is S3CRET-" + "6d1f0a" }, ephemeral: true, summary: { message: "revealed" } }));
   host.actions.handle("plain", async () => ({ output: { type: "text", text: "kept" } }));
+  host.actions.handle("reveal-table", async () => ({ output: { type: "table", columns: [{ key: "n", label: "Name" }], rows: [["plain-" + "secret"]] }, ephemeral: true }));
   host.actions.handle("reveal-file", async () => ({ output: { type: "table", file: "x.csv", format: "csv" }, ephemeral: true }));
   host.pages.handle("p", { async render(ctx) {
     const q = JSON.parse((ctx.params && ctx.params["view.q"]) || "{}");
@@ -57,7 +58,8 @@ fn package(root: &Path) {
             "actions": [
                 { "id": "reveal", "label": "r", "output": "text" },
                 { "id": "plain", "label": "p", "output": "text" },
-                { "id": "reveal-file", "label": "f", "output": "table" }
+                { "id": "reveal-file", "label": "f", "output": "table" },
+                { "id": "reveal-table", "label": "t", "output": "table" }
             ]
         } });
     std::fs::write(dir.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
@@ -110,6 +112,16 @@ async fn what_is_shown_but_not_kept_and_a_table_another_system_pages() {
     let f = run(&c, "reveal-file", json!({})).await;
     assert_eq!(f["status"], "error");
     assert_eq!(f["error"]["code"], "badOutput");
+    // D566: a “not kept” table is saved from the copy in memory, straight to where the person chose.
+    let t = run(&c, "reveal-table", json!({})).await;
+    assert_eq!(t["summary"]["ephemeral"], true, "{t}");
+    #[cfg(feature = "transfer")]
+    {
+        let out_dir = tempfile::tempdir().unwrap();
+        let to = out_dir.path().join("shown.csv");
+        c.ok("run.export", json!({ "run": t["id"], "path": to.display().to_string(), "format": "csv" })).await;
+        assert!(std::fs::read_to_string(&to).unwrap().contains("plain-secret"));
+    }
 
     // The page: a “not kept” field is read-only with its own value; a server-paged table with its query.
     let id = c.ok("page.save", json!({ "target": "new:test.nk:k", "changes": { "name": "View" } })).await["page"]["resourceId"].as_str().unwrap().to_string();

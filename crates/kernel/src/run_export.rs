@@ -44,7 +44,10 @@ impl Inner {
             return Err(invalid("notFinished"));
         }
         // Review #10: a result that was cleared is not "not a table".
-        let Some(raw) = run.output.clone().filter(|o| !o.is_null()) else { return Err(invalid("noOutput")) };
+        // Stage 4.5c (D566): a “not kept” output is exported from the copy in memory, straight to where the person
+        // chose (it is not written into the workspace).
+        let held = || self.ephemeral.lock().unwrap().iter().find(|(id, _)| id == &p.run).map(|(_, v)| v.clone());
+        let Some(raw) = run.output.clone().filter(|o| !o.is_null()).or_else(held) else { return Err(invalid("noOutput")) };
         let Ok(RunOutput::Table { columns, rows, .. }) = serde_json::from_value::<RunOutput>(raw) else { return Err(invalid("notTable")) };
         let path = self.outside_path(&p.path)?;
         let mut text = String::from("\u{feff}");

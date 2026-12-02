@@ -68,6 +68,34 @@
             "action": "submit",
             "label": "action.submit",
             "icon": "play"
+          },
+          {
+            "id": "export",
+            "role": "run",
+            "action": "export",
+            "label": "action.export",
+            "icon": "download"
+          },
+          {
+            "id": "propose",
+            "role": "run",
+            "action": "propose",
+            "label": "action.propose",
+            "icon": "send"
+          },
+          {
+            "id": "publish",
+            "role": "run",
+            "action": "publish",
+            "label": "action.publish",
+            "icon": "check-check"
+          },
+          {
+            "id": "withdraw",
+            "role": "run",
+            "action": "withdraw",
+            "label": "action.withdraw",
+            "icon": "undo-2"
           }
         ],
         "resultTabs": [
@@ -109,6 +137,30 @@
         "id": "submit",
         "label": "action.submit",
         "icon": "play",
+        "output": "text"
+      },
+      {
+        "id": "export",
+        "label": "action.export",
+        "icon": "download",
+        "output": "table"
+      },
+      {
+        "id": "propose",
+        "label": "action.propose",
+        "icon": "send",
+        "output": "text"
+      },
+      {
+        "id": "publish",
+        "label": "action.publish",
+        "icon": "check-check",
+        "output": "text"
+      },
+      {
+        "id": "withdraw",
+        "label": "action.withdraw",
+        "icon": "undo-2",
         "output": "text"
       }
     ],

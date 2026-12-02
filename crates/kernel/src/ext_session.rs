@@ -50,7 +50,13 @@ struct Held {
     expires_at: Option<i64>,
     /// Sent when the session ends (a request template; `{{session:<name>}}` still works in it).
     logout: Option<Map<String, Value>>,
+    /// Stage 4.5c (D566): other values the same answer gave (`captureSession.also`, e.g. a refresh token), used as
+    /// `{{session:<name>.<sub>}}`; they live and end with the session.
+    extra: BTreeMap<String, String>,
 }
+
+/// Most extra values one session keeps (`captureSession.also`).
+const MAX_EXTRA: usize = 4;
 
 struct Waiting {
     client: Option<String>,
@@ -141,6 +147,16 @@ impl Inner {
     }
 
     fn session_value(&self, plugin: &str, name: &str) -> Option<String> {
+        if let Some(v) = self.held_value(plugin, name) {
+            return Some(v);
+        }
+        // D566: `<name>.<sub>` is an extra value of the session `<name>`.
+        let (main, sub) = name.rsplit_once('.')?;
+        self.held_value(plugin, main)?;
+        self.ext.sessions.lock().unwrap().get(&(plugin.to_string(), main.to_string())).and_then(|h| h.extra.get(sub).cloned())
+    }
+
+    fn held_value(&self, plugin: &str, name: &str) -> Option<String> {
         let key = (plugin.to_string(), name.to_string());
         let now = now_ms();
         {
@@ -162,7 +178,12 @@ impl Inner {
             return None;
         }
         let value = v.get("value").and_then(Value::as_str)?.to_string();
-        self.ext.sessions.lock().unwrap().insert(key, Held { value: value.clone(), expires_at, logout: None });
+        let extra: BTreeMap<String, String> = v
+            .get("extra")
+            .and_then(Value::as_object)
+            .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
+            .unwrap_or_default();
+        self.ext.sessions.lock().unwrap().insert(key, Held { value: value.clone(), expires_at, logout: None, extra });
         Some(value)
     }
 
@@ -276,19 +297,41 @@ impl Inner {
         }
         .map(|s| now_ms() + s.max(0) * 1000);
         let logout = spec.get("logout").and_then(Value::as_object).cloned();
+        // D566: other values of the same answer (`also: { sub: from }`), e.g. the refresh token a sign-out needs.
+        let mut extra = BTreeMap::new();
+        if let Some(also) = spec.get("also") {
+            let also = also.as_object().filter(|m| m.len() <= MAX_EXTRA).ok_or_else(|| invalid_params("captureSession.also"))?;
+            for (sub, from) in also {
+                let ok = !sub.is_empty() && sub.len() <= 32 && sub.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                let from = from.as_str().filter(|_| ok).ok_or_else(|| invalid_params("captureSession.also"))?;
+                if let Some(v) = pick(from)?.filter(|v| !v.is_empty()) {
+                    extra.insert(sub.clone(), v);
+                }
+            }
+        }
         // The manifest says where sessions may be kept; the request can only choose stricter (memory).
         let allowed = p.manifest.requires.network.as_ref().and_then(|n| n.session_storage.clone()).unwrap_or_else(|| "memory".into());
         let keep = allowed == "keychain" && spec.get("storage").and_then(Value::as_str) != Some("memory");
+        // A new token for the same session (after a second verification) keeps the extra values it does not bring.
+        {
+            let sessions = self.ext.sessions.lock().unwrap();
+            if let Some(h) = sessions.get(&(p.id.clone(), name.clone())) {
+                for (k, v) in &h.extra {
+                    extra.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
         if keep {
-            let doc = json!({ "value": value, "expiresAt": expires_at });
+            let doc = json!({ "value": value, "expiresAt": expires_at, "extra": extra });
             self.cfg.secrets.0.set(&self.keychain_account(&p.id, &name), &doc.to_string()).map_err(|e| err_d(ErrorCode::Internal, e))?;
         }
         used.push(value.clone());
+        used.extend(extra.values().cloned());
         let mut sessions = self.ext.sessions.lock().unwrap();
         let key = (p.id.clone(), name.clone());
         // A new token for the same session (after a second verification) keeps how it is signed out.
         let logout = if keep { None } else { logout.or_else(|| sessions.get(&key).and_then(|h| h.logout.clone())) };
-        sessions.insert(key, Held { value, expires_at, logout });
+        sessions.insert(key, Held { value, expires_at, logout, extra });
         Ok((name, true))
     }
 

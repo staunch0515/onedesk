@@ -185,12 +185,12 @@ describe("connection: a connector signs in, the host keeps the token (stage 4.5b
   const DESC = {
     label: "Fake",
     logins: [
-      { id: "pw", kind: "password", label: "Password", request: { method: "POST", path: "/api/auth/login", body: { user: "{{user}}", password: "{{once:password|json}}" } }, capture: { from: "json:/accessToken", expiresIn: "json:/expiresIn" } },
+      { id: "pw", kind: "password", label: "Password", request: { method: "POST", path: "/api/auth/login", body: { user: "{{user}}", password: "{{once:password|json}}" } }, capture: { from: "json:/accessToken", expiresIn: "json:/expiresIn", also: { refresh: "json:/refreshToken" } } },
       { id: "sso", kind: "oauth", label: "SSO", authorize: "/oauth/authorize", token: "/oauth/token", clientId: "desk" },
     ],
     sessionStorage: "memory",
     auth: { header: "Authorization", value: "Bearer {{session}}" },
-    logout: { method: "POST", path: "/api/auth/logout", headers: { Authorization: "Bearer {{session}}" } },
+    logout: { method: "POST", path: "/api/auth/logout", headers: { Authorization: "Bearer {{session}}" }, body: { refreshToken: "{{session.refresh|json}}" } },
     stepUp: { when: { status: 403, json: "/code", equals: "MFA_REQUIRED" }, ask: { title: "Code", fields: [{ name: "code", label: "Code", secret: true, kind: "code" }] }, request: { method: "POST", path: "/api/auth/step-up", body: { code: "{{once:code|json}}" } }, capture: { from: "json:/accessToken" } },
     realAddress: true,
   };
@@ -273,7 +273,14 @@ describe("connection: a connector signs in, the host keeps the token (stage 4.5b
       from: "json:/accessToken",
       expiresIn: "json:/expiresIn",
       storage: "memory",
-      logout: { method: "POST", url: "https://api.example.com/v1/api/auth/logout", headers: { Authorization: "Bearer {{session:c-c1}}" } },
+      also: { refresh: "json:/refreshToken" },
+      logout: {
+        method: "POST",
+        url: "https://api.example.com/v1/api/auth/logout",
+        headers: { Authorization: "Bearer {{session:c-c1}}" },
+        // The refresh token the sign-in answer gave goes with the sign-out (D566).
+        body: '{"refreshToken":"{{session:c-c1.refresh|json}}"}',
+      },
     });
     expect(res.output.text).toBe("Signed in to Fake.");
   });

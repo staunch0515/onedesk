@@ -7,8 +7,9 @@
  *
  * From “New → API connection”: sign in (password, then a code), the approval from “To do” decided with a fresh code,
  * the tree grown from jabiz's description, a list jabiz pages, a row's detail, a row's process form filled in, the
- * controlled settings on the old admin page in one click, sign out. At the end no password, code or token is in
- * the data folder. Nothing real is contacted.
+ * table exported whole with its sort (D566), an object found by its name, a controlled setting proposed and
+ * published, the old admin page in one click, sign out with the refresh token. At the end no password, code or
+ * token is in the data folder. Nothing real is contacted.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -26,6 +27,10 @@ const SIGN_IN_CODE = "271828";
 const STEP_CODE = "161803";
 const TOKEN = "TOK-ODTEST-c3b0";
 const STEPPED = "TOK2-ODTEST-e912";
+const REFRESH = "REF-ODTEST-4a7b";
+const ORDER_DS = "urn:jabiz:dataset:default:SalesOrder";
+const PARAMS_DS = "urn:jabiz:dataset:platform:SysParam";
+const CHANGES_DS = "urn:jabiz:dataset:platform:SysControlChange";
 
 const CONSOLE = {
   format: 1,
@@ -61,6 +66,8 @@ let jabizUrl = "";
 let base = "";
 let host: Host;
 let decided = false;
+let freightRate = "0.10";
+const changes: { id: string; value: string; reason: string; status: string; by: string }[] = [];
 
 function problem(res: http.ServerResponse, status: number, ruleCode: string, message: string) {
   res.writeHead(status, { "content-type": "application/problem+json" });
@@ -72,7 +79,7 @@ function startJabiz(): Promise<void> {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      const url = req.url ?? "";
+      const url = decodeURIComponent(req.url ?? "");
       seen.push({ method: req.method ?? "", url, headers: req.headers, body });
       const json = (status: number, v: unknown, headers: Record<string, string> = {}) => {
         res.writeHead(status, { "content-type": "application/json", ...headers });
@@ -91,7 +98,7 @@ function startJabiz(): Promise<void> {
       if (url === "/api/auth/challenge/verify") {
         const b = JSON.parse(body || "{}");
         if (b.challenge !== "CH-1" || b.code !== SIGN_IN_CODE) return problem(res, 400, "BAD_CODE", "Wrong code.");
-        return json(200, { status: "SIGNED_IN", accessToken: TOKEN, tokenType: "Bearer", refreshToken: "R-1", userId: "u1" });
+        return json(200, { status: "SIGNED_IN", accessToken: TOKEN, tokenType: "Bearer", refreshToken: REFRESH, userId: "u1" });
       }
       const auth = req.headers.authorization ?? "";
       if (auth !== `Bearer ${TOKEN}` && auth !== `Bearer ${STEPPED}`) return problem(res, 401, "UNAUTHENTICATED", "Sign in first.");
@@ -116,6 +123,50 @@ function startJabiz(): Promise<void> {
         if (s) rows.sort((a, b) => (a.orderid < b.orderid ? -1 : 1) * (s.asc ? 1 : -1));
         const limit = Math.min(q.limit ?? 50, 20); // this data view's maxQueryBatchSize
         return json(200, { items: rows.slice(q.offset, q.offset + limit), total: rows.length, offset: q.offset, limit });
+      }
+      if (url === "/api/queries/so.list/export?format=csv") {
+        // jabiz's export: every row, with the filters and sorts (paging ignored)
+        const q = JSON.parse(body || "{}");
+        const rows = ORDERS.slice();
+        const s = q.sorts?.[0];
+        if (s) rows.sort((a, b) => (a.orderid < b.orderid ? -1 : 1) * (s.asc ? 1 : -1));
+        res.writeHead(200, { "content-type": "text/csv" });
+        res.end(["Order,Customer,Status", ...rows.map((r) => `${r.orderid},${r.customercode},${r.status}`)].join("\r\n") + "\r\n");
+        return;
+      }
+      if (url === "/api/meta/datasets") return json(200, [{ id: ORDER_DS, entity: "SalesOrder", label: "Sales orders", isDefault: true }]);
+      if (url === "/api/meta/entities/SalesOrder") return json(200, { entity: "SalesOrder", display: "orderNo", fields: [{ name: "orderNo", label: "Order number" }, { name: "customerCode", label: "Customer" }], references: [] });
+      if (url.startsWith(`/api/datasets/${ORDER_DS}/lookup?`)) {
+        const q = (new URL(`http://x${url}`).searchParams.get("q") ?? "").toLowerCase();
+        return json(200, ORDERS.filter((o) => o.orderid.toLowerCase().includes(q)).slice(0, 20).map((o) => ({ id: `id-${o.orderid}`, label: o.orderid })));
+      }
+      const obj = /^\/api\/datasets\/urn:jabiz:dataset:default:SalesOrder\/entities\/id-(SO-\d+)(\/history)?$/.exec(url);
+      if (obj) {
+        const o = ORDERS.find((x) => x.orderid === obj[1]);
+        if (!o) return problem(res, 404, "NOT_FOUND", "No such order.");
+        return obj[2] ? json(200, [{ version: 1, action: "INSERT", actor: "u2" }]) : json(200, { id: `id-${o.orderid}`, entityType: "SalesOrder", attributes: { orderNo: o.orderid, customerCode: o.customercode } });
+      }
+      if (url === `/api/datasets/${PARAMS_DS}/query`) return json(200, { items: [{ id: "p-1", attributes: { paramKey: "so.freight.rate", value: freightRate, description: "Freight rate" } }], total: 1, offset: 0, limit: 100 });
+      const toItem = (c: (typeof changes)[number]) => ({ id: c.id, attributes: { targetEntity: "SysParam", targetId: "p-1", changeAction: "UPSERT", changeValues: JSON.stringify({ paramKey: "so.freight.rate", value: c.value }), reason: c.reason, status: c.status, proposedBy: c.by } });
+      if (url === `/api/datasets/${CHANGES_DS}/query`) return json(200, { items: changes.filter((c) => c.status === "PROPOSED").map(toItem), total: 0, offset: 0, limit: 100 });
+      const ch = new RegExp(`^/api/datasets/${CHANGES_DS}/entities/(.+)$`).exec(url);
+      if (ch) {
+        const c = changes.find((x) => x.id === ch[1]);
+        return c ? json(200, toItem(c)) : problem(res, 404, "NOT_FOUND", "No such change.");
+      }
+      if (url === "/api/processes/CONTROL_CHANGE_PROPOSE/latest") {
+        const b = JSON.parse(body || "{}");
+        // ann proposes; in this fake a colleague's change is already waiting to be published by her
+        changes.push({ id: `ch-${changes.length + 1}`, value: b.values.value, reason: b.reason, status: "PROPOSED", by: "ann" });
+        return json(200, { output: { changeId: `ch-${changes.length}`, status: "PROPOSED", targetId: "p-1" } });
+      }
+      if (url === "/api/processes/CONTROL_CHANGE_PUBLISH/latest") {
+        const c = changes.find((x) => x.id === JSON.parse(body || "{}").changeId);
+        if (!c) return problem(res, 404, "NOT_FOUND", "No such change.");
+        if (c.by === "ann") return problem(res, 422, "CONTROL_SAME_PERSON", "The person who proposed a change cannot publish it.");
+        c.status = "PUBLISHED";
+        freightRate = c.value;
+        return json(200, { output: { changeId: c.id, status: "PUBLISHED", targetId: "p-1" } });
       }
       if (url === "/api/queries/so.summary") {
         const id = JSON.parse(body || "{}").params?.orderId;
@@ -144,6 +195,7 @@ test.beforeAll(async () => {
   if (process.env.ONEDESK_E2E_REQUIRE_DEVHOST === "1") expect(existsSync(DEVHOST), `onedesk-devhost not built at ${DEVHOST}`).toBe(true);
   else test.skip(!existsSync(DEVHOST), `onedesk-devhost not built (${DEVHOST})`);
   await startJabiz();
+  changes.push({ id: "ch-0", value: "0.12", reason: "Fuel costs", status: "PROPOSED", by: "bob" });
   base = realpathSync(mkdtempSync(path.join(tmpdir(), "od-s45c-")));
   const plugins = path.join(base, "plugins");
   mkdirSync(plugins);
@@ -255,12 +307,61 @@ test("jabiz: sign in with a code, approve with a fresh code, the pages jabiz des
   expect(h.url()).toBe(`${jabizUrl}/admin/orders/SO-007/history`);
   await h.close();
 
-  // The controlled settings: one click on the tree opens the old admin page.
-  const freight = context.waitForEvent("page");
+  // Export: the whole table as jabiz exports it, sorted as on screen (D566); kept, and saved from the result area.
+  await treeItem(page, "Sales orders").click();
+  await expect(page.getByText("1–20 of 57")).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("columnheader", { name: /Order/ }).click();
+  await expect(page.getByRole("columnheader", { name: /Order/ })).toHaveAttribute("aria-sort", "ascending");
+  await page.getByRole("columnheader", { name: /Order/ }).click();
+  await expect(page.getByRole("columnheader", { name: /Order/ })).toHaveAttribute("aria-sort", "descending");
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await expect(page.getByText(/57 rows/)).toBeVisible({ timeout: 15_000 });
+  const exported = seen.filter((s) => s.url === "/api/queries/so.list/export?format=csv").at(-1)!;
+  expect(JSON.parse(exported.body)).toEqual({ params: {}, filters: [], sorts: [{ field: "orderId", asc: false }] });
+  await expect(page.getByRole("region", { name: "Result area" }).getByRole("row").nth(1)).toContainText("SO-057");
+  await expect(page.getByRole("button", { name: "Export CSV" })).toBeEnabled();
+  await page.screenshot({ path: path.join(OUT, "s45c-export.png") });
+
+  // Find: an object by the name it is shown by; it opens with its fields and changes.
+  await treeItem(page, "Find").click();
+  await page.getByRole("textbox", { name: "Name contains" }).fill("so-04");
+  await page.getByRole("textbox", { name: "Name contains" }).press("Enter");
+  await expect(page.getByRole("row", { name: /SO-041/ })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("row", { name: /SO-041/ }).dblclick();
+  await expect(page.getByRole("cell", { name: "Order number" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("cell", { name: "INSERT" })).toBeVisible();
+  await page.screenshot({ path: path.join(OUT, "s45c-find.png") });
+
+  // A controlled setting: the value now, a colleague's change to publish (a fresh code), ann's own proposal.
   await treeItem(page, "Freight").click();
-  const f = await freight;
+  await expect(page.getByRole("row", { name: /so\.freight\.rate.*0\.10/ })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("row", { name: /Fuel costs/ }).dblclick();
+  await expect(page.getByRole("button", { name: "Publish", exact: true })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Publish", exact: true }).click();
+  await expect(page.getByText("Published.").first()).toBeVisible({ timeout: 15_000 });
+  expect(freightRate).toBe("0.12");
+  await treeItem(page, "Freight").click();
+  await expect(page.getByRole("row", { name: /so\.freight\.rate.*0\.12/ })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("row", { name: /so\.freight\.rate/ }).getByRole("button", { name: "Propose a new value" }).click();
+  await expect(page.getByRole("textbox", { name: "New value" })).toHaveValue("0.12", { timeout: 15_000 });
+  await page.getByRole("textbox", { name: "New value" }).fill("0.15");
+  await page.getByRole("textbox", { name: "Reason" }).fill("Winter rates");
+  await page.getByRole("button", { name: "Propose", exact: true }).click();
+  await expect(page.getByText("Proposed a new value for so.freight.rate. Another person must publish it.").first()).toBeVisible({ timeout: 15_000 });
+  expect(JSON.parse(seen.filter((s) => s.url === "/api/processes/CONTROL_CHANGE_PROPOSE/latest").at(-1)!.body)).toEqual({
+    targetEntity: "SysParam",
+    targetId: "p-1",
+    values: { paramKey: "so.freight.rate", value: "0.15" },
+    reason: "Winter rates",
+  });
+  await page.screenshot({ path: path.join(OUT, "s45c-controlled.png") });
+
+  // The old admin page: one click on the tree.
+  const admin = context.waitForEvent("page");
+  await treeItem(page, "Old admin page").click();
+  const f = await admin;
   await f.waitForLoadState();
-  expect(f.url()).toBe(`${jabizUrl}/admin/settings/freight`);
+  expect(f.url()).toBe(`${jabizUrl}/admin/`);
   await f.close();
 
   // Sign out: jabiz is told with the latest token.
@@ -268,7 +369,10 @@ test("jabiz: sign in with a code, approve with a fresh code, the pages jabiz des
   await treeItem(page, "QuizBuks (staging)").dblclick();
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page.getByText("Not signed in. Use “Sign in” above.")).toBeVisible({ timeout: 15_000 });
-  expect(seen.filter((s) => s.url === "/api/auth/logout").at(-1)!.headers.authorization).toBe(`Bearer ${STEPPED}`);
+  const logout = seen.filter((s) => s.url === "/api/auth/logout").at(-1)!;
+  expect(logout.headers.authorization).toBe(`Bearer ${STEPPED}`);
+  // D566: jabiz's sign-out gets the refresh token the sign-in answer gave.
+  expect(JSON.parse(logout.body)).toEqual({ entry: "admin", refreshToken: REFRESH });
 
-  for (const word of [PASSWORD, SIGN_IN_CODE, STEP_CODE, TOKEN, STEPPED]) expect(grepData(word), `${word} is in the data folder`).toBe("");
+  for (const word of [PASSWORD, SIGN_IN_CODE, STEP_CODE, TOKEN, STEPPED, REFRESH]) expect(grepData(word), `${word} is in the data folder`).toBe("");
 });

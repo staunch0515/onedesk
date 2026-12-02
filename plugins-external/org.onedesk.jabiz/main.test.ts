@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-ignore plain JS module, no types
-import plugin, { cell, describe as signInOf, forgetMeta, keyOf, legacyUrl, meta, partsOf, prefill, schemaFields, taskKey, toJabizFilter, typedInput } from "./main.js";
+import plugin, { CHANGES_DATASET, PARAMS_DATASET, cell, changeOf, describe as signInOf, forgetMeta, keyOf, legacyUrl, localized, meta, parseCsv, partsOf, personalTemplate, prefill, schemaFields, taskKey, toJabizFilter, typedInput } from "./main.js";
 import { ACTION_RESULT_KEYS, RENDER_KEYS, TREE_NODE_KEYS, checkActionResult, checkView, onlyKeys, registry } from "../../plugins/_testing/view-check";
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(`./locales/${f}.json`, import.meta.url), "utf8")) as Record<string, string>;
@@ -33,7 +33,13 @@ const CONSOLE = {
 const QUERIES = [
   { id: "so.list", title: "Orders", results: [{ name: "orderId", label: "Order", operators: ["eq", "in", "isNull"] }, { name: "customerCode", label: "Customer", operators: ["eq", "like"] }], sorts: ["orderId"], filters: ["customerCode"], defaultSort: { field: "orderId", asc: true } },
   { id: "so.summary", title: "Order", results: [{ name: "orderId", label: "Order" }, { name: "approvalRequestId", label: "Approval" }] },
+  { id: "cu.list", title: "Customers", personal: true, results: [{ name: "code", label: "Code" }, { name: "email", label: "Email", personal: true }], sorts: [], filters: [] },
 ];
+const DATASETS = [
+  { id: "urn:jabiz:dataset:default:SalesOrder", entity: "SalesOrder", label: "Sales orders", isDefault: true },
+  { id: "urn:jabiz:dataset:default:Customer", entity: "Customer", label: "Customers", isDefault: true },
+];
+const ORDER_ENTITY = { entity: "SalesOrder", label: "Sales order", display: "orderNo", fields: [{ name: "orderNo", label: "Order number" }, { name: "customerId", label: "Customer" }], references: [{ field: "customerId", targetEntity: "Customer" }] };
 const PROCESSES = [{ name: "SO_SHIP", version: 1, latest: true, label: "Ship the order", requiresMfa: true, input: { type: "object", required: ["orderId"], properties: { orderId: { type: "string", title: "Order" }, note: { type: "string", title: "Note", maxLength: 100 }, boxes: { type: "integer", title: "Boxes" } } } }];
 const TASKS = { tasks: [{ taskId: "T1", type: "approval", subjectId: "R9", title: "Approve order SO-7", createdTime: "2026-12-02T10:00:00Z" }, { taskId: "T2", type: "fin.invoice", title: "Send the invoice", link: "/invoices/7" }], total: 2 };
 
@@ -51,12 +57,26 @@ function jabiz(over: (req: any) => any = () => undefined) {
     if (req.path === "/api/meta/processes") return answer(200, PROCESSES);
     if (req.path.startsWith("/api/tasks/mine")) return answer(200, TASKS);
     if (req.path === "/api/queries/so.list") return answer(200, { items: [{ orderid: "SO-7", customercode: "C001" }, { orderid: "SO-8", customercode: "C002" }], total: 120, offset: req.body.offset, limit: 50 });
+    if (req.path === "/api/meta/datasets") return answer(200, DATASETS);
+    if (req.path === "/api/meta/entities/SalesOrder") return answer(200, ORDER_ENTITY);
+    if (req.path.startsWith(`/api/datasets/${encodeURIComponent(DATASETS[0].id)}/lookup`)) return answer(200, [{ id: "o-7", label: { en: "SO-7", zh: "订单 SO-7" } }]);
+    if (req.path === `/api/datasets/${encodeURIComponent(DATASETS[0].id)}/entities/o-7`) return answer(200, { id: "o-7", entityType: "SalesOrder", attributes: { orderNo: "SO-7", customerId: "cu-1" } });
+    if (req.path === `/api/datasets/${encodeURIComponent(DATASETS[0].id)}/entities/o-7/history`) return answer(200, [{ version: 1, action: "INSERT" }, { version: 2, action: "UPDATE" }]);
+    if (req.path === `/api/datasets/${encodeURIComponent(PARAMS_DATASET)}/query`) return answer(200, { items: [{ id: "p-1", attributes: { paramKey: "so.freight.rate", value: "0.10", description: "Freight rate" } }], total: 1 });
+    if (req.path === `/api/datasets/${encodeURIComponent(CHANGES_DATASET)}/query`)
+      return answer(200, { items: [
+        { id: "ch-1", attributes: { targetEntity: "SysParam", targetId: "p-1", changeAction: "UPSERT", changeValues: JSON.stringify({ paramKey: "so.freight.rate", value: "0.12" }), reason: "Fuel", status: "PROPOSED", proposedBy: "ann" } },
+        { id: "ch-2", attributes: { targetEntity: "SysParam", targetId: "p-9", changeAction: "UPSERT", changeValues: JSON.stringify({ paramKey: "other.key", value: "1" }), reason: "x", status: "PROPOSED", proposedBy: "bob" } },
+      ] });
+    if (req.path === `/api/datasets/${encodeURIComponent(CHANGES_DATASET)}/entities/ch-1`) return answer(200, { id: "ch-1", attributes: { targetEntity: "SysParam", targetId: "p-1", changeAction: "UPSERT", changeValues: '{"paramKey":"so.freight.rate","value":"0.12"}', reason: "Fuel", status: "PROPOSED", proposedBy: "ann" } });
+    if (req.path?.endsWith("/export?format=csv")) return { output: { type: "text", file: "tmp/call-1.csv" }, data: { status: 200, headers: {}, body: "", bytes: 10 } };
     if (req.path === "/api/queries/so.summary") return answer(200, { items: [{ orderid: "SO-7", approvalrequestid: "R9" }], offset: 0, limit: 1 });
     return answer(200, { output: { ok: true } });
   });
   const host = {
     interfaces: { resources: vi.fn(async () => [CONN]), call },
     ui: { open: vi.fn(async () => undefined), openExternal: vi.fn(async () => undefined) },
+    files: { readText: vi.fn(async () => ({ text: '\uFEFFCode,Email\r\nC1,"a@x.jp"\r\nC2,"b, c@x.jp"\r\n' })) },
   };
   return { host, sent };
 }
@@ -77,6 +97,11 @@ describe("jabiz: how it signs in (connector/1)", () => {
     expect(d.stepUp.request).toMatchObject({ method: "POST", path: "/api/auth/step-up", body: { code: "{{once:code|json}}" } });
     expect(d.realAddress).toBe(true);
     expect(JSON.stringify(d)).not.toMatch(/accessToken"\s*:\s*"[^{]/);
+  });
+  it("the refresh token of the sign-in answer is kept by the host and goes with the sign-out (D566)", () => {
+    const d = signInOf(ctxOf({}));
+    expect(d.logins[0].capture).toEqual({ from: "json:/accessToken", also: { refresh: "json:/refreshToken" } });
+    expect(d.logout.body).toEqual({ entry: "admin", refreshToken: "{{session.refresh|json}}" });
   });
 });
 
@@ -125,15 +150,16 @@ describe("jabiz: the tree grows from jabiz's description", () => {
     const top = await trees.jabiz.children(ctxOf(host), null, 0);
     expect(top.nodes).toEqual([{ key: keyOf("c", "c1"), label: "QuizBuks staging", icon: "building-2", expandable: true }]);
     const kids = await trees.jabiz.children(ctxOf(host), keyOf("c", "c1"), 0);
-    expect(kids.nodes.map((n: any) => n.label)).toEqual(["To-dos", "Sales", "Data views", "Old admin page"]);
-    expect(kids.nodes[3].external).toBe("https://staging.example.com/admin/");
+    expect(kids.nodes.map((n: any) => n.label)).toEqual(["To-dos", "Sales", "Find", "Data views", "Old admin page"]);
+    expect(kids.nodes[4].external).toBe("https://staging.example.com/admin/");
     for (const n of kids.nodes) expect(onlyKeys(n, TREE_NODE_KEYS)).toEqual([]);
     const sales = await trees.jabiz.children(ctxOf(host), keyOf("g", "c1", "sales"), 0);
-    // the detail page is opened from a row, not from the tree; controlled settings open on the old admin page
+    // the detail page is opened from a row, not from the tree; controlled settings are drawn here
     expect(sales.nodes).toEqual([
       { key: keyOf("p", "c1", "so.orders"), label: "Sales orders", icon: "table", expandable: false },
-      { key: keyOf("x", "c1", "so.freight"), label: "Freight", icon: "external-link", expandable: false, external: "https://staging.example.com/admin/settings/freight" },
+      { key: keyOf("k", "c1", "so.freight"), label: "Freight", icon: "shield-check", expandable: false },
     ]);
+    expect(await trees.jabiz.path(ctxOf(host), keyOf("k", "c1", "so.freight"))).toEqual([keyOf("c", "c1"), keyOf("g", "c1", "sales"), keyOf("k", "c1", "so.freight")]);
     expect(await trees.jabiz.path(ctxOf(host), keyOf("p", "c1", "so.orders"))).toEqual([keyOf("c", "c1"), keyOf("g", "c1", "sales"), keyOf("p", "c1", "so.orders")]);
   });
 
@@ -141,7 +167,7 @@ describe("jabiz: the tree grows from jabiz's description", () => {
     const { trees } = registry(plugin);
     const { host } = jabiz((req) => (req.path === "/api/meta/console" ? { data: { status: 200, headers: {}, body: JSON.stringify({ format: 2, pages: [] }) } } : undefined));
     const kids = await trees.jabiz.children(ctxOf(host), keyOf("c", "c1"), 0);
-    expect(kids.nodes.map((n: any) => n.label)).toEqual(["To-dos", EN["error.format"], "Data views", "Old admin page"]);
+    expect(kids.nodes.map((n: any) => n.label)).toEqual(["To-dos", EN["error.format"], "Find", "Data views", "Old admin page"]);
   });
 
   it("not signed in: says so where the pages would be", async () => {
@@ -160,7 +186,7 @@ describe("jabiz: pages", () => {
     const out = await pages.item.render(ctxOf(host, { ...node(keyOf("p", "c1", "so.orders")), params: { "view.q0": q } }));
     expect(onlyKeys(out, RENDER_KEYS)).toEqual([]);
     expect(checkView(out.view)).toEqual([]);
-    expect(out.actions).toEqual([]);
+    expect(out.actions).toEqual(["export"]);
     const asked = sent.find((s) => s.req.path === "/api/queries/so.list")!.req;
     expect(asked.body).toEqual({ params: { status: "PLACED" }, filters: [{ field: "customerCode", op: "like", value: "%C0%" }], sorts: [{ field: "orderId", asc: false }], offset: 50, limit: 50, count: true });
     const table = out.view.find((n: any) => n.id === "t0");
@@ -249,6 +275,131 @@ describe("jabiz: to-dos and approvals", () => {
     const out = await pages.item.render(ctxOf(host, node(keyOf("t", "c1", "T2"))));
     await pages.item.onEvent(ctxOf(host, { ...node(keyOf("t", "c1", "T2")), row: out.view[1].rowKeys[0] }), "legacy");
     expect(host.ui.openExternal).toHaveBeenCalledWith("https://staging.example.com/admin/invoices/7");
+  });
+});
+
+describe("jabiz: export (D566)", () => {
+  it("CSV text, a text in every language, personal templates, a proposed change", () => {
+    expect(parseCsv('﻿a,b\r\n1,"x, ""y"""\n\n2,\n')).toEqual([["a", "b"], ["1", 'x, "y"'], ["2", ""]]);
+    expect(parseCsv("a\n1\n2\n3\n", 2)).toHaveLength(3);
+    expect(localized({ en: "Order", zh: "订单" }, "zh-CN")).toBe("订单");
+    expect(localized("plain", "ja-JP")).toBe("plain");
+    expect(personalTemplate(QUERIES[2])).toBe(true);
+    expect(personalTemplate(QUERIES[0])).toBe(false);
+    expect(changeOf({ id: "ch-1", attributes: { changeValues: '{"paramKey":"k","value":"1"}', status: "PROPOSED" } })).toMatchObject({ id: "ch-1", key: "k", value: "1", status: "PROPOSED" });
+  });
+
+  it("the table on screen, whole: its filters and sorts go to jabiz's export; the file the connection got is the result", async () => {
+    const { actions } = registry(plugin);
+    const { host, sent } = jabiz();
+    const q = JSON.stringify({ offset: 50, sorts: [{ column: "orderId", asc: false }], filters: [{ column: "customerCode", op: "eq", value: "C001" }] });
+    const res = await actions.export(ctxOf(host, { ...node(keyOf("p", "c1", "so.orders")), params: { "view.q0": q } }), {});
+    expect(checkActionResult(res)).toEqual([]);
+    const asked = sent.find((x) => x.req.path?.endsWith("/export?format=csv"))!.req;
+    expect(asked).toMatchObject({ method: "POST", path: "/api/queries/so.list/export?format=csv", toFile: true });
+    // paging is not sent: jabiz exports every row
+    expect(asked.body).toEqual({ params: { status: "PLACED" }, filters: [{ field: "customerCode", op: "eq", value: "C001" }], sorts: [{ field: "orderId", asc: false }] });
+    expect(res.output).toEqual({ type: "table", file: "tmp/call-1.csv", header: true });
+    expect(res.ephemeral).toBeUndefined();
+  });
+
+  it("a personal template: read here, shown and not kept", async () => {
+    const { actions } = registry(plugin);
+    const { host } = jabiz();
+    const res = await actions.export(ctxOf(host, node(keyOf("q", "c1", "cu.list"))), {});
+    expect(res.ephemeral).toBe(true);
+    expect(res.output.file).toBeUndefined();
+    expect(res.output.columns.map((c: any) => c.label)).toEqual(["Code", "Email"]);
+    expect(res.output.rows).toEqual([["C1", "a@x.jp"], ["C2", "b, c@x.jp"]]);
+    expect(res.summary.message).not.toContain("@");
+  });
+
+  it("a list page with tabs says which one the export takes", async () => {
+    const { pages, actions } = registry(plugin);
+    const two = { ...CONSOLE, pages: [{ ...CONSOLE.pages[0], tabs: [CONSOLE.pages[0].tabs![0], { id: "all", label: "All", source: { template: "so.list", params: {} } }] }, ...CONSOLE.pages.slice(1)] };
+    const { host, sent } = jabiz((req) => (req.path === "/api/meta/console" ? { data: { status: 200, headers: {}, body: JSON.stringify(two) } } : undefined));
+    const out = await pages.item.render(ctxOf(host, node(keyOf("p", "c1", "so.orders"))));
+    expect(checkView(out.view)).toEqual([]);
+    expect(out.view.find((n: any) => n.id === "export").fields[0]).toMatchObject({ name: "exportTab", kind: "enum", param: true, options: [{ value: "0", label: "Open" }, { value: "1", label: "All" }] });
+    await actions.export(ctxOf(host, { ...node(keyOf("p", "c1", "so.orders")), params: { exportTab: "1" } }), {});
+    expect(sent.find((x) => x.req.path?.endsWith("/export?format=csv"))!.req.body.params).toEqual({});
+  });
+});
+
+describe("jabiz: finding an object", () => {
+  it("search by the name it is shown by; a found object opens with its fields, related objects, changes and old page", async () => {
+    const { pages } = registry(plugin);
+    const { host, sent } = jabiz();
+    const empty = await pages.item.render(ctxOf(host, node(keyOf("s", "c1"))));
+    expect(checkView(empty.view)).toEqual([]);
+    expect(empty.view[0].fields.map((f: any) => f.name)).toEqual(["dataset", "q"]);
+    expect(empty.view[0].fields[0].options).toEqual([{ value: DATASETS[0].id, label: "Sales orders" }, { value: DATASETS[1].id, label: "Customers" }]);
+    const found = await pages.item.render(ctxOf(host, { ...node(keyOf("s", "c1")), locale: "zh-CN", params: { dataset: DATASETS[0].id, q: "so-7" } }));
+    expect(checkView(found.view)).toEqual([]);
+    expect(sent.find((x) => x.req.path?.includes("/lookup"))!.req.path).toBe(`/api/datasets/${encodeURIComponent(DATASETS[0].id)}/lookup?q=so-7&limit=20`);
+    const table = found.view.find((n: any) => n.id === "found");
+    expect(table.rows).toEqual([["订单 SO-7"]]);
+    expect(decodeURIComponent(table.rowTargets[0])).toBe(`node:org.onedesk.jabiz:jabiz/${keyOf("o", "c1", DATASETS[0].id, "o-7")}`);
+
+    const obj = await pages.item.render(ctxOf(host, node(keyOf("o", "c1", DATASETS[0].id, "o-7"))));
+    expect(checkView(obj.view)).toEqual([]);
+    expect(obj.title).toBe("SO-7");
+    expect(obj.view[0].rows).toEqual([["Order number", "SO-7"], ["Customer", "cu-1"]]);
+    const related = obj.view.find((n: any) => n.id === "related");
+    expect(decodeURIComponent(related.rowTargets[0])).toBe(`node:org.onedesk.jabiz:jabiz/${keyOf("o", "c1", DATASETS[1].id, "cu-1")}`);
+    expect(obj.view.find((n: any) => n.id === "history").rows).toEqual([["1", "INSERT"], ["2", "UPDATE"]]);
+    const legacy = obj.view.find((n: any) => n.id === "legacy");
+    await pages.item.onEvent(ctxOf(host, { ...node(keyOf("o", "c1", DATASETS[0].id, "o-7")), row: legacy.rowKeys[0] }), "legacy");
+    expect(host.ui.openExternal).toHaveBeenCalledWith(`https://staging.example.com/admin/data/${DATASETS[0].id}/o-7`);
+  });
+});
+
+describe("jabiz: controlled settings", () => {
+  it("the values now and what waits; a new value is proposed, another person publishes it", async () => {
+    const { pages, actions } = registry(plugin);
+    const { host, sent } = jabiz();
+    const k = keyOf("k", "c1", "so.freight");
+    const out = await pages.item.render(ctxOf(host, node(k)));
+    expect(checkView(out.view)).toEqual([]);
+    expect(out.actions).toEqual([]);
+    const current = out.view.find((n: any) => n.id === "current");
+    expect(current.rows).toEqual([["so.freight.rate", "0.10", "Freight rate"]]);
+    const q = sent.find((x) => x.req.path === `/api/datasets/${encodeURIComponent(PARAMS_DATASET)}/query`)!.req;
+    expect(q.body.filters).toEqual([{ field: "paramKey", op: "in", values: ["so.freight.rate"] }]);
+    // only this page's settings wait here
+    const waiting = out.view.find((n: any) => n.id === "waiting");
+    expect(waiting.rows).toEqual([["so.freight.rate", "0.12", "When published", "Fuel", "ann"]]);
+    expect(decodeURIComponent(waiting.rowTargets[0])).toBe(`node:org.onedesk.jabiz:jabiz/${keyOf("kc", "c1", "so.freight", "ch-1")}`);
+
+    // "Propose a new value": the form starts from the value now
+    await pages.item.onEvent(ctxOf(host, { ...node(k), row: current.rowKeys[0] }), "propose");
+    const [to, opts] = host.ui.open.mock.calls[0];
+    const kp = keyOf("kp", "c1", "so.freight.rate", "p-1", "0.10");
+    expect(decodeURIComponent(to)).toBe(`node:org.onedesk.jabiz:jabiz/${kp}`);
+    expect(opts).toEqual({ params: { value: "0.10" } });
+    const form = await pages.item.render(ctxOf(host, node(kp)));
+    expect(checkView(form.view)).toEqual([]);
+    expect(form.actions).toEqual(["propose"]);
+    await expect(actions.propose(ctxOf(host, { ...node(kp), params: { value: "0.11" } }), {})).rejects.toThrow(EN["controlled.reasonNeeded"]);
+    const res = await actions.propose(ctxOf(host, { ...node(kp), params: { value: "0.11", reason: "Fuel", effectiveTime: "2027-01-01T00:00:00Z" } }), {});
+    expect(res.output.text).toContain("so.freight.rate");
+    expect(sent.at(-1)!.req).toMatchObject({
+      method: "POST",
+      path: "/api/processes/CONTROL_CHANGE_PROPOSE/latest",
+      idempotent: true,
+      body: { targetEntity: "SysParam", targetId: "p-1", values: { paramKey: "so.freight.rate", value: "0.11" }, effectiveTime: "2027-01-01T00:00:00Z", reason: "Fuel" },
+    });
+
+    // a change waiting: Publish and Withdraw
+    const kc = keyOf("kc", "c1", "so.freight", "ch-1");
+    const change = await pages.item.render(ctxOf(host, node(kc)));
+    expect(checkView(change.view)).toEqual([]);
+    expect(change.actions).toEqual(["publish", "withdraw"]);
+    expect(change.view[0].rows[1]).toEqual(["New value", "0.12"]);
+    await actions.publish(ctxOf(host, node(kc)), {});
+    expect(sent.at(-1)!.req).toMatchObject({ path: "/api/processes/CONTROL_CHANGE_PUBLISH/latest", body: { changeId: "ch-1" }, idempotent: true });
+    await actions.withdraw(ctxOf(host, node(kc)), {});
+    expect(sent.at(-1)!.req).toMatchObject({ path: "/api/processes/CONTROL_CHANGE_WITHDRAW/latest", body: { changeId: "ch-1" } });
   });
 });
 

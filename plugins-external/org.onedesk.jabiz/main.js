@@ -5,8 +5,11 @@
 //   need one (403 with the rule `MFA_REQUIRED`), the person's real address. The token stays in the host's memory.
 // - Every request goes through the connection ("onedesk.connection/1"): this code never sees a password or a token.
 // - The tree grows from jabiz's own description (`GET /api/meta/console`, docs/handoff/jabiz-console-api.md):
-//   groups are folders, list pages are tables jabiz pages, sorts and filters, a row opens its detail page; pages this
-//   connector cannot draw (a `kind` or `format` it does not know, the controlled settings) open on the old admin page.
+//   groups are folders, list pages are tables jabiz pages, sorts and filters, a row opens its detail page; controlled
+//   settings are proposed here and published here by another person; pages this connector cannot draw (a `kind` or
+//   `format` it does not know) open on the old admin page.
+// - "Export" takes the table on screen whole, with its filters and sorts, as jabiz exports it (a file the connection
+//   downloads and hands over); "Find" searches an object by the name it is shown by and opens it.
 // - jabiz's to-dos are a source of the "To do" list (`onedesk.task-source/1`); an approval is decided here.
 // - The three catalogs are asked with `If-None-Match` and kept in memory while OneDesk runs (drawing a page writes
 //   nothing, so not in the plugin's storage).
@@ -57,7 +60,8 @@ export function describe(ctx) {
         kind: "password",
         label: ctx.t("login.password"),
         request: { method: "POST", path: "/api/auth/login", headers: JSON_HEADERS, body: { userName: "{{user}}", password: "{{once:password|json}}", entry: "admin" } },
-        capture: { from: "json:/accessToken" },
+        // jabiz's sign-out wants the refresh token: the host keeps it with the session (D566).
+        capture: { from: "json:/accessToken", also: { refresh: "json:/refreshToken" } },
         challenge: {
           when: { json: "/status", equals: "MFA_REQUIRED" },
           take: "/challenge",
@@ -68,7 +72,7 @@ export function describe(ctx) {
     // jabiz does not let a back-office sign-in stay on a device.
     sessionStorage: "memory",
     auth: { header: "Authorization", value: "Bearer {{session}}" },
-    logout: { method: "POST", path: "/api/auth/logout", headers: { ...JSON_HEADERS, Authorization: "Bearer {{session}}" }, body: { entry: "admin" } },
+    logout: { method: "POST", path: "/api/auth/logout", headers: { ...JSON_HEADERS, Authorization: "Bearer {{session}}" }, body: { entry: "admin", refreshToken: "{{session.refresh|json}}" } },
     stepUp: {
       when: { status: 403, json: "/violations/0/ruleCode", equals: "MFA_REQUIRED" },
       ask: { title: ctx.t("stepUp.title"), message: ctx.t("stepUp.message"), fields: [{ name: "code", label: ctx.t("stepUp.code"), secret: true, kind: "code" }] },
@@ -111,7 +115,9 @@ async function call(ctx, conn, req) {
   } catch (e) {
     return { status: 0, error: (e && e.message) || "failed" };
   }
-  return (r && r.data) || { status: 0, error: "noAnswer" };
+  if (!r || !r.data) return { status: 0, error: "noAnswer" };
+  // `toFile`: the answer is a file in this plugin's data folder (the kernel moved it here).
+  return r.output && typeof r.output.file === "string" ? { ...r.data, file: r.output.file } : r.data;
 }
 
 export function parse(text) {
@@ -302,6 +308,10 @@ async function listPage(ctx, c, desc, page) {
     );
   }
   view.push(...actionsTable(ctx, "page-actions", page.pageActions, {}));
+  if (sources.length > 1) {
+    const options = sources.map((tab, i) => ({ value: String(i), label: String((tab && (tab.label || tab.id)) || i + 1) }));
+    view.push({ type: "form", id: "export", layout: "stack", fields: [{ name: "exportTab", label: tr(ctx, "export.tab"), kind: "enum", param: true, options }] });
+  }
   return view;
 }
 
@@ -456,11 +466,310 @@ async function taskPage(ctx, c, taskId) {
   return { view, title: String(t.title || taskId) };
 }
 
+// ---- export: the whole table as jabiz exports it, with the filters and sorts on screen (§8.1 of the API notes) ----
+
+/** Most rows a result shows (the rest of a kept export is still saved whole, D566). */
+export const MAX_SHOWN = 10000;
+
+// RFC 4180 CSV text → rows of text (a leading byte-order mark is dropped).
+export function parseCsv(textIn, max) {
+  const t = String(textIn || "").replace(/^﻿/, "");
+  const rows = [];
+  let row = [];
+  let field = "";
+  let quoted = false;
+  let i = 0;
+  const end = () => {
+    row.push(field);
+    field = "";
+  };
+  while (i < t.length) {
+    const ch = t[i];
+    if (quoted) {
+      if (ch === '"' && t[i + 1] === '"') {
+        field += '"';
+        i += 2;
+        continue;
+      }
+      if (ch === '"') quoted = false;
+      else field += ch;
+      i++;
+      continue;
+    }
+    if (ch === '"') quoted = true;
+    else if (ch === ",") end();
+    else if (ch === "\n" || ch === "\r") {
+      end();
+      if (!(row.length === 1 && row[0] === "")) rows.push(row);
+      row = [];
+      if (ch === "\r" && t[i + 1] === "\n") i++;
+      if (max && rows.length > max) return rows;
+    } else field += ch;
+    i++;
+  }
+  if (field !== "" || row.length > 0) {
+    end();
+    rows.push(row);
+  }
+  return rows;
+}
+
+// Whether jabiz marks the template's results as personal information (then the export is shown, not kept).
+export const personalTemplate = (entry) => !!(entry && (entry.personal === true || (entry.results || []).some((r) => r && r.personal === true)));
+
+// The request body of a template with the filters and sorts the table holds now (`view.<…>`); jabiz ignores paging.
+export function exportBody(ctx, entry, param, params) {
+  const q = readQuery(ctx, param);
+  const sortable = new Set(((entry && entry.sorts) || []).map(lower));
+  const filterable = new Set(((entry && entry.filters) || []).map(lower));
+  return {
+    params: params || {},
+    filters: q.filters.filter((f) => f && filterable.has(lower(f.column)) && BACK[f.op]).map(toJabizFilter).filter(Boolean),
+    sorts: q.sorts.filter((x) => x && sortable.has(lower(x.column))).map((x) => ({ field: x.column, asc: x.asc !== false })),
+  };
+}
+
+// Which table of a page the export takes: a data view has one; a list page with tabs, the one the form names.
+async function exportSource(ctx, c, kind, a) {
+  if (kind === "q") return { template: a, param: "view.q0", params: {}, title: a };
+  const desc = await consoleOf(ctx, c.id);
+  if (!desc.data || desc.unknown) return null;
+  const page = findPage(desc.data, a);
+  if (!page) return null;
+  const tabs = Array.isArray(page.tabs) && page.tabs.length > 0 ? page.tabs : [{ id: "main", source: page.source }];
+  const i = Math.min(tabs.length - 1, Math.max(0, Number((ctx.params && ctx.params.exportTab) || 0) || 0));
+  const src = (tabs[i] && tabs[i].source) || {};
+  return { template: src.template, param: `view.q${i}`, params: src.params || {}, title: String(page.label || page.id) };
+}
+
+// ---- finding an object by its display field (`GET /api/datasets/{id}/lookup`) and showing it ----------------------
+
+const objectTarget = (conn, ds, id) => target(keyOf("o", conn, ds, id));
+
+// A text jabiz gives in every language (`{ en, zh, ja }`) in the interface language.
+export function localized(v, locale) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return text(v);
+  const lang = String(locale || "en").slice(0, 2);
+  return text(v[lang] ?? v.en ?? Object.values(v)[0]);
+}
+
+async function datasetsOf(ctx, conn) {
+  return catalogOf(ctx, conn, "/api/meta/datasets");
+}
+
+async function findPageView(ctx, c) {
+  const ds = await datasetsOf(ctx, c.id);
+  if (ds.problem) return { view: [{ type: "text", id: "problem", text: ds.problem, tone: "danger" }], actions: [] };
+  const list = ds.list.filter((d) => d && typeof d.id === "string");
+  const chosen = String((ctx.params && ctx.params.dataset) || (list[0] && list[0].id) || "");
+  const q = String((ctx.params && ctx.params.q) || "").trim();
+  const view = [
+    {
+      type: "form",
+      id: "find",
+      layout: "stack",
+      fields: [
+        { name: "dataset", label: tr(ctx, "find.what"), kind: "enum", param: true, options: list.map((d) => ({ value: d.id, label: String(d.label || d.id) })) },
+        { name: "q", label: tr(ctx, "find.text"), kind: "text", param: true, hint: tr(ctx, "find.hint") },
+      ],
+    },
+  ];
+  if (!q || !chosen) return { title: tr(ctx, "tree.find"), view, actions: [] };
+  const d = await call(ctx, c.id, { method: "GET", path: `/api/datasets/${encodeURIComponent(chosen)}/lookup?q=${encodeURIComponent(q.slice(0, 200))}&limit=20` });
+  if (failed(d)) return { title: tr(ctx, "tree.find"), view: [...view, { type: "text", id: "problem", text: problemText(ctx, d), tone: "danger" }], actions: [] };
+  const items = (parse(d.body) || []).filter((x) => x && x.id !== undefined && x.id !== null);
+  if (items.length === 0) return { title: tr(ctx, "tree.find"), view: [...view, muted("none", tr(ctx, "find.none"))], actions: [] };
+  view.push({
+    type: "table",
+    id: "found",
+    columns: [{ key: "label", label: tr(ctx, "find.found") }],
+    rows: items.map((x) => [localized(x.label, ctx.locale) || text(x.id)]),
+    rowTargets: items.map((x) => objectTarget(c.id, chosen, text(x.id))),
+  });
+  return { title: tr(ctx, "tree.find"), view, actions: [] };
+}
+
+async function objectPage(ctx, c, ds, id) {
+  const datasets = await datasetsOf(ctx, c.id);
+  const entry = (datasets.list || []).find((d) => d && d.id === ds) || {};
+  const d = await call(ctx, c.id, { method: "GET", path: `/api/datasets/${encodeURIComponent(ds)}/entities/${encodeURIComponent(id)}` });
+  if (failed(d)) return { view: [{ type: "text", id: "problem", text: problemText(ctx, d), tone: "danger" }], actions: [] };
+  const inst = parse(d.body) || {};
+  const attrs = inst.attributes && typeof inst.attributes === "object" ? inst.attributes : {};
+  const em = entry.entity ? await meta(ctx, c.id, `/api/meta/entities/${encodeURIComponent(entry.entity)}`) : {};
+  const ent = (em && em.data) || {};
+  const fields = Array.isArray(ent.fields) ? ent.fields.filter((f) => f && f.name) : Object.keys(attrs).map((name) => ({ name }));
+  const refs = new Map((Array.isArray(ent.references) ? ent.references : []).filter((r) => r && r.field).map((r) => [r.field, r.targetEntity]));
+  const title = ent.display ? localized(attrs[ent.display], ctx.locale) : "";
+  const view = [
+    {
+      type: "table",
+      id: "fields",
+      columns: [{ key: "field", label: tr(ctx, "col.field") }, { key: "value", label: tr(ctx, "col.value") }],
+      rows: fields.map((f) => [String(f.label || f.name), localized(attrs[f.name], ctx.locale)]),
+    },
+  ];
+  // Related objects: a reference opens the object it names (in the dataset jabiz reads that entity from by default).
+  const related = [];
+  for (const [field, entity] of refs) {
+    const v = attrs[field];
+    if (v === null || v === undefined || v === "") continue;
+    const into = (datasets.list || []).filter((x) => x && x.entity === entity).sort((x, y) => (y.isDefault === true) - (x.isDefault === true))[0];
+    if (!into) continue;
+    const f = fields.find((x) => x.name === field) || { name: field };
+    related.push({ label: String(f.label || field), value: text(v), target: objectTarget(c.id, into.id, text(v)) });
+  }
+  if (related.length > 0) {
+    view.push({ type: "text", id: "rh", text: `### ${tr(ctx, "object.related")}`, format: "markdown" });
+    view.push({
+      type: "table",
+      id: "related",
+      columns: [{ key: "field", label: tr(ctx, "col.field") }, { key: "value", label: tr(ctx, "col.value") }],
+      rows: related.map((r) => [r.label, r.value]),
+      rowTargets: related.map((r) => r.target),
+    });
+  }
+  const h = await call(ctx, c.id, { method: "GET", path: `/api/datasets/${encodeURIComponent(ds)}/entities/${encodeURIComponent(id)}/history` });
+  view.push({ type: "text", id: "hh", text: `### ${tr(ctx, "object.history")}`, format: "markdown" });
+  if (failed(h)) view.push(muted("history", problemText(ctx, h)));
+  else {
+    const rows = (parse(h.body) || []).filter((x) => x && typeof x === "object").slice(0, 200);
+    const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))].slice(0, 12);
+    if (rows.length === 0) view.push(muted("history", tr(ctx, "object.noHistory")));
+    else view.push({ type: "table", id: "history", columns: keys.map((k) => ({ key: k, label: k })), rows: rows.map((r) => keys.map((k) => text(r[k]))) });
+  }
+  const legacy = `/data/${ds}/${encodeURIComponent(id)}`;
+  view.push({ type: "table", id: "legacy", columns: [{ key: "section", label: tr(ctx, "col.elsewhere") }], rows: [[String(entry.label || ds)]], rowKeys: [legacy], rowActions: [{ id: "legacy", label: tr(ctx, "action.openLegacy"), icon: "external-link" }] });
+  return { title: title || `${entry.label || ds} ${id}`, view, actions: [] };
+}
+
+// ---- controlled settings: one person proposes, another publishes (jabiz D40, CONTROL_CHANGE_*) ---------------------
+
+export const PARAMS_DATASET = "urn:jabiz:dataset:platform:SysParam";
+export const CHANGES_DATASET = "urn:jabiz:dataset:platform:SysControlChange";
+const PARAM_ENTITY = "SysParam";
+
+async function datasetQuery(ctx, conn, ds, body) {
+  const d = await call(ctx, conn, { method: "POST", path: `/api/datasets/${encodeURIComponent(ds)}/query`, body: { offset: 0, limit: 100, ...body } });
+  if (failed(d)) return { problem: problemText(ctx, d) };
+  const page = parse(d.body) || {};
+  return { items: (Array.isArray(page.items) ? page.items : []).filter((x) => x && x.attributes) };
+}
+
+// A proposed change of a parameter, read from its record (`changeValues` is JSON text).
+export function changeOf(item) {
+  const a = (item && item.attributes) || {};
+  const values = (typeof a.changeValues === "string" ? parse(a.changeValues) : a.changeValues) || {};
+  return {
+    id: text(item.id ?? a.changeId),
+    key: text(values.paramKey),
+    target: text(a.targetId),
+    value: values.value,
+    action: text(a.changeAction),
+    at: text(a.effectiveTime),
+    reason: text(a.reason),
+    by: text(a.proposedBy),
+    status: text(a.status),
+  };
+}
+
+async function controlled(ctx, c, page) {
+  const keys = (Array.isArray(page.params) ? page.params : []).filter((k) => typeof k === "string").slice(0, 100);
+  const params = await datasetQuery(ctx, c.id, PARAMS_DATASET, { filters: [{ field: "paramKey", op: "in", values: keys }] });
+  if (params.problem) return { problem: params.problem };
+  const current = keys.map((k) => params.items.find((x) => text(x.attributes.paramKey) === k) || { id: "", attributes: { paramKey: k } });
+  const ids = new Set(current.map((x) => text(x.id)).filter(Boolean));
+  const changes = await datasetQuery(ctx, c.id, CHANGES_DATASET, {
+    filters: [{ field: "targetEntity", op: "eq", value: PARAM_ENTITY }, { field: "status", op: "eq", value: "PROPOSED" }],
+  });
+  const waiting = changes.problem ? null : changes.items.map(changeOf).filter((x) => x.status === "PROPOSED" && (keys.includes(x.key) || ids.has(x.target)));
+  return { current, waiting, changesProblem: changes.problem };
+}
+
+async function controlledPage(ctx, c, page) {
+  const got = await controlled(ctx, c, page);
+  if (got.problem) return { view: [{ type: "text", id: "problem", text: got.problem, tone: "danger" }], actions: [] };
+  const keyName = (k, id) => (k ? k : got.current.find((x) => text(x.id) === id)?.attributes.paramKey || id);
+  const view = [
+    muted("how", tr(ctx, "controlled.how")),
+    {
+      type: "table",
+      id: "current",
+      columns: [{ key: "key", label: tr(ctx, "controlled.setting") }, { key: "value", label: tr(ctx, "controlled.value") }, { key: "description", label: tr(ctx, "controlled.description") }],
+      rows: got.current.map((x) => [text(x.attributes.paramKey), text(x.attributes.value), localized(x.attributes.description, ctx.locale)]),
+      rowKeys: got.current.map((x) => JSON.stringify({ k: text(x.attributes.paramKey), id: text(x.id), v: text(x.attributes.value) }).slice(0, 1000)),
+      rowActions: [{ id: "propose", label: tr(ctx, "controlled.propose"), icon: "pencil" }],
+    },
+    { type: "text", id: "wh", text: `### ${tr(ctx, "controlled.waiting")}`, format: "markdown" },
+  ];
+  if (!got.waiting) view.push({ type: "text", id: "wproblem", text: got.changesProblem, tone: "danger" });
+  else if (got.waiting.length === 0) view.push(muted("wnone", tr(ctx, "controlled.none")));
+  else
+    view.push({
+      type: "table",
+      id: "waiting",
+      columns: [
+        { key: "key", label: tr(ctx, "controlled.setting") },
+        { key: "value", label: tr(ctx, "controlled.newValue") },
+        { key: "at", label: tr(ctx, "controlled.at") },
+        { key: "reason", label: tr(ctx, "controlled.reason") },
+        { key: "by", label: tr(ctx, "controlled.by") },
+      ],
+      rows: got.waiting.map((x) => [keyName(x.key, x.target), x.action === "DELETE" ? tr(ctx, "controlled.delete") : text(x.value), x.at || tr(ctx, "controlled.onPublish"), x.reason, x.by]),
+      rowTargets: got.waiting.map((x) => target(keyOf("kc", c.id, page.id, x.id))),
+    });
+  return { title: String(page.label || page.id), view, actions: [] };
+}
+
+function proposePage(ctx, key, current) {
+  return {
+    title: tr(ctx, "controlled.proposeTitle", { key }),
+    view: [
+      { type: "table", id: "now", columns: [{ key: "field", label: tr(ctx, "col.field") }, { key: "value", label: tr(ctx, "col.value") }], rows: [[tr(ctx, "controlled.setting"), key], [tr(ctx, "controlled.value"), current]] },
+      {
+        type: "form",
+        id: "propose",
+        layout: "stack",
+        fields: [
+          { name: "value", label: tr(ctx, "controlled.newValue"), kind: "text", param: true, required: true },
+          { name: "effectiveTime", label: tr(ctx, "controlled.at"), kind: "datetime", param: true, hint: tr(ctx, "controlled.atHint") },
+          { name: "reason", label: tr(ctx, "controlled.reason"), kind: "longtext", param: true, required: true },
+        ],
+      },
+      muted("next", tr(ctx, "controlled.next")),
+    ],
+    actions: ["propose"],
+  };
+}
+
+async function changePage(ctx, c, page, changeId) {
+  const d = await call(ctx, c.id, { method: "GET", path: `/api/datasets/${encodeURIComponent(CHANGES_DATASET)}/entities/${encodeURIComponent(changeId)}` });
+  if (failed(d)) return { view: [{ type: "text", id: "problem", text: problemText(ctx, d), tone: "danger" }], actions: [] };
+  const x = changeOf({ id: changeId, ...(parse(d.body) || {}) });
+  const rows = [
+    [tr(ctx, "controlled.setting"), x.key || x.target],
+    [tr(ctx, "controlled.newValue"), x.action === "DELETE" ? tr(ctx, "controlled.delete") : text(x.value)],
+    [tr(ctx, "controlled.at"), x.at || tr(ctx, "controlled.onPublish")],
+    [tr(ctx, "controlled.reason"), x.reason],
+    [tr(ctx, "controlled.by"), x.by],
+  ];
+  const open = x.status === "PROPOSED";
+  return {
+    title: tr(ctx, "controlled.changeTitle", { key: x.key || String(page.label || page.id) }),
+    view: [
+      { type: "table", id: "change", columns: [{ key: "field", label: tr(ctx, "col.field") }, { key: "value", label: tr(ctx, "col.value") }], rows },
+      muted("rule", open ? tr(ctx, "controlled.publishRule") : tr(ctx, "controlled.closed", { status: x.status })),
+    ],
+    actions: open ? ["publish", "withdraw"] : [],
+  };
+}
+
 // ---- the tree ----------------------------------------------------------------------------------------------------
 
 function pageNode(ctx, c, p) {
   if (p.kind === "list") return { key: keyOf("p", c.id, p.id), label: String(p.label || p.id), icon: "table", expandable: false };
-  // A page this connector does not draw (controlled settings, a kind it does not know): the old admin page.
+  if (p.kind === "controlled") return { key: keyOf("k", c.id, p.id), label: String(p.label || p.id), icon: "shield-check", expandable: false };
+  // A page this connector does not draw (a kind it does not know): the old admin page.
   const url = legacyUrl(c, p.legacy);
   return url ? { key: keyOf("x", c.id, p.id), label: String(p.label || p.id), icon: "external-link", expandable: false, external: url } : null;
 }
@@ -486,6 +795,7 @@ async function connectionChildren(ctx, c) {
       }
     }
   }
+  nodes.push({ key: keyOf("s", c.id), label: tr(ctx, "tree.find"), icon: "search", expandable: false });
   nodes.push({ key: keyOf("views", c.id), label: tr(ctx, "tree.views"), icon: "database", expandable: true });
   const admin = legacyUrl(c, "/");
   if (admin) nodes.push({ key: keyOf("x", c.id, "admin"), label: tr(ctx, "tree.admin"), icon: "external-link", expandable: false, external: admin });
@@ -561,6 +871,69 @@ export default {
       return { output: { type: "text", text: out === undefined ? said : `${said}\n\n${JSON.stringify(out, null, 2)}` }, summary: { message: said }, ephemeral: true };
     });
 
+    // The table on screen, whole, with its filters and sorts, as jabiz exports it (CSV). Kept like any result and
+    // saved from the result area; jabiz's personal information is shown, not kept (it can still be saved to a file).
+    host.actions.handle("export", async (ctx) => {
+      const [kind, conn, a] = partsOf(ctx.node && ctx.node.key);
+      const c = (await connections(ctx)).find((x) => x.id === conn);
+      if (!c || (kind !== "q" && kind !== "p")) throw new Error(tr(ctx, "error.openTable"));
+      const src = await exportSource(ctx, c, kind, a);
+      if (!src || !src.template) throw new Error(tr(ctx, "error.noPage"));
+      const queries = await catalogOf(ctx, c.id, "/api/meta/queries");
+      if (queries.problem) throw new Error(queries.problem);
+      const entry = queries.list.find((q) => q && q.id === src.template);
+      if (!entry) throw new Error(tr(ctx, "error.noTemplate", { id: src.template }));
+      const path = `/api/queries/${encodeURIComponent(src.template)}/export?format=csv`;
+      const d = await call(ctx, c.id, { method: "POST", path, body: exportBody(ctx, entry, src.param, src.params), toFile: true });
+      if (failed(d)) throw new Error(problemText(ctx, d));
+      if (!d.file) throw new Error(tr(ctx, "error.noAnswer"));
+      const title = String(entry.title || src.title);
+      if (personalTemplate(entry)) {
+        // Shown, not kept: read here, and the file goes when this run ends (it was handed to this run).
+        let csv;
+        try {
+          csv = (await ctx.host.files.readText(d.file)).text;
+        } catch (e) {
+          throw new Error(tr(ctx, "export.tooBig"));
+        }
+        const all = parseCsv(csv, MAX_SHOWN + 1);
+        const head = all[0] || [];
+        const rows = all.slice(1, MAX_SHOWN + 1);
+        const said = tr(ctx, "export.shown", { name: title, rows: rows.length });
+        return {
+          output: { type: "table", columns: head.map((h, i) => ({ key: `c${i}`, label: h })), rows, ...(all.length > MAX_SHOWN + 1 ? { truncated: true } : {}) },
+          summary: { rows: rows.length, message: said },
+          ephemeral: true,
+        };
+      }
+      return { output: { type: "table", file: d.file, header: true }, summary: { message: tr(ctx, "export.done", { name: title }) } };
+    });
+
+    // A controlled setting: proposed here, published by another person.
+    host.actions.handle("propose", async (ctx) => {
+      const [kind, conn, key, id] = partsOf(ctx.node && ctx.node.key);
+      if (kind !== "kp" || !key) throw new Error(tr(ctx, "error.openSetting"));
+      const value = String((ctx.params && ctx.params.value) ?? "");
+      const reason = String((ctx.params && ctx.params.reason) || "").trim();
+      const at = String((ctx.params && ctx.params.effectiveTime) || "").trim();
+      if (!reason) throw new Error(tr(ctx, "controlled.reasonNeeded"));
+      const input = { targetEntity: PARAM_ENTITY, values: { paramKey: key, value }, reason, ...(id ? { targetId: id } : {}), ...(at ? { effectiveTime: at } : {}) };
+      const d = await call(ctx, conn, { method: "POST", path: "/api/processes/CONTROL_CHANGE_PROPOSE/latest", body: input, idempotent: true });
+      if (failed(d)) throw new Error(problemText(ctx, d));
+      const said = tr(ctx, "controlled.proposed", { key });
+      return { output: { type: "text", text: said }, summary: { message: said } };
+    });
+    const change = (process, done) => async (ctx) => {
+      const [kind, conn, , changeId] = partsOf(ctx.node && ctx.node.key);
+      if (kind !== "kc" || !changeId) throw new Error(tr(ctx, "error.openChange"));
+      const d = await call(ctx, conn, { method: "POST", path: `/api/processes/${process}/latest`, body: { changeId }, idempotent: true });
+      if (failed(d)) throw new Error(problemText(ctx, d));
+      const said = tr(ctx, done);
+      return { output: { type: "text", text: said }, summary: { message: said } };
+    };
+    host.actions.handle("publish", change("CONTROL_CHANGE_PUBLISH", "controlled.published"));
+    host.actions.handle("withdraw", change("CONTROL_CHANGE_WITHDRAW", "controlled.withdrawn"));
+
     host.trees.handle(TREE, {
       async children(ctx, parent) {
         const all = await connections(ctx);
@@ -583,7 +956,7 @@ export default {
         if (kind === "c") return [key];
         if (kind === "a" || kind === "t") return [root, keyOf("todo", conn), key];
         if (kind === "q") return [root, keyOf("views", conn), key];
-        if (kind === "p") {
+        if (kind === "p" || kind === "k") {
           const desc = await consoleOf(ctx, conn);
           const g = desc.data && !desc.unknown && desc.data.groups.find((x) => x && Array.isArray(x.pages) && x.pages.includes(part));
           return g ? [root, keyOf("g", conn, g.id), key] : [root, key];
@@ -604,7 +977,17 @@ export default {
           const queries = await catalogOf(ctx, c.id, "/api/meta/queries");
           if (queries.problem) return { view: [{ type: "text", id: "problem", text: queries.problem, tone: "danger" }], actions: [] };
           const entry = queries.list.find((q) => q && q.id === a);
-          return { title: String((entry && entry.title) || a), view: await templateTable(ctx, c.id, queries.list, a, { id: "t0", param: "view.q0" }), actions: [] };
+          return { title: String((entry && entry.title) || a), view: await templateTable(ctx, c.id, queries.list, a, { id: "t0", param: "view.q0" }), actions: entry ? ["export"] : [] };
+        }
+        if (kind === "s") return findPageView(ctx, c);
+        if (kind === "o") return objectPage(ctx, c, a, b);
+        if (kind === "kp") return proposePage(ctx, a, c3 || "");
+        if (kind === "k" || kind === "kc") {
+          const desc = await consoleOf(ctx, c.id);
+          if (desc.problem) return { view: [{ type: "text", id: "problem", text: desc.problem, tone: "danger" }], actions: [] };
+          const page = desc.data && !desc.unknown ? findPage(desc.data, a) : null;
+          if (!page || page.kind !== "controlled") return { view: [muted("gone", tr(ctx, "error.noPage"))], actions: [] };
+          return kind === "k" ? controlledPage(ctx, c, page) : changePage(ctx, c, page, b);
         }
         if (kind === "p" || kind === "d") {
           const desc = await consoleOf(ctx, c.id);
@@ -613,7 +996,7 @@ export default {
           const page = findPage(desc.data, a);
           if (!page) return { view: [muted("gone", tr(ctx, "error.noPage"))], actions: [] };
           const view = kind === "p" ? await listPage(ctx, c, desc.data, page) : await detailPage(ctx, c, desc.data, page, b);
-          return { title: kind === "d" ? `${page.label || page.id} ${b}` : String(page.label || page.id), view, actions: [] };
+          return { title: kind === "d" ? `${page.label || page.id} ${b}` : String(page.label || page.id), view, actions: kind === "p" ? ["export"] : [] };
         }
         return { view: [], actions: [] };
       },
@@ -623,6 +1006,14 @@ export default {
           const c = (await connections(ctx)).find((x) => x.id === conn);
           const url = legacyUrl(c, String(ctx.row || ""));
           if (url) await ctx.host.ui.openExternal(url);
+          return undefined;
+        }
+        if (event === "propose") {
+          const [kind] = partsOf(ctx.node && ctx.node.key);
+          const row = parse(String(ctx.row || "")) || {};
+          if (kind !== "k" || !row.k) return undefined;
+          // `kp|conn|setting|its record|its value now`: the form shows the value now and starts from it.
+          await ctx.host.ui.open(target(keyOf("kp", conn, row.k, row.id || "", row.v || "")), { params: { value: row.v || "" } });
           return undefined;
         }
         const m = /^ra(\d)$/.exec(event);

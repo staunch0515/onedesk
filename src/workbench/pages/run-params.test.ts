@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ViewField } from "../protocol";
-import { applyPageParams, runParams, viewParams } from "./run-params";
+import type { ViewField, ViewNode } from "../protocol";
+import { applyPageParams, runParams, tableQueries, viewParams } from "./run-params";
 
 const field = (name: string, envValue?: string): ViewField => ({ name, label: name, kind: "text", param: true, envValue });
 
@@ -11,6 +11,18 @@ describe("runParams", () => {
 
   it("keeps the displayed value for demo pages", () => {
     expect(runParams([field("a", "from-env"), field("b")], {}, false)).toEqual({ a: "from-env", b: "" });
+  });
+});
+
+describe("tableQueries (D566)", () => {
+  it("a run gets what a paged table holds, and no other view state", () => {
+    const view = [
+      { type: "table", id: "t", columns: [], rows: [], queryParam: "view.q0", paging: { offset: 0, limit: 20 } },
+      { type: "table", id: "plain", columns: [], rows: [] },
+    ] as unknown as ViewNode[];
+    const entered = { "view.q0": '{"offset":20,"sorts":[],"filters":[]}', "view.mode": "edit", note: "x" };
+    expect(tableQueries(view, entered)).toEqual({ "view.q0": '{"offset":20,"sorts":[],"filters":[]}' });
+    expect(tableQueries(view, {})).toEqual({});
   });
 });
 

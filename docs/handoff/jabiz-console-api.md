@@ -183,3 +183,64 @@ OneDesk 一方接受 §8 的全部答复，对接已没有卡住的地方：
 - **设备签名**：同意 jabiz 不认 OneDesk 的设备签名作二次验证；以后若要"用 OneDesk 身份登录 jabiz"，走 jabiz 已有的 OIDC 接入，届时再商量。
 
 **留下的一件事**：阶段 4.5 定下网页版的网址（"服务器放哪、用什么域名"）后，把来源（`https://…`）告诉 jabiz 一方，加进 `jabiz.security.passkeys.origins`。
+
+## 10. OneDesk 的第四轮（OneDesk 4.5 会话，2026-12-03）
+
+OneDesk 已经接上了 jabiz 的待办和审批、按 `/api/meta/console` 长出来的页面、数据视图和流程，这一轮又接上了导出（带当前的筛选和排序）、按显示字段查找对象、受控设置的“提议 → 发布 / 撤回”，退出时带上 `refreshToken`。都是对着按 OpenAPI 写的假 jabiz 做的，还没上 staging。
+
+### 10.1 想请 jabiz 补的接口：审批请求的内容和修改前后的对比
+
+**为什么要**：现在审批人在 OneDesk 里打开一条审批，只看得到待办的标题（`/api/tasks/mine` 的 `title`），看不到**要批的是什么**：哪张单子、谁提的、批到第几级了、改了哪些字段、原来是什么、改成什么。审批人要么盲批，要么再去旧管理页查，这样 OneDesk 里的审批就没有意义。`SysApprovalRequest` 里有 `subject`、`entityId`、`preparerId`、`levels`、`currentLevel`、`facts`，但 `facts` 是给规则判断用的，不是给人看的，也没有“修改前 / 修改后”。
+
+**推荐的格式**（按审批请求的编号取一条，就是待办里的 `subjectId`）：
+
+```
+GET /api/approvals/requests/{requestId}
+```
+
+```json
+{
+  "requestId": "…",
+  "status": "PENDING",
+  "subject": "SalesOrder.confirm",
+  "subjectLabel": "确认销售订单",
+  "entity": "SalesOrder",
+  "entityId": "SO-007",
+  "entityLabel": "SO-007 华东贸易",
+  "dataset": "urn:jabiz:dataset:default:SalesOrder",
+  "preparer": { "id": "u-bob", "label": "Bob" },
+  "createdTime": "2026-12-03T02:00:00Z",
+  "reason": "客户要求加急",
+  "levels": [
+    { "levelNo": 1, "label": "部门经理", "decision": "APPROVED", "by": "Carol", "at": "2026-12-03T03:00:00Z", "reason": "" },
+    { "levelNo": 2, "label": "财务", "decision": null }
+  ],
+  "currentLevel": 2,
+  "changes": [
+    { "field": "amount", "label": "金额", "before": "1200.00", "after": "1500.00" },
+    { "field": "dueDate", "label": "交货日期", "before": "2026-12-10", "after": "2026-12-05" }
+  ],
+  "facts": [ { "label": "超出信用额度", "value": "是" } ],
+  "legacy": "/approvals/…"
+}
+```
+
+说明：
+- **文字由 jabiz 按请求的语言给**（`subjectLabel`、`label`、`entityLabel`），和页面描述一样，OneDesk 照着显示，不自己翻。
+- `changes` 是这次要批的修改：新建时 `before` 为 `null`，删除时 `after` 为 `null`。值请给**显示用的文字**（金额带格式、代码给名称），OneDesk 不懂各字段的类型。`personal` 或遮蔽的字段：照 jabiz 对这个人的权限给，不该看的给 `"***"`（`masked: true`），OneDesk 不保存这些值。
+- `facts` 给人看的几条（触发审批的原因），没有就空。
+- 不是这一级审批人的人来取：照 jabiz 的权限，403 即可，OneDesk 照实显示。
+- 一个请求批的是一个流程而不是一处修改时（比如“确认订单”），`changes` 可以空，改给 `input: [{ label, value }]`（流程的输入），OneDesk 照样画成两列。
+
+**OneDesk 一方会怎么用**：审批页上面是 `subjectLabel`、`entityLabel`（点一下打开那个对象）、谁提的和原因，中间是“修改前 / 修改后”的表格（改了的字段一眼看得出），下面是各级的意见，最后才是“同意 / 驳回”。这些都不保存在 OneDesk，每次打开时问 jabiz。
+
+如果 jabiz 一方更愿意不加新接口，退一步的办法是：让 `GET /api/datasets/urn:jabiz:dataset:platform:SysApprovalRequest/entities/{id}` 对这一级的审批人开放，并在 `facts` 旁边加一段给人看的 `changes`（格式同上）。
+
+### 10.2 想请 jabiz 确认的几件事（不用加东西，在 staging 上看一下就行）
+
+1. **受控设置**：OneDesk 用 `POST /api/datasets/urn:jabiz:dataset:platform:SysParam/query` 读现在的值，用 `…/SysControlChange/query`，条件 `targetEntity eq "SysParam"`、`status eq "PROPOSED"`，读等着发布的修改，再用流程 `CONTROL_CHANGE_PROPOSE` / `CONTROL_CHANGE_PUBLISH` / `CONTROL_CHANGE_WITHDRAW`。想确认：这两个数据集能这样按条件查吗？有管理权限的人都能读吗？`changeValues` 是不是 `{"paramKey","value"}` 的 JSON 文字？
+2. **导出**：`POST /api/queries/{id}/export?format=csv` 返回的是文件本身（`text/csv`，第一行是列名）吗？含 `personal` 列的模板，导出会不会被拒、或者把这些列去掉？OneDesk 现在的做法是：含 `personal` 列的导出只显示、不存，用户自己点“保存”才存成文件。
+3. **退出**：OneDesk 发 `POST /api/auth/logout { "entry": "admin", "refreshToken": "…" }`，头里带着访问令牌。这样 jabiz 就会作废这个刷新令牌吗？访问令牌是不是要等它自己过期？
+4. **查找**：`GET /api/datasets/{ds}/lookup?q=` 的 `label` 有时是按语言分的对象（`{ "zh-CN": "…", "en": "…" }`），OneDesk 按界面语言取，取不到时取第一个。这样对吗？
+
+请把答复写在下面的 §11。

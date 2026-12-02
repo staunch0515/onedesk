@@ -218,12 +218,26 @@ export function fillTemplate(value, vars) {
   return value;
 }
 
+// Every text of a (JSON) value with `f` applied.
+function sessionsIn(v, f) {
+  if (typeof v === "string") return f(v);
+  if (Array.isArray(v)) return v.map((x) => sessionsIn(x, f));
+  if (v && typeof v === "object") {
+    const out = {};
+    for (const k of Object.keys(v)) out[k] = sessionsIn(v[k], f);
+    return out;
+  }
+  return v;
+}
+
 // A request the connector describes (`{ method, path, headers?, body? }`) on this connection's address.
 export function connectorRequest(ctx, base, part, name, vars) {
   const url = joinUrl(base, part.path);
   if (url === null) throw fail(ctx, "error.badPath");
   const session = `{{session:${name}}}`;
-  const fill = (v) => fillTemplate(typeof v === "string" ? v.split("{{session}}").join(session) : v, vars || {});
+  // `{{session.<sub>}}`: another value the sign-in answer gave (`capture.also`, e.g. a refresh token).
+  const sessions = (t) => t.split("{{session}}").join(session).replace(/\{\{session\.([A-Za-z0-9_-]{1,32})(\|[a-z0-9]+)?\}\}/g, (_, sub, enc) => `{{session:${name}.${sub}${enc || ""}}}`);
+  const fill = (v) => fillTemplate(sessionsIn(v, sessions), vars || {});
   const out = { method: String(part.method || "GET").toUpperCase(), url };
   if (part.headers && typeof part.headers === "object") {
     out.headers = {};
@@ -306,6 +320,13 @@ async function send(ctx, body, input) {
   let request = buildRequest(ctx, own, input, values);
   if (desc) request = withConnector(ctx, request, desc, body, ctx.resource, baseOf(ctx, body, values), input);
   try {
+    // `toFile` (in a run): the answer goes into a file of this plugin's data folder, handed to the caller (D566).
+    if (input && input.toFile === true) {
+      const { stepUp, idempotent, realAddress, ...plain } = request;
+      const file = `tmp/answer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const r = await ctx.host.transfer.download({ ...plain, to: file, timeoutMs: 600000 });
+      return { status: r.status, statusText: "", headers: r.headers || {}, body: "", file: r.status >= 200 && r.status < 300 ? file : undefined, bytes: r.bytes || 0 };
+    }
     return await ctx.host.network.request(request);
   } catch (err) {
     const reason = err && err.params && err.params.reason ? `/${err.params.reason}` : "";
@@ -428,7 +449,8 @@ export default {
 
     // Called by other plugins on one connection (`ctx.resource`, chosen by the caller), with `actions.call` or
     // through "onedesk.connection/1" (also while a page is drawn):
-    // { method?, path?, query?: {name: value}, headers?: {name: value}, body?: string|object, inline?: boolean, idempotent?: boolean }
+    // { method?, path?, query?: {name: value}, headers?: {name: value}, body?: string|object, inline?: boolean, idempotent?: boolean, toFile?: boolean }
+    // `toFile` (only in a run): the answer is written to a file the caller gets as `output.file` (its own data folder).
     // → the response body as text; with `inline: true` a JSON text { status, statusText, headers, body }. `data` always
     // carries { status, statusText, headers, body, truncated, steppedUp? } — or, when the connection is not signed in
     // (or the person cancelled a verification), { status: 0, error: "noSession" | "stepUpFailed" | "cancelled" | … }.
@@ -445,6 +467,10 @@ export default {
           return { output: { type: "text", text: JSON.stringify(data) }, data, summary: { message: tr(ctx, `signIn.error.${reason === "noSession" ? "noSession" : "other"}`) } };
         }
         throw err;
+      }
+      if (res.file) {
+        const data = { status: res.status, statusText: "", headers: res.headers || {}, body: "", bytes: res.bytes, truncated: false };
+        return { output: { type: "text", file: res.file }, data, summary: { message: tr(ctx, "summary.request", { status: res.status }) } };
       }
       const text = String(res.body || "");
       const data = { status: res.status, statusText: res.statusText || "", headers: res.headers || {}, body: text, truncated: res.truncated === true, ...(res.steppedUp ? { steppedUp: true } : {}) };
@@ -478,6 +504,7 @@ export default {
       const capture = login.capture || {};
       const session = { name, from: capture.from || (login.kind === "oauth" ? "json:/access_token" : "json:/accessToken"), storage: keep };
       if (capture.expiresIn) session.expiresIn = capture.expiresIn;
+      if (capture.also && typeof capture.also === "object") session.also = capture.also;
       if (desc.logout && desc.logout.path !== undefined) session.logout = connectorRequest(ctx, base, desc.logout, name, {});
       if (login.kind === "oauth") {
         const abs = (p) => (/^https:\/\//i.test(String(p || "")) ? String(p) : joinUrl(base, p));

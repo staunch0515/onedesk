@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Banner, Button, CodeEditor, Dialog, DropdownMenu, FieldStrip, FlowText, FormField, IconButton, Input, MultiSelect, Pane, Select, StripField, Switch, Text, Textarea, useToast, type ActionBarItem, type FlowPiece, RowsEditor, type RowsEditorRow } from "../../design";
 import { useI18n } from "../i18n";
 import type { ActionDecl, PageApply, PageDescriptor, RunStatus, ViewField, ViewNode } from "../protocol";
-import { applyPageParams, runParams, viewParams } from "./run-params";
+import { applyPageParams, runParams, tableQueries, viewParams } from "./run-params";
 import { useRunEndRefresh } from "./run-refresh";
 import { useQuery, useUi, useWorkbench } from "../state/context";
 import { mergeDraft, type MergeState } from "../state/merge";
@@ -317,7 +317,8 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
   const paramFields = [...descriptor.view.flatMap((n) => (n.type === "form" || n.type === "flow" ? n.fields.filter((f) => f.param) : [])), ...chatField];
   const kernelPage = client.demo !== undefined && !client.demo.target(tab.target);
   // Page parameters (D358) go along with every resolve; they live in the tab, so changing one never marks the page unsaved.
-  // The page's own render and events also get its view state (D467); a run gets only the parameter fields.
+  // The page's own render and events also get its view state (D467); a run gets the parameter fields and what a paged
+  // table holds (D566).
   const pageParams = (entered: Record<string, string>) => ({ ...viewParams(entered), ...runParams(paramFields, entered, kernelPage) });
   const paramsKey = JSON.stringify(pageParams(tab.params));
   useEffect(() => {
@@ -400,7 +401,7 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
       }
       if (action.role === "run" || action.role === "save-run") {
         const fresh = store.get().tabs.find((x) => x.id === tab.id) ?? now.tab;
-        const params = runParams(paramFields, fresh.params, kernelPage);
+        const params = { ...tableQueries(now.descriptor.view, fresh.params), ...runParams(paramFields, fresh.params, kernelPage) };
         const runId = await client.run.start({
           action: action.action ?? (action.role === "save-run" ? "run" : action.id),
           resourceId: fresh.target.startsWith("resource:") ? fresh.target.slice(9) : undefined,
