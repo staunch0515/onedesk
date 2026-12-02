@@ -11,3 +11,6 @@ playwright-report/
 target/
 src-tauri/binaries/
 ._*
+
+# Apps and instructions prepared for the user to try (not checked in; builds do not touch it).
+trial/
