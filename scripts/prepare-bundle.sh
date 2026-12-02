@@ -4,16 +4,30 @@
 #   - the worker as a sidecar: src-tauri/binaries/onedesk-worker-<target triple>  (externalBin)
 #   - the built-in plugins as resources: target/bundle-inputs/plugins/<id>/…       (no tests, no _testing)
 # Usage: scripts/prepare-bundle.sh [release|debug]   (default release). Run from anywhere.
+# ONEDESK_BUNDLE_TARGET=universal-apple-darwin (set by `scripts/build-app.sh --universal`): the sidecars are built for
+# Apple silicon and Intel and joined with lipo, so one app runs on both.
 set -eu
 cd "$(dirname "$0")/.."
 profile="${1:-release}"
 # CARGO_TARGET_DIR (a shared target folder) wins over ./target; everything below is relative to it.
 tgt="${CARGO_TARGET_DIR:-target}"
 triple="$(rustc -vV | sed -n 's/^host: //p')"
-if [ "$profile" = release ]; then cargo build --release -p onedesk-worker -p onedesk-mcp; else cargo build -p onedesk-worker -p onedesk-mcp; fi
+flag=""
+[ "$profile" = release ] && flag="--release"
 mkdir -p src-tauri/binaries
-cp "$tgt/$profile/onedesk-worker" "src-tauri/binaries/onedesk-worker-$triple"
-cp "$tgt/$profile/onedesk-mcp" "src-tauri/binaries/onedesk-mcp-$triple"
+if [ "${ONEDESK_BUNDLE_TARGET:-}" = universal-apple-darwin ]; then
+  triple=universal-apple-darwin
+  for t in aarch64-apple-darwin x86_64-apple-darwin; do
+    cargo build $flag --target "$t" -p onedesk-worker -p onedesk-mcp
+  done
+  for b in onedesk-worker onedesk-mcp; do
+    lipo -create -output "src-tauri/binaries/$b-$triple" "$tgt/aarch64-apple-darwin/$profile/$b" "$tgt/x86_64-apple-darwin/$profile/$b"
+  done
+else
+  cargo build $flag -p onedesk-worker -p onedesk-mcp
+  cp "$tgt/$profile/onedesk-worker" "src-tauri/binaries/onedesk-worker-$triple"
+  cp "$tgt/$profile/onedesk-mcp" "src-tauri/binaries/onedesk-mcp-$triple"
+fi
 rm -rf "$tgt/bundle-inputs/plugins"
 mkdir -p "$tgt/bundle-inputs/plugins"
 for dir in plugins/*/; do

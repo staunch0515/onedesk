@@ -350,12 +350,15 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
         *cx.journal.borrow_mut() = Default::default();
         return Ok(());
     }
-    let mut skip = std::collections::BTreeSet::new();
     // Rows that keep some registers from another snapshot loaded before (joining).
     let mut mixed = std::collections::BTreeSet::new();
+    // Rows standing in another unit that this copy has already: not skipped — the unit's entries the snapshot holds
+    // may have changed them (a move of the root made at the same time as one in the other unit, §25.12 item 18) —
+    // but merged register by register below.
+    let mut present_elsewhere = std::collections::BTreeSet::new();
     for id in &snap.elsewhere {
         if c.query_row("SELECT 1 FROM resources WHERE id = ?1", [id], |_| Ok(())).optional().map_err(db)?.is_some() {
-            skip.insert(id.clone());
+            present_elsewhere.insert(id.clone());
         }
     }
     if !joining {
@@ -397,7 +400,7 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
     }
     // A row this copy has in another unit was moved between units: by this unit's entries (the snapshot holds the
     // move) or by the other's (this copy took it, the snapshot's copy had not). Register by register, like joining.
-    let mut other_unit = std::collections::BTreeSet::new();
+    let mut other_unit = present_elsewhere;
     if !joining {
         for r in &snap.rows {
             let here: Option<Option<String>> = c.query_row("SELECT unit FROM resources WHERE id = ?1", [&r.id], |x| x.get(0)).optional().map_err(db)?;
@@ -443,13 +446,17 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
                     mixed.insert(row.id.clone());
                 } else {
                     heads.extend(theirs.iter().filter(|h| &h.1 == f).cloned());
+                    // As new on both: each may hold a head made at the same time that the other had not seen yet.
+                    if newest(&here, f) == newest(&theirs, f) {
+                        let known: Vec<String> = theirs.iter().filter(|h| &h.1 == f).map(|h| h.2.clone()).collect();
+                        heads.extend(here.iter().filter(|h| &h.1 == f && h.2 != "0" && !known.contains(&h.2)).cloned());
+                    }
                 }
             }
             snap.heads.retain(|h| h.0 != row.id);
             snap.heads.extend(heads);
         }
     }
-    let snap = Snapshot { rows: snap.rows.into_iter().filter(|r| !skip.contains(&r.id)).collect(), heads: snap.heads.into_iter().filter(|h| !skip.contains(&h.0)).collect(), replaced: snap.replaced.into_iter().filter(|h| !skip.contains(&h.0)).collect(), ..snap };
     let mut old: Vec<String> = snap.rows.iter().map(|r| r.id.clone()).collect();
     old.extend(snap.purged.iter().map(|(id, _)| id.clone()));
     for id in &old {

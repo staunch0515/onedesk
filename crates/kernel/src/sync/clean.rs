@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use onedesk_formats::boxfile;
+use onedesk_formats::identity::compact;
 use rusqlite::types::Value as V;
 use rusqlite::OptionalExtension;
 use serde_json::Value;
@@ -45,11 +46,29 @@ impl Inner {
         Ok(v)
     }
 
+    /// Whether a device of the owner that counts (not revoked, made within `away_days`) has not shown itself in the box
+    /// yet — on a cloud drive its files may come late (§10.1: the known devices are the identity card's). Nothing of
+    /// anyone's is cleaned until it has.
+    fn unseen_device(&self, away_days: i64) -> KResult<bool> {
+        let Some(p) = self.person() else { return Ok(false) };
+        let me = self.sealer(None, "sync")?.device_id;
+        let seen: Vec<String> = self.read(|c| c.prepare("SELECT device FROM peers")?.query_map([], |r| r.get(0))?.collect())?;
+        let seen: std::collections::BTreeSet<String> = seen.iter().map(|d| compact(d)).collect();
+        let cut = now_ms() - away_days * DAY_MS;
+        Ok(p.devices.values().any(|(d, _)| {
+            p.revoked_at("device", &d.device).is_none() && compact(&d.device) != compact(&me) && !seen.contains(&compact(&d.device)) && d.issued.max(d.since) >= cut
+        }))
+    }
+
     /// How far every known copy has every writer of `unit`: the smallest, per writer.
-    fn everyone_has(&self, unit: &str, me: &str) -> KResult<BTreeMap<String, i64>> {
+    fn everyone_has(&self, unit: &str, me: &str, unseen: bool) -> KResult<BTreeMap<String, i64>> {
         let known = self.known_writers(me)?;
         let mine = self.vector_of(unit)?;
         let mut out = mine.clone();
+        if unseen {
+            out.values_mut().for_each(|n| *n = 0);
+            return Ok(out);
+        }
         for k in known.iter().filter(|k| k.as_str() != me) {
             let theirs: BTreeMap<String, i64> =
                 self.read(|c| c.prepare("SELECT of_writer, upto FROM peer_seen WHERE writer = ?1 AND unit = ?2")?.query_map([k, unit], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
@@ -75,6 +94,7 @@ impl Inner {
         .await?;
         let units: Vec<String> = self.read(|c| c.prepare("SELECT unit FROM unit_sync")?.query_map([], |r| r.get(0))?.collect())?;
         let (mut snaps, mut removed, mut cleaned) = (0, 0, 0);
+        let unseen = self.unseen_device(away_days)?;
         // The newest snapshot of each unit in the box and how far it goes (its writer says so in its `seen`, or it is
         // ours): every copy's `seen` (and the snapshot it knows of) is read again, and this copy's written. One unit
         // due is enough for a whole set (§9.2, §25.12 item 15).
@@ -94,7 +114,7 @@ impl Inner {
         }
         for unit in units {
             let Some((_, vector)) = self.snapshot_vector(store, &unit).await? else { continue };
-            let everyone = self.everyone_has(&unit, me)?;
+            let everyone = self.everyone_has(&unit, me, unseen)?;
             // Segments every known copy has taken and a snapshot covers.
             let away: Vec<String> = self.read(|c| c.prepare("SELECT writer FROM peers WHERE away = 1 OR cutoff IS NOT NULL")?.query_map([], |r| r.get(0))?.collect())?;
             for name in store.list(&format!("{unit}/log/")).await? {
