@@ -591,8 +591,9 @@ export default {
 插件拿到的资源还带 `externalKey` 和 `missing`。
 
 **`host.letters`**（D487 §35，K19；要 `requires.resources`）：
-- `write(root, { pages, to, subject, comment, due, tasks, rootKind, path })` → `{ path, letter }`：把自己类型的 `root` 和附上的 `pages`（各带它下面的子树）写成签了名的来件（`.odletter`）到授权的文件夹（要 `requires.files`），收件人 `to` 是联系人的编号或指纹（空 = 谁都可以收）；`root` 若是收到的来件，则 `{ reply: { pages: [{ page, task, data, summary }], response }, path }` 写回件。只在用户的操作里；工作区没有身份时 `invalid/noIdentity`。写明收件人的来件和所有回件加密给对方和自己的设备（阶段 6，D571）；这里没有对方的身份卡时 `invalid/noCard`（`params.name` 是谁）。
+- `write(root, { pages, to, subject, comment, due, tasks, rootKind, route })` → `{ path, letter }`：把自己类型的 `root` 和附上的 `pages`（各带它下面的子树）写成签了名的来件（`.odletter`）。`route` 是寄到哪：`{ file: 路径 }` 写到授权的文件夹（要 `requires.files`；旧写法 `path` 也行），`{ post: 信箱编号 }` 放进那个信箱（阶段 6，D572；要写了收件人，否则 `invalid/noRecipient`；这时 `path` 是 `post:<信箱编号>`）。收件人 `to` 是联系人的编号或指纹（空 = 谁都可以收）；`root` 若是收到的来件，则 `{ reply: { pages: [{ page, task, data, summary }], response }, route }` 写回件。只在用户的操作里；工作区没有身份时 `invalid/noIdentity`。写明收件人的来件和所有回件加密给对方和自己的设备（阶段 6，D571）；这里没有对方的身份卡时 `invalid/noCard`（`params.name` 是谁）。
 - `info(id)` → 一份来件或发件（按它的资源或它下面的任何资源找）：方向、对方（签名者）、收件人、事由、附言、期限、要做的事、页的对照；发件还有收到的回件。
+- `mailboxes()` → 这个工作区用上了的信箱：`[{ id, name }]`（阶段 6，D572）。寄的时候给用户选“经由”哪个。
 - `contacts()` → 通讯录：`[{ id, name, fingerprint, checked, canEncrypt }]`；`canEncrypt`：这里有他的身份卡，能给他寄加密的来件（D571）。
 - 类型的清单字段 `letters: true`：这种资源收信（收下的来件放在它下面）。
 - 事件：`letter.received` `{ letter, parent }`（给收信那种类型的插件）、`letter.replied` `{ letter, from, response }`（给发件那种类型的插件）、`letter.reply` `{ letter, page, task, data, summary, from }`（给那一页的插件：回件里交回给它的东西）。
@@ -774,6 +775,7 @@ export function tr(ctx, key, vars) {
   - `about()` → `data: { kind, everyHint, note? }`。
   - `from`、`to` 是插件自己数据文件夹里的相对路径（内核放好或取走，调用完就删）：内容不经沙箱，用 `host.files.copy` 或 `host.transfer` 搬。
   - 同步箱资源是同步的（每台电脑一样）；**只属于这台电脑的东西不放在它的正文里**（文件夹的路径是授权文件夹，口令是密钥）。
+  - **信箱**（阶段 6，D572）：同一个插件可以再提供一种“信箱”类型，在 `implements["onedesk.store/1"].kinds` 里列上它（`kind` 仍是同步箱那一种）；内核的 `post` 模块以信箱资源为锚点调用同样六个动作（`replace` 只用于自己的 `cards/`、`took/`）。信箱资源的正文里要有 `receiveOn`（在哪台电脑上收，缺省空字符串，内核填）和 `every`（多久看一次，秒）、`auto`（是否按时看）。参考 `org.onedesk.box.folder` 的 `mailbox.js`。
 
 ---
 

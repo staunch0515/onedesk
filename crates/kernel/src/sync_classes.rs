@@ -47,6 +47,8 @@ pub const TABLES: &[(&str, Class, &str)] = &[
     ("unit_sync", Class::Local, "each unit's sync state and self-check here (stage 5 §12)"),
     ("snapshot_rows", Class::Local, "rows taken from a snapshot, until every entry it already held has come (stage 5 §25.12)"),
     ("snapshot_cover", Class::Local, "how far each loaded snapshot had the other units (stage 5 §25.12)"),
+    ("post_sent", Class::Local, "letters sent from this device through a mailbox, until taken (stage 6 §6.7)"),
+    ("post_seen", Class::Local, "files of this person's mailbox slot handled on this device (stage 6 §6.7)"),
     ("writers", Class::Derived, "from the aux writer records"),
     ("pending_loosen", Class::Local, "a rule another copy lifted, until this user answers (§12.10)"),
     ("overridden", Class::Local, "a value that is not text which lost to a later write, for the history (§18.1)"),
@@ -90,7 +92,7 @@ pub fn class(table: &str) -> Option<Class> {
 /// Stage 5 §20.1: whether `sql` writes only the sync module's local tables (`Command::SyncLocal`).
 pub fn sync_local_statement(sql: &str) -> bool {
     let s = sql.trim_start().to_ascii_lowercase();
-    let tables = ["unit_keys", "peers", "peer_seen", "unit_sync", "handoffs"];
+    let tables = ["unit_keys", "peers", "peer_seen", "unit_sync", "handoffs", "post_sent", "post_seen"];
     // A copy that has just taken the box's workspace id forgets what it wrote under its own (stage 5 §11.2).
     if ["delete from journal ", "delete from journal_seen ", "delete from aux_log "].iter().any(|p| s.starts_with(p)) {
         return true;

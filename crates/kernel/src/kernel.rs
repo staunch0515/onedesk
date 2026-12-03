@@ -202,6 +202,9 @@ pub(crate) struct Inner {
     /// Stage 5 §7.1: one round with the sync box at a time, and how the last one went.
     #[cfg(feature = "sync")]
     pub sync_state: crate::sync::auto::SyncState,
+    /// Stage 6 §6.4: one round with a mailbox at a time, and how each one's last went.
+    #[cfg(feature = "post")]
+    pub post_state: crate::post::round::PostState,
     pub secret_cache: Mutex<HashMap<String, String>>,
     pub rules: crate::pipeline::SharedRules,
     /// Round 6: external programs running for this kernel.
@@ -322,6 +325,8 @@ impl Kernel {
             held_files: Default::default(),
             #[cfg(feature = "sync")]
             sync_state: Default::default(),
+            #[cfg(feature = "post")]
+            post_state: Default::default(),
             secret_cache: Default::default(),
             rules,
             procs: Arc::new(crate::process::Procs::new(&ws_dir)),
@@ -409,6 +414,9 @@ impl Kernel {
             // Stage 5 §7.1: rounds with the sync box by themselves (when there is one and it says so).
             #[cfg(feature = "sync")]
             rt.spawn(crate::sync::auto::run(Arc::downgrade(&inner)));
+            // Stage 6 §6.4: rounds with the mailboxes by themselves.
+            #[cfg(feature = "post")]
+            rt.spawn(crate::post::round::run(Arc::downgrade(&inner)));
         }
         Ok(Kernel { inner })
     }
@@ -664,6 +672,30 @@ impl Kernel {
     #[cfg(feature = "sync")]
     pub async fn sync_join(&self, store: &dyn crate::sync::BoxStore) -> KResult<Value> {
         self.inner.sync_join(store).await
+    }
+
+    /// Stage 6 §6.3: makes the place `store` the mailbox resource `mailbox` stands for (tests hand a folder of their own).
+    #[cfg(feature = "post")]
+    pub async fn post_setup(&self, store: &dyn crate::sync::BoxStore, mailbox: &str) -> KResult<()> {
+        self.inner.post_setup(store, mailbox).await
+    }
+
+    /// Stage 6 §6.4: one round with a mailbox.
+    #[cfg(feature = "post")]
+    pub async fn post_round(&self, store: &dyn crate::sync::BoxStore, mailbox: &str) -> KResult<Value> {
+        Ok(self.inner.post_round(store, mailbox).await?.json())
+    }
+
+    /// Stage 6 §6.5: the cards in a mailbox of people not in the contacts.
+    #[cfg(feature = "post")]
+    pub async fn post_cards(&self, store: &dyn crate::sync::BoxStore) -> KResult<Value> {
+        serde_json::to_value(self.inner.post_new_cards(store).await?).map_err(crate::util::internal)
+    }
+
+    /// Stage 6 §6.5: one of them into the contacts.
+    #[cfg(feature = "post")]
+    pub async fn post_add_card(&self, store: &dyn crate::sync::BoxStore, fingerprint: &str, checked: bool) -> KResult<Value> {
+        serde_json::to_value(self.inner.post_take_card(store, fingerprint, checked).await?).map_err(crate::util::internal)
     }
 
     /// Stage 4 §21.2: the digest of every unit.
@@ -946,6 +978,10 @@ impl Inner {
                 #[cfg(feature = "sync")]
                 if onedesk_protocol::method_s5::ALL.contains(&m) {
                     return self.handle_s5(m, params).await;
+                }
+                #[cfg(feature = "post")]
+                if onedesk_protocol::method_s6::ALL.contains(&m) {
+                    return self.handle_post(m, params).await;
                 }
                 if crate::proposals::METHODS.contains(&m) {
                     return self.handle_proposals(m, params).await;

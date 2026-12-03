@@ -16,7 +16,7 @@ const NOW = Date.now();
 type Res = { id: string; kind: string; name: string; parentId: string | null; body: Record<string, any>; createdAt: number; stamps?: any[] };
 
 /** A workspace, what the kernel knows of letters, and pages whose roles answer `onedesk.letter/1`. */
-function world(spec: Array<[string, string, string, string | null, Record<string, any>?]>, letters: Record<string, any> = {}, roles: Record<string, any> = {}) {
+function world(spec: Array<[string, string, string, string | null, Record<string, any>?]>, letters: Record<string, any> = {}, roles: Record<string, any> = {}, boxes: Array<{ id: string; name: string }> = []) {
   const res = new Map<string, Res>();
   let clock = 0;
   for (const [id, kind, name, parent, body] of spec) res.set(id, { id, kind, name, parentId: parent, body: body ?? {}, createdAt: ++clock });
@@ -50,8 +50,11 @@ function world(spec: Array<[string, string, string, string | null, Record<string
       },
       async write(root: string, o: any) {
         written.push({ root, ...o });
-        files.add(o.path);
-        return { path: o.path, letter: "L1" };
+        if (o.route.file) files.add(o.route.file);
+        return { path: o.route.file ?? `post:${o.route.post}`, letter: "L1" };
+      },
+      async mailboxes() {
+        return boxes;
       },
     },
     interfaces: {
@@ -110,7 +113,7 @@ describe("a letter to send", () => {
     expect(v2.view[0].fields.find((f: any) => f.name === "pages").columns[1].options.map((o: any) => o.value)).toEqual(["answer", "sign", "read"]);
     const r = await actions.send(w2.ctx("s"), {});
     expect(r.output.text).toContain("/out/第一次作业.odletter");
-    expect(w2.written[0]).toMatchObject({ root: "s", pages: ["p1", "p2"], to: ["c1"], subject: "第一次作业", due: "2026-12-01", rootKind: "letter", path: "/out/第一次作业.odletter" });
+    expect(w2.written[0]).toMatchObject({ root: "s", pages: ["p1", "p2"], to: ["c1"], subject: "第一次作业", due: "2026-12-01", rootKind: "letter", route: { file: "/out/第一次作业.odletter" } });
     // A page without a task chosen gets the first it offers.
     expect(w2.written[0].tasks).toEqual([{ page: "p1", task: "answer", label: "作答" }, { page: "p2", task: "sign", label: "审签" }]);
     expect(w2.res.get("s")!.body.sentAt).toBeGreaterThan(0);
@@ -173,9 +176,51 @@ describe("a letter received", () => {
   it("the reply carries what each page's role gives back and the response; what is not done stays out", async () => {
     const w = world([["l", k("letter"), "第一次作业", "in", { "response.agree": "agree", "response.comment": "按时", "response.read": true }]], info, roles);
     const r = await registry(plugin).actions.reply(w.ctx("l"), {});
-    expect(w.written[0]).toMatchObject({ root: "l", path: "/out/第一次作业-回件.odletter", reply: { pages: [{ page: "p1", task: "answer", data: { score: 8 }, summary: "8/10" }], response: { read: true, agree: "agree", comment: "按时" } } });
+    expect(w.written[0]).toMatchObject({ root: "l", route: { file: "/out/第一次作业-回件.odletter" }, reply: { pages: [{ page: "p1", task: "answer", data: { score: 8 }, summary: "8/10" }], response: { read: true, agree: "agree", comment: "按时" } } });
     expect(r.output.text).toContain(ZH["letter.notDone"].replace("{what}", "审签"));
     expect(w.res.get("l")!.body.repliedAt).toBeGreaterThan(0);
+  });
+});
+
+describe("through a mailbox (stage 6 §6.3)", () => {
+  const boxes = [{ id: "m1", name: "和王老师" }, { id: "m2", name: "和科室" }];
+  // A fresh body each time: sending marks it sent.
+  const fresh = () => ({ subject: "第一次作业", to: [{ who: "c1" }], pages: [{ page: "p1" }] });
+  it("a letter for someone goes through the first mailbox, or the one chosen; a file when asked, or when it is for anyone", async () => {
+    const { pages, actions } = registry(plugin);
+    const w = world([["s", k("sent"), "作业一", null, fresh()]], {}, roles, boxes);
+    const v = await pages.sent.render(w.ctx("s"));
+    checkView(v.view);
+    const via = v.view[0].fields.find((f: any) => f.name === "via");
+    expect(via.options.map((o: any) => o.value)).toEqual(["m1", "m2", "file"]);
+    expect(v.view.find((n: any) => n.id === "hint").text).toBe(ZH["sent.hintMailbox"].replace("{name}", "和王老师"));
+    const r = await actions.send(w.ctx("s"), {});
+    expect(w.written[0].route).toEqual({ post: "m1" });
+    expect(r.output.text).toBe(ZH["sent.posted"].replace("{name}", "和王老师"));
+    expect(w.res.get("s")!.body.file).toBe(ZH["via.mailbox"].replace("{name}", "和王老师"));
+
+    const w2 = world([["s", k("sent"), "作业一", null, { ...fresh(), via: "m2" }]], {}, roles, boxes);
+    await actions.send(w2.ctx("s"), {});
+    expect(w2.written[0].route).toEqual({ post: "m2" });
+    const w3 = world([["s", k("sent"), "作业一", null, { ...fresh(), via: "file" }]], {}, roles, boxes);
+    await actions.send(w3.ctx("s"), {});
+    expect(w3.written[0].route).toEqual({ file: "/out/第一次作业.odletter" });
+    const w4 = world([["s", k("sent"), "作业一", null, { ...fresh(), to: [] }]], {}, roles, boxes);
+    await actions.send(w4.ctx("s"), {});
+    expect(w4.written[0].route).toEqual({ file: "/out/第一次作业.odletter" });
+  });
+  it("without a mailbox there is no choice; the reply goes back through one when there is", async () => {
+    const { pages, actions } = registry(plugin);
+    const w = world([["s", k("sent"), "作业一", null, fresh()]], {}, roles);
+    expect((await pages.sent.render(w.ctx("s"))).view[0].fields.find((f: any) => f.name === "via")).toBeUndefined();
+    const info = { l: { dir: "in", subject: "第一次作业", at: NOW, from: { name: "张老师", fingerprint: "F", known: "checked" }, tasks: [{ page: "p1", task: "answer", label: "作答" }] } };
+    const wl = world([["l", k("letter"), "第一次作业", "in", {}]], info, roles, boxes);
+    const v = await pages.letter.render(wl.ctx("l"));
+    checkView(v.view);
+    expect(v.view.find((n: any) => n.id === "response").fields.map((f: any) => f.name)).toContain("via");
+    const r = await actions.reply(wl.ctx("l"), {});
+    expect(wl.written[0].route).toEqual({ post: "m1" });
+    expect(r.output.text).toContain(ZH["letter.posted"].replace("{name}", "和王老师"));
   });
 });
 

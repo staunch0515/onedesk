@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 // @ts-ignore plain JS module, no types
 import plugin, { pickFolder, safeName } from "./main.js";
 import { RENDER_KEYS, checkActionResult, checkView, onlyKeys, registry, t } from "../_testing/view-check";
+
+const manifest = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
 
 // A folder tree in memory, with the host's file calls on it (paths are absolute; `own:` is the plugin's own folder).
 function fakeFiles(roots: string[] = ["/Box"]) {
@@ -63,7 +66,7 @@ describe("folder sync box", () => {
   it("implements the store actions, choose and its page", () => {
     const r = registry(plugin);
     expect(Object.keys(r.actions).sort()).toEqual(["about", "choose", "list", "read", "remove", "replace", "write"]);
-    expect(Object.keys(r.pages)).toEqual(["box"]);
+    expect(Object.keys(r.pages).sort()).toEqual(["box", "mailbox"]);
   });
 
   it("writes a new file whole, never over one that is there, and lists and reads it back", async () => {
@@ -120,5 +123,14 @@ describe("folder sync box", () => {
     expect(form.fields[0].options).toEqual([{ value: "/Users/me/iCloud/OneDesk", label: "/Users/me/iCloud/OneDesk" }]);
     const none = await registry(plugin).pages.box.render(ctxOf(fakeFiles([]).host));
     expect(none.view[0].id).toBe("none");
+  });
+
+  it("a mailbox (stage 6 §6.3): the same folder kept the same way, its own page without the sync box's settings", async () => {
+    const { host } = fakeFiles(["/Users/me/Shared/Mailbox"]);
+    const out = await registry(plugin).pages.mailbox.render(ctxOf(host));
+    expect(checkView(out.view)).toEqual([]);
+    const form = out.view.find((v: any) => v.type === "form");
+    expect(form.fields.map((f: any) => f.name)).toEqual(["folder", "auto", "every"]);
+    expect(manifest.implements["onedesk.store/1"]).toMatchObject({ kind: "box", kinds: ["mailbox"] });
   });
 });

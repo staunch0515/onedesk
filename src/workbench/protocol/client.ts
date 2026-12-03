@@ -1,4 +1,4 @@
-import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams, SyncStatus, SyncJoinResult } from "./generated";
+import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams, SyncStatus, SyncJoinResult, PostStatus, PostCard } from "./generated";
 import type {
   AssistProvider,
   EmbedActResult,
@@ -402,6 +402,19 @@ export interface ProtocolClient {
     pairPoll?(kind: string): Promise<{ joined: boolean }>;
     /** Logs in with the recovery code and puts the person's card into the box. */
     pairRecover?(kind: string, code: string, deviceName: string): Promise<void>;
+  };
+
+  /** Stage 6 §6.3–§6.5: mailboxes shared with other people (topic `post:status`); absent in the demo. */
+  post?: {
+    status(): Promise<PostStatus>;
+    /** Starts using the mailbox; `receiveOn` moves taking the letters to that device of the person. */
+    setup(id: string, receiveOn?: string): Promise<void>;
+    /** A look at the mailbox now. */
+    now(id: string): Promise<void>;
+    /** Cards in the mailbox of people not yet among the contacts. */
+    cards(id: string): Promise<PostCard[]>;
+    /** Adds that person to the contacts; `checked` when the user compared the fingerprint with them. */
+    addCard(id: string, fingerprint: string, checked: boolean): Promise<void>;
   };
 
   /** D487 §29 (K16): proposals of changes (from AI clients, plugins, the user); absent in the demo. */

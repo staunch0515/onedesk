@@ -7,6 +7,8 @@
 // there already is left alone. Names this plugin did not write (a cloud drive's conflict copies, `._` files, iCloud
 // placeholders) are left out of listings by the kernel; here only the temporary files are.
 
+import { renderMailbox } from "./mailbox.js";
+
 const PAGE = 500;
 
 export function tr(ctx, key, vars) {
@@ -148,6 +150,8 @@ export default {
       await ctx.host.files.addRoot();
       return { summary: { message: tr(ctx, "summary.choose") } };
     });
+    // Stage 6 §6.3: the mailbox kind, kept by the same actions; its own page.
+    host.pages.handle("mailbox", { render: renderMailbox });
     host.pages.handle("box", {
       async render(ctx) {
         const ro = ctx.run ? { readOnly: true } : {};

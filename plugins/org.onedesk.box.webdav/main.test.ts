@@ -57,7 +57,7 @@ describe("web address sync box", () => {
   it("implements the store actions and its page", () => {
     const r = registry(plugin);
     expect(Object.keys(r.actions).sort()).toEqual(["about", "list", "read", "remove", "replace", "write"]);
-    expect(Object.keys(r.pages)).toEqual(["box"]);
+    expect(Object.keys(r.pages).sort()).toEqual(["box", "mailbox"]);
   });
 
   it("writes a new file once (If-None-Match), making its folders, and lists and reads it back", async () => {

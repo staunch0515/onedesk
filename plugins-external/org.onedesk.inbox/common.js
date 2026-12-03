@@ -79,6 +79,30 @@ export async function folderOf(ctx) {
   return null;
 }
 
+/** The mailboxes set up in this workspace (stage 6 §6.3): `[{ id, name }]`; none on hosts without them. */
+export async function mailboxesOf(ctx) {
+  try {
+    const m = await ctx.host.letters.mailboxes();
+    return Array.isArray(m) ? m : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The mailbox a letter goes through: the one chosen, else the first; `null` = written as a file ("file", or none set up). */
+export function mailboxFor(via, boxes) {
+  if (via === "file") return null;
+  return boxes.find((b) => b.id === via) || boxes[0] || null;
+}
+
+/** "Send through": each mailbox, or a file to hand over; absent while there is no mailbox. */
+export function viaField(ctx, boxes, bind) {
+  if (boxes.length === 0) return null;
+  const options = boxes.map((b) => ({ value: b.id, label: say(ctx, "via.mailbox", { name: str(b.name) }) }));
+  options.push({ value: "file", label: say(ctx, "via.file") });
+  return { name: "via", label: say(ctx, "field.via"), kind: "enum", bind, options };
+}
+
 const BAD_NAME = /[\\/:*?"<>|\u0000-\u001f]/g;
 export const safeName = (n) => str(n).replace(BAD_NAME, "-").trim() || "letter";
 

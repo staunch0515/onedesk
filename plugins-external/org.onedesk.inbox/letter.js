@@ -2,7 +2,7 @@
 // pages attached (read only) and what is asked of each, with whether it is done (each page's role says); a general
 // response (read, agree or not, a comment); "Reply…" writes the signed reply file with what each page's role gives back.
 
-import { bodyNow, day, failed, folderOf, freePath, overdue, replyOf, safeName, say, str, todoOf, whoText } from "./common.js";
+import { bodyNow, day, failed, folderOf, freePath, mailboxesOf, mailboxFor, overdue, replyOf, safeName, say, str, todoOf, viaField, whoText } from "./common.js";
 
 export async function renderLetter(ctx) {
   const res = ctx.resource || {};
@@ -44,6 +44,8 @@ export async function renderLetter(ctx) {
       { name: "comment", label: say(ctx, "field.comment"), kind: "longtext", bind: "body.response.comment" },
     ],
   });
+  const via = viaField(ctx, await mailboxesOf(ctx), "body.via");
+  if (via) view[view.length - 1].fields.push(via);
   return { view };
 }
 
@@ -61,18 +63,24 @@ export async function replyAction(ctx) {
     else missing.push(str(t.label || t.task));
   }
   const response = { read: b["response.read"] === true || (b.response && b.response.read === true), agree: str(b["response.agree"] ?? (b.response && b.response.agree)), comment: str(b["response.comment"] ?? (b.response && b.response.comment)) };
-  const folder = await folderOf(ctx);
-  if (!folder) return failed(ctx, "sent.pickFolder");
-  const path = await freePath(ctx, folder, `${safeName(info.subject)}-${say(ctx, "letter.replyName")}`, ".odletter");
+  // Back through a mailbox when one is set up (stage 6 §6.3); else a file to hand back.
+  const box = mailboxFor(str(b.via), await mailboxesOf(ctx));
+  let route;
+  if (box) route = { post: box.id };
+  else {
+    const folder = await folderOf(ctx);
+    if (!folder) return failed(ctx, "sent.pickFolder");
+    route = { file: await freePath(ctx, folder, `${safeName(info.subject)}-${say(ctx, "letter.replyName")}`, ".odletter") };
+  }
   let w;
   try {
-    w = await ctx.host.letters.write(res.id, { reply: { pages, response }, path });
+    w = await ctx.host.letters.write(res.id, { reply: { pages, response }, route });
   } catch (e) {
     if (e && e.params && e.params.reason === "noCard") return failed(ctx, "sent.noCard", { name: e.params.name || "" });
     throw e;
   }
   await ctx.host.resources.update(res.id, { "body.repliedAt": Date.now() });
-  const lines = [say(ctx, "letter.wrote", { path: w.path })];
+  const lines = [box ? say(ctx, "letter.posted", { name: str(box.name) }) : say(ctx, "letter.wrote", { path: w.path })];
   if (missing.length) lines.push(say(ctx, "letter.notDone", { what: missing.join("、") }));
   return { output: { type: "text", text: lines.join("\n") }, summary: { message: say(ctx, "letter.replied") } };
 }

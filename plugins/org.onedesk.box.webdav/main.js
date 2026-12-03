@@ -4,6 +4,8 @@
 // `If-None-Match: *`, so a file that is there already is never written over (412: `written: false`).
 // The sign-in is a secret field: the whole `Authorization` header, put in by the host as `{{secret:name}}`.
 
+import { renderMailbox } from "./mailbox.js";
+
 export function tr(ctx, key, vars) {
   const label = ctx.t(key);
   let text = typeof label === "string" ? label : label[ctx.locale] || label["en-US"] || key;
@@ -144,6 +146,8 @@ export default {
     host.actions.handle("replace", (ctx, input) => put(ctx, input, true));
     host.actions.handle("remove", (ctx, input) => remove(ctx, input));
     host.actions.handle("about", (ctx) => done({ kind: "webdav", everyHint: 120, note: baseOf(ctx.resource.body) }));
+    // Stage 6 §6.3: the mailbox kind, kept by the same actions; its own page.
+    host.pages.handle("mailbox", { render: renderMailbox });
     host.pages.handle("box", {
       async render(ctx) {
         const ro = ctx.run ? { readOnly: true } : {};

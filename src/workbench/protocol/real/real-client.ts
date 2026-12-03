@@ -1,4 +1,4 @@
-import type { AppIdentity, AssistProvider, ContactImportResult, LoginRequest, RecoveryCard, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateResult, ProposalView, ResourceAt, BlobInfo, ConnectionState, EmbedActResult, EmbedResult, RefSuggestion, EventMessage, HelloResult, TreePage, SyncStatus, SyncJoinResult } from "../generated";
+import type { AppIdentity, AssistProvider, ContactImportResult, LoginRequest, RecoveryCard, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateResult, ProposalView, ResourceAt, BlobInfo, ConnectionState, EmbedActResult, EmbedResult, RefSuggestion, EventMessage, HelloResult, TreePage, SyncStatus, SyncJoinResult, PostStatus, PostCard } from "../generated";
 import type { ProtocolClient } from "../client";
 import type { ExportResult, ImportPreview, ImportResult, KnownParam, RefInfo, RunExportResult, InstallPreview, InstallRequest, PluginVersionParams, SecretInfo, UndoUpgradeResult, UpgradeResult, PageEventResult, PaletteCommand, PluginDetail, Run, ViewNode, TreeMoveResult, AuditFacets, AuditFilter, McpInfo, McpStatus, AuditRow, EnvOption, EnvView, HistoryEntry, ResolvedParam, ResultAction, SearchHit, CommandContext, CommandEffect, NewItem, PageContext, PageDescriptor, PageSaveResult, PluginGrants, Resource, TreeInfo, TreeNode, WorkspaceEntry, WorkspacesResult, WorkspaceInfo, LanguageInfo, ShellTexts, WorkspaceUsage, HistoryTidyResult, LoosenItem } from "../types";
 import { EventBus } from "./event-bus";
@@ -21,6 +21,7 @@ export interface KernelClient {
   proposal: NonNullable<ProtocolClient["proposal"]>;
   retention: NonNullable<ProtocolClient["retention"]>;
   sync: NonNullable<ProtocolClient["sync"]>;
+  post: NonNullable<ProtocolClient["post"]>;
   identity: NonNullable<ProtocolClient["identity"]>;
   contact: NonNullable<ProtocolClient["contact"]>;
   letter: NonNullable<ProtocolClient["letter"]>;
@@ -147,6 +148,13 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       pairStart: (kind, deviceName) => call<{ check: string; device: string }>("sync.pairStart", { kind, deviceName }),
       pairPoll: (kind) => call<{ joined: boolean }>("sync.pairPoll", { kind }),
       pairRecover: async (kind, code, deviceName) => void (await call("sync.pairRecover", { kind, code, deviceName })),
+    },
+    post: {
+      status: () => call<PostStatus>("post.status", {}),
+      setup: async (id, receiveOn) => void (await call("post.setup", receiveOn ? { id, receiveOn } : { id })),
+      now: async (id) => void (await call("post.now", { id })),
+      cards: (id) => call<PostCard[]>("post.cards", { id }),
+      addCard: async (id, fingerprint, checked) => void (await call("post.addCard", { id, fingerprint, checked })),
     },
     identity: {
       get: () => call<AppIdentity>("app.identity", {}),

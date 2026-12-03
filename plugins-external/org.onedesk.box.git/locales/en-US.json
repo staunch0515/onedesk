@@ -16,5 +16,9 @@
   "field.every": "Look for news every (seconds)",
   "text.hint": "Everything in the repository is encrypted; the git host cannot read it. Signing in to the repository is git's own (keys or a credential helper).",
   "error.noRemote": "Write the repository address first.",
-  "error.git": "git did not succeed: {line}"
+  "error.git": "git did not succeed: {line}",
+  "kind.mailbox": "Mailbox (git)",
+  "kind.mailbox.new": "Mailbox",
+  "field.mailAuto": "Look for letters by itself",
+  "text.mailHint": "Shared with the people you write to: each has a slot in it. Letters in it are encrypted; whoever can see the place sees only who wrote to whom. Use it from the workspace page (Mailboxes)."
 }

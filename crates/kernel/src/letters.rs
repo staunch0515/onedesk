@@ -247,7 +247,13 @@ impl Inner {
                 self.sealer(None, "letters")?;
                 let root = args.get(0).and_then(Value::as_str).ok_or_else(|| invalid_params("root must be a string"))?.to_string();
                 let o = args.get(1).cloned().unwrap_or(Value::Null);
-                let raw = o.get("path").and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string();
+                // Stage 6 §6.7: through a mailbox (`route: { post: <mailbox> }`), or into a file (`path`, or `route: { file }`).
+                let route = o.get("route").cloned().unwrap_or(Value::Null);
+                let mailbox = route.get("post").and_then(Value::as_str).map(String::from);
+                let raw = match &mailbox {
+                    Some(_) => String::new(),
+                    None => route.get("file").or_else(|| o.get("path")).and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string(),
+                };
                 let row = self.read(|c| store::get(c, &root))?.ok_or_else(|| not_found("resource"))?;
                 if crate::manifest::Registry::split(&row.kind).map(|(p, _)| p) != Some(plugin.id.as_str()) {
                     return Err(denied("foreignKind"));
@@ -274,20 +280,10 @@ impl Inner {
                     let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, box_key: k }).collect();
                     data = envelope::seal(&r, &data).map_err(format_error)?;
                 }
-                let (grants, rawp) = self.files_scope_pub(plugin, &raw)?;
-                let path = tokio::task::spawn_blocking(move || -> KResult<String> {
-                    use std::io::Write;
-                    let mut part = crate::files::part_file(&grants, &rawp, false)?;
-                    let shown = crate::files::resolve(&grants, &rawp)?.display().to_string();
-                    let mut f = part.take_file();
-                    f.write_all(&data).map_err(internal)?;
-                    f.sync_all().map_err(internal)?;
-                    drop(f);
-                    part.commit(false)?;
-                    Ok(shown)
-                })
-                .await
-                .map_err(internal)??;
+                let path = match mailbox {
+                    Some(mb) => self.letter_to_mailbox(&mb, &sealed_for, &pkg, data).await?,
+                    None => self.letter_to_file(plugin, &raw, data).await?,
+                };
                 let meta = pkg.letter.clone().unwrap_or_default();
                 if pkg.variant == "letter" {
                     // Sent: kept (sending it again keeps its id and its replies).
@@ -308,8 +304,68 @@ impl Inner {
                 }
                 Ok(json!({ "path": path, "letter": meta.id }))
             }
+            "mailboxes" => {
+                // Stage 6 §6.7: the mailboxes a letter can go through (set up ones).
+                #[cfg(feature = "post")]
+                {
+                    // The kinds first: asking them reads the database too (not inside another read).
+                    let kinds = self.mailbox_kinds();
+                    let st = self.read(|c| -> rusqlite::Result<Vec<Row>> {
+                        let mut v = Vec::new();
+                        for (k, _) in &kinds {
+                            v.extend(store::of_kind(c, k)?);
+                        }
+                        Ok(v)
+                    })?;
+                    Ok(Value::Array(st.into_iter().filter(|r| r.deleted_at.is_none() && r.body.get("receiveOn").and_then(Value::as_str).is_some_and(|s| !s.is_empty())).map(|r| json!({ "id": r.id, "name": r.name })).collect()))
+                }
+                #[cfg(not(feature = "post"))]
+                Ok(json!([]))
+            }
             _ => Err(err_p(ErrorCode::UnknownMethod, &[("method", &format!("letters.{op}"))])),
         }
+    }
+
+    /// The letter's bytes into a file in a folder granted to the plugin: the path written.
+    async fn letter_to_file(&self, plugin: &'static Plugin, raw: &str, data: Vec<u8>) -> KResult<String> {
+                let (grants, rawp) = self.files_scope_pub(plugin, raw)?;
+                let path = tokio::task::spawn_blocking(move || -> KResult<String> {
+                    use std::io::Write;
+                    let mut part = crate::files::part_file(&grants, &rawp, false)?;
+                    let shown = crate::files::resolve(&grants, &rawp)?.display().to_string();
+                    let mut f = part.take_file();
+                    f.write_all(&data).map_err(internal)?;
+                    f.sync_all().map_err(internal)?;
+                    drop(f);
+                    part.commit(false)?;
+                    Ok(shown)
+                })
+                .await
+                .map_err(internal)??;
+                Ok(path)
+    }
+
+    /// Stage 6 §6.3: the sealed letter into each recipient's slot of `mailbox` (written by the next round): what the
+    /// letter is recorded as sent to (`post:<mailbox>`).
+    #[cfg(feature = "post")]
+    async fn letter_to_mailbox(&self, mailbox: &str, people: &[(String, String)], pkg: &PackageFile, data: Vec<u8>) -> KResult<String> {
+        if !self.is_mailbox(mailbox)? {
+            return Err(invalid("notMailbox"));
+        }
+        if people.is_empty() {
+            // A letter to anyone has no slot to go to.
+            return Err(invalid("noRecipient"));
+        }
+        let id = pkg.letter.as_ref().map(|m| m.id.clone()).unwrap_or_default();
+        for (fp, name) in people {
+            self.post_queue(mailbox, fp, name, &id, data.clone()).await?;
+        }
+        Ok(format!("post:{mailbox}"))
+    }
+
+    #[cfg(not(feature = "post"))]
+    async fn letter_to_mailbox(&self, _: &str, _: &[(String, String)], _: &PackageFile, _: Vec<u8>) -> KResult<String> {
+        Err(invalid("notMailbox"))
     }
 
     /// The devices a letter or reply for `people` (root fingerprint, name) is sealed to: each live device of each of
@@ -508,6 +564,18 @@ impl Inner {
     pub(crate) async fn handle_letters(&self, m: &str, params: Value) -> KResult<Value> {
         let path = params.get("path").and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string();
         let bytes = tokio::task::spawn_blocking(move || read_letter_file(&path)).await.map_err(internal)??;
+        let parent = params.get("parent").and_then(Value::as_str).map(String::from);
+        self.letter_bytes(m == method5::LETTER_INSPECT, bytes, parent, None).await
+    }
+
+    /// Stage 6 §6.4: a letter or reply that came through a mailbox, taken: `from`, the sender its name says (compact
+    /// root), must be who signed it (`badSender`).
+    pub(crate) async fn letter_from_bytes(&self, bytes: Vec<u8>, parent: Option<String>, from: Option<&str>) -> KResult<Value> {
+        self.letter_bytes(false, bytes, parent, from).await
+    }
+
+    /// `letter.inspect` (`inspect`) or `letter.receive` of a letter file's bytes.
+    async fn letter_bytes(&self, inspect: bool, bytes: Vec<u8>, parent: Option<String>, from: Option<&str>) -> KResult<Value> {
         // Sealed (stage 6 §6.2): opened with this device's receiving key; not for it, or changed: `notForYou`.
         let sealed = match envelope::header(&bytes) {
             Ok(_) => true,
@@ -518,7 +586,7 @@ impl Inner {
             let opened = self.person_store().and_then(|s| s.device_box().ok()).and_then(|b| envelope::open(&bytes, &b).ok());
             match opened {
                 Some(b) => b,
-                None if m == method5::LETTER_INSPECT => {
+                None if inspect => {
                     return Ok(json!({ "kind": "letter", "subject": "", "comment": "", "due": null, "tasks": 0, "pages": 0, "from": null, "fromName": "",
                                       "sentAt": 0, "inReplyTo": null, "refused": "notForYou", "sealed": true, "places": [] }));
                 }
@@ -536,10 +604,17 @@ impl Inner {
         let check = self.letter_check(&read)?;
         let read_signing = read.signing.clone();
         let ReadPackage { pkg, blobs, .. } = read;
-        if m == method5::LETTER_INSPECT {
+        if inspect {
             let mut info = check.info;
             info["sealed"] = json!(sealed);
             return Ok(info);
+        }
+        // Through a mailbox: the name says who sent it; it must be who signed it (before anything else is said of it).
+        if let Some(f) = from {
+            let signer = pkg.publisher_key.as_deref().and_then(crate::identity::fingerprint).map(|fp| onedesk_formats::identity::compact(&fp));
+            if check.refused.as_deref() != Some("badSignature") && signer.as_deref() != Some(f) {
+                return Err(invalid("badSender"));
+            }
         }
         if let Some(why) = check.refused {
             return Err(err_p(ErrorCode::Invalid, &[("reason", &why)]));
@@ -551,8 +626,8 @@ impl Inner {
             self.learn_from(&read_signing).await;
             return Ok(out);
         }
-        let parent = match params.get("parent").and_then(Value::as_str) {
-            Some(p) => p.to_string(),
+        let parent = match parent {
+            Some(p) => p,
             None => match check.places.as_slice() {
                 [only] => only.clone(),
                 _ => return Err(invalid("noInbox")),
@@ -717,7 +792,7 @@ pub fn write_reply(c: &Connection, letter: &str, from_key: &str, from_name: &str
 }
 
 /// The devices of a person that are not revoked: (device id, root, receiving key).
-fn live_devices(p: &onedesk_formats::card2::Person) -> Vec<(String, String, String)> {
+pub(crate) fn live_devices(p: &onedesk_formats::card2::Person) -> Vec<(String, String, String)> {
     p.devices
         .values()
         .filter(|(d, _)| p.revoked_at("device", &d.device).is_none())

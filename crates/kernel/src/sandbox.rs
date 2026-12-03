@@ -521,7 +521,7 @@ const BOOTSTRAP: &str = r#"
       listing: Object.freeze({ write: c("listing.write"), read: c("listing.read"), official: c("listing.official"), identities: c("listing.identities") }),
       sealed: Object.freeze({ check: c("sealed.check"), open: c("sealed.open") }),
       proposals: Object.freeze({ create: c("proposals.create"), pending: c("proposals.pending") }),
-      letters: Object.freeze({ write: c("letters.write"), info: c("letters.info"), contacts: c("letters.contacts") }),
+      letters: Object.freeze({ write: c("letters.write"), info: c("letters.info"), contacts: c("letters.contacts"), mailboxes: c("letters.mailboxes") }),
       network: Object.freeze({ request: (opts) => runNetwork(callId, opts), hasSession: c("network.hasSession"),
         endSession: c("network.endSession"), oauth: c("network.oauth") }),
       secrets: Object.freeze({ get: c("secrets.get") }),

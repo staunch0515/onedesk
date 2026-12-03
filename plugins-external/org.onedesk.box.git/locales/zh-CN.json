@@ -16,5 +16,9 @@
   "field.every": "多久看一次有没有新的（秒）",
   "text.hint": "仓库里的东西都是加密的，git 托管方看不到内容。登录仓库用 git 自己的办法（密钥或凭据助手）。",
   "error.noRemote": "先填仓库地址。",
-  "error.git": "git 没有成功：{line}"
+  "error.git": "git 没有成功：{line}",
+  "kind.mailbox": "信箱（git）",
+  "kind.mailbox.new": "信箱",
+  "field.mailAuto": "自动收发",
+  "text.mailHint": "和你要寄信的人共用：每人一个格子。里面的来件都加密；能看到这个地方的人只知道谁给谁寄了东西，看不到内容。在“工作区”页的“信箱”里启用。"
 }

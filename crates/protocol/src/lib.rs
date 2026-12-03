@@ -4136,6 +4136,108 @@ pub mod topic_s5 {
     pub const SYNC_STATUS: &str = "sync:status";
 }
 
+/* ================================================================== stage 6 (共-13, 共-14): mailboxes */
+
+pub mod method_s6 {
+    /// No params → `PostStatus`: the mailbox kinds, every mailbox here and how its last round went.
+    pub const POST_STATUS: &str = "post.status";
+    /// `PostSetupParams` → `null`: makes the place a mailbox (or uses it, when it is one already), puts this person's
+    /// card into it; `receiveOn`: which of this person's devices takes the letters (first time: this one).
+    pub const POST_SETUP: &str = "post.setup";
+    /// `PostIdParams` → the round (`{ sent, removed, received, notices }`): a round with the mailbox now.
+    pub const POST_NOW: &str = "post.now";
+    /// `PostIdParams` → `PostCard[]`: the cards in the mailbox of people not in the contacts yet.
+    pub const POST_CARDS: &str = "post.cards";
+    /// `PostAddCardParams` → `ContactImportResult`: one of them into the contacts (`checked`: the user compared the
+    /// fingerprint with that person, spec §12.4).
+    pub const POST_ADD_CARD: &str = "post.addCard";
+    pub const ALL: &[&str] = &[POST_STATUS, POST_SETUP, POST_NOW, POST_CARDS, POST_ADD_CARD];
+}
+
+pub mod topic_s6 {
+    /// Payload-less: a mailbox's status changed (a round ended, one was set up).
+    pub const POST_STATUS: &str = "post:status";
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct PostStatus {
+    /// Kinds of resources that are mailboxes (a plugin keeping files anchors them besides its sync box kind).
+    pub kinds: Vec<PostKind>,
+    pub mailboxes: Vec<PostMailbox>,
+    /// This device's id (compact).
+    pub device: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct PostKind {
+    pub kind: String,
+    pub plugin: String,
+    /// The kind's name, in every language the plugin has.
+    pub label: Label,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct PostMailbox {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    /// The device that takes the letters (compact id); none until it is set up.
+    pub receive_on: Option<String>,
+    pub receives_here: bool,
+    pub last_at: Option<f64>,
+    pub last_ok: Option<bool>,
+    pub last_error: Option<String>,
+    /// What the last rounds want the user to know: `{ code: "notTaken", name, at }`, `{ code: "noInbox" }`,
+    /// `{ code: "refused", reason, file }`.
+    #[ts(type = "Array<Record<string, unknown>>")]
+    pub notices: Vec<serde_json::Value>,
+    /// Letters sent from here not taken yet, and when the oldest was sent.
+    pub waiting: f64,
+    pub oldest_waiting: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct PostCard {
+    pub fingerprint: String,
+    pub name: String,
+    pub org: String,
+    /// Its devices that are not revoked.
+    pub devices: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct PostSetupParams {
+    pub id: String,
+    pub receive_on: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PostIdParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PostAddCardParams {
+    pub id: String,
+    pub fingerprint: String,
+    #[serde(default)]
+    pub checked: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]

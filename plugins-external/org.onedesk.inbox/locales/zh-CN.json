@@ -80,5 +80,11 @@
   "outbox.empty": "还没有发件：在这里新建“新发件”。",
   "outbox.anyone": "任何人",
   "sent.quoted": "“{text}”",
-  "sent.sep": "；"
+  "sent.sep": "；",
+  "field.via": "经由",
+  "via.mailbox": "信箱“{name}”",
+  "via.file": "存成文件交给对方",
+  "sent.hintMailbox": "“寄出…”把签好名、锁好的来件放进信箱“{name}”，只有收件人能打开。",
+  "sent.posted": "已放进信箱“{name}”，收件人下次看信箱时取走。",
+  "letter.posted": "回件已放进信箱“{name}”，寄件人下次看信箱时取走。"
 }

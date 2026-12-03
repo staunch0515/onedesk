@@ -18,5 +18,9 @@
   "text.hint": "网址上的东西都是加密的，管服务器的人也看不到内容。",
   "error.noUrl": "先填 WebDAV 网址。",
   "error.badUrl": "网址要以 https:// 开头（本机可以用 http://）。",
-  "error.server": "服务器回答 {status}。"
+  "error.server": "服务器回答 {status}。",
+  "kind.mailbox": "信箱（WebDAV）",
+  "kind.mailbox.new": "信箱",
+  "field.mailAuto": "自动收发",
+  "text.mailHint": "和你要寄信的人共用：每人一个格子。里面的来件都加密；能看到这个地方的人只知道谁给谁寄了东西，看不到内容。在“工作区”页的“信箱”里启用。"
 }

@@ -4,6 +4,8 @@
 // so there is nothing to merge); contents move with the host's file copy, never through the sandbox. Signing in to the
 // repository is git's own (keys, a credential helper). Desktop and host only (it runs the system's git).
 
+import { renderMailbox } from "./mailbox.js";
+
 const GIT = ["-c", "user.name=OneDesk", "-c", "user.email=onedesk@localhost", "-c", "commit.gpgsign=false"];
 const TRIES = 3;
 
@@ -160,6 +162,8 @@ export default {
     host.actions.handle("replace", (ctx, input) => put(ctx, input, true));
     host.actions.handle("remove", (ctx, input) => remove(ctx, input));
     host.actions.handle("about", (ctx) => done({ kind: "git", everyHint: 300, note: String((ctx.resource.body || {}).remote || "") }));
+    // Stage 6 §6.3: the mailbox kind, kept by the same actions; its own page.
+    host.pages.handle("mailbox", { render: renderMailbox });
     host.pages.handle("box", {
       async render(ctx) {
         const ro = ctx.run ? { readOnly: true } : {};

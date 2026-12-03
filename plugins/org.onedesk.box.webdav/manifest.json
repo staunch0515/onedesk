@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.box.webdav",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -24,13 +24,21 @@
         "remove",
         "about"
       ],
-      "kind": "box"
+      "kind": "box",
+      "kinds": [
+        "mailbox"
+      ]
     }
   },
   "exports": {
     "kinds": [
       {
         "id": "box",
+        "actions": true,
+        "read": true
+      },
+      {
+        "id": "mailbox",
         "actions": true,
         "read": true
       }
@@ -73,6 +81,32 @@
         },
         "draggable": true,
         "accepts": []
+      },
+      {
+        "id": "mailbox",
+        "label": "kind.mailbox",
+        "icon": "mailbox",
+        "tree": "resources",
+        "page": "mailbox",
+        "newName": "kind.mailbox.new",
+        "defaults": {
+          "url": "",
+          "authHeader": "Authorization",
+          "auto": true,
+          "every": 60,
+          "receiveOn": ""
+        },
+        "fields": {
+          "url": {
+            "type": "text",
+            "grants": "network"
+          },
+          "secret": {
+            "type": "secret"
+          }
+        },
+        "draggable": true,
+        "accepts": []
       }
     ],
     "actions": [
@@ -81,7 +115,8 @@
         "label": "action.list",
         "icon": "cloud",
         "kinds": [
-          "box"
+          "box",
+          "mailbox"
         ],
         "output": "text",
         "confirm": null
@@ -91,7 +126,8 @@
         "label": "action.read",
         "icon": "cloud",
         "kinds": [
-          "box"
+          "box",
+          "mailbox"
         ],
         "output": "text",
         "confirm": null
@@ -101,7 +137,8 @@
         "label": "action.write",
         "icon": "cloud",
         "kinds": [
-          "box"
+          "box",
+          "mailbox"
         ],
         "output": "text",
         "confirm": null
@@ -111,7 +148,8 @@
         "label": "action.replace",
         "icon": "cloud",
         "kinds": [
-          "box"
+          "box",
+          "mailbox"
         ],
         "output": "text",
         "confirm": null
@@ -121,7 +159,8 @@
         "label": "action.remove",
         "icon": "cloud",
         "kinds": [
-          "box"
+          "box",
+          "mailbox"
         ],
         "output": "text",
         "confirm": null
@@ -131,7 +170,8 @@
         "label": "action.about",
         "icon": "cloud",
         "kinds": [
-          "box"
+          "box",
+          "mailbox"
         ],
         "output": "text",
         "confirm": null
@@ -140,6 +180,21 @@
     "pages": [
       {
         "id": "box",
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mailbox",
         "actions": [
           {
             "id": "save",

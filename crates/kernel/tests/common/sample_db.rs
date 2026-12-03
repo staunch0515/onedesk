@@ -299,6 +299,15 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         )
         .unwrap();
     }
+    if k >= 35 && !rows_in(&conn, "post_sent") {
+        // 0035 (stage 6 §6.7): a letter through a mailbox written and not taken yet; one taken from this person's slot.
+        conn.execute(
+            "INSERT INTO post_sent (mailbox, name, recipient, recipient_name, letter, bytes, at, written, taken, warned) VALUES (?1, 'to/bbbb/aaaa-0a1b2c.odletter', 'bbbb', 'Li Ming', 'L1', NULL, 1796000000000, 1796000001000, NULL, NULL)",
+            [s.item_refund.as_str()],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO post_seen (mailbox, name, at, outcome) VALUES (?1, 'to/aaaa/bbbb-3d4e5f.odletter', 1796000002000, 'ok')", [s.item_refund.as_str()]).unwrap();
+    }
     if k >= 34 && !rows_in(&conn, "snapshot_cover") {
         // 0034 (stage 5 §25.12): a row taken from a snapshot that already held two entries of another unit.
         conn.execute("INSERT INTO snapshot_rows (resource_id, unit) VALUES (?1, ?2)", params![s.item_refund, WORKSPACE_ID]).unwrap();

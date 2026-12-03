@@ -90,6 +90,10 @@ describe("git sync box", () => {
     const out = await r.pages.box.render(ctxOf({}));
     expect(checkView(out.view)).toEqual([]);
     expect(onlyKeys(out, RENDER_KEYS)).toEqual([]);
+    // Stage 6 §6.3: the mailbox kind, kept by the same actions, has its own page.
+    const mb = await r.pages.mailbox.render(ctxOf({}));
+    expect(checkView(mb.view)).toEqual([]);
+    expect(mb.view[0].fields.map((f: any) => f.name)).toEqual(["remote", "branch", "auto", "every"]);
   });
 
   it("clones once, writes a new file once, pushes it, and lists and reads it back", async () => {

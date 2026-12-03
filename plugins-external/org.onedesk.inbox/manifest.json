@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.inbox",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "upgradesFrom": ">=0.1.0, <0.1.1",
   "apiVersion": "2",
   "name": "plugin.name",

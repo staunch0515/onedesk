@@ -2,7 +2,7 @@
 // pages and what is asked of each (each page's role says what it can be asked); "Send…" writes the signed letter file;
 // once sent it is fixed, and shows who has answered and what came back.
 
-import { bodyNow, day, failed, folderOf, freePath, full, NONE, safeName, say, str, tasksOf, whoText } from "./common.js";
+import { bodyNow, day, failed, folderOf, freePath, full, mailboxesOf, mailboxFor, NONE, safeName, say, str, tasksOf, viaField, whoText } from "./common.js";
 
 const rows = (v) => (Array.isArray(v) ? v.filter((r) => r && typeof r === "object") : []);
 
@@ -37,7 +37,12 @@ export async function renderSent(ctx) {
       ],
     },
   ];
-  view.push({ type: "text", id: "hint", text: say(ctx, rows(body.to).some((r) => r.who) ? "sent.hint" : "sent.anyone"), tone: "muted" });
+  const boxes = await mailboxesOf(ctx);
+  const via = viaField(ctx, boxes, "body.via");
+  if (via) view[0].fields.push(via);
+  const box = mailboxFor(str(body.via), boxes);
+  const hint = !rows(body.to).some((r) => r.who) ? "sent.anyone" : box ? "sent.hintMailbox" : "sent.hint";
+  view.push({ type: "text", id: "hint", text: say(ctx, hint, { name: box ? str(box.name) : "" }), tone: "muted" });
   return { view };
 }
 
@@ -97,21 +102,29 @@ export async function sendAction(ctx) {
     if (!t) return failed(ctx, "sent.cannotAsk");
     tasks.push({ page: r.page, task: t.task, label: t.label });
   }
-  const folder = await folderOf(ctx);
-  if (!folder) return failed(ctx, "sent.pickFolder");
-  const path = await freePath(ctx, folder, safeName(b.subject), ".odletter");
   const to = rows(b.to).map((r) => r.who).filter(Boolean);
+  // Through a mailbox when the letter is for someone and one is set up (stage 6 §6.3); else a file to hand over.
+  const box = to.length > 0 ? mailboxFor(str(b.via), await mailboxesOf(ctx)) : null;
+  let route;
+  if (box) route = { post: box.id };
+  else {
+    const folder = await folderOf(ctx);
+    if (!folder) return failed(ctx, "sent.pickFolder");
+    route = { file: await freePath(ctx, folder, safeName(b.subject), ".odletter") };
+  }
   let w;
   try {
-    w = await ctx.host.letters.write(res.id, { pages: chosen.map((r) => r.page), to, subject: str(b.subject), comment: str(b.comment), due: str(b.due), tasks, rootKind: "letter", path });
+    w = await ctx.host.letters.write(res.id, { pages: chosen.map((r) => r.page), to, subject: str(b.subject), comment: str(b.comment), due: str(b.due), tasks, rootKind: "letter", route });
   } catch (e) {
     if (e && e.params && e.params.reason === "noIdentity") return failed(ctx, "sent.noIdentity");
     if (e && e.params && e.params.reason === "noCard") return failed(ctx, "sent.noCard", { name: e.params.name || "" });
     throw e;
   }
-  await ctx.host.resources.update(res.id, { "body.sentAt": Date.now(), "body.file": w.path });
+  const where = box ? say(ctx, "via.mailbox", { name: str(box.name) }) : w.path;
+  await ctx.host.resources.update(res.id, { "body.sentAt": Date.now(), "body.file": where });
   await ctx.host.resources.stamp(res.id, { label: say(ctx, "stamp.sent"), signer: "" });
-  return { output: { type: "text", text: say(ctx, "sent.wrote", { path: w.path }) }, summary: { message: say(ctx, "sent.done") } };
+  const text = box ? say(ctx, "sent.posted", { name: str(box.name) }) : say(ctx, "sent.wrote", { path: w.path });
+  return { output: { type: "text", text }, summary: { message: say(ctx, "sent.done") } };
 }
 
 export const SENT = full("sent");

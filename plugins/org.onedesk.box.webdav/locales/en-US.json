@@ -18,5 +18,9 @@
   "text.hint": "Everything at the address is encrypted; whoever keeps the server cannot read it.",
   "error.noUrl": "Write the WebDAV address first.",
   "error.badUrl": "The address must start with https:// (or http:// on this computer).",
-  "error.server": "The server answered {status}."
+  "error.server": "The server answered {status}.",
+  "kind.mailbox": "Mailbox (WebDAV)",
+  "kind.mailbox.new": "Mailbox",
+  "field.mailAuto": "Look for letters by itself",
+  "text.mailHint": "Shared with the people you write to: each has a slot in it. Letters in it are encrypted; whoever can see the place sees only who wrote to whom. Use it from the workspace page (Mailboxes)."
 }

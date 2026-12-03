@@ -80,5 +80,11 @@
   "outbox.empty": "まだありません：ここに「新しい送付」を追加します。",
   "outbox.anyone": "誰でも",
   "sent.quoted": "「{text}」",
-  "sent.sep": "、"
+  "sent.sep": "、",
+  "field.via": "送る経路",
+  "via.mailbox": "郵便箱「{name}」",
+  "via.file": "ファイルにして渡す",
+  "sent.hintMailbox": "「送る…」で署名と鍵をかけた手紙を郵便箱「{name}」に入れます。宛先の人だけが開けます。",
+  "sent.posted": "郵便箱「{name}」に入れました。宛先の人が次に見たとき受け取ります。",
+  "letter.posted": "返信を郵便箱「{name}」に入れました。差出人が次に見たとき受け取ります。"
 }

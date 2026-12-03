@@ -80,5 +80,11 @@
   "outbox.empty": "No letters yet: add a “New letter” here.",
   "outbox.anyone": "anyone",
   "sent.quoted": "“{text}”",
-  "sent.sep": "; "
+  "sent.sep": "; ",
+  "field.via": "Send through",
+  "via.mailbox": "Mailbox “{name}”",
+  "via.file": "A file to hand over",
+  "sent.hintMailbox": "Send… puts the signed, locked letter into the mailbox “{name}”. Only the recipients can open it.",
+  "sent.posted": "Put into the mailbox “{name}”. The recipients take it at their next look.",
+  "letter.posted": "The reply is in the mailbox “{name}”. The sender takes it at their next look."
 }
