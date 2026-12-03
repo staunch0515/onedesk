@@ -185,6 +185,7 @@ impl Inner {
             resource_id: resource.as_ref().map(|r| r.id.clone()),
             callers,
             ai: info.ai,
+            scheduled: info.scheduled,
             ..Default::default()
         };
         let started = Instant::now();

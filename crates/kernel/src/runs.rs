@@ -333,7 +333,13 @@ impl Inner {
 
     /// `run_start`; `ai`: the AI client the kernel runs it for (round 19) — not read-only
     /// checked (its actions are declared read-only), recorded as `ai:<client>`, out of the task panel.
-    pub(crate) async fn run_start_as(&self, mut p: RunStartParams, client: Option<String>, ai: Option<&str>) -> KResult<String> {
+    pub(crate) async fn run_start_as(&self, p: RunStartParams, client: Option<String>, ai: Option<&str>) -> KResult<String> {
+        self.run_start_from(p, client, ai, false).await
+    }
+
+    /// `run_start_as`; `scheduled`: the kernel runs it because a resource's alarm rang (stage 6 §10.2, D578) — source
+    /// `scheduled`, written by the kernel, nobody at the page.
+    pub(crate) async fn run_start_from(&self, mut p: RunStartParams, client: Option<String>, ai: Option<&str>, scheduled: bool) -> KResult<String> {
         // Review #11 (D444): a result-area action runs in the environment of the run it was clicked
         // on, whatever the interface says — so the protections are those of that run's.
         if let Some(src) = &p.result_run {
@@ -397,7 +403,7 @@ impl Inner {
             tab_id: Some(p.tab_id.clone()),
             env_id: p.env_id.clone(),
             env_name,
-            source: if ai.is_some() { "ai".into() } else { "manual".into() },
+            source: if ai.is_some() { "ai".into() } else if scheduled { "scheduled".into() } else { "manual".into() },
             actor: ai.map(|c| format!("ai:{c}")).unwrap_or_default(),
             status: "running".into(),
             params: serde_json::to_value(&p.params).map_err(internal)?,
@@ -416,17 +422,18 @@ impl Inner {
             in_task_panel: ai.is_none(),
             ..Default::default()
         };
-        self.pipeline.execute(if ai.is_some() { Actor::Core } else { Actor::User }, Command::RunInsert(Box::new(row))).await?;
+        self.pipeline.execute(if ai.is_some() || scheduled { Actor::Core } else { Actor::User }, Command::RunInsert(Box::new(row))).await?;
         self.run_events(&id);
 
         // Every failure from here on is an `error` run, not a protocol error (D288); a kernel
         // fault after the row exists also ends the run instead of leaving it `running` (#8).
-        if let Err(e) = self.run_launch(&id, &p, res.as_ref(), resolved, client, ai).await {
+        if let Err(e) = self.run_launch(&id, &p, res.as_ref(), resolved, client, ai, scheduled).await {
             self.run_end(&id, None, "error", None, Some(run_error("pluginError", "", e.detail.or(Some(format!("{:?}", e.code))))), None).await;
         }
         Ok(id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_launch(
         &self,
         id: &str,
@@ -435,6 +442,7 @@ impl Inner {
         resolved: Option<(&'static Plugin, &'static ActionDef)>,
         client: Option<String>,
         ai: Option<&str>,
+        scheduled: bool,
     ) -> KResult<()> {
         let id = id.to_string();
         let Some((plugin, action)) = resolved else {
@@ -496,6 +504,9 @@ impl Inner {
         if let Some(c) = ai {
             ctx["ai"] = json!({ "client": c });
         }
+        if scheduled {
+            ctx["scheduled"] = json!(true);
+        }
         // Round 16 e2e #20: an action run on a provided tree's node page gets the node, as the
         // page's `render` does — only when the tree is the running plugin's own.
         if let crate::pages::Target::Node { tree, key } = crate::pages::parse_target(&p.target) {
@@ -524,6 +535,7 @@ impl Inner {
             pure: false,
             resource_id: res.map(|r| r.id.clone()),
             ai: ai.is_some(),
+            scheduled,
             ..Default::default()
         };
         let started = Instant::now();

@@ -282,6 +282,8 @@ export const KERNEL_ERRORS: Table = {
   "invalid.proposalOpen": "kernel.error.invalid.proposalOpen",
   "invalid.notIncoming": "kernel.error.invalid.notIncoming",
   "invalid.cannotWrite": "kernel.error.invalid.cannotWrite",
+  // Stage 6 §10 (D578)
+  "invalid.noEnv": "kernel.error.invalid.noEnv",
   "reason.proposalFixed": "kernel.error.reason.proposalFixed",
   "reason.aiProposeOff": "kernel.error.reason.aiProposeOff",
   // D487 §33
@@ -415,6 +417,10 @@ export const AUDIT_OPERATIONS: Table = {
   "proposal.receive": "kernel.audit.proposal.receive",
   "proposal.reply": "kernel.audit.proposal.reply",
   "proposal.answered": "kernel.audit.proposal.answered",
+  "wake.set": "kernel.audit.wake.set",
+  "wake.clear": "kernel.audit.wake.clear",
+  "wake.missed": "kernel.audit.wake.missed",
+  "wake": "kernel.audit.wake",
   "identity.create": "kernel.audit.identity.create",
   "identity.update": "kernel.audit.identity.update",
   "identity.delete": "kernel.audit.identity.delete",
@@ -509,6 +515,7 @@ export const PERMISSIONS: Table = {
   "code": "kernel.permission.code",
   "network": "kernel.permission.network",
   "letters": "kernel.permission.letters",
+  "wakes": "kernel.permission.wakes",
   "secrets": "kernel.permission.secrets",
   "secrets.plaintext": "kernel.permission.secrets.plaintext",
   "programs": "kernel.permission.programs",

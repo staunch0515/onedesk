@@ -571,6 +571,10 @@ pub struct KindDecl {
     /// copy's guard lets it in; an import of a new edition leaves it). The kernel knows no bookmark.
     #[serde(default, rename = "readerLayer")]
     pub reader_layer: bool,
+    /// Stage 6 §10.2 (补-28, D578): a resource of this kind may set its own alarm (`host.wake.set`); when it rings the
+    /// kernel runs its action `wake`. A permission (`wakes:<kind>`).
+    #[serde(default)]
+    pub wakes: bool,
 }
 
 impl KindDecl {
@@ -749,6 +753,10 @@ pub fn permission_atoms(m: &Manifest) -> BTreeSet<String> {
     }
     if r.letters {
         a.insert(PERM_LETTERS.to_string());
+    }
+    // Stage 6 §10.2 (补-28, D578): the kinds that may wake on time and run (said when the plugin is installed).
+    for k in m.contributes.kinds.iter().filter(|k| k.wakes) {
+        a.insert(format!("wakes:{}:{}", m.id, k.id));
     }
     if r.plugins_install() {
         a.insert("plugins".to_string());
@@ -1168,6 +1176,10 @@ pub fn parse_package(dir: &Path, bytes: &[u8], check_folder: bool) -> Result<Plu
             if !matches!(f.as_str(), "letter" | "page") || same > 1 || !m.contributes.kinds.iter().any(|o| o.letters) {
                 return Err(reject(dir, "badFiled", format!("kind {}", k.id)));
             }
+        }
+        // Stage 6 §10.2 (D578): a kind that wakes has the action an alarm runs, for its own kind.
+        if k.wakes && !c.actions.iter().any(|a| a.id == crate::wakes::WAKE_ACTION && a.kinds.as_ref().is_some_and(|ks| ks.iter().any(|x| x == &k.id))) {
+            return Err(reject(dir, "wakesWithoutAction", format!("kind {}", k.id)));
         }
         for x in &k.menu {
             if !has_cmd(x) {

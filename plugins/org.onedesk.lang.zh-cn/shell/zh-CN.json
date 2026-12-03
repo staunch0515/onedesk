@@ -1750,5 +1750,13 @@
   "proposals.reply": "回信",
   "proposals.reply.auto": "审完自动寄回（通过原来的信箱）",
   "proposals.reply.ask": "我自己寄",
-  "proposals.reply.off": "不回信"
+  "proposals.reply.off": "不回信",
+  "notice.app": "OneDesk",
+  "notice.open": "打开",
+  "kernel.audit.wake.set": "定闹钟",
+  "kernel.audit.wake.clear": "取消闹钟",
+  "kernel.audit.wake.missed": "闹钟错过了（OneDesk 没开着）",
+  "kernel.audit.wake": "闹钟响了（拒绝）",
+  "kernel.permission.wakes": "让这几种页到点叫醒、运行",
+  "kernel.error.invalid.noEnv": "这页没有环境，到点不能叫醒。请在信息面板里给它选一个默认环境。"
 }

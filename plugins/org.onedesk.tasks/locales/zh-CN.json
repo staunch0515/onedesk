@@ -6,5 +6,7 @@
   "source.empty": "这里没有要办的。",
   "source.failed": "没能问到这个来源。",
   "source.proposals": "待审的修改",
-  "proposal.label": "{title}（{n} 处修改）"
+  "proposal.label": "{title}（{n} 处修改）",
+  "task.due": "{due} 到期",
+  "task.overdue": "已过期（{due}）"
 }

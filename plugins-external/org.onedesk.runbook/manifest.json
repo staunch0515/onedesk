@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.runbook",
-  "version": "0.1.2",
-  "upgradesFrom": ">=0.1.0, <0.1.2",
+  "version": "0.2.0",
+  "upgradesFrom": ">=0.1.0, <0.2.0",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -15,7 +15,8 @@
     "files": true
   },
   "uses": [
-    "onedesk.book/1"
+    "onedesk.book/1",
+    "onedesk.task-source/1"
   ],
   "implements": {
     "onedesk.book/1": {
@@ -28,13 +29,19 @@
       "kinds": [
         "flow"
       ]
+    },
+    "onedesk.task-source/1": {
+      "actions": [
+        "list"
+      ]
     }
   },
   "exports": {
     "actions": [
       "roles",
       "outline",
-      "entries"
+      "entries",
+      "list"
     ]
   },
   "contributes": {
@@ -60,7 +67,8 @@
           "inputs": "",
           "expect": "",
           "when": "",
-          "confirm": ""
+          "confirm": "",
+          "timeout": ""
         },
         "draggable": true,
         "accepts": [],
@@ -111,6 +119,24 @@
         "defaults": {},
         "draggable": true,
         "accepts": []
+      },
+      {
+        "id": "schedule",
+        "label": "kind.schedule",
+        "icon": "calendar-clock",
+        "tree": "resources",
+        "page": "schedule",
+        "newName": "kind.schedule.new",
+        "defaults": {
+          "items": [],
+          "sources": "",
+          "remind": "1,0",
+          "remindAt": "09:00",
+          "missed": []
+        },
+        "draggable": true,
+        "accepts": [],
+        "wakes": true
       }
     ],
     "pages": [
@@ -211,6 +237,29 @@
       {
         "id": "logs",
         "actions": []
+      },
+      {
+        "id": "schedule",
+        "recompute": true,
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          },
+          {
+            "id": "here",
+            "role": "event",
+            "label": "action.here",
+            "icon": "monitor-check"
+          }
+        ]
       }
     ],
     "actions": [
@@ -239,8 +288,7 @@
         "kinds": [
           "step"
         ],
-        "output": "text",
-        "saveFirst": true
+        "output": "text"
       },
       {
         "id": "export",
@@ -265,12 +313,27 @@
         "id": "entries",
         "label": "action.entries",
         "output": "none"
+      },
+      {
+        "id": "wake",
+        "label": "action.wake",
+        "icon": "alarm-clock",
+        "kinds": [
+          "schedule"
+        ],
+        "output": "text"
+      },
+      {
+        "id": "list",
+        "label": "action.list",
+        "output": "none"
       }
     ],
     "menus": {
       "new": [
         "step",
-        "flow"
+        "flow",
+        "schedule"
       ]
     },
     "locales": {

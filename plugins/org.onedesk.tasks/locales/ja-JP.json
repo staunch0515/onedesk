@@ -6,5 +6,7 @@
   "source.empty": "ここにはやることがありません。",
   "source.failed": "この出どころに問い合わせられませんでした。",
   "source.proposals": "確認待ちの変更",
-  "proposal.label": "{title}（{n} 件の変更）"
+  "proposal.label": "{title}（{n} 件の変更）",
+  "task.due": "{due} 期限",
+  "task.overdue": "期限切れ（{due}）"
 }

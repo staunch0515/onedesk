@@ -70,6 +70,8 @@ pub struct KernelConfig {
     pub official_listing: Option<String>,
     /// Stage 4.5 §7.3 (网-4): what a multi-person host takes away. The desktop leaves it empty.
     pub policy: HostPolicy,
+    /// Stage 6 §10.2 (D578): the time the alarms go by — the system clock; tests set their own.
+    pub clock: crate::wakes::Clock,
 }
 
 /// Stage 4.5 §7.3: the host's policy, given to the worker at its start (not a Cargo feature: the same build serves a
@@ -139,6 +141,7 @@ impl Default for KernelConfig {
             official: None,
             official_listing: None,
             policy: HostPolicy::default(),
+            clock: crate::wakes::Clock::default(),
         }
     }
 }
@@ -205,6 +208,8 @@ pub(crate) struct Inner {
     /// Stage 6 §6.4: one round with a mailbox at a time, and how each one's last went.
     #[cfg(feature = "post")]
     pub post_state: crate::post::round::PostState,
+    /// Stage 6 §10.2: one ringing of the alarms at a time (the loop and a test's own call never ring one twice).
+    pub(crate) wake_lock: tokio::sync::Mutex<()>,
     pub secret_cache: Mutex<HashMap<String, String>>,
     pub rules: crate::pipeline::SharedRules,
     /// Round 6: external programs running for this kernel.
@@ -327,6 +332,7 @@ impl Kernel {
             sync_state: Default::default(),
             #[cfg(feature = "post")]
             post_state: Default::default(),
+            wake_lock: tokio::sync::Mutex::new(()),
             secret_cache: Default::default(),
             rules,
             procs: Arc::new(crate::process::Procs::new(&ws_dir)),
@@ -414,6 +420,8 @@ impl Kernel {
             // Stage 5 §7.1: rounds with the sync box by themselves (when there is one and it says so).
             #[cfg(feature = "sync")]
             rt.spawn(crate::sync::auto::run(Arc::downgrade(&inner)));
+            // Stage 6 §10.2: the alarms of this device.
+            rt.spawn(crate::wakes::run(Arc::downgrade(&inner)));
             // Stage 6 §6.4: rounds with the mailboxes by themselves.
             #[cfg(feature = "post")]
             rt.spawn(crate::post::round::run(Arc::downgrade(&inner)));
@@ -453,6 +461,12 @@ impl Kernel {
             }
             self.inner.handle(client, method, params).await
         }
+    }
+
+    /// Stage 6 §10.2: rings the alarms of this device that are due by the kernel's clock now; how many rang.
+    #[doc(hidden)]
+    pub async fn ring_due_for_test(&self) -> usize {
+        self.inner.ring_due().await
     }
 
     /// Runs a command for an actor, as the kernel's own code does (tests: what the writer refuses).
@@ -938,7 +952,14 @@ impl Inner {
                 let p: PageResolveParams = parse(params)?;
                 to_value(self.resolve(&p.target, p.context.unwrap_or_default(), client).await?)
             }
-            M::PAGE_SAVE => to_value(self.save(parse(params)?, client).await?),
+            M::PAGE_SAVE => {
+                let saved = self.save(parse(params)?, client).await?;
+                // Stage 6 §10.2 (D578): a page that wakes sets its next alarm after the user saved it.
+                if let Some(id) = saved.page.resource_id.clone() {
+                    self.arm_wake(&id).await;
+                }
+                to_value(saved)
+            }
             M::COMMAND_NEW_ITEMS => to_value(self.new_items(None)),
             M::COMMAND_EXECUTE => to_value(self.command(parse(params)?, client).await?),
             M::PLUGIN_GRANTS => {

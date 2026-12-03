@@ -85,8 +85,20 @@ impl Device {
 
 /// `n` copies of one new workspace.
 pub async fn devices(n: usize) -> (Vec<Device>, PathBuf) {
+    devices_with(n, &[], None).await
+}
+
+/// `devices` with more test plugins (`plugins_with`) and, when given, the clock every copy goes by.
+pub async fn devices_with(n: usize, extra: &[(&str, Value, &str)], clock: Option<onedesk_kernel::wakes::Clock>) -> (Vec<Device>, PathBuf) {
+    let cfg = |plugins: &std::path::Path| {
+        let mut c = config_for(plugins);
+        if let Some(k) = &clock {
+            c.clock = k.clone();
+        }
+        c
+    };
     let first = tempfile::tempdir().unwrap();
-    let plugins = plugins_with(first.path(), &[]);
+    let plugins = plugins_with(first.path(), extra);
     // Like `plugins_with`, and it may stamp (stage 4 §12.9).
     let pkg = plugins.join("test.shelf").join("0.1.0");
     std::fs::create_dir_all(&pkg).unwrap();
@@ -96,7 +108,7 @@ pub async fn devices(n: usize) -> (Vec<Device>, PathBuf) {
     std::fs::write(pkg.join("main.js"), SHELF).unwrap();
     // Made once, closed, then copied.
     {
-        let env = open_with(tempfile::TempDir::new_in(first.path()).unwrap(), &plugins, config_for(&plugins));
+        let env = open_with(tempfile::TempDir::new_in(first.path()).unwrap(), &plugins, cfg(&plugins));
         let c = Client::in_proc(env.kernel.clone());
         c.hello().await;
         let ws = env.kernel.db_path().parent().unwrap().to_path_buf();
@@ -116,7 +128,7 @@ pub async fn devices(n: usize) -> (Vec<Device>, PathBuf) {
             let c = Connection::open(tmp.path().join("ws/workspace.db")).unwrap();
             c.execute("DELETE FROM meta WHERE key = 'journal.writer'", []).unwrap();
         }
-        let env = open_with(tmp, &plugins, config_for(&plugins));
+        let env = open_with(tmp, &plugins, cfg(&plugins));
         let c = Client::in_proc(env.kernel.clone());
         c.hello().await;
         out.push(Device { env, c, name: format!("d{i}") });

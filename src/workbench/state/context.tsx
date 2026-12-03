@@ -187,9 +187,18 @@ export function WorkbenchProvider({ store, children }: { store: Store; children:
           case "openExternal":
             await openExternal(effect.url);
             break;
-          case "toast":
-            show({ tone: effect.tone ?? "neutral", title: i.tx(effect.message) });
+          case "toast": {
+            const title = i.tx(effect.message);
+            const target = effect.target;
+            // Stage 6 §10.3 (D578): from a scheduled run — also the system's notification; it, or the button, opens the target.
+            if (effect.system) void systemNotice(client, i.t("notice.app"), title, target ? () => open(target) : undefined);
+            show({
+              tone: effect.tone ?? "neutral",
+              title,
+              ...(target ? { action: { label: i.t("notice.open"), altText: i.t("notice.open"), onClick: () => open(target) }, duration: effect.system ? 60_000 : undefined } : {}),
+            });
             break;
+          }
           case "reveal":
             await reveal(effect.tree, effect.key);
             break;
@@ -372,6 +381,24 @@ export interface Query<T> {
  * data stays on screen while a refresh is in flight, so nothing flickers.
  */
 /** The first line of a plugin failure's `detail` (its message; the kernel already left the stack out), shortened. */
+/**
+ * Stage 6 §10.3 (D578): a notification of the system's — the desktop's own; in a browser, its notification when the
+ * person allowed them (else only the message in the page). Clicking it opens what it is about.
+ */
+async function systemNotice(client: ProtocolClient, title: string, body: string, onClick?: () => void): Promise<void> {
+  try {
+    if (client.platform?.notifySystem) return await client.platform.notifySystem(title, body);
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    const n = new Notification(title, { body });
+    n.onclick = () => {
+      window.focus();
+      onClick?.();
+    };
+  } catch {
+    // The message in the page is there anyway.
+  }
+}
+
 function pluginDetail(error: unknown): string | null {
   if (!(error instanceof KernelError) || error.code !== "pluginError") return null;
   const line = (error.detail ?? "").split("\n")[0]!.trim();

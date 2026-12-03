@@ -1681,6 +1681,15 @@ export const enUS = {
   "proposals.reply.auto": "Send it back when I decide (through the mailbox it came by)",
   "proposals.reply.ask": "I send it myself",
   "proposals.reply.off": "Don't answer",
+  // Stage 6 §10 (D578): alarms and the system's notifications.
+  "notice.app": "OneDesk",
+  "notice.open": "Open",
+  "kernel.audit.wake.set": "Alarm set",
+  "kernel.audit.wake.clear": "Alarm taken off",
+  "kernel.audit.wake.missed": "Alarm missed (OneDesk was not open)",
+  "kernel.audit.wake": "Alarm rang (refused)",
+  "kernel.permission.wakes": "Wake pages of these kinds on time and run them",
+  "kernel.error.invalid.noEnv": "This page has no environment, so it cannot wake on time. Choose a default environment for it in the Info panel.",
   ...enUSWeb,
 } as const;
 

@@ -6,5 +6,7 @@
   "source.empty": "Nothing to do here.",
   "source.failed": "Could not ask this source.",
   "source.proposals": "Changes to review",
-  "proposal.label": "{title} ({n} changes)"
+  "proposal.label": "{title} ({n} changes)",
+  "task.due": "due {due}",
+  "task.overdue": "overdue since {due}"
 }

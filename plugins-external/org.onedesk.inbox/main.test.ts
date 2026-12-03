@@ -372,6 +372,33 @@ describe("the registers", () => {
   });
 });
 
+describe("a source of things to do (stage 6 §10.4)", () => {
+  it("letters to answer, with their due day; sent ones not all answered by theirs; nothing for what is only kept or answered", async () => {
+    const info = {
+      a: { dir: "in", at: NOW, from: { name: "张老师", known: "unchecked" }, subject: "作业", due: "2026-12-31", tasks: [{ page: "p1", task: "answer" }] },
+      b: { dir: "in", at: NOW, from: { name: "科室", known: "checked" }, subject: "审签", due: "" },
+      c: { dir: "in", at: NOW, from: { name: "店", known: "checked" }, subject: "出库单", tasks: [{ page: "k1", task: "keep" }] },
+      d: { dir: "in", at: NOW, subject: "回过的" },
+      s: { dir: "out", to: [{ fingerprint: "A" }, { fingerprint: "B" }], replies: [{}] },
+      t: { dir: "out", to: [{ fingerprint: "A" }], replies: [{}] },
+    };
+    const w = world(
+      [["in", k("inbox"), "收文簿", null], ["a", k("letter"), "作业", "in"], ["b", k("letter"), "审签", "in"], ["c", k("letter"), "出库单", "in"], ["d", k("letter"), "回过的", "in", { repliedAt: NOW }],
+       ["out", k("outbox"), "发文簿", null], ["s", k("sent"), "通知", "out", { subject: "通知", sentAt: NOW, due: "2026-12-20" }], ["t", k("sent"), "都回了", "out", { subject: "都回了", sentAt: NOW, due: "2026-12-20" }], ["u", k("sent"), "没期限", "out", { subject: "没期限", sentAt: NOW, due: "" }]],
+      info,
+    );
+    const r = await registry(plugin).actions.list(w.ctx(null), {});
+    expect(r.data.label).toBe(ZH["task.label"]);
+    expect(r.data.tasks.map((x: any) => [x.id, x.due, x.target])).toEqual([
+      ["in:a", "2026-12-31", "resource:a"],
+      ["in:b", undefined, "resource:b"],
+      ["out:s", "2026-12-20", "resource:s"],
+    ]);
+    expect(r.data.tasks[0].title).toBe(ZH["task.answer"].replace("{subject}", "作业"));
+    expect(r.data.tasks[2].title).toBe(ZH["task.chase"].replace("{subject}", "通知").replace("{got}", "1").replace("{asked}", "2"));
+  });
+});
+
 describe("outside vouchers (stage 6 §8.2–§8.4)", () => {
   const SOURCE = { system: "jabiz", by: "org.onedesk.jabiz", fetchedAt: new Date(2026, 11, 20, 10, 2).getTime(), ref: "INV-9" };
   const MINE = { system: "", by: I, fetchedAt: new Date(2026, 11, 21, 9, 30).getTime() };

@@ -791,6 +791,25 @@ fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
                 }
             }
         }
+        // Stage 6 §10.2 (D578): the newest setting of a resource's alarm holds.
+        "wake" => {
+            if let Some(id) = rid.filter(|id| exists(c, id).unwrap_or(false)) {
+                let set_at = d.get("setAt").and_then(Value::as_i64).unwrap_or(cx.at);
+                let mine: Option<i64> = c.query_row("SELECT set_at FROM wakes WHERE resource = ?1", [id], |r| r.get(0)).optional().map_err(db_err)?;
+                if mine.is_none_or(|m| set_at >= m) {
+                    match (d.get("at").and_then(Value::as_i64), s("device")) {
+                        (Some(at), Some(device)) => c
+                            .execute(
+                                "INSERT INTO wakes (resource, at, device, set_at) VALUES (?1, ?2, ?3, ?4)
+                                 ON CONFLICT(resource) DO UPDATE SET at = excluded.at, device = excluded.device, set_at = excluded.set_at",
+                                params![id, at, device, set_at],
+                            )
+                            .map_err(db_err)?,
+                        _ => c.execute("DELETE FROM wakes WHERE resource = ?1", [id]).map_err(db_err)?,
+                    };
+                }
+            }
+        }
         "secretName" => {
             if let Some(n) = s("name") {
                 if d.get("present").and_then(Value::as_bool) == Some(true) {

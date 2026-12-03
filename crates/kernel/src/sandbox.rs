@@ -150,6 +150,12 @@ pub struct CallInfo {
     /// system's data on a page comes through the plugin that holds the connection. Writes are refused as for any
     /// pure call.
     pub page_call: bool,
+    /// Stage 6 §10.2 (D578): a run the kernel started because the resource's alarm rang (source `scheduled`): nobody
+    /// is at the page — `ui.ask` is refused, `ui.notify` may reach the system's notifications.
+    pub scheduled: bool,
+    /// Stage 6 §10.2 (D578): the call the kernel makes right after the user saved a resource of a `wakes` kind (its
+    /// action `wake` with `{ saved: true }`): pure, except that it may set this resource's alarm.
+    pub arming: Option<String>,
 }
 
 /// The only capability a plugin has. One instance per plugin version.
@@ -521,6 +527,7 @@ const BOOTSTRAP: &str = r#"
       listing: Object.freeze({ write: c("listing.write"), read: c("listing.read"), official: c("listing.official"), identities: c("listing.identities") }),
       sealed: Object.freeze({ check: c("sealed.check"), open: c("sealed.open") }),
       proposals: Object.freeze({ create: c("proposals.create"), pending: c("proposals.pending") }),
+      wake: Object.freeze({ set: c("wake.set"), get: c("wake.get") }),
       letters: Object.freeze({ write: c("letters.write"), info: c("letters.info"), contacts: c("letters.contacts"), mailboxes: c("letters.mailboxes"), place: c("letters.place"), file: c("letters.file") }),
       network: Object.freeze({ request: (opts) => runNetwork(callId, opts), hasSession: c("network.hasSession"),
         endSession: c("network.endSession"), oauth: c("network.oauth") }),

@@ -88,6 +88,7 @@ pub mod refs;
 pub mod sandbox;
 pub mod store;
 pub mod sync_classes;
+pub mod wakes;
 #[cfg(feature = "sync")]
 pub mod sync;
 #[cfg(feature = "post")]

@@ -201,6 +201,7 @@
 | `unit` | bool | 否 | 阶段 4（D529）：这种资源是一个同步单元的根，例如一本书：它连同下面的全部资源在几台设备之间作为一个整体对账，它放在哪里归工作区。是不是根在资源新建时按当时的清单定下来，以后不变（改清单不影响已有的资源）；书里的书不单独成为单元，归最外面那一本。必须能装别的资源（`accepts` 不空），否则 `unitWithoutChildren` |
 | `readerLayer` | bool | 否 | 阶段 5（D549，书-21）：读者自己的东西（书签、批注）。可以建在订阅来的只读副本里、在那里改和删；副本换新版时不删它们；它们照常同步。书插件的“我的标注”“书签”用它 |
 | `filed` | string | 否 | 阶段 6（D574，§8.3）：别的插件经 `letters.file` 登记进收文簿的东西用哪两种类型：`"letter"` 是那份登记（一种没有签名的来件），`"page"` 是它下面的页（外来单据，副本）。每种各至多一个，而且同一个插件要有 `letters: true` 的类型；否则 `badFiled`。`page` 那种若有 `accept` 含 `"file"` 的附件字段，登记带的文件放进去 |
+| `wakes` | bool | 否 | 阶段 6（D578，补-28）：这种资源可以定闹钟（每个资源最多一个），到点由内核以来源 `scheduled` 运行本插件的动作 `wake`（必须有，`kinds` 含这种类型，否则 `wakesWithoutAction`）。装插件时告诉用户“这种页可以到点叫醒、运行”。见 §7.2 **wake** |
 
 声明了 `refs: true` 的文本字段（D482）：内核在页面视图里给它标上 `refs`，外壳在里面输入 `[[`、`![[` 或 `[[=` 时弹出候选列表。引用的写法是 `[=]路径/名称[#节][|参数]`：`路径` 是上级的名字，从后往前匹配，用来区分同名资源；名字里的 `/`、`#`、`|` 写成 `\/`、`\#`、`\|`。插件不用为此做任何事。
 
@@ -374,6 +375,7 @@ export default {
 | `run` | 运行结果页的 `render`：那次运行（含 `input`、`params`）；这时表单应设为只读 |
 | `row` | 表格行按钮触发的 `onEvent`：那一行的 `rowKeys` 值（否则行号） |
 | `runId`、`envId` | 动作运行时 |
+| `scheduled` | 阶段 6（D578）：到点由闹钟开始的运行里是 `true`（没有人在页面前：`ui.ask` 被拒 `denied/scheduled`，`ui.notify` 可以发系统通知） |
 | `locale` | 界面语言，如 `zh-CN`（可能没有，按 `en-US` 处理） |
 | `host` | 宿主接口（§7） |
 | `t(key)` | 返回该键的 `Label`：字符串，或 `{ "en-US": "…", "zh-CN": "…" }` |
@@ -560,6 +562,7 @@ export default {
 | `"code": true` | `host.code.run` 在一个空沙箱里运行一组文件（D487 §37，K21）：纯计算，那里没有任何宿主接口 | `code` |
 | `"plugins": { "install": true }` | `host.plugins.list`、请用户安装其他插件。只允许 `install` 一个键（否则 `badPlugins`） | `plugins` |
 | `"letters": true`（阶段 6，D574） | `host.letters.file` 把从别的系统取来的东西（或用户手里的文件）登记进收文簿；装插件时告诉用户“可以把外来单据登记进收文簿” | `letters` |
+| 类型的 `wakes: true`（阶段 6，D578） | 这种资源用 `host.wake.*` 定闹钟，到点运行 | `wakes:<插件>:<类型>` |
 | `"packages": { "import": true, "publishAny": true, "listing": true }`（阶段 3） | `import`：`host.packages.requestImport` 请用户导入资源包；`publishAny`：发布任何资源（不只是自己的类型），只在用户点了的地方；`listing`：`host.listing.write` 用用户的身份签发行清单，只在用户点了的地方。只认这三个键 | `packages.import`、`packages.publishAny`、`packages.listing` |
 | `uses: [...]`（顶层） | 调用这些接口 | `uses:<接口>` |
 | 动作 `kinds` 里写别的插件的 kind | 读那种资源、给它加动作（需对方 `exports`） | `resources:<全名>` |
@@ -605,6 +608,7 @@ export default {
 - 类型的清单字段 `letters: true`：这种资源收信（收下的来件放在它下面）。
 - 事件：`letter.received` `{ letter, parent }`（给收信那种类型的插件）、`letter.replied` `{ letter, from, response }`（给发件那种类型的插件）、`letter.reply` `{ letter, page, task, data, summary, from }`（给那一页的插件：回件里交回给它的东西）。
 - 接口 `onedesk.letter/1`（`org.onedesk.inbox` 用，各角色实现）：`tasks` → `{ tasks: [{ task, label }] }`、`todo`（输入 `{ task }`）→ `{ state: "todo" | "done", summary }`、`reply`（输入 `{ task }`）→ `{ data, summary }`；阶段 6 起 `tasks` 可以给 `keep`（留存：定稿的单据），可选动作 `keep` → `{ facts: { issuer?, number?, date?, amount?, currency?, reverses? }, text }`（都是文字，`text` 是 Markdown，公开规范 §13.5）。
+- 接口 `onedesk.task-source/1`（D564；阶段 6 D578）：`list` → `{ data: { label, tasks: [{ id, title, system?, at?, due?, target? }] } }`；可选的 `due` 是期限（`YYYY-MM-DD` 或毫秒时间戳），待办树显示期限、过期的标出来，日程按它提醒。收发文（要回的来件、有人没回的发件）、流程（停在“等人确认”的运行，步骤的“几小时内要确认”）实现它。
 - 接口 `onedesk.compose/1`（收发文插件实现，阶段 6 §7.6）：`compose`（输入 `{ page, name?, task?: "keep", to?: 联系人编号 }`；`name` 是这一页的名字，由调用的插件给，因为别的插件的页收发文插件读不到）→ `{ data: { sent } }`，用这一页新建一份发件。账簿、文书的“发给对方”经 `interfaces.call` 调它，结果给一个打开发件的链接；没装收发文插件时说一句。参考 `org.onedesk.exercise` 的 `letters.js`、`org.onedesk.document` 的 `signoff.js`。
 
 **`host.proposals.pending()`** → `[{ id, title, at, proposer, items }]`（D565）：等着用户审的修改，新的在前（最多 50 份）；`items` 是还没处理的几处。只给这些，不给改了什么。需 `requires.resources`；纯计算里也能用。打开一份用 `resource:<id>`。
@@ -704,7 +708,7 @@ export default {
 | 方法 | 说明 |
 |---|---|
 | `open(target, { params? })` | 打开目标（`invalid/badTarget`）；`params`（D565）是打开的页面一开始的页面参数（名字 → 字符串，最多 50 个，每个 ≤ 1000 字），例如把一行的值填进表单 |
-| `notify(message, tone?)` | 提示，`message` 是 `Label` |
+| `notify(message, tone?, { system?, target? })` | 提示，`message` 是 `Label`。阶段 6（D578）：`system: true` 只在到点的运行里（`ctx.scheduled`，否则 `denied/notScheduled`），外壳另发系统通知（桌面版是 macOS 通知；网页版是浏览器通知，没授权就只在页面里）；`target` 是点“打开”时打开的目标（`invalid/badTarget`） |
 | `copy(text)` | 复制到剪贴板 |
 | `openExternal(url)` | 用系统打开 http/https/mailto（≤ 2048 字）；只在运行中或页面事件里（`notInteractive`），每次调用最多 5 次（`tooMany`） |
 | `ask({ title, message?, fields })` | 阶段 4.5b：在开始运行的窗口问用户几个值，见上面“连外部系统”；`secret` 的字段不回给插件 |
@@ -715,6 +719,11 @@ export default {
 **listing**（阶段 3，D519、D520；发行清单 `releases.json`）：`write({ folder, title, description?, as?, withdrawn?, serial?, app? })`（要 `requires.packages.listing`，只在用户点了的页面事件或运行里）——内核看授权文件夹 `folder` 里的资源包和插件包，只列签名人是 `as`（空：用户本人；或用户能代表的单位的根指纹）的那些，用本机签名写 `folder/releases.json` → `{ path, serial, items, skipped: [{ file, reason }] }`（`reason`：`unsigned`、`otherSigner`、`badPackage`、`badSignature`、`withdrawn`、`badName`）；`serial` 只增不减；`withdrawn: [{ file, reason, at }]` 列出撤回的，它们不再列在清单里；`app: { version, platform, minOS, page? }` 写一个 OneDesk 新版本的项目。`read({ path, root? })`——验一个已经在本机的清单（签名不对、格式太新都抛错）→ `{ list, signer, relation }`，`relation` 是签名人和 `root`（读者确认过的出版者）的关系：`same`、`rotated`（有换钥声明）、`other`。`official()` → `{ url, root, appVersion }`：官方发行处的地址、官方出版者、当前 OneDesk 的版本（没有官方发行处时 `url` 为 `null`）。`identities()` → 可以签清单的名义：用户本人和他能代表发布的单位。参考 `org.onedesk.distribution`。
 
 **sealed**（D487 §21，K10；只对本插件类型的资源）：`check(resource, field, writing)` → `true`/`false`，没有指纹时 `null`；`open(resource, field)` → 钥匙串里的原文，没有时 `null`。页面、嵌入里也能用（只读）。
+
+**wake**（阶段 6，D578，补-28；只对**自己这个资源**，它的类型要 `wakes: true`，否则 `denied/notWakes`）：
+- `get()` → `{ at, device, here, now }`：闹钟在什么时候（毫秒，没有是 `null`）、在哪台设备响、是不是本机；`now` 是内核的钟（测试里可以拨），按它算“今天”。页面、纯计算里也能用。
+- `set(at | null, { device? })` → `{ at, device, here }`：定下一次（或取消）。`device` 是 `"here"`（本机）或设备编号，缺省是原来那台（没有时本机）。只在用户对这个资源的操作里：它的运行、它的页面事件，以及**保存之后内核调的那一次 `wake`**（输入 `{ saved: true, now }`，纯计算，只能定闹钟）；其他地方（事件处理函数、纯计算、AI 的调用）`denied/notInteractive`。顺着位置找不到环境时 `invalid/noEnv`（到点运行要一个环境）。审计记 `wake.set` / `wake.clear`。
+- 到点：闹钟是同步的（几台都知道），只有 `device` 那一台响。响之前先取消，再以来源 `scheduled` 运行动作 `wake`，输入 `{ at, now, missed }`；晚了 5 分钟以上 `missed: true`（审计 `wake.missed`），由插件决定补不补。下一次由 `wake` 自己 `set`。
 
 **util**：`sleep(ms)`（≤ 10 000；沙箱里没有计时器，等待用它）；`collate(texts, locale)`（D487 §15）→ 按这种语言排序后的下标数组（中文按拼音，日文按读音，其他按各自的字母顺序），最多 20 000 条，同样的保持原来的顺序。
 

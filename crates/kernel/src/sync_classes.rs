@@ -36,6 +36,7 @@ pub const TABLES: &[(&str, Class, &str)] = &[
     ("letter_replies", Class::Synced, "aux reply"),
     ("secret_names", Class::Synced, "aux secretName: only the names, the values stay in this computer's keychain"),
     ("owner", Class::Synced, "aux owner, the workspace unit"),
+    ("wakes", Class::Synced, "aux wake: every copy knows the alarm, only its device rings it (stage 6 §10.2)"),
     ("journal", Class::Journal, "the journal"),
     ("journal_seen", Class::Local, "how far this copy has each chain, and the hash of its last entry (stage 5 §10.1)"),
     ("aux_log", Class::Synced, "the side records of each unit as they came; the digest and the snapshots read them (stage 5 §9.1)"),

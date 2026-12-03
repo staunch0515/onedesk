@@ -151,5 +151,9 @@
   "action.letter.todo": "做完没有",
   "action.letter.keep": "是什么",
   "action.registerOpen": "登记一张单据…",
-  "action.cancel": "取消"
+  "action.cancel": "取消",
+  "action.list": "要办的来件",
+  "task.label": "收发文",
+  "task.answer": "要办：{subject}",
+  "task.chase": "催办：{subject}（{asked} 人里 {got} 人回了）"
 }

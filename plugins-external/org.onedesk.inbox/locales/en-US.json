@@ -151,5 +151,9 @@
   "action.letter.todo": "Whether it is done",
   "action.letter.keep": "What it is",
   "action.registerOpen": "Register a voucher…",
-  "action.cancel": "Cancel"
+  "action.cancel": "Cancel",
+  "action.list": "Letters to answer",
+  "task.label": "Letters",
+  "task.answer": "Answer: {subject}",
+  "task.chase": "Chase: {subject} ({got} of {asked} answered)"
 }

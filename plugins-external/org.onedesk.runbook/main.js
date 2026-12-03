@@ -8,6 +8,7 @@ import { continueAction, flowEntries, flowEvent, renderFlow, runAction } from ".
 import { embedStep, migrateStep, renderStep, runOneAction } from "./step.js";
 import { exportAction, renderLog } from "./log.js";
 import { ROLES } from "./roles.js";
+import { renderSchedule, scheduleEvent, waitingTasks, wakeAction } from "./schedule.js";
 
 export default {
   activate(host) {
@@ -16,6 +17,10 @@ export default {
     host.pages.handle("step", { render: renderStep });
     host.pages.handle("flow", { render: renderFlow, onEvent: flowEvent });
     host.pages.handle("log", { render: renderLog });
+    // Stage 6 §10.3: the schedule, and the runbook as a source of things to do (§10.4).
+    host.pages.handle("schedule", { render: renderSchedule, onEvent: scheduleEvent });
+    host.actions.handle("wake", wakeAction);
+    host.actions.handle("list", waitingTasks);
     host.pages.handle("logs", { render: async (ctx) => ({ view: [{ type: "text", id: "hint", text: say(ctx, "logs.hint"), tone: "muted" }] }) });
 
     host.actions.handle("run", runAction);

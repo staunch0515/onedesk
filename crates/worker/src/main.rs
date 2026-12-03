@@ -237,6 +237,10 @@ fn test_hooks(cfg: &mut KernelConfig, var: impl Fn(&str) -> Option<String>) -> b
     if let Some(log) = var("ONEDESK_OPEN_LOG").filter(|v| !v.is_empty()) {
         cfg.opener = onedesk_kernel::Opener::log_to(std::path::PathBuf::from(log));
     }
+    // Stage 6 §16: the alarms' clock, moved by the milliseconds written in this file.
+    if let Some(f) = var("ONEDESK_TEST_CLOCK_FILE").filter(|v| !v.is_empty()) {
+        cfg.clock = onedesk_kernel::wakes::Clock::shifted_by_file(std::path::PathBuf::from(f));
+    }
     true
 }
 

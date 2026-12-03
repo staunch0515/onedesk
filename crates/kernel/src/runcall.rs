@@ -79,7 +79,7 @@ impl Inner {
         });
         let mut callers = info.callers.clone();
         callers.push(plugin.id.clone());
-        let sub = CallInfo { client: info.client.clone(), env_id: info.env_id.clone(), run_id: Some(run.clone()), resource_id: Some(row.id.clone()), callers, ..Default::default() };
+        let sub = CallInfo { client: info.client.clone(), env_id: info.env_id.clone(), run_id: Some(run.clone()), resource_id: Some(row.id.clone()), callers, scheduled: info.scheduled, ..Default::default() };
         let me = self.me.upgrade().ok_or_else(|| internal("kernel stopped"))?;
         me.execute(plugin.actor(), crate::pipeline::Command::Audit { op: "run.call".into(), object: row.id.clone(), summary: json!({ "action": callee.full(&action.id), "params": given.keys().collect::<Vec<_>>() }) })
             .await?;

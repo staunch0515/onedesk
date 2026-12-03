@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.inbox",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "upgradesFrom": ">=0.1.0, <0.1.1",
   "apiVersion": "2",
   "name": "plugin.name",
@@ -32,6 +32,11 @@
       "kinds": [
         "voucher"
       ]
+    },
+    "onedesk.task-source/1": {
+      "actions": [
+        "list"
+      ]
     }
   },
   "exports": {
@@ -39,7 +44,8 @@
       "compose",
       "tasks",
       "todo",
-      "keep"
+      "keep",
+      "list"
     ]
   },
   "contributes": {
@@ -348,6 +354,11 @@
       {
         "id": "keep",
         "label": "action.letter.keep",
+        "output": "none"
+      },
+      {
+        "id": "list",
+        "label": "action.list",
         "output": "none"
       }
     ],

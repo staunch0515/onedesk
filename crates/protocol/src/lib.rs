@@ -1171,7 +1171,9 @@ pub enum CommandEffect {
         params: Option<BTreeMap<String, String>>,
         env_id: Option<String>,
     },
-    Toast { message: Label, tone: Option<ToastTone> },
+    /// Stage 6 §10.3 (D578): `system` — also as the system's notification (a scheduled run: nobody is at the page);
+    /// clicking it, or the message's button, opens `target`.
+    Toast { message: Label, tone: Option<ToastTone>, system: Option<bool>, target: Option<String> },
     /// Start inline rename of this node.
     Rename { tree: String, key: String },
     Reveal { tree: String, key: String },

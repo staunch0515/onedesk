@@ -20,6 +20,8 @@ export interface Transport {
   pickDocumentFile?(): Promise<string | null>;
   /** Opens the system "save as" dialog with a suggested file name (desktop only). */
   pickSaveFile?(name?: string): Promise<string | null>;
+  /** Stage 6 §10.3 (D578): a notification of the system's (desktop only). */
+  notifySystem?(title: string, body: string): Promise<void>;
   /** Opens an address with the system's default browser (desktop only; the main process checks the protocol). */
   openExternal?(url: string): Promise<void>;
   /** Opens a window (desktop) or a browser tab for a workspace (D403); the new one belongs to that workspace. */

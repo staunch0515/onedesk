@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 // @ts-ignore plain JS module, no types
-import plugin, { MAX_TASKS, OWN, SOURCE, tasksOf } from "./main.js";
+import plugin, { dayOf, MAX_TASKS, OWN, SOURCE, tasksOf } from "./main.js";
 import { registry, t } from "../_testing/view-check";
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(`./locales/${f}.json`, import.meta.url), "utf8")) as Record<string, string>;
@@ -46,6 +46,30 @@ describe("to do: what other systems want done, by source (stage 4.5 §12.2)", ()
       { key: "test.fake\na", label: "Older", icon: "circle-dot", expandable: false, target: "node:test.fake:fake/a" },
     ]);
     expect(await trees.tasks.path(ctx, "test.fake\nb")).toEqual(["test.fake", "test.fake\nb"]);
+  });
+
+  it("with a due date: soonest first, the date said, overdue ones said so with their own icon (stage 6 §10.4)", async () => {
+    const { trees } = registry(plugin);
+    const today = dayOf(Date.now());
+    const { ctx } = ctxOf({
+      "test.fake": {
+        tasks: [
+          { id: "n", title: "No date", at: "2026-12-02T10:00:00Z" },
+          { id: "f", title: "Later", due: "2999-01-02" },
+          { id: "o", title: "Late", due: "2000-01-01" },
+          { id: "t", title: "By time", due: Date.parse("2999-01-01T12:00:00") },
+        ],
+      },
+    });
+    const kids = await trees.tasks.children(ctx, "test.fake", 0);
+    expect(kids.nodes.map((n: any) => [n.label, n.icon])).toEqual([
+      ["Late · task.overdue", "calendar-x"],
+      ["By time · task.due", "calendar-clock"],
+      ["Later · task.due", "calendar-clock"],
+      ["No date", "circle-dot"],
+    ]);
+    expect(tasksOf({ tasks: [{ id: "x", title: "x", due: "nonsense" }] })[0].due).toBe("");
+    expect(today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
   it("a source that is not signed in says so in its words; one that fails or has nothing too", async () => {

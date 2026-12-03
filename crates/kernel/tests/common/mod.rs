@@ -46,6 +46,7 @@ pub fn test_config() -> KernelConfig {
         official: None,
         official_listing: None,
         policy: onedesk_kernel::HostPolicy::default(),
+        clock: onedesk_kernel::wakes::Clock::default(),
     }
 }
 

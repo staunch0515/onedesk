@@ -48,6 +48,9 @@ export async function createTauriTransport(): Promise<Transport> {
     async openExternal(url) {
       await invoke("open_external", { url });
     },
+    async notifySystem(title, body) {
+      await invoke("notify_system", { title, body });
+    },
     async openWindow(workspaceId) {
       try {
         await invoke("open_window", { workspace: workspaceId });

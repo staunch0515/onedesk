@@ -72,6 +72,8 @@ export async function renderStep(ctx) {
         f("expect", "longtext", { placeholder: ctx.t("field.expect.placeholder"), hint: ctx.t("field.compare.hint") }),
         f("when", "text", { placeholder: ctx.t("field.when.placeholder") }),
         f("confirm", "text", { placeholder: ctx.t("field.confirm.placeholder") }),
+        // Stage 6 §10.4: how long a confirmation may wait before it is due (hours).
+        f("timeout", "text", { placeholder: "4", hint: ctx.t("field.timeout.hint") }),
       ],
     },
   ];

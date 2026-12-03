@@ -140,6 +140,23 @@ async fn open_external(url: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Stage 6 §10.3 (D578): a notification of the system's, for what a scheduled run says while nobody is at the page.
+/// macOS's own (`osascript`'s `display notification`, no new dependency); the words go as arguments, never as script.
+#[tauri::command]
+async fn notify_system(title: String, body: String) -> Result<(), String> {
+    let cut = |s: String| s.chars().take(500).collect::<String>();
+    let (title, body) = (cut(title), cut(body));
+    tauri::async_runtime::spawn_blocking(move || {
+        std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", &title, &body])
+            .output()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// "New window" (D403): opens another window bound to a workspace (several windows may share one workspace; a window
 /// belongs to one workspace at a time). Its position and size come from that workspace's `workspace.json`.
 #[tauri::command]
@@ -185,7 +202,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![protocol_request, pick_folder, pick_package_file,
-            pick_resource_package, pick_identity_card, pick_image_file, pick_document_file, pick_save_file, open_external, open_window])
+            pick_resource_package, pick_identity_card, pick_image_file, pick_document_file, pick_save_file, open_external, notify_system, open_window])
         .on_window_event(|window, event| {
             let Some(state) = window.try_state::<HostState>() else { return };
             let Some(host) = state.host.clone() else { return };

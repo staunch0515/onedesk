@@ -288,6 +288,9 @@ pub enum Command {
     UndoUpgrade { batch: String, also: Vec<String> },
     /// A secret name exists (`true`) or not; the value is the keychain's (rule 7).
     SecretName { name: String, present: bool, audit: bool },
+    /// Stage 6 §10.2 (补-28, D578): the alarm of `resource` — at `at` on `device`; `None` takes it off. Synced (aux
+    /// `wake`); `audit`: the op written (`wake.set`, `wake.clear`), none when the kernel took it off to ring it.
+    Wake { resource: String, at: Option<i64>, device: String, audit: Option<String> },
     /// One network call: one audit row per run and host, the rest counted (D309).
     /// `failed`: counted in `audit_counts.failures` (review #9); `error`: the row is written as failed.
     CountedAudit { run: Option<String>, op: String, object: String, summary: Value, failed: bool, error: Option<onedesk_protocol::ProtocolError> },
@@ -801,6 +804,24 @@ impl Writer {
                     }
                     Outcome { changed: true, ..Default::default() }
                 }
+                Command::Wake { resource, at, device, audit } => {
+                    match at {
+                        Some(t) => cx
+                            .tx
+                            .execute(
+                                "INSERT INTO wakes (resource, at, device, set_at) VALUES (?1, ?2, ?3, ?4)
+                                 ON CONFLICT(resource) DO UPDATE SET at = excluded.at, device = excluded.device, set_at = excluded.set_at",
+                                params![resource, t, device, cx.at],
+                            )
+                            .map_err(db_err)?,
+                        None => cx.tx.execute("DELETE FROM wakes WHERE resource = ?1", [&resource]).map_err(db_err)?,
+                    };
+                    cx.aux_of(&resource, "wake", json!({ "at": at, "device": device, "setAt": cx.at }))?;
+                    if let Some(op) = audit {
+                        cx.audit(&op, &resource, &json!({ "at": at, "device": device }))?;
+                    }
+                    Outcome { changed: true, ..Default::default() }
+                }
                 Command::CountedAudit { run, op, object, summary, failed, error } => {
                     cx.counted_audit(run.as_deref(), &op, &object, &summary, failed, error.as_ref())?
                 }
@@ -1035,6 +1056,7 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::UndoUpgrade { batch, .. } => ("plugin.undoUpgrade".into(), batch.clone()),
         Command::SecretName { name, present, .. } => ((if *present { "secrets.set" } else { "secrets.delete" }).into(), name.clone()),
         Command::CountedAudit { op, object, .. } => (op.clone(), object.clone()),
+        Command::Wake { resource, .. } => ("wake.set".into(), resource.clone()),
         #[cfg(feature = "transfer")]
         Command::Import(plan) => ("workspace.import".into(), plan.source.clone()),
         #[cfg(feature = "packages")]

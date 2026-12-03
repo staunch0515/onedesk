@@ -144,13 +144,16 @@ impl Inner {
         const PURE_OK: &[&str] = &[
             "resources.get", "resources.list", "resources.tree", "resources.embed", "resources.refs", "util.collate", "sealed.check", "sealed.open", "interfaces.list", "interfaces.resources", "interfaces.call", "proposals.pending", "files.roots", "files.list", "files.stat", "files.readText",
             "code.run", "plugins.check", "params.get", "params.config", "storage.get", "storage.keys", "storage.readFrom", "settings.get", "process.ready",
+            // Stage 6 §10.2 (D578): a resource's own alarm, read; a letter's information, read (a to-do source lists the
+            // letters waiting for an answer when a schedule or the to-do list asks it).
+            "wake.get", "letters.info",
         ];
         // Review #7: `process.*` answers `notInRun` itself (and audits `run`), in `migrate` too;
         // so does `transfer.*` (round 8).
         let res = if info.ai && !ai_allows(method, &args) {
             // Round 19 (D450): an AI's run reads; nothing else, whatever the plugin declared.
             Err(err_p(ErrorCode::Denied, &[("reason", "aiRun"), ("method", method)]))
-        } else if info.pure && !PURE_OK.contains(&method) && !(info.page_call && PAGE_CALL_OK.contains(&method)) && !method.starts_with("process.") && !method.starts_with("transfer.") {
+        } else if info.pure && !PURE_OK.contains(&method) && !(info.page_call && PAGE_CALL_OK.contains(&method)) && !(info.arming.is_some() && method == "wake.set") && !method.starts_with("process.") && !method.starts_with("transfer.") {
             Err(denied("pureCall"))
         } else if !info.pure && method == "storage.readFrom" {
             Err(denied("notInMigrate"))
@@ -231,6 +234,10 @@ impl Inner {
             #[cfg(feature = "files")]
             "files" => self.host_files(plugin, op, &args).await,
             "ui" if op == "openExternal" => self.host_open_external(plugin, info, &args).await,
+            // Stage 6 §10.2 (D578): nobody is at the page of a scheduled run to answer.
+            "ui" if op == "ask" && info.scheduled => Err(denied("scheduled")),
+            // Stage 6 §10.2 (D578): a resource's own alarm.
+            "wake" => self.host_wake(plugin, info, op, &args).await,
             // Stage 4.5b (D562): a question to the person in a run; secret answers stay in the run.
             #[cfg(feature = "network")]
             "ui" if op == "ask" => self.host_ask(info, &args).await,
@@ -1033,7 +1040,19 @@ impl Inner {
                     None | Some(Value::Null) => None,
                     Some(t) => Some(serde_json::from_value(t.clone()).map_err(|_| invalid_params("tone"))?),
                 };
-                CommandEffect::Toast { message, tone }
+                // Stage 6 §10.3 (D578): `{ system: true, target? }` — the system's notification (clicking it opens
+                // `target`); only in a scheduled run, where nobody is at the page.
+                let opts = arg(args, 2);
+                let system = opts.get("system").and_then(Value::as_bool) == Some(true);
+                if system && !info.scheduled {
+                    return Err(denied("notScheduled"));
+                }
+                let target = match opts.get("target") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(t)) if crate::pages::is_target(t) => Some(t.clone()),
+                    Some(_) => return Err(invalid("badTarget")),
+                };
+                CommandEffect::Toast { message, tone, system: system.then_some(true), target }
             }
             "copy" => CommandEffect::Copy { text: arg_str(args, 0, "text")? },
             // "openExternal" is `host_open_external`.

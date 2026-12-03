@@ -1750,5 +1750,13 @@
   "proposals.reply": "返事",
   "proposals.reply.auto": "審査したら自動で返す（届いたメールボックスで）",
   "proposals.reply.ask": "自分で送る",
-  "proposals.reply.off": "返事しない"
+  "proposals.reply.off": "返事しない",
+  "notice.app": "OneDesk",
+  "notice.open": "開く",
+  "kernel.audit.wake.set": "アラームを設定",
+  "kernel.audit.wake.clear": "アラームを解除",
+  "kernel.audit.wake.missed": "アラームを逃した（OneDesk が開いていなかった）",
+  "kernel.audit.wake": "アラームが鳴った（拒否）",
+  "kernel.permission.wakes": "これらの種類のページを時刻に起こして実行",
+  "kernel.error.invalid.noEnv": "このページには環境がないため、時刻に起こせません。情報パネルで既定の環境を選んでください。"
 }

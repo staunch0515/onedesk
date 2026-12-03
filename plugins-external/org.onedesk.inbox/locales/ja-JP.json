@@ -151,5 +151,9 @@
   "action.letter.todo": "済んだか",
   "action.letter.keep": "何か",
   "action.registerOpen": "伝票を登録…",
-  "action.cancel": "キャンセル"
+  "action.cancel": "キャンセル",
+  "action.list": "対応するもの",
+  "task.label": "収受・発送",
+  "task.answer": "対応：{subject}",
+  "task.chase": "督促：{subject}（{asked} 人中 {got} 人が返信）"
 }

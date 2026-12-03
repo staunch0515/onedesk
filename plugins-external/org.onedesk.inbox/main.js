@@ -8,6 +8,7 @@ import { renderSent, sendAction } from "./sent.js";
 import { renderLetter, replyAction } from "./letter.js";
 import { composeAction, fileAction, onReceived, receiptAction } from "./keep.js";
 import { registerAction, registerEvent, renderVoucher, voucherKeep, voucherTasks, voucherTodo } from "./voucher.js";
+import { inboxTasks } from "./todo.js";
 
 export default {
   activate(host) {
@@ -28,5 +29,7 @@ export default {
     host.actions.handle("tasks", voucherTasks);
     host.actions.handle("todo", voucherTodo);
     host.actions.handle("keep", voucherKeep);
+    // Stage 6 §10.4: letters to answer and to chase, for the to-do list and schedules (`onedesk.task-source/1`).
+    host.actions.handle("list", inboxTasks);
   },
 };
