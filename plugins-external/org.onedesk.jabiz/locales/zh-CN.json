@@ -158,5 +158,10 @@
   "error.openReport": "先打开一张报表。",
   "error.openReview": "先打开权限审查。",
   "export.formatHint": "不选就是 Excel（XLSX）。",
-  "export.formatOnly": "只有这一种格式。"
+  "export.formatOnly": "只有这一种格式。",
+  "action.keep": "留存到收文簿",
+  "keep.filed": "{name}：已留存到收文簿（未签名，从 jabiz 取来）。打开它。",
+  "keep.refreshed": "{name}：收文簿里的已按 jabiz 的最新内容刷新（旧的在历史里）。打开它。",
+  "keep.noInbox": "先建一本收文簿（新建 → 收文簿），再留存。",
+  "keep.personal": "没有留存：jabiz 标着这是个人信息。"
 }

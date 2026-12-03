@@ -42,6 +42,8 @@ const I = "org.onedesk.inbox";
 const L = "org.onedesk.ledger";
 type Node = { key: string; label: string };
 const shot = (page: Page, name: string) => page.screenshot({ path: path.join(OUT, `keep-${name}.png`) });
+/** The stage 6 report's pictures, in the order of the design's §1 (not checked in). */
+const s6 = (page: Page, name: string) => page.screenshot({ path: path.join(OUT, `s6-${name}.png`) });
 const action = (page: Page, name: string) => page.locator(".od-titlebar__actions").getByRole("button", { name, exact: true });
 async function make(page: Page, h: Host, kind: string, parent: string | null, changes: Record<string, unknown>): Promise<string> {
   const target = parent ? `new:${kind}?parent=${parent}` : `new:${kind}`;
@@ -59,6 +61,8 @@ const look = async (page: Page, h: Host) => rpc(page, h, "post.now", { id: await
 let shopContact = "";
 let customer = "";
 let issue = "";
+let paperId = "";
+let vouchersId = "";
 
 test("set up: identities, one mailbox, each other's cards, the shop's ledger, the customer's register and its rule", async ({ page }) => {
   for (const [h, name] of [[a, "Corner Shop"], [b, "Li Ming"]] as const) {
@@ -92,6 +96,8 @@ test("set up: identities, one mailbox, each other's cards, the shop's ledger, th
   await make(page, a, `${L}:setup`, book, { name: "Setup", "body.method": "moving", "body.started": "2026-11-01", "body.unitName": "Corner Shop" });
   const paper = await make(page, a, `${L}:item`, book, { name: "Paper A4", "body.code": "P-A4", "body.unit": "box", "body.openQty": 100, "body.openPrice": 32 });
   const reg = await make(page, a, `${L}:vouchers`, book, { name: "Vouchers" });
+  paperId = paper;
+  vouchersId = reg;
   issue = await make(page, a, `${L}:issue`, reg, { name: "Issue to Li", "body.date": "2026-12-03", "body.lines": [{ item: paper, qty: 2 }], "body.partner": customer });
   await make(page, a, `${I}:outbox`, null, { name: "Letters sent" });
 });
@@ -103,6 +109,10 @@ test("the shop sends the posted issue note to keep; the customer's side files it
   await expect(page.getByText("Audited by Wang").first()).toBeVisible({ timeout: 15_000 });
   await action(page, "Post").click();
   await expect.poll(async () => (await rpc<{ stamps: { label: string }[] }>(page, a, "resource.get", { id: issue })).stamps.length, { timeout: 30_000 }).toBeGreaterThan(1);
+  await page.reload();
+  await open(page, "Issue to Li");
+  await expect(action(page, "Send to the other party")).toBeVisible({ timeout: 15_000 });
+  await s6(page, "3-send");
   await action(page, "Send to the other party").click();
   await expect(page.getByRole("combobox", { name: "Send through" })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("switch", { name: "Ask to be told it arrived" }).or(page.getByRole("checkbox", { name: "Ask to be told it arrived" }))).toBeChecked();
@@ -117,24 +127,19 @@ test("the shop sends the posted issue note to keep; the customer's side files it
     const books = (await rpc<{ nodes: Node[] }>(page, b, "tree.children", { tree: "resources" })).nodes;
     const receipts = books.find((n) => n.label === "Receipts")!.key;
     return (await kids(page, b, receipts)).map((n) => n.label);
-  }, { timeout: 20_000 }).toContain("Issue to Li").catch(async (e) => {
-    const top = (await rpc<{ nodes: Node[] }>(page, b, "tree.children", { tree: "resources" })).nodes;
-    const ib = top.find((n) => n.label === "Letters received")!.key;
-    const ls = await kids(page, b, ib);
-    console.log("DBG2", JSON.stringify((await rpc<{ body: unknown }>(page, b, "resource.get", { id: ls[0]!.key })).body));
-    console.log("DBG6", JSON.stringify((await kids(page, b, ls[0]!.key)).map((n) => n.label)));
-    throw e;
-  });
+  }, { timeout: 20_000 }).toContain("Issue to Li");
   await page.reload();
   await open(page, "Letters received");
   await expect(page.getByRole("row", { name: /Corner Shop .*Kept/ })).toBeVisible({ timeout: 15_000 });
   await shot(page, "register");
+  await s6(page, "4-register");
   // The letter (the slip itself sits in “Receipts” now).
   await page.getByRole("treeitem", { name: "Issue to Li", exact: true }).last().click();
   await expect(page.getByText(/Issuer's stamp \(.*\): valid/).first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/Filed into “Receipts” by a rule/)).toBeVisible();
   await expect(page.getByText(/You said it arrived/)).toBeVisible();
   await shot(page, "letter");
+  await s6(page, "5-filed");
 
   // The shop sees it arrived.
   await openKernel(page, a);
@@ -153,6 +158,7 @@ test("the shop sends the posted issue note to keep; the customer's side files it
     return page.getByText(/Arrived 20/).count();
   }, { timeout: 60_000 }).toBeGreaterThan(0);
   await shot(page, "arrived");
+  await s6(page, "6-arrived");
 });
 
 test("a reversal sent too: the first slip is marked reversed; without the ledger plugin the slip still reads", async ({ page }) => {
@@ -182,6 +188,36 @@ test("a reversal sent too: the first slip is marked reversed; without the ledger
   }, { timeout: 60_000 }).toBe(1);
   await expect(page.getByRole("row", { name: /Reverses/ })).toHaveCount(1);
   await shot(page, "reversed");
+
+  // §1: then a correct new note, sent too: the customer's “Receipts” holds all three, the first marked reversed.
+  await openKernel(page, a);
+  await make(page, a, `${L}:issue`, vouchersId, { name: "Issue to Li (corrected)", "body.date": "2026-12-03", "body.lines": [{ item: paperId, qty: 1 }], "body.partner": customer });
+  await page.reload();
+  await open(page, "Issue to Li (corrected)");
+  await action(page, "Audit").click();
+  await expect(page.getByText("Audited by Wang").first()).toBeVisible({ timeout: 15_000 });
+  await action(page, "Post").click();
+  await expect(page.getByText(/Posted/).first()).toBeVisible({ timeout: 30_000 });
+  await action(page, "Send to the other party").click();
+  await expect(page.getByRole("combobox", { name: "Send through" })).toBeVisible({ timeout: 15_000 });
+  await action(page, "Send…").click();
+  await expect(page.getByText(/Answers: 0 of 1/).first()).toBeVisible({ timeout: 15_000 });
+  await openKernel(page, b);
+  const receipts = (await rpc<{ nodes: Node[] }>(page, b, "tree.children", { tree: "resources" })).nodes.find((n) => n.label === "Receipts")!.key;
+  await expect.poll(async () => {
+    await look(page, b);
+    return (await kids(page, b, receipts)).filter((n) => /^(Reversal of )?Issue to Li/.test(n.label)).length;
+  }, { timeout: 60_000 }).toBe(3);
+  await page.reload();
+  await open(page, "Letters received");
+  await expect(page.getByRole("row", { name: /Reversed by/ })).toHaveCount(1);
+  // Wide enough for every column of the register.
+  await page.setViewportSize({ width: 2000, height: 900 });
+  await page.getByRole("button", { name: "Hide info panel" }).first().click();
+  await expect(page.getByRole("cell", { name: /Reversed by/ })).toBeInViewport();
+  await s6(page, "7-reversed");
+  await page.getByRole("button", { name: "Show info panel" }).first().click();
+  await page.setViewportSize({ width: 1440, height: 900 });
 
   // The ledger plugin turned off here: the slip still says what it is, and the shop's stamp still checks.
   await rpc(page, b, "plugin.setEnabled", { plugin: L, enabled: false });

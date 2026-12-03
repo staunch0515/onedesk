@@ -892,7 +892,7 @@ async function issuedReportPage(ctx, c, runId) {
   if (ps.length > 0) view.push({ type: "table", id: "params", columns: [{ key: "field", label: tr(ctx, "issued.parameter") }, { key: "value", label: tr(ctx, "col.value") }], rows: ps.map((p) => [text(p && p.label), text(p && p.value)]) });
   view.push(muted("kept", tr(ctx, "issued.kept")));
   view.push(formatForm(ctx));
-  return { title: String(r.title || r.templateId || runId), view, actions: ["download", "verify"] };
+  return { title: String(r.title || r.templateId || runId), view, actions: ["download", "verify", "keep"] };
 }
 
 async function issuedDocumentsPage(ctx, c) {
@@ -952,7 +952,71 @@ async function documentPage(ctx, c, runId) {
     });
   }
   view.push(muted("kept", tr(ctx, "issued.kept")));
-  return { title: [r.title || r.layoutId, r.documentNo].filter(Boolean).join(" "), view, actions: ["download", "verify"] };
+  return { title: [r.title || r.layoutId, r.documentNo].filter(Boolean).join(" "), view, actions: ["download", "verify", "keep"] };
+}
+
+// -- kept in the register of letters received (stage 6 §8.5, D574): an issued report or document is filed there as an
+// outside voucher — not signed, from jabiz, its facts from jabiz's own record, the PDF as the original. Keeping the same
+// one again refreshes it (the old stays in its history). What jabiz marks as personal is not kept (网-17, 网-18).
+
+/** The system name a filing gives: one name for every jabiz, so keeping again finds the same filing. */
+export const SYSTEM = "jabiz";
+/** jabiz's own number for an issued report (`ir`) or an issued paper (`dd`): what keeping again looks for. */
+export const keptRef = (kind, runId) => `${kind === "ir" ? "report" : "document"}:${runId}`;
+const dayOf = (v) => (typeof v === "string" ? v.slice(0, 10) : "");
+
+/** What an issued report or document is, as an outside voucher's facts. */
+export function keptFacts(ctx, c, kind, r) {
+  const title = kind === "ir" ? String(r.title || r.templateId || "") : [r.title || r.layoutId, r.documentNo].filter(Boolean).join(" ");
+  const note =
+    kind === "ir"
+      ? [r.period ? `${tr(ctx, "issued.period")}: ${r.period}` : "", r.rowCount !== undefined && r.rowCount !== null ? `${tr(ctx, "issued.rows")}: ${r.rowCount}` : ""]
+      : [[r.subjectEntity, r.subjectId].filter(Boolean).join(" ") ? `${tr(ctx, "issued.subject")}: ${[r.subjectEntity, r.subjectId].filter(Boolean).join(" ")}` : ""];
+  return {
+    title,
+    body: {
+      issuer: String(c.name || SYSTEM),
+      number: String((kind === "ir" ? r.runId : r.documentNo || r.runId) || ""),
+      date: dayOf(r.issuedTime),
+      note: note.filter(Boolean).join("\n"),
+    },
+  };
+}
+
+export async function keepAction(ctx) {
+  const [kind, conn, a] = partsOf(ctx.node && ctx.node.key);
+  if ((kind !== "ir" && kind !== "dd") || !a) throw new Error(tr(ctx, "error.openFile"));
+  const c = (await connections(ctx)).find((x) => x.id === conn);
+  if (!c) throw new Error(tr(ctx, "error.noConnection"));
+  const got = await getJson(ctx, c.id, kind === "ir" ? `/api/reports/runs/${encodeURIComponent(a)}` : `/api/documents/runs/${encodeURIComponent(a)}`);
+  if (got.problem) throw new Error(got.problem);
+  const r = (got.data && got.data.run) || {};
+  if (kind === "ir") {
+    // A report from a template with personal information is shown, never kept.
+    const entry = await reportEntry(ctx, c.id, r.templateId);
+    if (entry.entry && personalTemplate(entry.entry)) throw new Error(tr(ctx, "keep.personal"));
+  }
+  const path = kind === "ir" ? `/api/reports/runs/${encodeURIComponent(a)}/export?format=pdf` : `/api/documents/runs/${encodeURIComponent(a)}/pdf`;
+  const d = await call(ctx, c.id, { method: "GET", path, toFile: true, headers: { accept: "application/pdf" } });
+  if (failed(d)) throw new Error(problemText(ctx, d));
+  if (!d.file) throw new Error(tr(ctx, "error.noAnswer"));
+  const f = keptFacts(ctx, c, kind, r);
+  const title = f.title || a;
+  let res;
+  try {
+    res = await ctx.host.letters.file({
+      subject: title,
+      source: { system: SYSTEM, ref: keptRef(kind, a) },
+      pages: [{ name: title, body: f.body, files: [{ path: d.file, name: fileName(title, ".pdf") }] }],
+    });
+  } catch (e) {
+    const reason = e && e.params && e.params.reason;
+    if (reason === "noInbox" || reason === "noFiling") throw new Error(tr(ctx, "keep.noInbox"));
+    if (reason === "notKept") throw new Error(tr(ctx, "keep.personal"));
+    throw e;
+  }
+  const said = tr(ctx, res.refreshed ? "keep.refreshed" : "keep.filed", { name: title });
+  return { output: { type: "link", label: said, target: `resource:${res.letter}` }, summary: { message: said } };
 }
 
 // -- the access review: issue the access report once the period has ended, read the changes and conflicts, sign.
@@ -1239,6 +1303,9 @@ export default {
       if (kind === "dd" && v.copyIntact === false) lines.push(tr(ctx, "verify.copyBroken"));
       return { output: { type: "text", text: lines.join("\n") }, summary: { message: said } };
     });
+
+    // Stage 6 §8.5 (D574): an issued report or document kept in the register of letters received.
+    host.actions.handle("keep", keepAction);
 
     // A report issued: jabiz keeps what it shows with its content hash; the issued report opens.
     host.actions.handle("issue", async (ctx) => {

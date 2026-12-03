@@ -18,7 +18,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { DEVHOST, OUT, linkAllPlugins, openKernel, startHost, stopHost, type Host } from "./kernel-host";
+import { DEVHOST, OUT, linkAllPlugins, openKernel, rpc, startHost, stopHost, type Host } from "./kernel-host";
 
 test.describe.configure({ mode: "serial" });
 test.setTimeout(120_000);
@@ -424,6 +424,32 @@ test("jabiz: sign in with a code, approve with a fresh code, the pages jabiz des
   await expect(page.getByText(/It matches/).first()).toBeVisible({ timeout: 15_000 });
   await page.screenshot({ path: path.join(OUT, "s45c-report.png") });
 
+  // Stage 6 §8.5 (D574): the issued report kept in the register of letters received, as an outside voucher from jabiz;
+  // kept again after jabiz changed it, the same one is refreshed and the old stays in its history.
+  type Kid = { key: string; label: string };
+  const kids = async (parent: string) => (await rpc<{ nodes: Kid[] }>(page, host, "tree.children", { tree: "resources", parent })).nodes;
+  const inbox = (await rpc<{ page: { resourceId: string } }>(page, host, "page.save", { target: "new:org.onedesk.inbox:inbox", changes: { name: "Letters received" } })).page.resourceId;
+  const results = page.getByRole("region", { name: "Result area" });
+  await page.getByRole("button", { name: "Keep in the inbox", exact: true }).click();
+  await expect(results.getByRole("button", { name: /Monthly sales: kept in the inbox/ }).first()).toBeVisible({ timeout: 15_000 });
+  await page.screenshot({ path: path.join(OUT, "s6-jabiz-kept.png") });
+  const filings = await kids(inbox);
+  expect(filings.map((n) => n.label)).toEqual(["Monthly sales"]);
+  const voucher = (await kids(filings[0]!.key))[0]!.key;
+  const before = (await rpc<unknown[]>(page, host, "resource.history", { id: voucher })).length;
+  reportRuns[0]!.rowCount = 13;
+  await page.getByRole("button", { name: "Keep in the inbox", exact: true }).click();
+  await expect(results.getByRole("button", { name: /Monthly sales: refreshed in the inbox/ }).first()).toBeVisible({ timeout: 15_000 });
+  expect((await kids(inbox)).length).toBe(1);
+  expect((await rpc<unknown[]>(page, host, "resource.history", { id: voucher })).length).toBeGreaterThan(before);
+  const kept = await rpc<{ body: Record<string, unknown> }>(page, host, "resource.get", { id: voucher });
+  expect(kept.body.note).toContain("13");
+  expect((kept.body.original as { name: string; type: string }[])[0]).toMatchObject({ name: "Monthly sales.pdf", type: "application/pdf" });
+  // Opened from the result: the filing says it is not signed and came from jabiz.
+  await results.getByRole("button", { name: /Monthly sales: refreshed in the inbox/ }).first().click();
+  await expect(page.getByText(/Not signed · Fetched from jabiz/).first()).toBeVisible({ timeout: 15_000 });
+  await page.screenshot({ path: path.join(OUT, "s6-jabiz-filing.png") });
+
   // The access review: the period, the access report as of its end, the changes and conflicts, the signature
   // (jabiz always asks for a recent code; the token from the approval above is still fresh in this fake).
   await treeItem(page, "Access review").click();
@@ -465,4 +491,14 @@ test("jabiz: sign in with a code, approve with a fresh code, the pages jabiz des
   expect(JSON.parse(logout.body)).toEqual({ entry: "admin", refreshToken: REFRESH });
 
   for (const word of [PASSWORD, SIGN_IN_CODE, STEP_CODE, TOKEN, STEPPED, REFRESH]) expect(grepData(word), `${word} is in the data folder`).toBe("");
+
+  // D574: with the jabiz plugin turned off, the outside voucher still shows (it is the letters plugin's page).
+  await rpc(page, host, "plugin.setEnabled", { plugin: "org.onedesk.jabiz", enabled: false });
+  await page.reload();
+  await showView(page, "Resources");
+  await page.getByRole("button", { name: "Expand all" }).first().click();
+  await page.getByRole("treeitem", { name: "Monthly sales", exact: true }).last().click();
+  await expect(page.getByText("Not signed", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("Monthly sales.pdf", { exact: true })).toBeVisible();
+  await page.screenshot({ path: path.join(OUT, "s6-jabiz-off.png") });
 });

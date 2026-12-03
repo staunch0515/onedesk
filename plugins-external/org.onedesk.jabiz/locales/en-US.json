@@ -158,5 +158,10 @@
   "error.openReport": "Open a report first.",
   "error.openReview": "Open the access review first.",
   "export.formatHint": "Excel (XLSX) unless you pick another.",
-  "export.formatOnly": "Only this format."
+  "export.formatOnly": "Only this format.",
+  "action.keep": "Keep in the inbox",
+  "keep.filed": "{name}: kept in the inbox (not signed, from jabiz). Open it.",
+  "keep.refreshed": "{name}: refreshed in the inbox (the old one is in its history). Open it.",
+  "keep.noInbox": "Make a register of letters received first (New → Letters received), then keep it again.",
+  "keep.personal": "Not kept: jabiz marks this as personal information."
 }

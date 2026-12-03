@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.jabiz",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -9,7 +9,8 @@
   "author": "OneDesk",
   "license": "MIT",
   "requires": {
-    "files": false
+    "files": false,
+    "letters": true
   },
   "uses": [
     "onedesk.connection/1"
@@ -131,6 +132,13 @@
             "action": "signOff",
             "label": "action.signOff",
             "icon": "pen-line"
+          },
+          {
+            "id": "keep",
+            "role": "run",
+            "action": "keep",
+            "label": "action.keep",
+            "icon": "inbox"
           }
         ],
         "resultTabs": [
@@ -227,6 +235,12 @@
         "label": "action.signOff",
         "icon": "pen-line",
         "output": "text"
+      },
+      {
+        "id": "keep",
+        "label": "action.keep",
+        "icon": "inbox",
+        "output": "link"
       }
     ],
     "locales": {

@@ -44,6 +44,8 @@ const X = "org.onedesk.exercise";
 type Node = { key: string; label: string };
 type Mailbox = { id: string; receiveOn?: string; receivesHere: boolean; lastAt?: number };
 const shot = (page: Page, name: string) => page.screenshot({ path: path.join(OUT, `mailbox-${name}.png`) });
+/** The stage 6 report's pictures, in the order of the design's §1 (not checked in). */
+const s6 = (page: Page, name: string) => page.screenshot({ path: path.join(OUT, `s6-${name}.png`) });
 const action = (page: Page, name: string) => page.locator(".od-titlebar__actions").getByRole("button", { name, exact: true });
 async function make(page: Page, h: Host, kind: string, parent: string | null, changes: Record<string, unknown>): Promise<string> {
   const target = parent ? `new:${kind}?parent=${parent}` : `new:${kind}`;
@@ -87,6 +89,7 @@ test("each makes a mailbox in the shared folder from “new”, starts using it 
   await workspaceSettings(page);
   await page.getByRole("button", { name: "Use this mailbox" }).click();
   await expect(page.getByText("Letters come to this computer")).toBeVisible({ timeout: 15_000 });
+  await s6(page, "1-mailbox");
   expect(existsSync(path.join(shared, "post.json"))).toBe(true);
   expect(readdirSync(path.join(shared, "cards")).filter((n) => !n.startsWith("._"))).toHaveLength(1);
 
@@ -105,6 +108,7 @@ test("each makes a mailbox in the shared folder from “new”, starts using it 
   await page.getByRole("button", { name: "People here" }).click();
   await expect(page.getByText("Li Ming", { exact: true })).toBeVisible({ timeout: 15_000 });
   await shot(page, "card");
+  await s6(page, "2-card");
   await page.getByRole("button", { name: "It matches, add" }).click();
   await expect(page.getByText("No one new in this mailbox.")).toBeVisible({ timeout: 15_000 });
   const contacts = (await rpc<{ nodes: Node[] }>(page, a, "tree.children", { tree: "contacts" })).nodes;

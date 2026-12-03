@@ -63,7 +63,8 @@ export function voucherText(ctx, body, withFacts = true) {
     const head = ["item", "qty", "price", "amount"].map((k) => say(ctx, `line.${k}`));
     out.push([`| ${head.join(" | ")} |`, `|${head.map(() => " --- ").join("|")}|`, ...lines.map((l) => `| ${[l.item, l.qty, l.price, l.amount].map(cell).join(" | ")} |`)].join("\n"));
   }
-  if (str(b.note).trim()) out.push(str(b.note).trim());
+  // Each line of the note its own line (a lone line break joins lines in Markdown).
+  if (str(b.note).trim()) out.push(str(b.note).trim().replace(/\r?\n/g, "  \n"));
   return out.join("\n\n");
 }
 

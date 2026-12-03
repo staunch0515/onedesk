@@ -158,5 +158,10 @@
   "error.openReport": "先に帳票を開いてください。",
   "error.openReview": "先にアクセスレビューを開いてください。",
   "export.formatHint": "選ばなければ Excel（XLSX）です。",
-  "export.formatOnly": "この形式だけです。"
+  "export.formatOnly": "この形式だけです。",
+  "action.keep": "受付簿に保管",
+  "keep.filed": "{name}：受付簿に保管しました（署名なし、jabiz から取得）。開く。",
+  "keep.refreshed": "{name}：受付簿のものを jabiz の最新の内容で更新しました（古いものは履歴にあります）。開く。",
+  "keep.noInbox": "先に受付簿を作ってください（新規 → 受付簿）。それからもう一度保管します。",
+  "keep.personal": "保管しませんでした：jabiz が個人情報としています。"
 }

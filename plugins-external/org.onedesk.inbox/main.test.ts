@@ -397,6 +397,8 @@ describe("outside vouchers (stage 6 §8.2–§8.4)", () => {
     const r = await actions.keep(w.ctx("v"));
     expect(r.data.facts).toEqual({ issuer: "电力公司", number: "E-2026-12", date: "2026-12-20", amount: "86.40", currency: "CNY" });
     expect(r.data.text).toContain("电费");
+    const two = await actions.keep(world([["v2", k("voucher"), "x", null, { ...BILL, note: "期间：2026-11\n行数：12" }]]).ctx("v2"));
+    expect(two.data.text).toContain("期间：2026-11  \n行数：12");
   });
 
   it("the register: a filing's row says where it came from, not signed, with the voucher's facts; the letter says so too", async () => {

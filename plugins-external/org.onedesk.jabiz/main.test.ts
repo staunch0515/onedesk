@@ -459,7 +459,7 @@ describe("jabiz: files, reports, issued documents, the access review (D567)", ()
     expect(decodeURIComponent(list.view[0].rowTargets[0])).toBe(`node:org.onedesk.jabiz:jabiz/${ir}`);
     const run = await pages.item.render(ctxOf(host, node(ir)));
     expect(checkView(run.view)).toEqual([]);
-    expect(run.actions).toEqual(["download", "verify"]);
+    expect(run.actions).toEqual(["download", "verify", "keep"]);
     expect(run.view.find((n: any) => n.id === "params").rows).toEqual([["Month", "November 2026"]]);
     const file = await actions.download(ctxOf(host, { ...node(ir), params: { exportFormat: "xlsx" } }), {});
     expect(sent.find((x) => x.req.path === "/api/reports/runs/rr-1/export?format=xlsx")!.req.toFile).toBe(true);
@@ -506,6 +506,67 @@ describe("jabiz: files, reports, issued documents, the access review (D567)", ()
     });
     // no access report for that period: say to issue it first
     await expect(actions.signOff(ctxOf(host, { ...node(ar), params: { periodFrom: "2026-10-01", periodTo: "2026-10-31", reviewComment: "x" } }), {})).rejects.toThrow(EN["review.reportMissing"]);
+  });
+});
+
+describe("jabiz: kept in the inbox (stage 6 §8.5, D574)", () => {
+  function withLetters(answer: (o: any) => any = () => ({ letter: "L1", refreshed: false })) {
+    const j = jabiz();
+    const filed: any[] = [];
+    (j.host as any).letters = {
+      file: vi.fn(async (o: any) => {
+        filed.push(o);
+        return answer(o);
+      }),
+    };
+    return { ...j, filed };
+  }
+
+  it("an issued report: filed as an outside voucher from jabiz with its facts and PDF; again refreshes it", async () => {
+    const { actions } = registry(plugin);
+    let n = 0;
+    const { host, sent, filed } = withLetters(() => ({ letter: "L1", refreshed: n++ > 0 }));
+    const ir = keyOf("ir", "c1", "rr-1");
+    const r = await actions.keep(ctxOf(host, node(ir)), {});
+    expect(checkActionResult(r)).toEqual([]);
+    expect(sent.find((x) => x.req.path === "/api/reports/runs/rr-1/export?format=pdf")!.req.toFile).toBe(true);
+    expect(filed[0]).toEqual({
+      subject: "Monthly sales",
+      source: { system: "jabiz", ref: "report:rr-1" },
+      pages: [{ name: "Monthly sales", body: { issuer: "QuizBuks staging", number: "rr-1", date: "2026-12-02", note: "Period: 2026-11\nRows: 12" }, files: [{ path: "tmp/call-2.bin", name: "Monthly sales.pdf" }] }],
+    });
+    expect(r.output).toMatchObject({ type: "link", target: "resource:L1" });
+    expect(r.output.label).toContain("kept in the inbox");
+    const again = await actions.keep(ctxOf(host, node(ir)), {});
+    expect(filed[1].source).toEqual(filed[0].source);
+    expect(again.output.label).toContain("refreshed");
+  });
+
+  it("an issued document: its number and subject; the PDF jabiz kept", async () => {
+    const { actions } = registry(plugin);
+    const { host, filed } = withLetters();
+    await actions.keep(ctxOf(host, node(keyOf("dd", "c1", "dr-1"))), {});
+    expect(filed[0]).toMatchObject({
+      subject: "Invoice INV-9",
+      source: { system: "jabiz", ref: "document:dr-1" },
+      pages: [{ name: "Invoice INV-9", body: { issuer: "QuizBuks staging", number: "INV-9", date: "2026-12-02", note: "About: SalesOrder SO-7" } }],
+    });
+  });
+
+  it("not kept: a personal template's report; no register says what to do; elsewhere it is not offered", async () => {
+    const { actions } = registry(plugin);
+    const personal = jabiz((req) =>
+      req.path === "/api/reports/runs/rr-1" ? { data: { status: 200, headers: {}, body: JSON.stringify({ run: { ...REPORT_RUN, templateId: "cu.list" } }) } } : undefined,
+    );
+    const file = vi.fn();
+    (personal.host as any).letters = { file };
+    await expect(actions.keep(ctxOf(personal.host, node(keyOf("ir", "c1", "rr-1"))), {})).rejects.toThrow(EN["keep.personal"]);
+    expect(file).not.toHaveBeenCalled();
+    const none = withLetters(() => {
+      throw Object.assign(new Error("invalid"), { code: "invalid", params: { reason: "noInbox" } });
+    });
+    await expect(actions.keep(ctxOf(none.host, node(keyOf("dd", "c1", "dr-1"))), {})).rejects.toThrow(EN["keep.noInbox"]);
+    await expect(actions.keep(ctxOf(none.host, node(keyOf("q", "c1", "so.list"))), {})).rejects.toThrow(EN["error.openFile"]);
   });
 });
 
