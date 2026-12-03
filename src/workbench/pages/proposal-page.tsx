@@ -7,6 +7,7 @@ import type { ProposalDecision, ProposalFieldView, ProposalItemView, ProposalVie
 import { useQuery, useWorkbench } from "../state/context";
 import type { TabState } from "../state/store";
 import { Frame } from "../parts/frame";
+import { RouteDialog } from "../parts/proposing";
 
 type Edits = Record<number, Record<string, string>>;
 
@@ -16,6 +17,8 @@ export function proposerText(t: ReturnType<typeof useI18n>["t"], who: string): s
   if (who.startsWith("plugin:")) return t("proposal.byPlugin", { name: who.slice(7).split("@")[0] ?? "" });
   // Stage 4 §12.3: a change made on another device that met one made here.
   if (who === "sync") return t("proposal.bySync");
+  // Stage 6 §9.5 (D577): a reader of a book published here.
+  if (who.startsWith("person:")) return t("proposal.byReader");
   return t("proposal.byUser");
 }
 
@@ -132,6 +135,7 @@ export function ProposalPage({ tab, descriptor }: { tab: TabState; descriptor: P
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [layout, setLayout] = useState<DiffLayout>("split");
+  const [replying, setReplying] = useState(false);
   // What the last review answered, until the proposal is read again.
   useEffect(() => setShown(null), [q.data]);
   const view = shown ?? q.data;
@@ -158,9 +162,14 @@ export function ProposalPage({ tab, descriptor }: { tab: TabState; descriptor: P
       </Frame>
     );
   }
-  const open = view.status === "pending" || view.status === "partial";
+  // A proposal sent to a book's publisher is theirs to decide, never here (stage 6 §9.3).
+  const open = (view.status === "pending" || view.status === "partial") && !view.outgoing && view.items.some((i) => !i.result);
   const waiting = view.items.filter((i) => !i.result && !i.gone);
-  const statusTone = view.status === "accepted" ? "success" : view.status === "pending" || view.status === "partial" ? "info" : "neutral";
+  const statusTone = view.status === "accepted" ? "success" : open || view.status === "sent" ? "info" : "neutral";
+  const out = view.outgoing;
+  const inc = view.incoming;
+  const who = inc ? inc.from.name : proposerText(t, view.proposer);
+  const canReply = !!inc && !open && !inc.repliedAt && inc.reply !== "off" && !!client.proposal;
   const all = (decision: ProposalDecision["decision"]) =>
     review(
       view.items
@@ -183,9 +192,13 @@ export function ProposalPage({ tab, descriptor }: { tab: TabState; descriptor: P
               <Badge tone={statusTone}>{t(`proposal.status.${view.status}` as "proposal.status.pending")}</Badge>
             </Pane>
           }
-          description={`${proposerText(t, view.proposer)} · ${dateTime(view.at)} · ${t("proposal.itemCount", { count: view.items.length })}`}
+          description={`${who} · ${dateTime(view.at)} · ${t("proposal.itemCount", { count: view.items.length })}`}
           actions={
-            open ? (
+            canReply ? (
+              <Button size="sm" variant="primary" icon="send" onClick={() => setReplying(true)}>
+                {t("proposal.sendReply")}
+              </Button>
+            ) : open ? (
               <Pane direction="row" gap="xs">
                 {view.status === "pending" && view.proposer === "user" && (
                   <Button size="sm" variant="ghost" icon="undo-2" disabled={busy} onClick={() => client.proposal?.withdraw(id).then(setShown, actions.fail)}>
@@ -203,6 +216,28 @@ export function ProposalPage({ tab, descriptor }: { tab: TabState; descriptor: P
           }
         >
           <Pane gap="sm">
+            {out && (
+              <Text size="sm">
+                {out.sentAt
+                  ? t("proposal.outgoing", { name: out.toName, at: dateTime(out.sentAt), edition: out.edition, printing: out.printing })
+                  : t("proposal.outgoingDraft", { name: out.toName, title: out.copyTitle })}
+              </Text>
+            )}
+            {out?.sentAt && !out.answer && <Text size="sm" tone="muted">{t("proposal.waitingAnswer")}</Text>}
+            {out?.answer && (
+              <Banner tone={out.answer.status === "accepted" ? "success" : "info"}>
+                {t(`proposal.answer.${out.answer.status}` as "proposal.answer.accepted", { name: out.toName, accepted: out.answer.accepted, rejected: out.answer.rejected })}
+                {out.answer.comment ? ` ${t("proposal.answer.comment", { note: out.answer.comment })}` : ""}
+              </Banner>
+            )}
+            {inc && (
+              <Text size="sm">
+                {t("proposal.incoming", { name: inc.from.name, title: inc.copyTitle, edition: inc.edition, printing: inc.printing })}
+                {inc.from.known !== "checked" && inc.from.known !== "self" ? ` ${t("proposal.unchecked")}` : ""}
+              </Text>
+            )}
+            {inc?.repliedAt && <Text size="sm" tone="muted">{t("proposal.repliedAt", { at: dateTime(inc.repliedAt) })}</Text>}
+            {inc && open && inc.via && inc.reply === "auto" && <Text size="sm" tone="muted">{t("proposal.replyAuto")}</Text>}
             {view.comment && <Text as="p">{view.comment}</Text>}
             {view.reviewComment && <Text size="sm" tone="muted">{t("proposal.reviewNote", { note: view.reviewComment })}</Text>}
             {open && <Textarea aria-label={t("proposal.note")} placeholder={t("proposal.notePlaceholder")} rows={2} value={note} onChange={(e) => setNote(e.target.value)} />}
@@ -227,6 +262,19 @@ export function ProposalPage({ tab, descriptor }: { tab: TabState; descriptor: P
           />
         ))}
       </Pane>
+      {inc && (
+        <RouteDialog
+          open={replying}
+          title={t("proposal.replyTitle")}
+          suggested={`${inc.copyTitle}.odletter`}
+          onClose={() => setReplying(false)}
+          onSend={async (route) => {
+            const r = await client.proposal!.reply(id, inc.via && route.post === inc.via ? undefined : route);
+            q.reload();
+            return r;
+          }}
+        />
+      )}
     </Frame>
   );
 }

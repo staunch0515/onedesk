@@ -1048,6 +1048,22 @@ pub struct PageDescriptor {
     pub basis: Option<String>,
     /// Round 5 (§6.3): policies in force for this page — `readonly`, `noExport`. Absent = none.
     pub restrictions: Option<Vec<String>>,
+    /// Stage 6 §9.2 (D577): a page of a read-only copy while the user proposes changes to it: its text fields are
+    /// editable, saving goes to `proposal.draftEdit` (never into the copy), and the shell shows the bar.
+    pub proposing: Option<ProposingInfo>,
+}
+
+/// Stage 6 §9.2 (D577): the unsent proposal a copy's page is being edited into.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProposingInfo {
+    /// The proposal (`core:proposal`, status `draft`).
+    pub proposal: String,
+    /// The copy's title (the book's).
+    pub title: String,
+    /// How many places are changed so far.
+    pub count: u32,
 }
 
 #[skip_serializing_none]
@@ -3156,6 +3172,129 @@ pub struct ProposalView {
     pub items: Vec<ProposalItemView>,
     pub reviewed_by: Option<String>,
     pub review_comment: Option<String>,
+    /// Stage 6 §9.3 (D577): a proposal this reader makes to a copy's publisher (status `draft`, then `sent`, then
+    /// what the publisher answered).
+    pub outgoing: Option<ProposalOutgoing>,
+    /// Stage 6 §9.5 (D577): a proposal a reader sent (proposer `person:<fingerprint>`).
+    pub incoming: Option<ProposalIncoming>,
+}
+
+/// Stage 6 §9.3 (D577).
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ProposalOutgoing {
+    /// The publisher (root fingerprint) and its name.
+    pub to: String,
+    pub to_name: String,
+    /// The copy's root, its title, and which edition and printing the changes are against.
+    pub copy: String,
+    pub copy_title: String,
+    pub edition: u32,
+    pub printing: u32,
+    pub sent_at: Option<i64>,
+    /// Where it went: `post:<mailbox>`, or the file written.
+    pub path: Option<String>,
+    pub answer: Option<ProposalAnswer>,
+}
+
+/// Stage 6 §9.6 (D577): what the publisher answered.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ProposalAnswer {
+    /// `accepted`, `partial`, `rejected`.
+    pub status: String,
+    pub comment: Option<String>,
+    pub at: i64,
+    pub accepted: u32,
+    pub rejected: u32,
+}
+
+/// Stage 6 §9.5 (D577).
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ProposalIncoming {
+    pub from: SignedBy,
+    pub copy_title: String,
+    pub edition: u32,
+    pub printing: u32,
+    /// The mailbox it came through (a reply goes back the same way); none: from a file.
+    pub via: Option<String>,
+    /// When the reply went (none: not yet).
+    pub replied_at: Option<i64>,
+    /// The workspace setting `proposals.reply`: `auto`, `ask`, `off`.
+    pub reply: String,
+}
+
+/// Stage 6 §9.2 (D577): `proposal.start`, `proposal.draftEdit`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProposalStartParams {
+    /// Any resource of the copy.
+    pub resource_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProposalDraftEditParams {
+    pub resource_id: String,
+    /// Bind path → new value (`body.<field>`; text only). A value equal to the copy's takes that change back.
+    pub changes: JsonMap,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProposalDraftResult {
+    pub id: String,
+    pub count: u32,
+}
+
+/// Stage 6 §9.4 (D577): how a proposal or its answer goes: through a mailbox, or into a file the user chose.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ProposalRoute {
+    pub post: Option<String>,
+    /// An absolute path (from the system's save dialog).
+    pub file: Option<String>,
+}
+
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ProposalSendParams {
+    pub id: String,
+    /// The note for the whole proposal (“a few typos in chapter 3”).
+    pub comment: Option<String>,
+    pub route: ProposalRoute,
+}
+
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ProposalReplyParams {
+    pub id: String,
+    /// Absent: back the way it came (its mailbox).
+    pub route: Option<ProposalRoute>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProposalSendResult {
+    /// `post:<mailbox>`, or the file written.
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -4172,6 +4311,19 @@ pub mod method_s6 {
     /// fingerprint with that person, spec §12.4).
     pub const POST_ADD_CARD: &str = "post.addCard";
     pub const ALL: &[&str] = &[POST_STATUS, POST_SETUP, POST_NOW, POST_CARDS, POST_ADD_CARD];
+
+    /// Stage 6 §9 (D577): `ProposalStartParams` → `ProposalDraftResult`: starts proposing changes to the copy the
+    /// resource is in (its pages become editable into an unsent proposal; one per copy, kept until sent or discarded).
+    pub const PROPOSAL_START: &str = "proposal.start";
+    /// `ProposalDraftEditParams` → `ProposalDraftResult`: saving while proposing: the changes go into the proposal.
+    pub const PROPOSAL_DRAFT_EDIT: &str = "proposal.draftEdit";
+    /// `ProposalSendParams` → `ProposalSendResult`: the proposal signed, sealed for the copy's publisher, sent.
+    pub const PROPOSAL_SEND: &str = "proposal.send";
+    /// `ProposalIdParams` → `null`: an unsent proposal thrown away.
+    pub const PROPOSAL_DISCARD: &str = "proposal.discard";
+    /// `ProposalReplyParams` → `ProposalSendResult`: the answer to a reader's reviewed proposal sent.
+    pub const PROPOSAL_REPLY: &str = "proposal.reply";
+    pub const PROPOSAL_MAIL: &[&str] = &[PROPOSAL_START, PROPOSAL_DRAFT_EDIT, PROPOSAL_SEND, PROPOSAL_DISCARD, PROPOSAL_REPLY];
 }
 
 pub mod topic_s6 {

@@ -29,6 +29,18 @@ function setup(target: string, save: (c: Call) => unknown = () => ({ target, tit
 }
 
 describe("saveTab", () => {
+  it("saves into the proposal while changes to a copy are proposed (stage 6 §9.2), never the copy", async () => {
+    const { client, store, calls } = setup("resource:c1");
+    const draftEdit = vi.fn(async () => ({ id: "p1", count: 1 }));
+    (client as { proposal?: unknown }).proposal = { draftEdit };
+    store.set({ proposing: { t1: "c1" } });
+    await saveTab(client, store, "t1");
+    expect(calls).toEqual([]);
+    expect(draftEdit).toHaveBeenCalledWith("c1", { "body.text": "hello" });
+    expect(store.get().drafts.t1).toEqual({});
+    expect(store.get().tabs[0]!.reload).toBe(1);
+  });
+
   it("saves a node: page (file) with its basis, clears the draft and re-resolves the page", async () => {
     const { client, store, calls } = setup("node:files/a.txt");
     await saveTab(client, store, "t1");

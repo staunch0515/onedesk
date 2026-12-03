@@ -109,7 +109,7 @@ fn local_id(letter: &str, sent: &str) -> String {
     onedesk_formats::package::letter_resource_id(letter, sent)
 }
 
-fn cut(s: &str) -> String {
+pub(crate) fn cut(s: &str) -> String {
     s.trim().chars().take(MAX_TEXT).collect()
 }
 
@@ -400,7 +400,7 @@ impl Inner {
     /// Stage 6 §6.3: the sealed letter into each recipient's slot of `mailbox` (written by the next round): what the
     /// letter is recorded as sent to (`post:<mailbox>`).
     #[cfg(feature = "post")]
-    async fn letter_to_mailbox(&self, mailbox: &str, people: &[(String, String)], pkg: &PackageFile, data: Vec<u8>) -> KResult<String> {
+    pub(crate) async fn letter_to_mailbox(&self, mailbox: &str, people: &[(String, String)], pkg: &PackageFile, data: Vec<u8>) -> KResult<String> {
         if !self.is_mailbox(mailbox)? {
             return Err(invalid("notMailbox"));
         }
@@ -416,13 +416,13 @@ impl Inner {
     }
 
     #[cfg(not(feature = "post"))]
-    async fn letter_to_mailbox(&self, _: &str, _: &[(String, String)], _: &PackageFile, _: Vec<u8>) -> KResult<String> {
+    pub(crate) async fn letter_to_mailbox(&self, _: &str, _: &[(String, String)], _: &PackageFile, _: Vec<u8>) -> KResult<String> {
         Err(invalid("notMailbox"))
     }
 
     /// The devices a letter or reply for `people` (root fingerprint, name) is sealed to: each live device of each of
     /// them and of the sender. None for nobody (a letter to anyone). Someone whose card is not here: `noCard`.
-    fn letter_recipients(&self, people: &[(String, String)]) -> KResult<Vec<(String, String, String)>> {
+    pub(crate) fn letter_recipients(&self, people: &[(String, String)]) -> KResult<Vec<(String, String, String)>> {
         if people.is_empty() {
             return Ok(vec![]);
         }
@@ -544,7 +544,7 @@ impl Inner {
             sealed,
             publisher_key: None,
             signature: None,
-            letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map, kept, receipt, stamps }),
+            letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map, kept, receipt, stamps, proposal: None }),
             requires: vec![],
             starter: false,
             changed: None,
@@ -671,17 +671,17 @@ impl Inner {
         let path = params.get("path").and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string();
         let bytes = tokio::task::spawn_blocking(move || read_letter_file(&path)).await.map_err(internal)??;
         let parent = params.get("parent").and_then(Value::as_str).map(String::from);
-        self.letter_bytes(m == method5::LETTER_INSPECT, bytes, parent, None).await
+        self.letter_bytes(m == method5::LETTER_INSPECT, bytes, parent, None, None).await
     }
 
     /// Stage 6 §6.4: a letter or reply that came through a mailbox, taken: `from`, the sender its name says (compact
     /// root), must be who signed it (`badSender`).
-    pub(crate) async fn letter_from_bytes(&self, bytes: Vec<u8>, parent: Option<String>, from: Option<&str>) -> KResult<Value> {
-        self.letter_bytes(false, bytes, parent, from).await
+    pub(crate) async fn letter_from_bytes(&self, bytes: Vec<u8>, parent: Option<String>, from: Option<&str>, mailbox: Option<&str>) -> KResult<Value> {
+        self.letter_bytes(false, bytes, parent, from, mailbox).await
     }
 
     /// `letter.inspect` (`inspect`) or `letter.receive` of a letter file's bytes.
-    async fn letter_bytes(&self, inspect: bool, bytes: Vec<u8>, parent: Option<String>, from: Option<&str>) -> KResult<Value> {
+    async fn letter_bytes(&self, inspect: bool, bytes: Vec<u8>, parent: Option<String>, from: Option<&str>, mailbox: Option<&str>) -> KResult<Value> {
         // Sealed (stage 6 §6.2): opened with this device's receiving key; not for it, or changed: `notForYou`.
         let sealed = match envelope::header(&bytes) {
             Ok(_) => true,
@@ -732,6 +732,12 @@ impl Inner {
             self.learn_from(&read_signing).await;
             return Ok(out);
         }
+        // Stage 6 §9.5 (D577): a reader's proposal of changes to this workspace's book.
+        if pkg.variant == "proposal" {
+            let out = self.take_proposal(&pkg, &meta, &key, mailbox).await?;
+            self.learn_from(&read_signing).await;
+            return Ok(out);
+        }
         let parent = match parent {
             Some(p) => p,
             None => match check.places.as_slice() {
@@ -774,6 +780,11 @@ impl Inner {
         let letter = self.read(|c| letter_by_id(c, &sent, "out"))?.ok_or_else(|| invalid("noLetter"))?;
         let payload = meta.reply.clone().unwrap_or(Value::Null);
         self.execute(Actor::User, Command::Reply { letter: letter.id.clone(), from_key: key.to_string(), from_name: pkg.publisher_name.clone(), payload: payload.clone() }).await?;
+        // Stage 6 §9.6 (D577): the publisher's answer to a proposal this reader sent.
+        if self.is_proposal_letter(&letter) {
+            self.take_proposal_answer(&letter.resource_id, &payload).await?;
+            return Ok(json!({ "resource": letter.resource_id }));
+        }
         let from = self.signed_by(key, &pkg.publisher_name);
         if let Some(r) = self.read(|c| store::get(c, &letter.resource_id))? {
             if let Some((pid, _)) = crate::manifest::Registry::split(&r.kind) {
@@ -806,7 +817,7 @@ impl Inner {
         let fp = pkg.publisher_key.as_deref().and_then(crate::identity::fingerprint).unwrap_or_default();
         let places: Vec<(String, String)> = self.letter_places()?;
         let mut sent_subject = None;
-        let refused: Option<&str> = if !matches!(pkg.variant.as_str(), "letter" | "reply") || pkg.letter.is_none() {
+        let refused: Option<&str> = if !matches!(pkg.variant.as_str(), "letter" | "reply" | "proposal") || pkg.letter.is_none() || (pkg.variant == "proposal") != meta.proposal.is_some() {
             Some("badPackage")
         } else if !signed {
             Some("badSignature")
@@ -814,6 +825,16 @@ impl Inner {
             Some("noIdentity")
         } else if pkg.publisher_key.as_deref().is_some_and(|k| self.is_mine(k)) {
             Some("ownPackage")
+        } else if pkg.variant == "proposal" {
+            // Stage 6 §9.5 (D577): to this workspace's person, once, about its own resources, from whom it takes them.
+            let roots = self.my_roots();
+            if !meta.to.iter().any(|t| roots.contains(t)) {
+                Some("notForYou")
+            } else if self.proposal_received(&meta.id)? {
+                Some("alreadyReceived")
+            } else {
+                self.proposal_refusal(&meta, pkg.publisher_key.as_deref().unwrap_or_default(), &pkg.publisher_name)?
+            }
         } else if pkg.variant == "letter" {
             // Stage 2: addressed to a root; one we were before counts too.
             let roots = self.my_roots();
@@ -907,7 +928,7 @@ pub(crate) fn live_devices(p: &onedesk_formats::card2::Person) -> Vec<(String, S
 }
 
 /// Cannot seal for someone whose card is not here (only their key): say who.
-fn no_card(name: &str) -> ProtocolError {
+pub(crate) fn no_card(name: &str) -> ProtocolError {
     err_p(ErrorCode::Invalid, &[("reason", "noCard"), ("name", name)])
 }
 

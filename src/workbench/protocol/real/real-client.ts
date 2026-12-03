@@ -1,4 +1,4 @@
-import type { AppIdentity, AssistProvider, ContactImportResult, LoginRequest, RecoveryCard, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateResult, ProposalView, ResourceAt, BlobInfo, ConnectionState, EmbedActResult, EmbedResult, RefSuggestion, EventMessage, HelloResult, TreePage, SyncStatus, SyncJoinResult, PostStatus, PostCard } from "../generated";
+import type { AppIdentity, AssistProvider, ContactImportResult, LoginRequest, RecoveryCard, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateResult, ProposalDraftResult, ProposalSendResult, ProposalView, ResourceAt, BlobInfo, ConnectionState, EmbedActResult, EmbedResult, RefSuggestion, EventMessage, HelloResult, TreePage, SyncStatus, SyncJoinResult, PostStatus, PostCard } from "../generated";
 import type { ProtocolClient } from "../client";
 import type { ExportResult, ImportPreview, ImportResult, KnownParam, RefInfo, RunExportResult, InstallPreview, InstallRequest, PluginVersionParams, SecretInfo, UndoUpgradeResult, UpgradeResult, PageEventResult, PaletteCommand, PluginDetail, Run, ViewNode, TreeMoveResult, AuditFacets, AuditFilter, McpInfo, McpStatus, AuditRow, EnvOption, EnvView, HistoryEntry, ResolvedParam, ResultAction, SearchHit, CommandContext, CommandEffect, NewItem, PageContext, PageDescriptor, PageSaveResult, PluginGrants, Resource, TreeInfo, TreeNode, WorkspaceEntry, WorkspacesResult, WorkspaceInfo, LanguageInfo, ShellTexts, WorkspaceUsage, HistoryTidyResult, LoosenItem } from "../types";
 import { EventBus } from "./event-bus";
@@ -220,6 +220,11 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       withdraw: (id) => call<ProposalView>("proposal.withdraw", { id }),
       count: (resourceId) => call<ProposalCount>("proposal.count", compact({ resourceId })),
       create: (params) => call<ProposalCreateResult>("proposal.create", params),
+      start: (resourceId) => call<ProposalDraftResult>("proposal.start", { resourceId }),
+      draftEdit: (resourceId, changes) => call<ProposalDraftResult>("proposal.draftEdit", { resourceId, changes }),
+      send: (id, route, comment) => call<ProposalSendResult>("proposal.send", compact({ id, route, comment })),
+      discard: async (id) => void (await call("proposal.discard", { id })),
+      reply: (id, route) => call<ProposalSendResult>("proposal.reply", compact({ id, route })),
     },
     audit: {
       list: (filter: AuditFilter) => call<AuditRow[]>("audit.list", compact(filter)),

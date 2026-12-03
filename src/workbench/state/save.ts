@@ -18,6 +18,17 @@ export async function saveTab(client: ProtocolClient, store: Store, tabId: strin
   const draft = store.get().drafts[tabId];
   if (!tab || !draft || Object.keys(draft).length === 0) return undefined;
   const isNew = tab.target.startsWith("new:");
+  // Stage 6 §9.2 (D577): a copy's page while changes are proposed: what is saved goes into the proposal, the copy stays.
+  const proposing = store.get().proposing[tabId];
+  if (proposing && client.proposal) {
+    await client.proposal.draftEdit(proposing, draft);
+    store.set((st) => {
+      const now = { ...(st.drafts[tabId] ?? {}) };
+      for (const [k, v] of Object.entries(draft)) if (now[k] === v) delete now[k];
+      return { drafts: { ...st.drafts, [tabId]: now }, tabs: st.tabs.map((t) => (t.id === tabId ? { ...t, reload: (t.reload ?? 0) + 1 } : t)) };
+    });
+    return undefined;
+  }
   const pending = store.get().merge[tabId];
   // A conflict the user has not answered yet is not sent to the kernel: the answer decides what is written.
   const open = (pending?.conflicts ?? []).filter((f) => f in draft);

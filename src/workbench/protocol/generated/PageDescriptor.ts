@@ -4,6 +4,7 @@ import type { Crumb } from "./Crumb";
 import type { Label } from "./Label";
 import type { NodeState } from "./NodeState";
 import type { PageKind } from "./PageKind";
+import type { ProposingInfo } from "./ProposingInfo";
 import type { ResultTabDecl } from "./ResultTabDecl";
 import type { ViewNode } from "./ViewNode";
 import type { JsonValue } from "./serde_json/JsonValue";
@@ -41,4 +42,9 @@ basis?: string,
 /**
  * Round 5 (§6.3): policies in force for this page — `readonly`, `noExport`. Absent = none.
  */
-restrictions?: Array<string>, };
+restrictions?: Array<string>, 
+/**
+ * Stage 6 §9.2 (D577): a page of a read-only copy while the user proposes changes to it: its text fields are
+ * editable, saving goes to `proposal.draftEdit` (never into the copy), and the shell shows the bar.
+ */
+proposing?: ProposingInfo, };

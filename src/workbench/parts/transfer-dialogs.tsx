@@ -454,7 +454,7 @@ function LetterDialog({ letter, path, busy, run, close }: { letter: LetterInfo |
 }
 
 function letterRefused(t: ReturnType<typeof useI18n>["t"], reason: string): string {
-  const known = ["badSignature", "noIdentity", "ownPackage", "notForYou", "alreadyReceived", "noInbox", "noLetter", "notRecipient", "badPackage"];
+  const known = ["badSignature", "noIdentity", "ownPackage", "notForYou", "alreadyReceived", "noInbox", "noLetter", "notRecipient", "badPackage", "proposalsOff", "notYours"];
   return known.includes(reason) ? t(`letter.refused.${reason}` as "letter.refused.badSignature") : reason;
 }
 

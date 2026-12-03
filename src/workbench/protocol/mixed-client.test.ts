@@ -21,7 +21,7 @@ function fakeKernel(): KernelClient {
     identity: { get: async () => ({ waiting: false, upgrade: false, revoked: false, orgs: [], registry: "" }) } as never,
     letter: { inspect: async () => ({}) as never, receive: async () => ({ resource: "r" }) },
     contact: { importCard: async () => ({ id: "c", created: true }), addCard: async () => ({ id: "c", created: true }), confirmRotation: async () => ({ id: "c", created: false }), setChecked: async () => undefined, exportCard: async () => undefined },
-    proposal: { get: async () => ({}) as never, review: async () => ({}) as never, withdraw: async () => ({}) as never, count: async () => ({ pending: 0, ids: [] }), create: async () => ({ id: "p" }) },
+    proposal: { get: async () => ({}) as never, review: async () => ({}) as never, withdraw: async () => ({}) as never, count: async () => ({ pending: 0, ids: [] }), create: async () => ({ id: "p" }), start: async () => ({ id: "p", count: 0 }), draftEdit: async () => ({ id: "p", count: 0 }), send: async () => ({ path: "" }), discard: async () => undefined, reply: async () => ({ path: "" }) },
     retention: { usage: async () => ({}) as never, tidy: async () => ({ revisions: 0, bytes: 0 }), revealArchive: async () => undefined },
     sync: { loosenPending: async () => [], confirmLoosen: async () => undefined },
     post: { status: async () => ({ kinds: [], mailboxes: []}), setup: async () => undefined, now: async () => undefined, cards: async () => [], addCard: async () => undefined },

@@ -77,6 +77,8 @@ mod person_rpc;
 pub mod letters;
 #[cfg(feature = "letters")]
 mod filing;
+#[cfg(feature = "letters")]
+mod proposal_mail;
 #[cfg(feature = "listing")]
 mod listing;
 pub mod policy;

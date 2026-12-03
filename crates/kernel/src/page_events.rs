@@ -145,7 +145,7 @@ impl Inner {
     }
 
     /// `body.<key>` paths of the target's kind that only a user may change (D311).
-    fn page_protected(&self, target: &str) -> Vec<String> {
+    pub(crate) fn page_protected(&self, target: &str) -> Vec<String> {
         let kind = match crate::pages::parse_target(target) {
             crate::pages::Target::Resource(id) => self.read(|c| store::get(c, &id)).ok().flatten().map(|r| r.kind),
             crate::pages::Target::New { kind, .. } => Some(kind),

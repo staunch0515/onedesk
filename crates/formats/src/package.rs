@@ -100,6 +100,10 @@ pub struct LetterMeta {
     /// `[{ page, label, signer, at, signerKey, signerName, contentHash, signature?, seal?, frozen: [[key, result]] }]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stamps: Vec<Value>,
+    /// Stage 6 §9.4 (variant `proposal`): a reader's proposal of changes to the publisher's book: `{ title, comment,
+    /// copy, edition, printing, items: [{ op: "update", id, changes, was }] }` (ids as the publisher has them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<Value>,
 }
 
 /// The known keys of `package.json`.
@@ -207,8 +211,9 @@ pub fn read(bytes: &[u8]) -> Result<ReadPackage, FormatError> {
             Some(s) => {
                 let files: Vec<(&str, &[u8])> = entries.iter().map(|e| (e.name.as_str(), e.data.as_slice())).collect();
                 let msg = sigfile::entries_message(DOMAIN, &[], &files);
-                // A letter or a reply is signed for `letters`, the rest for `publish` (stage 2: what a membership allows).
-                let action = if matches!(p.variant.as_str(), "letter" | "reply") { "letters" } else { "publish" };
+                // A letter, a reply or a proposal (stage 6 §9.4) is signed for `letters`, the rest for `publish` (stage 2:
+                // what a membership allows).
+                let action = if matches!(p.variant.as_str(), "letter" | "reply" | "proposal") { "letters" } else { "publish" };
                 match sigfile::check_for(&s.data, msg.as_bytes(), action) {
                     // Format 1: the name inside the signature is `package.json`'s (format 2 names the signer from their card).
                     Signing::Valid { public_key, fingerprint, by: None, .. } => Signing::Valid { public_key, fingerprint, name: p.publisher_name.clone(), by: None },
@@ -222,7 +227,8 @@ pub fn read(bytes: &[u8]) -> Result<ReadPackage, FormatError> {
     if pkg.resources.len() > MAX_PACKAGE_RESOURCES {
         return Err(Reason::TooBig.into());
     }
-    if pkg.variant != "reply" && pkg.resources.first().map(|r| r.id.as_str()) != Some(pkg.root.as_str()) {
+    // A reply and a proposal (stage 6 §9.4) carry no resources.
+    if !matches!(pkg.variant.as_str(), "reply" | "proposal") && pkg.resources.first().map(|r| r.id.as_str()) != Some(pkg.root.as_str()) {
         return Err(Reason::Schema("root").into());
     }
     Ok(ReadPackage { format, pkg, blobs, signing })

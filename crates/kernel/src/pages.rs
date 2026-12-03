@@ -204,6 +204,7 @@ fn blank(target: &str) -> PageDescriptor {
         autosave: false,
         basis: None,
         restrictions: None,
+        proposing: None,
     }
 }
 
@@ -573,8 +574,16 @@ impl Inner {
             resource = crate::deps::without_secrets(resource, &secret_fields);
             resource["readOnly"] = json!(true);
         }
+        // Stage 6 §9.2 (D577): a copy's page while the user proposes changes to it is drawn editable.
+        #[cfg(feature = "letters")]
+        let proposing = if borrowed { None } else { self.proposing_for(r) };
+        #[cfg(not(feature = "letters"))]
+        let proposing: Option<(ProposingInfo, JsonMap)> = None;
+        if proposing.is_some() {
+            resource["readOnly"] = json!(false);
+        }
         let ctx = json!({ "target": target, "resource": resource, "draft": draft, "locale": cx.locale, "envId": cx.env_id, "params": ctx_params(cx) });
-        let out = self.render(drawer, &page, ctx, client).await?;
+        let mut out = self.render(drawer, &page, ctx, client).await?;
         d.values = binds(&out.view).into_iter().filter_map(|b| store::value_at(r, &b).map(|v| (b, v))).collect();
         unwrap_refs(&self.ref_fields(&r.kind, r.plugin_version.as_deref()), &mut d.values);
         // Round 16 e2e #19: what the plugin's `render` gives as values is shown (a page drawing
@@ -593,6 +602,32 @@ impl Inner {
             if let Some(v) = d.values.get_mut(f) {
                 *v = Value::Bool(v.get("secret").and_then(Value::as_str).is_some());
             }
+        }
+        // Stage 6 §9.2: while proposing, the values are the proposed ones and only what a proposal may change is
+        // editable (text fields; the same rule as any proposal, public spec §14.3).
+        if let Some((info, changes)) = proposing {
+            for (k, v) in changes {
+                d.values.insert(k, v);
+            }
+            let protected = self.page_protected(target);
+            let mut skip: Vec<String> = secret_fields.clone();
+            if let Some((_, k)) = self.registry.kind_at(&r.kind, r.plugin_version.as_deref()) {
+                skip.extend(k.fields.iter().filter(|(_, f)| f.withheld).map(|(n, _)| format!("body.{n}")));
+            }
+            for node in &mut out.view {
+                if let ViewNode::Form { fields, .. } | ViewNode::Flow { fields, .. } = node {
+                    for f in fields.iter_mut() {
+                        let ok = f.bind.as_ref().is_some_and(|b| b.starts_with("body.") && !protected.contains(b) && !skip.contains(b))
+                            && f.param != Some(true)
+                            && matches!(f.kind, FieldKind::Text | FieldKind::Longtext | FieldKind::Code);
+                        if !ok {
+                            f.read_only = Some(true);
+                        }
+                    }
+                }
+            }
+            d.read_only = false;
+            d.proposing = Some(info);
         }
         page_frame(&mut d, drawer, &page, out.actions.as_deref());
         if borrowed {

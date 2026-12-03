@@ -81,6 +81,11 @@ fn status_of(items: &[Value]) -> &'static str {
     }
 }
 
+/// Stage 6 §9 (D577): still to be decided (a reader's answer waits until it is not).
+pub(crate) fn is_open(body: &JsonMap) -> bool {
+    open(body)
+}
+
 /// Still to be decided: pending, or partly decided.
 fn open(body: &JsonMap) -> bool {
     matches!(body.get("status").and_then(Value::as_str), Some(STATUS_PENDING) | Some(STATUS_PARTIAL))
@@ -317,6 +322,10 @@ impl Inner {
             out.push(self.item_view(i, it).await?);
         }
         let s = |k: &str| row.body.get(k).and_then(Value::as_str).map(String::from);
+        #[cfg(feature = "letters")]
+        let (outgoing, incoming) = self.mail_views(&row);
+        #[cfg(not(feature = "letters"))]
+        let (outgoing, incoming) = (None, None);
         Ok(ProposalView {
             id: row.id.clone(),
             title: row.name.clone(),
@@ -327,6 +336,8 @@ impl Inner {
             items: out,
             reviewed_by: s("reviewedBy"),
             review_comment: s("reviewComment"),
+            outgoing,
+            incoming,
         })
     }
 
@@ -488,6 +499,9 @@ impl Inner {
         }
         let summary = json!({ "proposer": proposer, "accepted": accepted, "rejected": rejected, "void": void });
         self.execute(Actor::User, Command::Review { proposal: row.id.clone(), steps, body, summary }).await?;
+        // Stage 6 §9.5 (D577): a reader's proposal decided — its answer goes back (as the setting says).
+        #[cfg(feature = "letters")]
+        self.after_review(&row.id).await;
         self.proposal_get(&row.id).await
     }
 

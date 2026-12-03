@@ -1,4 +1,4 @@
-import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams, SyncStatus, SyncJoinResult, PostStatus, PostCard } from "./generated";
+import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalDraftResult, ProposalRoute, ProposalSendResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams, SyncStatus, SyncJoinResult, PostStatus, PostCard } from "./generated";
 import type {
   AssistProvider,
   EmbedActResult,
@@ -428,6 +428,15 @@ export interface ProtocolClient {
     /** Proposals still to be decided: all, or those about one resource. */
     count(resourceId?: string): Promise<ProposalCount>;
     create(params: ProposalCreateParams): Promise<ProposalCreateResult>;
+    /** Stage 6 §9 (D577): starts proposing changes to the copy the resource is in (its unsent proposal). */
+    start(resourceId: string): Promise<ProposalDraftResult>;
+    /** Saving a copy's page while proposing: into the proposal, never the copy. */
+    draftEdit(resourceId: string, changes: Record<string, unknown>): Promise<ProposalDraftResult>;
+    /** The proposal to the copy's publisher, through a mailbox or into a file. */
+    send(id: string, route: ProposalRoute, comment?: string): Promise<ProposalSendResult>;
+    discard(id: string): Promise<void>;
+    /** The answer to a reader's decided proposal (absent route: back through its mailbox). */
+    reply(id: string, route?: ProposalRoute): Promise<ProposalSendResult>;
   };
 
   audit: {

@@ -314,6 +314,12 @@ pub enum Command {
     /// D487 §29 (K16): the accepted items of a proposal written as the user, each revision marked with the
     /// proposal, and the proposal's new body — all in one transaction.
     Review { proposal: String, steps: Vec<ReviewStep>, body: JsonMap, summary: Value },
+    /// Stage 6 §9 (D577): a proposal's own content set by the kernel — a reader's unsent proposal edited, sent, or
+    /// answered; a received one replied to. Top-level body keys replaced; audited as `op`.
+    ProposalBody { id: String, body: JsonMap, description: Option<String>, op: String },
+    /// Stage 6 §9.5 (D577): a reader's proposal received: the proposal and its `letters` row, in one transaction.
+    #[cfg(feature = "letters")]
+    ReceiveProposal { proposal: NewResource, letter: Box<crate::letters::LetterRow> },
     /// D487 §33 (K18): the workspace's identity written (`None`: removed); audited as `op`.
     /// Stage 2 (身-8): the workspace's owner, a person's root.
     Owner { root: String, root_key: String },
@@ -853,6 +859,24 @@ impl Writer {
                 Command::Upsert { kind, items, others_missing } => cx.upsert(&kind, items, others_missing)?,
                 Command::Propose(n) => cx.propose(n)?,
                 Command::Review { proposal, steps, body, summary } => cx.review(&proposal, steps, body, &summary)?,
+                Command::ProposalBody { id, body, description, op } => {
+                    let p = cx.live(&id)?;
+                    if p.kind != store::KIND_PROPOSAL {
+                        return Err(not_found("proposal"));
+                    }
+                    let o = cx.update(&id, &Changes { body, description, ..Default::default() }, None, &[])?;
+                    cx.audit(&op, &id, &json!({}))?;
+                    o
+                }
+                #[cfg(feature = "letters")]
+                Command::ReceiveProposal { proposal, mut letter } => {
+                    let o = cx.propose(proposal)?;
+                    letter.resource_id = o.id.clone().ok_or_else(|| internal("no id"))?;
+                    crate::letters::write_letter(cx.tx, &letter).map_err(db_err)?;
+                    cx.aux_of(&letter.resource_id, "letter", crate::letters::letter_json(&letter))?;
+                    cx.audit("proposal.receive", &letter.resource_id, &json!({ "letter": letter.id }))?;
+                    o
+                }
                 #[cfg(feature = "letters")]
                 Command::ReceiveLetter(plan) => cx.receive_letter(*plan)?,
                 #[cfg(feature = "letters")]
@@ -1019,6 +1043,9 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::Unstamp { id, .. } => ("resource.unstamp".into(), id.clone()),
         Command::Propose(_) => ("proposal.create".into(), String::new()),
         Command::Review { proposal, .. } => ("proposal.review".into(), proposal.clone()),
+        Command::ProposalBody { id, op, .. } => (op.clone(), id.clone()),
+        #[cfg(feature = "letters")]
+        Command::ReceiveProposal { .. } => ("proposal.receive".into(), String::new()),
         Command::Owner { .. } => ("workspace.owner".into(), "owner".into()),
         Command::Apply { .. } => ("journal.apply".into(), "journal".into()),
         Command::ResolveConflict { proposal, .. } => ("proposal.review".into(), proposal.clone()),
@@ -2495,14 +2522,16 @@ impl Tx<'_> {
         }
         let tree = Some(store::TREE_PROPOSALS.to_string());
         let actor = self.actor.as_text();
-        let ord = self.next_ord(tree.as_deref(), None)?;
+        // Stage 6 §9.3 (D577): a reader's own proposals go in the kernel's group “sent by me”; the rest at the top.
+        let parent = n.parent.clone();
+        let ord = self.next_ord(tree.as_deref(), parent.as_deref())?;
         let row = Row {
             id: new_id(),
             kind: n.kind,
             plugin_version: None,
             ord,
             tree,
-            parent_id: None,
+            parent_id: parent,
             name: n.name,
             description: n.description,
             tags: n.tags,

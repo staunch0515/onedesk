@@ -29,18 +29,20 @@ function proposal(): ProposalView {
   };
 }
 
-function setup() {
-  let p = proposal();
+function setup(first: ProposalView = proposal()) {
+  let p = first;
   const review = vi.fn(async (params: ProposalReviewParams) => {
     p = { ...p, items: p.items.map((i) => (params.items.some((d) => d.index === i.index) ? { ...i, result: params.items.find((d) => d.index === i.index)!.decision === "accept" ? "accepted" : "rejected" } : i)) };
     p.status = p.items.every((i) => i.result) ? "partial" : "partial";
     return p;
   });
+  const reply = vi.fn(async () => ({ path: "post:m1" }));
   const client = kernelLikeClient(createMockClient({ fresh: true, quiet: true }), {
-    proposal: { get: vi.fn(async () => p), review, withdraw: vi.fn(), count: vi.fn(async () => ({ pending: 1, ids: ["p1"] })), create: vi.fn() },
+    post: { status: async () => ({ kinds: [], mailboxes: [{ id: "m1", name: "Shared box", kind: "k", receivesHere: true, notices: [], waiting: 0 }] }), setup: vi.fn(), now: vi.fn(), cards: vi.fn(), addCard: vi.fn() },
+    proposal: { get: vi.fn(async () => p), review, withdraw: vi.fn(), count: vi.fn(async () => ({ pending: 1, ids: ["p1"] })), create: vi.fn(), start: vi.fn(), draftEdit: vi.fn(), send: vi.fn(), discard: vi.fn(), reply },
   });
   renderInShell(client, <ProposalPage tab={tab} descriptor={descriptor} />);
-  return { review };
+  return { review, reply };
 }
 
 const block = async (name: RegExp) => (await screen.findByRole("heading", { name })).closest("section")!;
@@ -79,5 +81,36 @@ describe("proposal page (D487 §29.2)", () => {
     const stale = await block(/4\. Change · Chapter 2/);
     fireEvent.click(within(stale).getByRole("button", { name: "Accept" }));
     await waitFor(() => expect(review).toHaveBeenCalledWith({ id: "p1", items: [{ index: 3, decision: "accept", basis: 3 }] }));
+  });
+
+  it("a proposal sent to a book's publisher is theirs to decide: no buttons here, and their answer is shown (stage 6 §9.3)", async () => {
+    const p = proposal();
+    setup({
+      ...p,
+      proposer: "user",
+      status: "partial",
+      items: p.items.map((i) => ({ ...i, result: i.index === 0 ? "accepted" : "rejected" })),
+      outgoing: { to: "fp", toName: "Ann", copy: "root", copyTitle: "Guide", edition: 2, printing: 1, sentAt: 1_700_000_000_000, path: "post:m1", answer: { status: "partial", comment: "Thanks", at: 1_700_000_100_000, accepted: 1, rejected: 3 } },
+    });
+    expect(await screen.findByText(/Ann accepted 1 and declined 3\. Their note: Thanks/)).toBeTruthy();
+    expect(screen.getByText(/Sent to Ann on .*, against edition 2, printing 1/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Accept all" })).toBeNull();
+  });
+
+  it("a reader's decided proposal is answered through the mailbox it came by (stage 6 §9.5)", async () => {
+    const p = proposal();
+    const { reply } = setup({
+      ...p,
+      proposer: "person:fp",
+      status: "accepted",
+      items: p.items.map((i) => ({ ...i, result: "accepted" })),
+      incoming: { from: { name: "Bo", fingerprint: "fp", known: "unknown" }, copyTitle: "Guide", edition: 2, printing: 1, via: "m1", reply: "ask" },
+    });
+    expect(await screen.findByText(/Bo sent these changes, made against edition 2, printing 1 of “Guide”\. Their identity was not checked/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Send the answer…" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Through the mailbox “Shared box”");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(reply).toHaveBeenCalledWith("p1", undefined));
   });
 });

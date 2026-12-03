@@ -626,7 +626,7 @@ OneDesk 给读者看的原因只分 §9.1 的这几种和 `tooNew`、`blobMismat
 | `title` | 文字 | 是 | 书名（发布时根的名称）。来件、回件里是事由 |
 | `edition` | 整数 | 是 | 版次，从 1 起。来件、回件里固定是 1 |
 | `printing` | 整数 | 是 | 印次，从 1 起。**存档里是 0**。来件、回件里固定是 1 |
-| `variant` | 文字 | 是 | `student`、`teacher`、`archive`（存档）、`letter`（来件）、`reply`（回件） |
+| `variant` | 文字 | 是 | `student`、`teacher`、`archive`（存档）、`letter`（来件）、`reply`（回件）、`proposal`（寄给出版者的修改意见，阶段 6，§13.9） |
 | `publishedAt` | 整数 | 是 | 印这个包的时间，毫秒 |
 | `resources` | 数组 | 是 | 见 §9.3。回件里是空数组 |
 | `sealed` | 数组 | 否，默认空 | 保留字段的指纹和原文，§9.6。OneDesk 总是写出这个键（可以是空数组） |
@@ -1166,6 +1166,7 @@ HTTP + JSON，`/v1/…`。写的请求带请求头 `OneDesk-Sig: <设备编号�
 
 - **来件**：一个资源（信）和附在它下面的几页，签了名，寄给指定的人。文件格式就是资源包（§9），`variant` 是 `letter`。
 - **回件**：收件人对来件的答复。不带资源，只带每一页交回的数据和一句总的回复。`variant` 是 `reply`。
+- **修改意见**（阶段 6）：读者对手里副本的修改，寄给那本书的出版者。不带资源，只带修改项。`variant` 是 `proposal`（§13.9）。
 - 两者**必须**签名（§9.7 的算法，原样适用）。扩展名都是 `.odletter`。
 - 来件不带代码，只用收件人已经装好的插件。
 - **写明收件人的来件和所有回件都加密**（阶段 6，§13.7）：签了名的 `.odletter` 整个装进加密信封（§12.11）。`to` 为空的来件不加密。
@@ -1185,6 +1186,7 @@ HTTP + JSON，`/v1/…`。写的请求带请求头 `OneDesk-Sig: <设备编号�
 | `pages` | 对象 | 否，默认空 | 对照表：来件里的编号 → 寄出处的编号。除了根，来件里的每个资源一项 | 空 |
 | `kept` | 数组 | 否，默认空 | 阶段 6：要留存的页是什么，每项 `{ "page", "facts", "text" }`：哪一页、要素（`issuer`、`number`、`date`、`amount`、`currency`、`reverses`，都是文字，都可以没有；`amount` 写成文字，不丢小数）、能读的样子（Markdown，最多 64 KB）。没装那一页插件的人也看得懂 | 没有 |
 | `receipt` | 真假 | 否，默认假 | 阶段 6：寄件人要回执（收到时回一份只说“收到了”的回件，§13.4） | 没有 |
+| `proposal` | 对象 | 修改意见必须 | 没有（修改意见见 §13.9） | 没有 |
 | `stamps` | 数组 | 否，默认空 | 阶段 6：附页（和它们下面的资源）的签章，每项是 `page`（来件里的编号）加上 §11.2 记下的那几样：`label`、`signer`、`at`、`signerKey`、`signerName`、`contentHash`、`signature` 或 `seal`，和 `frozen`（这个资源签章时的快照，`[键, 结果]` 的数组，§11.3）。签名是对寄出处的编号签的（用 `pages` 换回去） | 没有 |
 
 文字（事由、附言、期限）去掉两头空白，各最多 4000 个字符。
@@ -1208,7 +1210,7 @@ HTTP + JSON，`/v1/…`。写的请求带请求头 `OneDesk-Sig: <设备编号�
 
 | 原因 | 情况 |
 |---|---|
-| `badPackage` | `variant` 不是 `letter` 或 `reply`，或者没有 `letter` 对象 |
+| `badPackage` | `variant` 不是 `letter`、`reply` 或 `proposal`，或者没有 `letter` 对象 |
 | `badSignature` | 没有签名，或者验不过（§9.7；签名的写法太新时是 `tooNew`） |
 | `noIdentity` | 自己还没有身份 |
 | `ownPackage` | 是自己寄的 |
@@ -1314,9 +1316,40 @@ HTTP + JSON，`/v1/…`。写的请求带请求头 `OneDesk-Sig: <设备编号�
 
 ---
 
+### 13.9 修改意见（阶段 6）
+
+读者在自己的只读副本上提的修改，寄给出版者（校样上的红笔、读者来信）。
+
+1. **写法**：一份来件，`variant` 是 `proposal`，`resources` 是空数组，没有文件；`root` 是副本的根（书）的编号，`title` 是书名；`letter.to` 是出版者的根指纹（副本签名块里的公钥算出）。照 §13.7 签名、加密给出版者。
+2. `letter.proposal`：
+
+   ```json
+   { "title": "<提案的标题>", "comment": "<给作者的话>", "copy": "<根的编号>", "edition": 2, "printing": 1,
+     "items": [ { "op": "update", "id": "<资源的编号>", "changes": { "body.text": "…" }, "was": { "body.text": "…" } } ] }
+   ```
+
+   副本里的编号就是出版者那边的编号（§10.3 第 1 条），修改项不换编号。只有 `update`，限制同 §14.3（最多 50 项，只能改名称、说明、标签和文字字段）。不带读者这边的 `rev`。
+3. **收下**：先照 §13.3 的表（`notForYou` 等），再查：
+
+| 原因 | 情况 |
+|---|---|
+| `proposalsOff` | 出版者不收这个人的修改意见（OneDesk：工作区设置 `proposals.from` 是 `nobody`，或是 `contacts` 而寄件人不在通讯录里） |
+| `notYours` | 有一项的目标不是出版者自己存着的资源（不在了、是别人的副本里的） |
+| `badPackage` | 没有修改项，或者超过 50 项，或者有不是 `update` 的项 |
+
+   收下后是一份普通的待审提案（§14），`proposer` 是 `person:<寄件人根指纹>`，每项的 `rev` 是收下时那个资源的版本号；`was` 和现在对不上的照 §14.3 第 9 条重看。
+4. **回信**：提案审完（没有没定的项）以后，出版者回一份回件（§13.4），`pages` 为空，`response` 是：
+
+   ```json
+   { "proposal": { "status": "partial", "items": [ { "index": 0, "result": "accepted" }, { "index": 1, "result": "rejected" } ], "comment": "谢谢，第二处是原文的写法" } }
+   ```
+
+   `index` 是 `letter.proposal.items` 里的序号（从 0 起）；`status` 是 `accepted`、`partial`、`rejected`。读者收到时，把寄出去的那份提案的结果改成这些（§14.1 的 `outgoing.answer`）。回不回由出版者定（OneDesk：`proposals.reply`，自动 / 自己寄 / 不回）。
+5. 接受的修改进了出版者的书，下一版或下一次印刷带出去；读者取到新的包，那几处就在副本里了。
+
 ## 14. 修订提案
 
-别人（AI、合作者、插件）对书的修改，先写成一份**修订提案**（AI 怎么读、怎么提见 §17）；作者逐项看前后对照，接受、拒绝或改了再接受；接受的才写进书。提案不进资源包、不进来件。
+别人（AI、合作者、插件、寄来修改意见的读者）对书的修改，先写成一份**修订提案**（AI 怎么读、怎么提见 §17）；作者逐项看前后对照，接受、拒绝或改了再接受；接受的才写进书。提案不进资源包；读者的提案可以装进来件寄给出版者（§13.9）。
 
 ### 14.1 提案的结构
 
@@ -1326,10 +1359,12 @@ HTTP + JSON，`/v1/…`。写的请求带请求头 `OneDesk-Sig: <设备编号�
 |---|---|
 | `name` | 标题，不能空，最多 200 个字符 |
 | `description` | 说明，最多 4000 个字符 |
-| `body.proposer` | 谁提的：`user`、`ai:<客户端>`、`plugin:<编号>@<版本>` |
-| `body.status` | `pending`（都没定）、`partial`（定了一部分，或有的接受有的没接受）、`accepted`（全接受）、`rejected`（一项也没接受）、`withdrawn`（撤回） |
+| `body.proposer` | 谁提的：`user`、`ai:<客户端>`、`plugin:<编号>@<版本>`、`person:<根指纹>`（读者寄来的，§13.9） |
+| `body.status` | `pending`（都没定）、`partial`（定了一部分，或有的接受有的没接受）、`accepted`（全接受）、`rejected`（一项也没接受）、`withdrawn`（撤回）。寄出去的提案（读者这边）是 `draft`（还没寄）→ `sent` → 出版者给的 `accepted`、`partial`、`rejected` |
 | `body.items` | 修改项的数组，见下 |
 | `body.reviewedBy`、`body.reviewComment` | 审的人、审的时候写的话（审过才有） |
+| `body.outgoing` | 读者寄出去的提案（阶段 6）：`to`、`toKey`、`toName`（出版者）、`copy`、`copyTitle`、`edition`、`printing`（对着哪一版）、`sentAt`、`path`（寄到哪）、`letter`（来件的编号）、`answer`（`{ status, comment, at, accepted, rejected }`，收到回信才有） |
+| `body.incoming` | 出版者收下的修改意见（阶段 6）：`letter`、`from`、`fromKey`、`fromName`、`copy`、`copyTitle`、`edition`、`printing`、`via`（经哪个信箱来，从文件来的没有）、`repliedAt`（回信寄出的时间） |
 
 ### 14.2 三种修改项
 
@@ -1352,7 +1387,7 @@ HTTP + JSON，`/v1/…`。写的请求带请求头 `OneDesk-Sig: <设备编号�
 1. 一份提案最多 50 项；全部修改项的 JSON 最大 1 MB。有一项不合格，整份拒绝。
 2. 能改的只有：名称、说明、标签，以及这种类型的页面上让用户编辑的**文字字段**。值的类型：名称是非空的文字，标签是文字数组，其余是文字。数字、表格、附件不能改。
 3. 密钥字段和保留字段不能改。
-4. 签了章的资源、只读副本里的资源不能作修改和删除的目标；不能往只读副本里新建。
+4. 签了章的资源、只读副本里的资源不能作修改和删除的目标；不能往只读副本里新建。例外：读者寄出去的提案（有 `outgoing`）以副本里的资源为目标，它在读者这边永远不会被接受。
 5. 一份提案里同一个资源只能有一项修改或删除。
 6. 新建：类型必须是已经装好、能用的类型，或者分组；分组只能带说明和标签。
 7. AI 提的提案只能涉及让 AI 看得见的资源，新建必须指明放在谁下面。

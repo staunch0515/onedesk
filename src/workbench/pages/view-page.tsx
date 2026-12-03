@@ -8,6 +8,7 @@ import { useQuery, useUi, useWorkbench } from "../state/context";
 import { mergeDraft, type MergeState } from "../state/merge";
 import type { TabState } from "../state/store";
 import { NewParamRow } from "./new-param-row";
+import { ProposingBar } from "../parts/proposing";
 import { Frame } from "../parts/frame";
 import { DEFAULT_OUTPUT_TAB, isForeignAction, ResultArea, STATUS_TONE } from "../parts/result-area";
 import { TOKENIZERS } from "../parts/sql-tokens";
@@ -253,10 +254,21 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
   const running = useQuery((c) => (tab.runId ? c.run.get(tab.runId) : Promise.resolve(null)), [tab.runId], tab.runId ? [`run:${tab.runId}`] : []);
   const isRunning = running.data?.status === "running";
   // The plugin that owns this resource's type: its own actions are named in full too, and are not "foreign" (D351).
-  const kindName = useQuery((c) => (initial.resourceId ? c.resource.get(initial.resourceId) : Promise.resolve(null)), [initial.resourceId], []).data?.kind;
+  const own = useQuery((c) => (initial.resourceId ? c.resource.get(initial.resourceId) : Promise.resolve(null)), [initial.resourceId], []).data;
+  const kindName = own?.kind;
   const ownerPlugin = kindName?.includes(":") ? kindName.slice(0, kindName.indexOf(":")) : undefined;
 
   useEffect(() => setDescriptor(initial), [initial]);
+
+  // Stage 6 §9.2 (D577): while changes to a copy are proposed, saving this page goes into the proposal (state/save.ts).
+  const proposingId = initial.proposing ? initial.resourceId : null;
+  useEffect(() => {
+    store.set((s) => {
+      const { [tab.id]: _was, ...rest } = s.proposing;
+      return { proposing: proposingId ? { ...rest, [tab.id]: proposingId } : rest };
+    });
+  }, [proposingId, tab.id, store]);
+  const reloadTab = () => actions.updateTab(tab.id, { reload: (store.get().tabs.find((x) => x.id === tab.id)?.reload ?? 0) + 1 });
 
   // The plugin resolves its own words (title, intro, labels) in the interface language, so a language change means asking for the page again.
   const seenLocale = useRef(locale);
@@ -573,6 +585,20 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
     });
   }
 
+  // Stage 6 §9.1 (D577): a copy of someone's book — the reader may propose changes to it, sent to the publisher.
+  if (own?.copy && client.proposal && !descriptor.proposing && kernelPage) {
+    items.push({
+      key: "propose",
+      label: t("proposing.start"),
+      icon: "file-pen-line",
+      onSelect: () =>
+        void client.proposal!.start(own.id).then(() => {
+          toast({ tone: "neutral", title: t("proposing.started") });
+          reloadTab();
+        }, actions.fail),
+    });
+  }
+
   // D487 §23 (K4): text with the fields' controls at their places.
   const renderFlow = (node: Extract<ViewNode, { type: "flow" }>) => {
     const byName = new Map(node.fields.map((f) => [f.name, f]));
@@ -742,6 +768,7 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
     <>
     <BlobScope.Provider value={descriptor.resourceId ?? undefined}>
     <Frame tab={tab} descriptor={descriptor} actions={items} panel={descriptor.resultTabs.length > 0 || tab.runId ? <ResultArea tab={tab} descriptor={descriptor} /> : undefined}>
+      {descriptor.proposing && <ProposingBar info={descriptor.proposing} onGone={reloadTab} />}
       {conflictBar}
       {descriptor.runId && <RunHeader runId={descriptor.runId} />}
       <Pane grow scroll={!hasFill || descriptor.view.length > 1}>

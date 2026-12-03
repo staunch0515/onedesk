@@ -145,7 +145,7 @@ impl Inner {
                 continue;
             }
             let Some(bytes) = store.read(name).await? else { continue };
-            let outcome = match self.letter_from_bytes(bytes, parent.clone(), Some(&from)).await {
+            let outcome = match self.letter_from_bytes(bytes, parent.clone(), Some(&from), Some(mailbox)).await {
                 Ok(v) => {
                     if let Some(r) = v.get("resource").and_then(Value::as_str) {
                         out.received.push(r.to_string());

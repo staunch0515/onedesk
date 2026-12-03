@@ -378,7 +378,7 @@ export function InfoPanelPart({ resourceId, side }: { resourceId: string; side?:
         <Pane direction="row" align="center" gap="xs">
           <Pane grow>
             {/* In a resource tree the place starts with the tree; the unnamed default one is the shell's word (D473). */}
-            <Text size="sm">{(inResourceTree(res.tree) && res.location.length > 0 ? res.location.map((n) => n || tx("resources")) : [t("info.root"), ...res.location]).join(" / ")}</Text>
+            <Text size="sm">{(inResourceTree(res.tree) && res.location.length > 0 ? res.location.map((n) => (n ? pageTitle(n) : tx("resources"))) : [t("info.root"), ...res.location.map(pageTitle)]).join(" / ")}</Text>
           </Pane>
           <IconButton icon="locate" size="sm" label={t("info.reveal")} onClick={() => void actions.reveal(res.tree, res.id)} />
         </Pane>
