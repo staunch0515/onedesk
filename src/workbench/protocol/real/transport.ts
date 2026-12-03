@@ -16,6 +16,8 @@ export interface Transport {
   pickIdentityCard?(): Promise<string | null>;
   /** D484 §16: an image file (system dialog). */
   pickImageFile?(): Promise<string | null>;
+  /** Stage 6 (D574): an image or a document file (system dialog). */
+  pickDocumentFile?(): Promise<string | null>;
   /** Opens the system "save as" dialog with a suggested file name (desktop only). */
   pickSaveFile?(name?: string): Promise<string | null>;
   /** Opens an address with the system's default browser (desktop only; the main process checks the protocol). */

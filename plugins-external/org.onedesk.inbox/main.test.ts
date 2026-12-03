@@ -24,7 +24,14 @@ function world(spec: Array<[string, string, string, string | null, Record<string
   const written: any[] = [];
   const stamps: any[] = [];
   const placed: any[] = [];
+  const filings: any[] = [];
+  const opened: string[] = [];
   const host = {
+    ui: {
+      async open(target: string) {
+        opened.push(target);
+      },
+    },
     resources: {
       async get(id: string) {
         return res.get(id) ?? null;
@@ -74,6 +81,10 @@ function world(spec: Array<[string, string, string, string | null, Record<string
       async contacts() {
         return [{ id: "c1", name: "某某商店", fingerprint: "F", checked: true, canEncrypt: true }];
       },
+      async file(o: any) {
+        filings.push(o);
+        return { letter: "F1", refreshed: false };
+      },
     },
     interfaces: {
       async call(_i: string, action: string, input: any, o: { resource: string }) {
@@ -93,7 +104,7 @@ function world(spec: Array<[string, string, string, string | null, Record<string
     },
   };
   const ctx = (id: string | null, extra: Record<string, any> = {}) => ({ t, locale: "zh-CN", host, params: {}, resource: id ? res.get(id) : null, ...extra });
-  return { res, ctx, written, stamps, files, placed };
+  return { res, ctx, written, stamps, files, placed, filings, opened };
 }
 
 const SLIP = { facts: { issuer: "某某商店", number: "CK-003", date: "2026-12-20", amount: "1280.00", currency: "JPY" }, text: "# 出库单 CK-003" };
@@ -105,8 +116,8 @@ const roles = {
 };
 
 describe("the manifest (D487 §35)", () => {
-  it("four kinds; the register of letters received takes letters; three languages", () => {
-    expect(manifest.contributes.kinds.map((x: any) => x.id)).toEqual(["inbox", "letter", "outbox", "sent"]);
+  it("five kinds; the register of letters received takes letters; three languages", () => {
+    expect(manifest.contributes.kinds.map((x: any) => x.id)).toEqual(["inbox", "letter", "voucher", "outbox", "sent"]);
     expect(manifest.contributes.kinds[0].letters).toBe(true);
     expect(manifest.uses).toEqual(["onedesk.letter/1"]);
     for (const f of ["en-US", "ja-JP"]) expect(Object.keys(locale(f)).sort(), f).toEqual(Object.keys(ZH).sort());
@@ -348,5 +359,95 @@ describe("the registers", () => {
     const rows = v.view[0].rows;
     expect(rows.find((r: string[]) => r[1] === "作业").slice(2, 4)).toEqual(["2", "1"]);
     expect(rows.find((r: string[]) => r[4] === ZH["state.draft"])).toBeTruthy();
+  });
+});
+
+describe("outside vouchers (stage 6 §8.2–§8.4)", () => {
+  const SOURCE = { system: "jabiz", by: "org.onedesk.jabiz", fetchedAt: new Date(2026, 11, 20, 10, 2).getTime(), ref: "INV-9" };
+  const MINE = { system: "", by: I, fetchedAt: new Date(2026, 11, 21, 9, 30).getTime() };
+  const BILL = { issuer: "电力公司", number: "E-2026-12", date: "2026-12-20", amount: "86.40", currency: "CNY", reverses: "", lines: [{ item: "电费", qty: "120", price: "0.72", amount: "86.40" }], note: "", original: [{ blob: "h1", name: "bill.pdf", type: "application/pdf", size: 2048 }] };
+  const filing = (source: any) => ({ dir: "in", subject: "电力公司 E-2026-12", at: NOW, from: null, tasks: [{ page: "v", task: "keep" }], pages: [{ id: "v", name: "电力公司 E-2026-12" }], kept: [], source, filed: true });
+
+  it("the manifest: a filing is the letter kind, its pages are vouchers whose originals take files; it may file", () => {
+    const kinds = Object.fromEntries(manifest.contributes.kinds.map((x: any) => [x.id, x]));
+    expect(kinds.letter.filed).toBe("letter");
+    expect(kinds.voucher.filed).toBe("page");
+    expect(kinds.voucher.fields.original).toEqual({ type: "attachment", accept: ["file"], label: "field.original" });
+    expect(manifest.requires.letters).toBe(true);
+    expect(manifest.implements["onedesk.letter/1"]).toEqual({ actions: ["tasks", "todo", "keep"], kinds: ["voucher"] });
+  });
+
+  it("its page: not signed, where it came from, the facts and lines, the originals to save", async () => {
+    const w = world([["in", k("inbox"), "收文簿", null], ["f", k("letter"), "电力公司 E-2026-12", "in"], ["v", k("voucher"), "电力公司 E-2026-12", "f", BILL]], { f: filing(SOURCE) });
+    const { pages } = registry(plugin);
+    const v = await pages.voucher.render(w.ctx("v"));
+    checkView(v.view);
+    expect(v.view[0].text).toContain("**未签名**");
+    expect(v.view[0].text).toContain("从 jabiz 取来，2026-12-20 10:02");
+    expect(v.view[1].text).toContain("金额: 86.40 CNY");
+    expect(v.view[1].text).toContain("| 电费 | 120 | 0.72 | 86.40 |");
+    expect(v.view[2].fields[0]).toMatchObject({ kind: "attachment", accept: "file", bind: "body.original", readOnly: true });
+  });
+
+  it("kept through onedesk.letter/1 with its own facts", async () => {
+    const w = world([["v", k("voucher"), "电力公司 E-2026-12", null, BILL]]);
+    const { actions } = registry(plugin);
+    expect((await actions.tasks(w.ctx("v"))).data.tasks).toEqual([{ task: "keep", label: "留存" }]);
+    expect((await actions.todo(w.ctx("v"))).data.state).toBe("done");
+    const r = await actions.keep(w.ctx("v"));
+    expect(r.data.facts).toEqual({ issuer: "电力公司", number: "E-2026-12", date: "2026-12-20", amount: "86.40", currency: "CNY" });
+    expect(r.data.text).toContain("电费");
+  });
+
+  it("the register: a filing's row says where it came from, not signed, with the voucher's facts; the letter says so too", async () => {
+    const w = world([["in", k("inbox"), "收文簿", null], ["f", k("letter"), "电力公司 E-2026-12", "in"], ["v", k("voucher"), "电力公司 E-2026-12", "f", BILL]], { f: filing(MINE) });
+    const { pages } = registry(plugin);
+    const v = await pages.inbox.render(w.ctx("in"));
+    checkView(v.view);
+    const row = v.view.find((n: any) => n.id === "letters").rows[0];
+    expect(row.slice(1, 6)).toEqual(["我自己登记（未签名）", "电力公司 E-2026-12", "电力公司", "E-2026-12", "86.40 CNY"]);
+    expect(row[7]).toBe("留存");
+    const l = await pages.letter.render(w.ctx("f"));
+    checkView(l.view);
+    expect(l.view[0].text).toContain("**未签名** · 我自己登记（从文件 bill.pdf），2026-12-21 09:30");
+    expect(l.view.some((n: any) => typeof n.text === "string" && n.text.includes("编号: E-2026-12"))).toBe(true);
+  });
+
+  it("registering by hand: needs the file; files it into this register with the facts, empties the form, opens it", async () => {
+    const reg = { regIssuer: "电力公司", regNumber: "E-2026-12", regDate: "2026-12-20", regAmount: "86.40", regCurrency: "CNY", regNote: "十二月" };
+    const w = world([["in", k("inbox"), "收文簿", null, { ...reg, regOriginal: [] }]]);
+    const { pages, actions } = registry(plugin);
+    const v = await pages.inbox.render(w.ctx("in"));
+    checkView(v.view);
+    const form = v.view.find((n: any) => n.id === "register");
+    expect(form.fields.map((f: any) => f.bind)).toEqual(["body.regOriginal", "body.regIssuer", "body.regNumber", "body.regDate", "body.regAmount", "body.regCurrency", "body.regNote"]);
+    expect(form.fields[0]).toMatchObject({ kind: "attachment", accept: "file" });
+    expect((await actions.register(w.ctx("in"))).failed.message).toBe("先添加单据的文件。");
+    w.res.get("in")!.body.regOriginal = BILL.original;
+    const r = await actions.register(w.ctx("in"));
+    expect(r.failed).toBeUndefined();
+    expect(w.filings).toEqual([
+      {
+        subject: "电力公司 E-2026-12",
+        source: { system: "" },
+        register: "in",
+        pages: [{ name: "电力公司 E-2026-12", body: { issuer: "电力公司", number: "E-2026-12", date: "2026-12-20", amount: "86.40", currency: "CNY", lines: [], note: "十二月" }, files: [{ blob: "h1", name: "bill.pdf" }] }],
+      },
+    ]);
+    expect(w.res.get("in")!.body.regOriginal).toEqual([]);
+    expect(w.res.get("in")!.body.regIssuer).toBe("");
+    expect(w.res.get("in")!.body.regNote).toBe("");
+    expect(w.opened).toEqual(["resource:F1"]);
+  });
+
+  it("when a filing arrives the register's rules file it by the issuer", async () => {
+    const w = world(
+      [["in", k("inbox"), "收文簿", null, { rules: [{ from: "", issuer: "电力", subject: "", to: "book" }] }], ["book", "org.onedesk.book:book", "水电", null], ["f", k("letter"), "电力公司 E-2026-12", "in"], ["v", k("voucher"), "电力公司 E-2026-12", "f", BILL]],
+      { f: filing(SOURCE) },
+    );
+    const { events } = registry(plugin);
+    await events["letter.received"](w.ctx(null), { letter: "f", parent: "in", filed: true });
+    expect(w.placed).toEqual([{ page: "v", parent: "book" }]);
+    expect(w.res.get("f")!.body.filedTo).toBe("水电");
   });
 });

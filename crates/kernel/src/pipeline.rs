@@ -320,6 +320,9 @@ pub enum Command {
     /// D487 §35 (K19): a letter received (its root, its pages as copies, its row), in one transaction.
     #[cfg(feature = "letters")]
     ReceiveLetter(Box<crate::letters::LetterPlan>),
+    /// Stage 6 §8.3 (D574): a filing of what a plugin fetched (new or refreshed), in one transaction.
+    #[cfg(feature = "letters")]
+    FileLetter(Box<crate::filing::FilePlan>),
     /// D487 §35 (K19): a letter sent (its row); audited as `op` with the file written.
     #[cfg(feature = "letters")]
     Letter { row: Box<crate::letters::LetterRow>, op: String, path: String },
@@ -381,6 +384,8 @@ pub struct KindRule {
     pub ref_fields: Vec<String>,
     /// D484 §16: body keys of attachment fields (`{ "blob": … }`).
     pub attachment_fields: Vec<String>,
+    /// Stage 6 §8.2 (D574): those of them that take images only (the others take documents too).
+    pub image_fields: Vec<String>,
     /// Stage 4 §8.1: resources of the kind are the roots of sync units.
     pub unit: bool,
     /// Stage 5 §15: the kind is a reader's layer, allowed inside a read-only copy.
@@ -851,6 +856,8 @@ impl Writer {
                 #[cfg(feature = "letters")]
                 Command::ReceiveLetter(plan) => cx.receive_letter(*plan)?,
                 #[cfg(feature = "letters")]
+                Command::FileLetter(plan) => cx.file_letter(*plan)?,
+                #[cfg(feature = "letters")]
                 Command::Letter { row, op, path } => {
                     crate::letters::write_letter(cx.tx, &row).map_err(db_err)?;
                     cx.aux_of(&row.resource_id, "letter", crate::letters::letter_json(&row))?;
@@ -1027,6 +1034,8 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::WorkspaceName { .. } => ("workspace.name".into(), "workspace".into()),
         #[cfg(feature = "letters")]
         Command::ReceiveLetter(plan) => ("letter.receive".into(), plan.root.clone()),
+        #[cfg(feature = "letters")]
+        Command::FileLetter(plan) => ((if plan.refresh { "letter.refresh" } else { "letter.file" }).into(), plan.root.clone()),
         #[cfg(feature = "letters")]
         Command::Letter { op, row, .. } => (op.clone(), row.resource_id.clone()),
         #[cfg(feature = "letters")]

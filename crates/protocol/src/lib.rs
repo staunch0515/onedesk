@@ -602,6 +602,9 @@ pub struct ViewField {
     pub ephemeral: Option<bool>,
     /// D563: the text an `ephemeral` field shows.
     pub value: Option<String>,
+    /// Stage 6 (D574): for an `attachment` field, what it takes: `image` (absent: one image) or `file` (any stored
+    /// file: images and documents; the value is then an array of attachments, and each can be saved as a file).
+    pub accept: Option<String>,
 }
 
 /// Round 21 (D462, docs/redesign/ai-assist.md §5): how the shell's writing help treats one field.
@@ -2454,6 +2457,9 @@ pub mod method5 {
     pub const BLOB_PUT: &str = "blob.put";
     /// D484 §16: `BlobReadParams` → `BlobData`: a stored file, for a resource that uses it or one this client just put.
     pub const BLOB_READ: &str = "blob.read";
+    /// Stage 6 §8.2 (D574): `BlobSaveParams` → `null`: writes a stored file (a slip's original) where the user chose in
+    /// the system "save as" dialog, for a resource that uses it.
+    pub const BLOB_SAVE: &str = "blob.save";
     /// D482: `RefsSuggestParams` → `Vec<RefSuggestion>`: candidates while typing `[[…`.
     pub const REFS_SUGGEST: &str = "refs.suggest";
     /// D482: `RefsRewriteParams` → `RefsRewriteResult`: writes one reference so it means only its target.
@@ -2468,6 +2474,19 @@ pub mod method5 {
 pub struct BlobPutParams {
     pub data: Option<String>,
     pub path: Option<String>,
+    /// Stage 6 §8.2 (D574): the file's name, for documents told by their name (CSV, plain text). A chosen file's own
+    /// name is used when this is absent.
+    pub name: Option<String>,
+}
+
+/// Stage 6 §8.2 (D574): a stored file the resource uses, written to `path` (chosen by the user; not replaced).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BlobSaveParams {
+    pub blob: String,
+    pub resource: String,
+    pub path: String,
 }
 
 /// D484 §16: a stored file: its content hash (`blob`), media type, size in bytes, and an image's size in pixels.
@@ -3877,6 +3896,7 @@ mod tests {
                 refs: None,
                 ephemeral: None,
                 value: None,
+                accept: None,
             }],
         };
         assert_eq!(

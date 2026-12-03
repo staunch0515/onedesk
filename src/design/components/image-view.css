@@ -86,3 +86,41 @@
   color: var(--fg-muted);
   font-size: var(--text-xs);
 }
+
+/* Stage 6 (D574): stored files, one per line. */
+.od-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.od-file-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.od-file-list__name {
+  overflow: hidden;
+  color: var(--fg-default);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.od-file-list__facts {
+  flex: none;
+  color: var(--fg-muted);
+  font-size: var(--text-xs);
+}
+
+.od-file-list__actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+  margin-left: auto;
+}

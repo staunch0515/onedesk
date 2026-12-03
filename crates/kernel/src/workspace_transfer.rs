@@ -393,7 +393,14 @@ fn valid_body(decl: Option<&KindDecl>, r: &ExportResource) -> bool {
             DeclType::Boolean => v.is_boolean(),
             DeclType::Ref => v.get("ref").is_some_and(|x| x.is_string() || x.is_null()),
             DeclType::Secret => v.get("secret").is_some_and(|x| x.is_string() || x.is_null()),
-            DeclType::Attachment => v.get("blob").is_some_and(|x| x.as_str().is_some_and(crate::blobs::is_blob)),
+            // One file, or several (stage 6 §8.2).
+            DeclType::Attachment => {
+                let one = |v: &Value| v.get("blob").is_some_and(|x| x.as_str().is_some_and(crate::blobs::is_blob));
+                match v.as_array() {
+                    Some(a) => a.iter().all(one),
+                    None => one(v),
+                }
+            }
         },
     })
 }

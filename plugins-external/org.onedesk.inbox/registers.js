@@ -2,6 +2,7 @@
 
 import { day, overdue, say, str, whoText } from "./common.js";
 import { inboxSettings, onlyKeep, reversals } from "./keep.js";
+import { registerForm, sourceShort, withFiled } from "./voucher.js";
 
 async function kids(ctx, parent, kind) {
   return (await ctx.host.resources.list({ kind, parent })).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
@@ -17,7 +18,8 @@ export async function renderInbox(ctx) {
   const letters = await kids(ctx, res.id, "letter");
   const found = [];
   for (const l of letters) {
-    const info = await ctx.host.letters.info(l.id);
+    // A filing (§8.3): its slips' facts are its vouchers' own.
+    const info = await withFiled(ctx, await ctx.host.letters.info(l.id));
     if (info) found.push({ l, info });
   }
   // Reversals among the slips of this register, by the letter that holds each.
@@ -42,7 +44,7 @@ export async function renderInbox(ctx) {
       if (!replied) todo += 1;
     }
     const amount = f.amount ? (f.currency ? `${f.amount} ${f.currency}` : f.amount) : "";
-    rows.push([day(info.at), whoText(ctx, info.from), str(info.subject), str(f.issuer), str(f.number), amount, str(info.due), state]);
+    rows.push([day(info.at), info.source ? sourceShort(ctx, info.source) : whoText(ctx, info.from), str(info.subject), str(f.issuer), str(f.number), amount, str(info.due), state]);
     targets.push(`resource:${l.id}`);
   }
   const view = [{ type: "text", id: "hint", text: say(ctx, rows.length ? "inbox.count" : "inbox.empty", { n: rows.length, todo }), tone: "muted" }];
@@ -54,6 +56,7 @@ export async function renderInbox(ctx) {
       rows,
       rowTargets: targets,
     });
+  view.push(...registerForm(ctx));
   view.push(inboxSettings(ctx));
   return { view };
 }

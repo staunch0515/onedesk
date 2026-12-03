@@ -673,6 +673,7 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
                   // D484 §16: the value is an object (the stored file), not text.
                   <AttachmentField
                     label={tx(f.label)}
+                    accept={f.accept}
                     value={f.bind && f.bind in draft ? draft[f.bind] : values[f.bind ?? f.name]}
                     readOnly={readOnly || Boolean(f.readOnly)}
                     onChange={(v) => actions.setDraft(tab.id, f.bind ?? f.name, v, values[f.bind ?? f.name])}

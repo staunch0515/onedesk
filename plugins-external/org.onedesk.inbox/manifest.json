@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.inbox",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "upgradesFrom": ">=0.1.0, <0.1.1",
   "apiVersion": "2",
   "name": "plugin.name",
@@ -11,7 +11,8 @@
   "license": "MIT",
   "requires": {
     "resources": true,
-    "files": true
+    "files": true,
+    "letters": true
   },
   "uses": [
     "onedesk.letter/1"
@@ -21,11 +22,24 @@
       "actions": [
         "compose"
       ]
+    },
+    "onedesk.letter/1": {
+      "actions": [
+        "tasks",
+        "todo",
+        "keep"
+      ],
+      "kinds": [
+        "voucher"
+      ]
     }
   },
   "exports": {
     "actions": [
-      "compose"
+      "compose",
+      "tasks",
+      "todo",
+      "keep"
     ]
   },
   "contributes": {
@@ -45,7 +59,16 @@
         "accepts": [
           "letter"
         ],
-        "letters": true
+        "letters": true,
+        "fields": {
+          "regOriginal": {
+            "type": "attachment",
+            "accept": [
+              "file"
+            ],
+            "label": "field.original"
+          }
+        }
       },
       {
         "id": "letter",
@@ -58,7 +81,39 @@
         "draggable": true,
         "accepts": [
           "*"
-        ]
+        ],
+        "filed": "letter"
+      },
+      {
+        "id": "voucher",
+        "label": "kind.voucher",
+        "icon": "receipt-text",
+        "tree": "resources",
+        "page": "voucher",
+        "newName": "kind.voucher.new",
+        "defaults": {
+          "issuer": "",
+          "number": "",
+          "date": "",
+          "amount": "",
+          "currency": "",
+          "reverses": "",
+          "lines": [],
+          "note": "",
+          "original": []
+        },
+        "draggable": true,
+        "accepts": [],
+        "filed": "page",
+        "fields": {
+          "original": {
+            "type": "attachment",
+            "accept": [
+              "file"
+            ],
+            "label": "field.original"
+          }
+        }
       },
       {
         "id": "outbox",
@@ -96,6 +151,13 @@
       {
         "id": "inbox",
         "actions": [
+          {
+            "id": "register",
+            "role": "save-run",
+            "action": "register",
+            "label": "action.register",
+            "icon": "file-input"
+          },
           {
             "id": "save",
             "role": "save",
@@ -202,6 +264,10 @@
             "icon": "file-text"
           }
         ]
+      },
+      {
+        "id": "voucher",
+        "actions": []
       }
     ],
     "actions": [
@@ -244,6 +310,30 @@
       {
         "id": "compose",
         "label": "action.compose",
+        "output": "none"
+      },
+      {
+        "id": "register",
+        "label": "action.register",
+        "icon": "file-input",
+        "kinds": [
+          "inbox"
+        ],
+        "output": "text"
+      },
+      {
+        "id": "tasks",
+        "label": "action.letter.tasks",
+        "output": "none"
+      },
+      {
+        "id": "todo",
+        "label": "action.letter.todo",
+        "output": "none"
+      },
+      {
+        "id": "keep",
+        "label": "action.letter.keep",
         "output": "none"
       }
     ],

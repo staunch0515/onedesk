@@ -256,6 +256,7 @@ fn param_form(r: &Row, ref_options: &dyn Fn(&str) -> Option<Vec<FieldOption>>) -
             refs: None,
             ephemeral: None,
             value: None,
+            accept: None,
         });
     }
     (vec![ViewNode::Form { id: "params".into(), layout: FormLayout::Stack, label: None, fields }], values)

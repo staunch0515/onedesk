@@ -263,6 +263,7 @@ export async function createKernelClient(transport: Transport, locale?: () => st
     blob: {
       put: (p) => call<BlobInfo>("blob.put", compact({ data: p.data, path: p.path })),
       read: (blob, resource) => call<{ type: string; data: string }>("blob.read", compact({ blob, resource })),
+      save: (blob, resource, path) => call<null>("blob.save", { blob, resource, path }).then(() => undefined),
     },
     run: {
       start: (request) => call<string>("run.start", compact({ locale: locale?.(), action: request.action, resourceId: request.resourceId, target: request.target, tabId: request.tabId, envId: request.envId, input: request.input, params: request.params, resultRun: request.resultRun })),

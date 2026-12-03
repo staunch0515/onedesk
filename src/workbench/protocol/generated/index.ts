@@ -12,6 +12,7 @@ export type * from "./BlobData";
 export type * from "./BlobInfo";
 export type * from "./BlobPutParams";
 export type * from "./BlobReadParams";
+export type * from "./BlobSaveParams";
 export type * from "./CardJsonParams";
 export type * from "./CardPathParams";
 export type * from "./CommandContext";

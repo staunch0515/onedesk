@@ -1682,5 +1682,14 @@
   "table.page.next": "下一页",
   "field.ephemeral": "只在这时显示，不留。",
   "result.ephemeralShort": "不留",
-  "result.ephemeral": "不留：退出登录或主机停掉它以后，这个结果就没了。"
+  "result.ephemeral": "不留：退出登录或主机停掉它以后，这个结果就没了。",
+  "file.drop": "把文件拖到这里、粘贴，或者添加一个（PDF、表格、Word、JSON、XML、CSV、文本或图片；每个不超过 20 MB）。",
+  "file.choose": "添加文件…",
+  "file.saveAs": "另存为…",
+  "file.saved": "已保存“{name}”。",
+  "file.failed": "这个文件读不出来。",
+  "file.unnamed": "文件",
+  "file.none": "没有文件。",
+  "file.tooLarge": "文件超过了 20 MB。",
+  "kernel.permission.letters": "把外来单据登记进收文簿"
 }

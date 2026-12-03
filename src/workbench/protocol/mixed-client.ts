@@ -256,6 +256,7 @@ export function createMixedClient(kernel: KernelClient, mock: ProtocolClient): P
             pickFolder: kernel.transport.pickFolder ? () => kernel.transport.pickFolder!() : undefined,
             pickPackageFile: kernel.transport.pickPackageFile ? () => kernel.transport.pickPackageFile!() : undefined,
             pickImageFile: kernel.transport.pickImageFile ? () => kernel.transport.pickImageFile!() : undefined,
+            pickDocumentFile: kernel.transport.pickDocumentFile ? () => kernel.transport.pickDocumentFile!() : undefined,
             pickResourcePackage: kernel.transport.pickResourcePackage ? () => kernel.transport.pickResourcePackage!() : undefined,
             pickIdentityCard: kernel.transport.pickIdentityCard ? () => kernel.transport.pickIdentityCard!() : undefined,
             pickSaveFile: kernel.transport.pickSaveFile ? (name) => kernel.transport.pickSaveFile!(name) : undefined,

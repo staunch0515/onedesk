@@ -3,4 +3,9 @@
 /**
  * D484 §16: either the content (base64; pasted or dropped) or a file the user chose in the system dialog.
  */
-export type BlobPutParams = { data?: string, path?: string, };
+export type BlobPutParams = { data?: string, path?: string, 
+/**
+ * Stage 6 §8.2 (D574): the file's name, for documents told by their name (CSV, plain text). A chosen file's own
+ * name is used when this is absent.
+ */
+name?: string, };

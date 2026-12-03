@@ -102,6 +102,20 @@ async fn pick_image_file(app: tauri::AppHandle) -> Option<String> {
     rx.await.ok().flatten().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Stage 6 §8.4 (D574): an image or a document (a bill's PDF, a statement's spreadsheet) for an attachment field that
+/// takes files; the kernel checks the content.
+#[tauri::command]
+async fn pick_document_file(app: tauri::AppHandle) -> Option<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("Document", &["pdf", "xlsx", "docx", "zip", "json", "xml", "csv", "txt", "png", "jpg", "jpeg", "gif", "webp"])
+        .pick_file(move |p| {
+            let _ = tx.send(p);
+        });
+    rx.await.ok().flatten().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
+}
+
 /// The system "save as" dialog (exporting a result). The user chooses where the new file goes; the
 /// file itself is written by the kernel. `name` is the suggested file name.
 #[tauri::command]
@@ -171,7 +185,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![protocol_request, pick_folder, pick_package_file,
-            pick_resource_package, pick_identity_card, pick_image_file, pick_save_file, open_external, open_window])
+            pick_resource_package, pick_identity_card, pick_image_file, pick_document_file, pick_save_file, open_external, open_window])
         .on_window_event(|window, event| {
             let Some(state) = window.try_state::<HostState>() else { return };
             let Some(host) = state.host.clone() else { return };

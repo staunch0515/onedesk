@@ -64,4 +64,9 @@ ephemeral?: boolean,
 /**
  * D563: the text an `ephemeral` field shows.
  */
-value?: string, };
+value?: string, 
+/**
+ * Stage 6 (D574): for an `attachment` field, what it takes: `image` (absent: one image) or `file` (any stored
+ * file: images and documents; the value is then an array of attachments, and each can be saved as a file).
+ */
+accept?: string, };

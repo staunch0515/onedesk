@@ -165,8 +165,11 @@ pub fn in_text(text: &str) -> Vec<String> {
 pub fn uses_of(rule: &KindRule, row: &Row) -> (Vec<String>, Vec<String>) {
     let mut fields = Vec::new();
     for k in &rule.attachment_fields {
-        if let Some(b) = row.body.get(k).and_then(|v| v.get("blob")).and_then(Value::as_str) {
-            fields.push(b.to_string());
+        // One file (`{ blob }`), or several (stage 6 §8.2: a slip's originals).
+        for v in attachments(row.body.get(k)) {
+            if let Some(b) = v.get("blob").and_then(Value::as_str) {
+                fields.push(b.to_string());
+            }
         }
     }
     let mut texts = Vec::new();
@@ -180,6 +183,15 @@ pub fn uses_of(rule: &KindRule, row: &Row) -> (Vec<String>, Vec<String>) {
         }
     }
     (fields, texts)
+}
+
+/// The files an attachment field holds: one (`{ blob, … }`) or a list of them; none for `null`.
+pub fn attachments(v: Option<&Value>) -> Vec<&Value> {
+    match v {
+        Some(Value::Array(a)) => a.iter().filter(|x| x.is_object()).collect(),
+        Some(o @ Value::Object(_)) => vec![o],
+        _ => vec![],
+    }
 }
 
 pub fn exists(conn: &Connection, blob: &str) -> rusqlite::Result<bool> {
@@ -197,6 +209,16 @@ pub fn record(conn: &Connection, rule: &KindRule, row: &Row) -> KResult<Vec<Stri
 /// noted as coming (a row in `blobs` with no type) instead of refused; the sync module fetches it.
 pub fn record_as(conn: &Connection, rule: &KindRule, row: &Row, arriving: bool) -> KResult<Vec<String>> {
     let (fields, texts) = uses_of(rule, row);
+    // A field for images takes no document (stage 6 §8.2); one that is not here yet is checked when it comes.
+    for k in &rule.image_fields {
+        for v in attachments(row.body.get(k)) {
+            let Some(b) = v.get("blob").and_then(Value::as_str).filter(|b| is_blob(b)) else { continue };
+            let ty: Option<String> = conn.query_row("SELECT type FROM blobs WHERE hash = ?1", [b], |r| r.get(0)).optional().map_err(db_err)?;
+            if ty.is_some_and(|t| !t.is_empty() && !is_image_type(&t)) {
+                return Err(err_p(ErrorCode::Invalid, &[("reason", "notAnImage")]));
+            }
+        }
+    }
     let mut all: BTreeSet<String> = BTreeSet::new();
     for b in fields {
         if is_blob(&b) && arriving && !exists(conn, &b).map_err(db_err)? {
@@ -278,13 +300,70 @@ pub fn write_file(dir: &Path, blob: &str, bytes: &[u8]) -> std::io::Result<()> {
 /// Checks `bytes` (an accepted image of at most `MAX_BYTES`) and writes its file; the row is the caller's (a pipeline
 /// command).
 pub fn prepare(dir: &Path, bytes: &[u8]) -> KResult<BlobInfo> {
+    prepare_named(dir, bytes, None)
+}
+
+/// [`prepare`] for an image or a document (stage 6 §8.2: a slip's original — a PDF, a spreadsheet, JSON, XML). Images
+/// and documents whose content says what they are are taken as they are; CSV and plain text only with a `name` that
+/// ends like one. Anything else (SVG, HTML, programs) is refused (`notAnImage`, the reason kept from when only
+/// images were taken).
+pub fn prepare_named(dir: &Path, bytes: &[u8], name: Option<&str>) -> KResult<BlobInfo> {
     if bytes.len() > MAX_BYTES {
         return Err(err_p(ErrorCode::Invalid, &[("reason", "tooLarge"), ("max", &MAX_BYTES.to_string())]));
     }
-    let s = sniff(bytes).ok_or_else(|| err_p(ErrorCode::Invalid, &[("reason", "notAnImage")]))?;
+    let s = sniff(bytes).or_else(|| sniff_document(bytes, name)).ok_or_else(|| err_p(ErrorCode::Invalid, &[("reason", "notAnImage")]))?;
     let blob = hash(bytes);
     write_file(dir, &blob, bytes).map_err(internal)?;
     Ok(BlobInfo { blob, r#type: s.ty.to_string(), size: bytes.len() as u64, width: s.width, height: s.height })
+}
+
+pub const TYPE_PDF: &str = "application/pdf";
+pub const TYPE_XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+pub const TYPE_DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+pub const TYPE_ZIP: &str = "application/zip";
+pub const TYPE_JSON: &str = "application/json";
+pub const TYPE_XML: &str = "application/xml";
+pub const TYPE_CSV: &str = "text/csv";
+pub const TYPE_TEXT: &str = "text/plain";
+
+/// Whether a stored file's type is an image (shown inline); everything else is only opened or saved.
+pub fn is_image_type(ty: &str) -> bool {
+    ty.starts_with("image/")
+}
+
+/// A document's type from its content (and, for CSV and text, its name). `None`: not one this takes.
+pub fn sniff_document(b: &[u8], name: Option<&str>) -> Option<Sniffed> {
+    let doc = |ty: &'static str| Some(Sniffed { ty, width: None, height: None });
+    if b.starts_with(b"%PDF-") {
+        return doc(TYPE_PDF);
+    }
+    if b.starts_with(b"PK\x03\x04") {
+        // An Office file is a zip whose entry names say which (they are stored uncompressed in the directory).
+        let has = |needle: &[u8]| b.windows(needle.len()).any(|w| w == needle);
+        return if has(b"xl/workbook") {
+            doc(TYPE_XLSX)
+        } else if has(b"word/document") {
+            doc(TYPE_DOCX)
+        } else {
+            doc(TYPE_ZIP)
+        };
+    }
+    let text = std::str::from_utf8(b).ok().filter(|t| !t.contains('\0'))?;
+    let t = text.trim_start_matches('\u{feff}').trim_start();
+    if (t.starts_with('{') || t.starts_with('[')) && serde_json::from_str::<Value>(t).is_ok() {
+        return doc(TYPE_JSON);
+    }
+    if t.starts_with("<?xml") && !t.contains("<svg") && !t.contains("<html") && !t.contains("<script") {
+        return doc(TYPE_XML);
+    }
+    let lower = name.map(str::to_lowercase).unwrap_or_default();
+    if lower.ends_with(".csv") {
+        return doc(TYPE_CSV);
+    }
+    if lower.ends_with(".txt") {
+        return doc(TYPE_TEXT);
+    }
+    None
 }
 
 pub fn info(conn: &Connection, blob: &str) -> rusqlite::Result<Option<BlobInfo>> {
@@ -295,7 +374,7 @@ pub fn info(conn: &Connection, blob: &str) -> rusqlite::Result<Option<BlobInfo>>
 }
 
 /// Method names this module answers.
-pub const METHODS: &[&str] = &[onedesk_protocol::method5::BLOB_PUT, onedesk_protocol::method5::BLOB_READ];
+pub const METHODS: &[&str] = &[onedesk_protocol::method5::BLOB_PUT, onedesk_protocol::method5::BLOB_READ, onedesk_protocol::method5::BLOB_SAVE];
 
 impl crate::kernel::Inner {
     pub(crate) async fn handle_blobs(&self, client: Option<String>, m: &str, params: Value) -> KResult<Value> {
@@ -304,6 +383,11 @@ impl crate::kernel::Inner {
             onedesk_protocol::method5::BLOB_PUT => {
                 let p: BlobPutParams = crate::kernel::parse(params)?;
                 serde_json::to_value(self.blob_put(&who, p).await?).map_err(internal)
+            }
+            onedesk_protocol::method5::BLOB_SAVE => {
+                let p: BlobSaveParams = crate::kernel::parse(params)?;
+                self.blob_save(p)?;
+                Ok(Value::Null)
             }
             _ => {
                 let p: BlobReadParams = crate::kernel::parse(params)?;
@@ -314,6 +398,7 @@ impl crate::kernel::Inner {
 
     /// `blob.put`: content (base64) or a file the user chose. Also removes blobs nobody has used for a day.
     pub(crate) async fn blob_put(&self, client: &str, p: BlobPutParams) -> KResult<BlobInfo> {
+        let mut name = p.name.clone();
         let bytes = match (p.data, p.path) {
             (Some(d), None) => {
                 // Base64 is 4/3 of the content: refuse what is too large before decoding it.
@@ -330,11 +415,14 @@ impl crate::kernel::Inner {
                 if meta.len() as usize > MAX_BYTES {
                     return Err(err_p(ErrorCode::Invalid, &[("reason", "tooLarge"), ("max", &MAX_BYTES.to_string())]));
                 }
+                if name.is_none() {
+                    name = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned());
+                }
                 std::fs::read(&path).map_err(|_| err_p(ErrorCode::NotFound, &[("what", "file")]))?
             }
             _ => return Err(invalid_params("give data or path")),
         };
-        let info = prepare(&self.ws.dir, &bytes)?;
+        let info = prepare_named(&self.ws.dir, &bytes, name.as_deref())?;
         let out = self
             .pipeline
             .execute(crate::pipeline::Actor::User, crate::pipeline::Command::BlobPut { info: info.clone(), cutoff: now_ms() - UNUSED_MS })
@@ -344,6 +432,31 @@ impl crate::kernel::Inner {
         }
         self.blob_pending.lock().unwrap().entry(client.to_string()).or_default().insert(info.blob.clone());
         Ok(info)
+    }
+
+    /// `blob.save` (stage 6 §8.2): a file a resource uses, written where the user chose; an existing file is kept.
+    pub(crate) fn blob_save(&self, p: BlobSaveParams) -> KResult<()> {
+        if !is_blob(&p.blob) || !self.read(|c| used_by(c, &p.resource, &p.blob))? {
+            return Err(not_found("blob"));
+        }
+        let to = Path::new(&p.path);
+        if !to.is_absolute() {
+            return Err(invalid_params("path must be absolute"));
+        }
+        let bytes = std::fs::read(path(&self.ws.dir, &p.blob)).map_err(|_| not_found("blob"))?;
+        // As a result's export: an existing file is refused (`invalid/exists`).
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                invalid("exists")
+            } else {
+                internal(e)
+            }
+        })?;
+        std::io::Write::write_all(&mut f, &bytes).and_then(|_| f.sync_all()).map_err(|e| {
+            let _ = std::fs::remove_file(to);
+            internal(e)
+        })?;
+        Ok(())
     }
 
     /// `blob.read`: only for a resource that uses (or has used) it, or a blob this client put.

@@ -1682,5 +1682,14 @@
   "table.page.next": "次のページ",
   "field.ephemeral": "今だけ表示し、保存しません。",
   "result.ephemeralShort": "保存しない",
-  "result.ephemeral": "保存しない結果です。サインアウトするかホストが止めると消えます。"
+  "result.ephemeral": "保存しない結果です。サインアウトするかホストが止めると消えます。",
+  "file.drop": "ここにファイルをドロップ、貼り付け、または追加します（PDF、表計算、Word、JSON、XML、CSV、テキスト、画像。各 20 MB まで）。",
+  "file.choose": "ファイルを追加…",
+  "file.saveAs": "名前を付けて保存…",
+  "file.saved": "「{name}」を保存しました。",
+  "file.failed": "このファイルは読み込めません。",
+  "file.unnamed": "ファイル",
+  "file.none": "ファイルはありません。",
+  "file.tooLarge": "ファイルが 20 MB を超えています。",
+  "kernel.permission.letters": "外部の書類を受付簿に登録する"
 }

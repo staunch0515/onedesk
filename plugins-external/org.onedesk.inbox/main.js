@@ -7,6 +7,7 @@ import { renderInbox, renderOutbox } from "./registers.js";
 import { renderSent, sendAction } from "./sent.js";
 import { renderLetter, replyAction } from "./letter.js";
 import { composeAction, fileAction, onReceived, receiptAction } from "./keep.js";
+import { registerAction, renderVoucher, voucherKeep, voucherTasks, voucherTodo } from "./voucher.js";
 
 export default {
   activate(host) {
@@ -21,5 +22,11 @@ export default {
     host.actions.handle("receipt", receiptAction);
     host.actions.handle("compose", composeAction);
     host.events.on("letter.received", onReceived);
+    // Stage 6 §8.2–§8.4: outside vouchers (their page; kept through `onedesk.letter/1`), registering one by hand.
+    host.pages.handle("voucher", { render: renderVoucher });
+    host.actions.handle("register", registerAction);
+    host.actions.handle("tasks", voucherTasks);
+    host.actions.handle("todo", voucherTodo);
+    host.actions.handle("keep", voucherKeep);
   },
 };

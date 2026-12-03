@@ -491,6 +491,7 @@ export const PERMISSIONS: Table = {
   "runs": "kernel.permission.runs",
   "code": "kernel.permission.code",
   "network": "kernel.permission.network",
+  "letters": "kernel.permission.letters",
   "secrets": "kernel.permission.secrets",
   "secrets.plaintext": "kernel.permission.secrets.plaintext",
   "programs": "kernel.permission.programs",

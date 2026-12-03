@@ -5,6 +5,7 @@
 // a slip and the one that reverses it.
 
 import { failed, IFACE, mailboxesOf, mailboxFor, say, str } from "./common.js";
+import { withFiled } from "./voucher.js";
 
 export const COMPOSE = "onedesk.compose/1";
 export const KEEP = "keep";
@@ -149,7 +150,7 @@ export function ruleMatches(rule, info, fromContact) {
 export async function onReceived(ctx, e) {
   const letter = e && e.letter;
   if (!letter) return;
-  const info = await ctx.host.letters.info(letter);
+  const info = await withFiled(ctx, await ctx.host.letters.info(letter));
   if (!info || info.dir !== "in") return;
   const inbox = e.parent ? await ctx.host.resources.get(e.parent).catch(() => null) : null;
   const ib = (inbox && inbox.body) || {};

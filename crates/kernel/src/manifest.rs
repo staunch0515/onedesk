@@ -228,6 +228,9 @@ pub struct Requires {
     /// Stage 3: resource packages beyond the plugin's own kinds and release lists (each a permission of its own).
     #[serde(default)]
     pub packages: Option<PackagesReq>,
+    /// Stage 6 §8.3 (D574): `host.letters.file` — put what it fetched into the user's register of letters received.
+    #[serde(default)]
+    pub letters: bool,
 }
 
 /// Stage 3: `requires.packages`.
@@ -557,6 +560,10 @@ pub struct KindDecl {
     /// D487 §35 (K19): resources of this kind take letters (a received letter is put under one).
     #[serde(default)]
     pub letters: bool,
+    /// Stage 6 §8.3 (D574): what `host.letters.file` makes of this kind in a register of this plugin's: `letter` (the
+    /// filing itself, the reader's own) or `page` (each thing filed, a read-only copy). At most one of each.
+    #[serde(default)]
+    pub filed: Option<String>,
     /// Stage 4 §8.1 (同-5): a resource of this kind is the root of a sync unit (a book and what is in it).
     #[serde(default)]
     pub unit: bool,
@@ -683,6 +690,8 @@ pub const PERM_CONTENTS: &str = "contents";
 pub const PERM_RUNS: &str = "runs";
 /// D487 §37 (K21): the permission id of `requires.code: true`.
 pub const PERM_CODE: &str = "code";
+/// Stage 6 §8.3 (D574): the permission id of `requires.letters: true`.
+pub const PERM_LETTERS: &str = "letters";
 
 /// Stage 3: the permission ids of `requires.packages`.
 pub const PERM_PACKAGES_IMPORT: &str = "packages.import";
@@ -737,6 +746,9 @@ pub fn permission_atoms(m: &Manifest) -> BTreeSet<String> {
     }
     if r.code {
         a.insert(PERM_CODE.to_string());
+    }
+    if r.letters {
+        a.insert(PERM_LETTERS.to_string());
     }
     if r.plugins_install() {
         a.insert("plugins".to_string());
@@ -1150,6 +1162,13 @@ pub fn parse_package(dir: &Path, bytes: &[u8], check_folder: bool) -> Result<Plu
         if k.unit && k.accepts.is_empty() {
             return Err(reject(dir, "unitWithoutChildren", format!("kind {}", k.id)));
         }
+        // Stage 6 §8.3 (D574): `filed` is `letter` or `page`, each on one kind at most, beside a kind that takes letters.
+        if let Some(f) = &k.filed {
+            let same = m.contributes.kinds.iter().filter(|o| o.filed.as_deref() == Some(f.as_str())).count();
+            if !matches!(f.as_str(), "letter" | "page") || same > 1 || !m.contributes.kinds.iter().any(|o| o.letters) {
+                return Err(reject(dir, "badFiled", format!("kind {}", k.id)));
+            }
+        }
         for x in &k.menu {
             if !has_cmd(x) {
                 return Err(reject(dir, "unknownCommand", format!("kind {} command {x}", k.id)));
@@ -1292,7 +1311,8 @@ pub fn parse_package(dir: &Path, bytes: &[u8], check_folder: bool) -> Result<Plu
                 return Err(reject(dir, "badRefsField", format!("kind {} field {name}", k.id)));
             }
             // D484 §16: an attachment field takes images and carries no other marks; `accept` is for it only.
-            if (f.ty == F::Attachment && (f.refs || f.secrets || f.grants.is_some() || f.accept.is_empty() || f.accept.iter().any(|a| a != "image")))
+            // Stage 6 §8.2 (D574): `file` also takes documents (a PDF, a spreadsheet, JSON, XML).
+            if (f.ty == F::Attachment && (f.refs || f.secrets || f.grants.is_some() || f.accept.is_empty() || f.accept.iter().any(|a| a != "image" && a != "file")))
                 || (f.ty != F::Attachment && !f.accept.is_empty())
             {
                 return Err(reject(dir, "badAttachmentField", format!("kind {} field {name}", k.id)));
@@ -2089,6 +2109,9 @@ impl Registry {
                 }
                 attachment_fields.sort();
                 attachment_fields.dedup();
+                // Those that take images only (as this version says).
+                let image_fields: Vec<String> =
+                    k.fields.iter().filter(|(_, f)| f.ty == DeclType::Attachment && !f.accept.iter().any(|a| a == "file")).map(|(n, _)| n.clone()).collect();
                 for v in [&mut text_refs, &mut ref_fields] {
                     v.sort();
                     v.dedup();
@@ -2102,6 +2125,7 @@ impl Registry {
                         text_refs,
                         ref_fields,
                         attachment_fields,
+                        image_fields,
                         // Any installed version that makes it a unit root does (the roots are fixed when made).
                         unit: k.unit || m.get(&p.full(&k.id)).is_some_and(|prev| prev.unit),
                         reader_layer: k.reader_layer || m.get(&p.full(&k.id)).is_some_and(|prev| prev.reader_layer),

@@ -200,6 +200,7 @@
 | `place` | bool | 否 | D487：用户把节点拖进、移到这种资源下面，或在它下面新建时，落在哪里由代码决定（`host.kinds.handle(kind, { place })`）。必须有 `tree`，否则 `placeWithoutTree` |
 | `unit` | bool | 否 | 阶段 4（D529）：这种资源是一个同步单元的根，例如一本书：它连同下面的全部资源在几台设备之间作为一个整体对账，它放在哪里归工作区。是不是根在资源新建时按当时的清单定下来，以后不变（改清单不影响已有的资源）；书里的书不单独成为单元，归最外面那一本。必须能装别的资源（`accepts` 不空），否则 `unitWithoutChildren` |
 | `readerLayer` | bool | 否 | 阶段 5（D549，书-21）：读者自己的东西（书签、批注）。可以建在订阅来的只读副本里、在那里改和删；副本换新版时不删它们；它们照常同步。书插件的“我的标注”“书签”用它 |
+| `filed` | string | 否 | 阶段 6（D574，§8.3）：别的插件经 `letters.file` 登记进收文簿的东西用哪两种类型：`"letter"` 是那份登记（一种没有签名的来件），`"page"` 是它下面的页（外来单据，副本）。每种各至多一个，而且同一个插件要有 `letters: true` 的类型；否则 `badFiled`。`page` 那种若有 `accept` 含 `"file"` 的附件字段，登记带的文件放进去 |
 
 声明了 `refs: true` 的文本字段（D482）：内核在页面视图里给它标上 `refs`，外壳在里面输入 `[[`、`![[` 或 `[[=` 时弹出候选列表。引用的写法是 `[=]路径/名称[#节][|参数]`：`路径` 是上级的名字，从后往前匹配，用来区分同名资源；名字里的 `/`、`#`、`|` 写成 `\/`、`\#`、`\|`。插件不用为此做任何事。
 
@@ -212,7 +213,7 @@
 | `secrets` | 只用于 `text`/`longtext`/`code`，不能与 `grants` 同时用：文字里可以写 `{{secret:名字}}`，保存的文字里出现的名字就是用户允许这个资源使用的密钥。违反 `badSecretsField` |
 | `refs` | 只用于 `text`/`longtext`/`code`，不能与 `grants` 同时用：文字里的 `[[名字]]` 是对其他资源的引用。`type: "ref"` 的字段不能再带 `refs`/`grants`。违反 `badRefsField` |
 | `label` | 字段名（语言键），显示在引用面板等处 |
-| `accept` | 只用于 `type: "attachment"`，必填，目前只能是 `["image"]`。附件字段不能带 `refs`/`secrets`/`grants`。违反 `badAttachmentField` |
+| `accept` | 只用于 `type: "attachment"`，必填：`["image"]`（一张图片），或含 `"file"`（阶段 6，D574：任何存得下的文件——图片和文档：PDF、xlsx、docx、zip、JSON、XML、CSV、文本，值是一组附件）。附件字段不能带 `refs`/`secrets`/`grants`。违反 `badAttachmentField` |
 | `withheld` | `true`：保留字段（D487 §21）。资源发布成学生版时不带它，除非这次 `reveal` 了它，或类型的 `seal` 给出了它的写法（那时带指纹和原文，原文导入后只进钥匙串，见 §5.7、§7 `sealed`） |
 
 - `type: "secret"` 的字段由框架直接写进钥匙串；资源里只存 `{ "secret": "<名字>" }`，插件永远拿不到值，也不能写它。
@@ -472,6 +473,7 @@ export default {
 | `envValue`、`envSource` | 来自环境的值和来源名（只显示） |
 | `readOnly`、`required`、`maxLength` | 只读；必填（外壳检查，内核不查）；最多字符数 |
 | `ephemeral`、`value` | 阶段 4.5b（D563）：**不留**的字段，只在这一次画的时候显示 `value`（文字，≤ 64 KB），不进页面的值、没保存的修改和保存；不能写 `bind`、`param`，内核把它设成只读。用来显示对方系统里不让保存的东西（例如遮蔽字段的明文）。别的字段不能写 `value` |
+| `accept` | 阶段 6（D574）：`attachment` 字段收什么：`"image"`（缺省，一张图片）或 `"file"`（一组文件，图片和文档都行，每个可以“另存为…”）。和清单里这个字段的 `accept` 一致 |
 | `kinds` | `ref` 字段可指向的 kind（全名，或本插件短名） |
 | `columns` | 只用于 `rows`：表的列（见上） |
 | `assist` | `{ off?, hint?, format? }`：`off: true` 时 AI 对话的“应用到”不写这个字段；`hint` 说这个字段该装什么 |
@@ -508,7 +510,7 @@ export default {
 
 `{ type: "image", id, blob, alt?, width? }`：显示一张存在工作区里的图片。`blob` 是文件号（附件字段值里的 `blob`），内核检查它确实存在；界面只为“用到它的资源”读取它，所以插件只能显示自己资源（或正在嵌入的资源）的图片。`width` 是 `small`、`medium`（默认）、`large`、`original`。
 
-**附件字段**（`fields.<键>.type: "attachment"`）：值是 `{ blob, name?, type, size, width?, height? }` 或 `null`。在 `render` 里把它写成 `kind: "attachment"` 的表单字段，外壳会画成放图片的区域：拖入、粘贴，或者用系统对话框选择文件。插件不能上传文件，也读不到文件内容。声明了 `refs: true` 的文本字段里，`![说明](blob:文件号)` 是正文里的图片，粘贴截图时外壳会自动写进去。参考 `org.onedesk.image`。
+**附件字段**（`fields.<键>.type: "attachment"`）：值是 `{ blob, name?, type, size, width?, height? }` 或 `null`。在 `render` 里把它写成 `kind: "attachment"` 的表单字段，外壳会画成放图片的区域：拖入、粘贴，或者用系统对话框选择文件。阶段 6（D574）：声明了 `accept` 含 `"file"` 的字段，表单字段写 `accept: "file"`，值是一组附件 `[{ blob, name, type, size }]`，外壳列出每个文件（名字、类型、大小），可以添加、删掉、“另存为…”（只读时只能另存为）；文档类型由内核按文件内容认（PDF、xlsx、docx、zip、JSON、XML；CSV、文本按文件名），认不出的不收（`invalid/notAnImage`，沿用旧的原因码）。插件不能上传文件，也读不到文件内容。声明了 `refs: true` 的文本字段里，`![说明](blob:文件号)` 是正文里的图片，粘贴截图时外壳会自动写进去。参考 `org.onedesk.image`。
 
 ### 6.4c `sequence`（D487）
 
@@ -557,6 +559,7 @@ export default {
 | `"runs": true` | `host.runs.call` 运行别的资源（D487 §25，K14） | `runs` |
 | `"code": true` | `host.code.run` 在一个空沙箱里运行一组文件（D487 §37，K21）：纯计算，那里没有任何宿主接口 | `code` |
 | `"plugins": { "install": true }` | `host.plugins.list`、请用户安装其他插件。只允许 `install` 一个键（否则 `badPlugins`） | `plugins` |
+| `"letters": true`（阶段 6，D574） | `host.letters.file` 把从别的系统取来的东西（或用户手里的文件）登记进收文簿；装插件时告诉用户“可以把外来单据登记进收文簿” | `letters` |
 | `"packages": { "import": true, "publishAny": true, "listing": true }`（阶段 3） | `import`：`host.packages.requestImport` 请用户导入资源包；`publishAny`：发布任何资源（不只是自己的类型），只在用户点了的地方；`listing`：`host.listing.write` 用用户的身份签发行清单，只在用户点了的地方。只认这三个键 | `packages.import`、`packages.publishAny`、`packages.listing` |
 | `uses: [...]`（顶层） | 调用这些接口 | `uses:<接口>` |
 | 动作 `kinds` 里写别的插件的 kind | 读那种资源、给它加动作（需对方 `exports`） | `resources:<全名>` |
@@ -596,6 +599,7 @@ export default {
 - `write` 的选项（阶段 6 §7，D573）：`kept: [{ page, facts, text }]` 要留存的页是什么（`page` 是附的一页，`text` ≤ 64 KB；`onedesk.letter/1` 的 `keep` 给出）、`receipt: true` 要回执；附页的签章内核自己带上，插件不用传。事件处理函数里只能写**回执**：`{ reply: { pages: [], response: { received: true } }, route: { post } }`（只经信箱），别的都是 `denied/notInRun`。
 - `place(page, parent)` → `{ name }`：把自己类型的来件附的一页挪到 `parent` 下面（归档，阶段 6 §7.4，D573），返回 `parent` 的名字（它多半是别的插件的，比如书，收发文插件读不到，靠这个说“归到了哪里”）；挪了仍是只读副本、仍属那份来件。不是来件附的页 `invalid/notALetterPage`；别的插件的来件 `denied/foreignKind`。事件处理函数里也能用（按规则自动归档）。
 - `info(id)` 多给（阶段 6）：`kept`、`receipt`、`stamps: [{ page, parent, stamps: [{ label, signer, at, verified, signedBy }] }]`（附页上开具方的章，按寄出处的编号验）。附页挪走以后用它也找得到那份来件。`pages` 的每一项带 `name`（页的名字：附页多半是别的插件的类型，收发文插件读不到，归档后也不在来件下面了）。
+- `file({ subject, source: { system, ref?, fetchedAt? }, pages: [{ name, body?, files?: [{ path } | { blob }, name?] }], register? })` → `{ letter, refreshed }`（阶段 6 §8.3，D574；要 `requires.letters`，只在运行里，不在纯计算、事件里：`denied/notInRun`）：在收文簿下面建一份**登记**——没有签名的来件，信是读者自己的资源，下面的页是副本（只读）。收文簿是 `register`（一种 `letters: true` 的资源）或最早建的那个（没有 `invalid/noInbox`）；登记和页的类型是收文簿那个插件的 `filed` 类型（没有 `invalid/noFiling`）。`files` 里的文件（`path` 是自己数据文件夹里的相对路径或授权文件夹里的绝对路径，`blob` 是已存的文件号）存好后放进页类型里收文件的附件字段。`source.by` 由内核写成调用的插件；同一个插件、同一个 `system`、同一个 `ref` 再登记一次是**刷新**：页换成新的内容（多出来的删掉），旧的在历史里，`refreshed: true`，不再发 `letter.received`。运行显示为“不留”的值（D563）——任何一段 6 个字以上的文字和不留的结果里的文字相同或互相包含——写不进来（`denied/notKept`），“不留”的文件也一样。新登记给收文簿的插件发 `letter.received`（多 `filed: true`）。`info` 对登记多给 `source`、`filed: true`，`from` 是空。
 - `mailboxes()` → 这个工作区用上了的信箱：`[{ id, name }]`（阶段 6，D572）。寄的时候给用户选“经由”哪个。
 - `contacts()` → 通讯录：`[{ id, name, fingerprint, checked, canEncrypt }]`；`canEncrypt`：这里有他的身份卡，能给他寄加密的来件（D571）。
 - 类型的清单字段 `letters: true`：这种资源收信（收下的来件放在它下面）。
@@ -616,7 +620,7 @@ export default {
 | `writeText(path, text, { basis?, executable?, conflict? })` | 写；返回 `{ basis, path, skipped }`。`basis` 是文件内容的 SHA-256（64 位小写十六进制，阶段 1 起；以前是“16 位十六进制-长度”）：升级前拿到、升级后才交回的旧写法会被当作“文件变了”拒绝一次（`conflict`），重新读一遍即可。插件只把它当作不透明的文字 |
 | `mkdir(path, { recursive? })`、`copy(from, to, opts)`、`move(from, to, opts)`、`trash(path)`、`remove(path)` | 改；事件处理函数里不能用 |
 | `open(path)`、`reveal(path)` | 用系统打开/在访达中显示；只限授权文件夹 |
-| `writeBlob(blob, path)` | D487：把工作区里存着的一个文件（图片）写到授权文件夹 → `{ path }`。文件号必须被本插件自己的资源用到（有 `requires.contents` 时任何资源都可以）；不覆盖已有文件（`conflict/exists`）；`path` 没有扩展名时按图片类型补上（`.png`、`.jpg`、`.gif`、`.webp`）；事件处理函数里不能用 |
+| `writeBlob(blob, path)` | D487：把工作区里存着的一个文件（图片，阶段 6 起也可以是文档）写到授权文件夹 → `{ path }`。文件号必须被本插件自己的资源用到（有 `requires.contents` 时任何资源都可以）；不覆盖已有文件（`conflict/exists`）；`path` 没有扩展名时按图片类型补上（`.png`、`.jpg`、`.gif`、`.webp`）；事件处理函数里不能用 |
 | `addRoot()`、`replaceRoot(path)`、`removeRoot(path)` | 请用户选择/替换文件夹（系统对话框，用户的选择即同意）；结果稍后以插件事件和树刷新到达 |
 
 在网页版的多人主机上（阶段 4.5 §7.3，D557）：`roots()` 只有这个人的“文件”文件夹（不用授权就有）；`addRoot`、`replaceRoot`、`removeRoot` 和用户的“授权文件夹”都被拒绝（`denied/hostPolicy`）；`trash` 放进这个文件夹里的 `.deleted/`。插件不用为此分两种写法：照旧先看 `roots()`。

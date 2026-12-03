@@ -744,6 +744,8 @@ impl Inner {
             Command::Import(_) => Some("created"),
             #[cfg(feature = "letters")]
             Command::ReceiveLetter(_) => Some("created"),
+            #[cfg(feature = "letters")]
+            Command::FileLetter(_) => Some("upserted"),
             // D487 §29: created, updated or deleted, per row.
             Command::Review { .. } => Some("upserted"),
             Command::Update { .. }

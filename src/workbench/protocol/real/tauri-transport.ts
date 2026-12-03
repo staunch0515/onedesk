@@ -39,6 +39,9 @@ export async function createTauriTransport(): Promise<Transport> {
     async pickImageFile() {
       return (await invoke<string | null>("pick_image_file")) ?? null;
     },
+    async pickDocumentFile() {
+      return (await invoke<string | null>("pick_document_file")) ?? null;
+    },
     async pickSaveFile(name) {
       return (await invoke<string | null>("pick_save_file", { name: name ?? null })) ?? null;
     },

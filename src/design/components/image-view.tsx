@@ -66,28 +66,31 @@ export interface ImageDropProps {
   busy?: boolean;
   chooseLabel: string;
   removeLabel?: string;
-  /** Files dropped or pasted (only images are passed on). */
+  /** Stage 6 (D574): `file` takes any file (documents too); absent = images only. */
+  accept?: "image" | "file";
+  /** Files dropped or pasted (only images are passed on, unless `accept` is `file`). */
   onFiles: (files: File[]) => void;
   /** Opens the system dialog. */
   onChoose?: () => void;
   onRemove?: () => void;
 }
 
-const images = (list: FileList | null | undefined): File[] => Array.from(list ?? []).filter((f) => f.type.startsWith("image/"));
+const taken = (list: FileList | null | undefined, accept: "image" | "file"): File[] =>
+  Array.from(list ?? []).filter((f) => accept === "file" || f.type.startsWith("image/"));
 
 /** D484 §16: where an image goes: drop one, paste one (the area takes the focus), or choose one. */
-export function ImageDrop({ label, hint, preview, facts, disabled, busy, chooseLabel, removeLabel, onFiles, onChoose, onRemove }: ImageDropProps) {
+export function ImageDrop({ label, hint, preview, facts, disabled, busy, chooseLabel, removeLabel, accept = "image", onFiles, onChoose, onRemove }: ImageDropProps) {
   const [over, setOver] = useState(false);
   const drop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setOver(false);
     if (!disabled) {
-      const f = images(e.dataTransfer?.files);
+      const f = taken(e.dataTransfer?.files, accept);
       if (f.length > 0) onFiles(f);
     }
   };
   const paste = (e: ClipboardEvent<HTMLDivElement>) => {
-    const f = images(e.clipboardData?.files);
+    const f = taken(e.clipboardData?.files, accept);
     if (f.length > 0 && !disabled) {
       e.preventDefault();
       onFiles(f);
@@ -113,7 +116,7 @@ export function ImageDrop({ label, hint, preview, facts, disabled, busy, chooseL
       {!disabled && (
         <div className="od-image-drop__row">
           {onChoose && (
-            <Button size="sm" icon="image-plus" loading={busy} onClick={onChoose}>
+            <Button size="sm" icon={accept === "file" ? "file-plus" : "image-plus"} loading={busy} onClick={onChoose}>
               {chooseLabel}
             </Button>
           )}
@@ -125,5 +128,50 @@ export function ImageDrop({ label, hint, preview, facts, disabled, busy, chooseL
         </div>
       )}
     </div>
+  );
+}
+
+export interface FileListItem {
+  key: string;
+  name: string;
+  /** Type and size. */
+  facts?: string;
+  /** Shown before the name (a small image), when there is one. */
+  preview?: ReactNode;
+  onSave?: () => void;
+  onRemove?: () => void;
+}
+
+export interface FileListProps {
+  label: string;
+  items: FileListItem[];
+  saveLabel: string;
+  removeLabel: string;
+}
+
+/** Stage 6 (D574): the stored files of a field, one per line: name, facts, "Save as…", "Remove". */
+export function FileList({ label, items, saveLabel, removeLabel }: FileListProps) {
+  return (
+    <ul className="od-file-list" aria-label={label}>
+      {items.map((it) => (
+        <li key={it.key} className="od-file-list__item">
+          {it.preview}
+          <span className="od-file-list__name">{it.name}</span>
+          {it.facts && <span className="od-file-list__facts">{it.facts}</span>}
+          <span className="od-file-list__actions">
+            {it.onSave && (
+              <Button size="sm" variant="ghost" icon="download" aria-label={`${saveLabel}: ${it.name}`} onClick={it.onSave}>
+                {saveLabel}
+              </Button>
+            )}
+            {it.onRemove && (
+              <Button size="sm" variant="ghost" icon="x" aria-label={`${removeLabel}: ${it.name}`} onClick={it.onRemove}>
+                {removeLabel}
+              </Button>
+            )}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }

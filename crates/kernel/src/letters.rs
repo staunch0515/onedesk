@@ -234,6 +234,10 @@ impl Inner {
     /* ------------------------------------------------------------------ host.letters */
 
     pub(crate) async fn host_letters(&self, plugin: &'static Plugin, info: &CallInfo, op: &str, args: &Value) -> KResult<Value> {
+        // Stage 6 §8.3 (D574): filing what it fetched needs `requires.letters`, not the reading of resources.
+        if op == "file" {
+            return self.host_letters_file(plugin, info, args).await;
+        }
         if !plugin.manifest.requires.resources {
             return Err(denied("notRequested"));
         }
@@ -628,6 +632,11 @@ impl Inner {
         if let Some((_, extra)) = self.read(|c| letter_with_extra(c, &l.resource_id))? {
             out["kept"] = extra.get("kept").cloned().unwrap_or(json!([]));
             out["receipt"] = json!(extra.get("receipt").and_then(Value::as_bool).unwrap_or(false));
+            // Stage 6 §8.3 (D574): a filing — nobody signed it; where it came from.
+            if let Some(src) = extra.get("source").filter(|v| v.is_object()) {
+                out["source"] = src.clone();
+                out["filed"] = json!(true);
+            }
             let mut stamped = Vec::new();
             for local in l.pages.keys() {
                 let Some(row) = self.read(|c| store::get(c, local))? else { continue };

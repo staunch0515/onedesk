@@ -121,7 +121,7 @@ export interface ProtocolClient {
     shell(locale: string): Promise<ShellTexts>;
   };
 
-  readonly platform?: { /** Opens an address in the system browser; the main process checks the protocol again (D380). Absent in a plain browser. */ openExternal?: (url: string) => Promise<void>; pickFolder?: () => Promise<string | null>; /** D456: a plugin package file (.odplugin). */ pickPackageFile?: () => Promise<string | null>; /** D487 §21: a resource package (.odpack). */ pickResourcePackage?: () => Promise<string | null>; /** D487 §33: an identity card (.odid). */ pickIdentityCard?: () => Promise<string | null>; /** D484: an image file. */ pickImageFile?: () => Promise<string | null>; pickSaveFile?: (name?: string) => Promise<string | null> };
+  readonly platform?: { /** Opens an address in the system browser; the main process checks the protocol again (D380). Absent in a plain browser. */ openExternal?: (url: string) => Promise<void>; pickFolder?: () => Promise<string | null>; /** D456: a plugin package file (.odplugin). */ pickPackageFile?: () => Promise<string | null>; /** D487 §21: a resource package (.odpack). */ pickResourcePackage?: () => Promise<string | null>; /** D487 §33: an identity card (.odid). */ pickIdentityCard?: () => Promise<string | null>; /** D484: an image file. */ pickImageFile?: () => Promise<string | null>; /** Stage 6 (D574): an image or a document (PDF, spreadsheet, JSON, XML, CSV, text). */ pickDocumentFile?: () => Promise<string | null>; pickSaveFile?: (name?: string) => Promise<string | null> };
 
   readonly demo?: { tree(id: string): boolean; target(target: string): boolean };
 
@@ -293,12 +293,14 @@ export interface ProtocolClient {
     provider(): Promise<AssistProvider>;
   };
 
-  /** D484 §16: files kept by their content (images). Absent in the demo. */
+  /** D484 §16: files kept by their content (images; stage 6, D574: documents too). Absent in the demo. */
   blob?: {
-    /** Stores pasted or dropped content (base64), or a file the user chose (`path`). */
-    put(params: { data?: string; path?: string }): Promise<BlobInfo>;
+    /** Stores pasted or dropped content (base64), or a file the user chose (`path`); `name` tells CSV and text. */
+    put(params: { data?: string; path?: string; name?: string }): Promise<BlobInfo>;
     /** A stored file, for a resource that uses it (or one this client just put). */
     read(blob: string, resource?: string): Promise<{ type: string; data: string }>;
+    /** Stage 6 §8.2 (D574): a file the resource uses, written where the user chose (an existing file is refused). */
+    save(blob: string, resource: string, path: string): Promise<void>;
   };
 
   result: {

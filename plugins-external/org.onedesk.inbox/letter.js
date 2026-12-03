@@ -4,6 +4,7 @@
 
 import { bodyNow, day, failed, folderOf, freePath, mailboxesOf, mailboxFor, overdue, replyOf, safeName, say, str, todoOf, viaField, whoText } from "./common.js";
 import { KEEP, keptByPage, keptView, onlyKeep, PLACES, reversals } from "./keep.js";
+import { sourceText, withFiled } from "./voucher.js";
 
 /** A page's name as the letter knows it (a page filed elsewhere is no longer below the letter). */
 const pageName = (info, id) => {
@@ -13,10 +14,12 @@ const pageName = (info, id) => {
 
 export async function renderLetter(ctx) {
   const res = ctx.resource || {};
-  const info = res.id ? await ctx.host.letters.info(res.id) : null;
+  const info = res.id ? await withFiled(ctx, await ctx.host.letters.info(res.id)) : null;
   if (!info || info.dir !== "in") return { view: [{ type: "text", id: "none", text: say(ctx, "letter.notReceived"), tone: "muted" }] };
   const body = bodyNow(ctx);
-  const head = [`**${str(info.subject)}**`, say(ctx, "letter.from", { who: whoText(ctx, info.from) }), say(ctx, "letter.receivedAt", { at: day(info.at) })];
+  // A filing (§8.3): nobody signed it; where it came from, as it is.
+  const from = info.source ? `**${say(ctx, "voucher.unsigned")}** · ${sourceText(ctx, info.source, info.originals)}` : say(ctx, "letter.from", { who: whoText(ctx, info.from) });
+  const head = [`**${str(info.subject)}**`, from, say(ctx, "letter.receivedAt", { at: day(info.at) })];
   if (info.due) head.push(say(ctx, overdue(info.due, Date.now()) && !body.repliedAt ? "letter.overdue" : "letter.due", { due: info.due }));
   if (info.comment) head.push(str(info.comment));
   if (body.repliedAt) head.push(say(ctx, "letter.repliedAt", { at: day(body.repliedAt) }));
@@ -40,7 +43,7 @@ export async function renderLetter(ctx) {
   for (const t of tasks) {
     const name = names.get(t.page) || pageName(info, t.page) || t.page;
     if (t.task === KEEP) {
-      table.push([name, str(t.label || t.task), say(ctx, "todo.kept")]);
+      table.push([name, str(t.label) || say(ctx, "voucher.keep"), say(ctx, "todo.kept")]);
       targets.push(`resource:${t.page}`);
       continue;
     }
@@ -116,7 +119,7 @@ async function linksFor(ctx, res, info) {
   if (parent) {
     for (const l of await ctx.host.resources.list({ kind: "letter", parent })) {
       if (l.id === res.id) continue;
-      const other = await ctx.host.letters.info(l.id);
+      const other = await withFiled(ctx, await ctx.host.letters.info(l.id));
       for (const [page, k] of Object.entries(keptByPage(other))) slips.push({ id: page, facts: k.facts || {} });
     }
   }
