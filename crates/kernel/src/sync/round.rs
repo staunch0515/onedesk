@@ -177,19 +177,22 @@ impl Inner {
         Ok(r)
     }
 
-    /// Stage 5 §11.2: when the owner's devices changed (one admitted), every unit's current key goes to the devices
-    /// that have none of that epoch yet.
+    /// Stage 5 §11.2: when the owner's devices changed (one admitted), every key of every unit kept here goes to the
+    /// devices that have none of its epoch yet — the old epochs too: the box still holds snapshots and segments written
+    /// with them (a snapshot made just before a rotation), which a joining device must open (§25.14 item 3).
     async fn issue_to_new_devices(&self, store: &dyn BoxStore, me: &str) -> KResult<()> {
         let mut devices: Vec<String> = self.owner_devices().into_iter().map(|(d, _, _)| d).collect();
         devices.sort();
-        let now = boxfile::vector_hash(&devices.iter().map(|d| (d.clone(), 0)).collect());
+        // "2:": noted since every epoch is issued; a copy that noted the devices when only the current key went out
+        // issues the older ones once.
+        let now = format!("2:{}", boxfile::vector_hash(&devices.iter().map(|d| (d.clone(), 0)).collect()));
         let noted: Option<String> = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.devices'", [], |x| x.get(0)).optional())?;
         if noted.as_deref() == Some(now.as_str()) {
             return Ok(());
         }
         let units: Vec<String> = self.read(|c| c.prepare("SELECT DISTINCT unit FROM unit_keys")?.query_map([], |x| x.get(0))?.collect())?;
         for unit in units {
-            if let Some((issuer, key)) = self.current_key(&unit)? {
+            for (_, issuer, key) in self.unit_keys(&unit)? {
                 let issuer = if issuer.is_empty() { me.to_string() } else { issuer };
                 self.issue_keys(store, &unit, &issuer, &key).await?;
             }
@@ -294,9 +297,19 @@ impl Inner {
                         .collect();
                     let whole = tips.iter().all(|(w2, (_, t2))| t2.wrote.get(unit).is_none_or(|n| *n == 0) || firsts.contains(w2));
                     if !whole {
-                        if let Some(s) = self.read_snapshot(store, unit).await? {
-                            self.load_snapshot(s).await?;
-                            moved.insert(unit.clone());
+                        match self.read_snapshot(store, unit).await? {
+                            Some(s) => {
+                                self.load_snapshot(s).await?;
+                                moved.insert(unit.clone());
+                            }
+                            // Snapshots there and none opens (a key of an older epoch not given here yet, §25.14
+                            // item 3): built from the later segments alone the unit would stay half (it is "had"
+                            // from then on and its snapshot never tried again) — wait for the key instead.
+                            None if !self.snapshots(store, unit).await?.is_empty() => {
+                                r.notice("waitingForKey", json!({ "unit": unit }));
+                                continue;
+                            }
+                            None => {}
                         }
                     }
                 }

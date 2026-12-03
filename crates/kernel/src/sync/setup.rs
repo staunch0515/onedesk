@@ -176,11 +176,12 @@ impl Inner {
             let Some(name) = ns.iter().find(|n| Some(super::snapshot::snap_key(n)) == set.as_deref()) else { continue };
             match self.read_snapshot_named(store, unit, name).await? {
                 Some(s) => snaps.push(s),
-                None => {
-                    if let Some(s) = self.read_snapshot(store, unit).await? {
-                        snaps.push(s);
-                    }
-                }
+                None => match self.read_snapshot(store, unit).await? {
+                    Some(s) => snaps.push(s),
+                    // The box has snapshots of the unit and none opens here: written with a key this device has not
+                    // been given yet (§25.14 item 3). Joined without them, the copy would be empty — wait instead.
+                    None => return Ok(json!({ "waiting": "key" })),
+                },
             }
         }
         snaps.sort_by(|a, b| a.ts.cmp(&b.ts));

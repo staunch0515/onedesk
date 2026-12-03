@@ -1329,6 +1329,12 @@ async fn after_joining_through_the_box_and_a_restart_the_second_still_sends() {
     assert_eq!(b.c.ok("sync.pairPoll", json!({ "kind": kind })).await["joined"], true);
     p.ds.push(a);
     let b = join_through(&p, &p.ds[0], b, &kind).await;
+    // The first's snapshot was written before its keys turned over (a device was revoked): the second opens it all
+    // the same — the page and the box's own resource are here (§25.14 item 3).
+    let name: Option<String> = b.db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).ok();
+    assert_eq!(name.as_deref(), Some("Written on the first"));
+    let has_box: bool = b.db().query_row("SELECT EXISTS(SELECT 1 FROM resources WHERE id = ?1 AND deleted_at IS NULL)", [&box_id], |r| r.get(0)).unwrap();
+    assert!(has_box, "the box's resource did not come with the snapshot");
     let writer = |d: &Device| -> String { d.db().query_row("SELECT value FROM meta WHERE key = 'journal.writer'", [], |r| r.get(0)).unwrap() };
     let before = writer(&b);
     let mut b = reopen(b, &p.plugins.clone()).await;
