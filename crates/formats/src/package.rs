@@ -90,6 +90,16 @@ pub struct LetterMeta {
     /// A letter's pages: the id each has in the letter → the id it has where it was sent from.
     #[serde(default)]
     pub pages: BTreeMap<String, String>,
+    /// Stage 6 §7.3 (D573): each page to keep, readable without its plugin: `[{ page, facts, text }]` (letter ids).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Value>,
+    /// Stage 6 §7.8: the sender asks to be told it arrived.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receipt: bool,
+    /// Stage 6 §7.2: the stamps of the pages as the issuer has them (signed for the ids there, `pages` maps back):
+    /// `[{ page, label, signer, at, signerKey, signerName, contentHash, signature?, seal?, frozen: [[key, result]] }]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stamps: Vec<Value>,
 }
 
 /// The known keys of `package.json`.

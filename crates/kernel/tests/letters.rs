@@ -334,3 +334,87 @@ async fn a_letter_is_sealed_only_for_people_whose_card_is_here() {
     a.c.ok("letter.receive", json!({ "path": rpath })).await;
     let _ = (&a.env, &b.env);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slip_to_keep_carries_the_issuers_stamp_and_what_it_is_and_may_be_filed() {
+    // Stage 6 §7 (D573): the issuer stamps the slip, sends it to keep (its facts and readable text, a receipt asked);
+    // the recipient sees the issuer's stamp valid, files the page in a folder of its own (still a read-only copy, still
+    // the letter's); a stamp that does not check is shown invalid.
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    let a = side(&root, "Shop").await;
+    let b = side(&root, "Customer").await;
+    let to_b = know(&a, &b).await;
+    let slip = make(&a.c, "page", None, "Slip CK-003", json!({ "text": "Paper 2 × 640" })).await;
+    let s = a.c.probe("test.mail", "resources.stamp", json!([slip, { "label": "Posted", "signer": "Shop" }])).await;
+    assert!(s["ok"]["stamps"][0].is_object(), "{s}");
+    let sent = make(&a.c, "sent", None, "Slip", json!({})).await;
+    let path = a.out.join("slip.odletter").display().to_string();
+    let kept = json!([{ "page": slip, "facts": { "issuer": "Shop", "number": "CK-003", "amount": "1280.00", "nothing": 3 }, "text": "# Slip CK-003\n\n| Paper | 2 |" }]);
+    let w = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [slip], "to": [to_b], "subject": "Slip", "tasks": [{ "page": slip, "task": "keep", "label": "Keep" }],
+        "kept": kept, "receipt": true, "rootKind": "letter", "path": path }])).await;
+    assert!(w["ok"]["letter"].is_string(), "{w}");
+    // A page not in the letter, or text too long: refused.
+    let e = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [slip], "kept": [{ "page": sent, "text": "" }], "path": a.out.join("x.odletter").display().to_string() }])).await;
+    assert_eq!(e["error"], "invalidParams", "{e}");
+
+    let inbox = make(&b.c, "box", None, "Inbox", json!({})).await;
+    let letter = b.c.ok("letter.receive", json!({ "path": path })).await["resource"].as_str().unwrap().to_string();
+    let copy = b.c.ok("tree.children", json!({ "tree": "resources", "parent": letter })).await["nodes"][0]["key"].as_str().unwrap().to_string();
+    let info = b.c.probe("test.mail", "letters.info", json!([copy])).await["ok"].clone();
+    assert_eq!(info["receipt"], json!(true));
+    assert_eq!(info["kept"], json!([{ "page": copy, "facts": { "issuer": "Shop", "number": "CK-003", "amount": "1280.00" }, "text": "# Slip CK-003\n\n| Paper | 2 |" }]));
+    assert_eq!(info["stamps"][0]["page"], copy.as_str());
+    assert_eq!((info["stamps"][0]["stamps"][0]["label"].as_str(), info["stamps"][0]["stamps"][0]["verified"].as_str()), (Some("Posted"), Some("valid")), "{info}");
+    let got = b.c.ok("resource.get", json!({ "id": copy })).await;
+    assert_eq!((got["stamps"][0]["verified"].as_str(), got["stamps"][0]["signedBy"]["name"].as_str()), (Some("valid"), Some("Shop")), "{got}");
+
+    // Filed in a folder of the recipient's own: moved, still a read-only copy, still the letter's; not into another copy.
+    let folder = make(&b.c, "box", None, "Receipts", json!({})).await;
+    b.c.ok("tree.move", json!({ "tree": "resources", "key": copy, "target": folder, "position": "inside" })).await;
+    let got = b.c.ok("resource.get", json!({ "id": copy })).await;
+    assert_eq!((got["parentId"].as_str(), got["readOnly"].clone(), got["stamps"][0]["verified"].as_str()), (Some(folder.as_str()), json!(true), Some("valid")));
+    assert_eq!(b.c.probe("test.mail", "letters.info", json!([copy])).await["ok"]["subject"], "Slip");
+    let e = b.c.call("page.save", json!({ "target": format!("resource:{copy}"), "changes": { "body.text": "Paper 3" } })).await;
+    assert!(e.is_err());
+    let other = make(&b.c, "box", None, "Other", json!({})).await;
+    let e = b.c.call("tree.move", json!({ "tree": "resources", "key": other, "target": copy, "position": "inside" })).await.unwrap_err();
+    assert_eq!(e.params.get("reason").map(String::as_str), Some("readOnlyCopy"));
+    // The letters plugin files it for the user (a rule of theirs): only pages of its own letters, only into a resource.
+    let ledger = make(&b.c, "box", None, "Ledger of receipts", json!({})).await;
+    let p = b.c.probe("test.mail", "letters.place", json!([copy, ledger])).await;
+    assert!(p.get("error").is_none(), "{p}");
+    // The place may be another plugin's, which it cannot read: its name comes back to say where the page went.
+    assert_eq!(p["ok"]["name"], "Ledger of receipts", "{p}");
+    assert_eq!(b.c.ok("resource.get", json!({ "id": copy })).await["parentId"], ledger.as_str());
+    assert_eq!(b.c.probe("test.mail", "letters.place", json!([ledger, folder])).await["error"], "invalid");
+    assert_eq!(b.c.probe("test.mail", "letters.place", json!([copy, "nowhere"])).await["error"], "notFound");
+    // The letter deleted: the filed page stays.
+    b.c.ok("resource.delete", json!({ "id": letter })).await;
+    assert!(b.c.ok("resource.get", json!({ "id": copy })).await["deletedAt"].is_null());
+    let _ = inbox;
+
+    // A stamp that does not check (here: its signature changed where it is kept) shows invalid.
+    fn find(d: &Path) -> Option<PathBuf> {
+        for e in std::fs::read_dir(d).ok()?.flatten() {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n == "workspace.db") {
+                return Some(p);
+            }
+            if p.is_dir() {
+                if let Some(f) = find(&p) {
+                    return Some(f);
+                }
+            }
+        }
+        None
+    }
+    let conn = rusqlite::Connection::open(find(&b.env.path()).expect("workspace.db")).unwrap();
+    let extra: String = conn.query_row("SELECT extra_json FROM letters WHERE dir = 'in'", [], |r| r.get(0)).unwrap();
+    let mut x: Value = serde_json::from_str(&extra).unwrap();
+    x["stamps"][0]["contentHash"] = json!("00");
+    conn.execute("UPDATE letters SET extra_json = ?1 WHERE dir = 'in'", [x.to_string()]).unwrap();
+    drop(conn);
+    let got = b.c.ok("resource.get", json!({ "id": copy })).await;
+    assert_eq!(got["stamps"][0]["verified"].as_str(), Some("invalid"), "{got}");
+}

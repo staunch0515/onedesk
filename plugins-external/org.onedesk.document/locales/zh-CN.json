@@ -97,5 +97,18 @@
   "signoff.known.self": "签名有效，你自己",
   "signoff.withComment": "{line}——{comment}",
   "signoff.withSig": "{line}（{sig}）",
-  "signoff.summary": "{how}：{comment}"
+  "signoff.summary": "{how}：{comment}",
+  "action.send": "发给对方",
+  "tab.out": "结果",
+  "action.letter.keep": "留存的要素",
+  "letter.task.keep": "留存",
+  "keep.item.number": "编号",
+  "keep.item.issuer": "开具单位",
+  "keep.item.date": "日期",
+  "keep.item.amount": "金额",
+  "keep.item.currency": "币种",
+  "send.notFinal": "签完或作废的文书才能发给对方。",
+  "send.noLetters": "要发给对方，先安装收发文插件。",
+  "send.failed": "没有建成发件。",
+  "send.done": "打开发件"
 }

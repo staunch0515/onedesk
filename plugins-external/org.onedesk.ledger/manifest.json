@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.ledger",
-  "version": "0.1.1",
-  "upgradesFrom": ">=0.1.0, <0.1.1",
+  "version": "0.2.0",
+  "upgradesFrom": ">=0.1.0, <0.2.0",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -14,7 +14,8 @@
     "files": true
   },
   "uses": [
-    "onedesk.book/1"
+    "onedesk.book/1",
+    "onedesk.compose/1"
   ],
   "implements": {
     "onedesk.book/1": {
@@ -35,6 +36,18 @@
         "vouchers",
         "summary"
       ]
+    },
+    "onedesk.letter/1": {
+      "actions": [
+        "tasks",
+        "todo",
+        "reply",
+        "keep"
+      ],
+      "kind": "receipt",
+      "kinds": [
+        "issue"
+      ]
     }
   },
   "exports": {
@@ -42,7 +55,11 @@
       "roles",
       "outline",
       "entries",
-      "conventions"
+      "conventions",
+      "tasks",
+      "todo",
+      "reply",
+      "keep"
     ]
   },
   "contributes": {
@@ -130,11 +147,18 @@
           "no": "",
           "handler": "",
           "party": "",
+          "partner": null,
           "summary": "",
           "lines": []
         },
         "draggable": true,
-        "accepts": []
+        "accepts": [],
+        "fields": {
+          "partner": {
+            "type": "ref",
+            "label": "field.partner"
+          }
+        }
       },
       {
         "id": "issue",
@@ -148,11 +172,18 @@
           "no": "",
           "handler": "",
           "party": "",
+          "partner": null,
           "summary": "",
           "lines": []
         },
         "draggable": true,
-        "accepts": []
+        "accepts": [],
+        "fields": {
+          "partner": {
+            "type": "ref",
+            "label": "field.partner"
+          }
+        }
       },
       {
         "id": "count",
@@ -268,6 +299,13 @@
             "icon": "book-check"
           },
           {
+            "id": "send",
+            "role": "run",
+            "action": "send",
+            "label": "action.send",
+            "icon": "send"
+          },
+          {
             "id": "reverse",
             "role": "event",
             "label": "action.reverse",
@@ -295,7 +333,7 @@
           {
             "id": "out",
             "type": "output",
-            "label": "tab.post",
+            "label": "tab.out",
             "icon": "file-text"
           }
         ]
@@ -362,14 +400,24 @@
         "output": "text"
       },
       {
+        "id": "send",
+        "label": "action.send",
+        "icon": "send",
+        "kinds": [
+          "receipt",
+          "issue",
+          "count"
+        ],
+        "output": "link"
+      },
+      {
         "id": "export",
         "label": "action.export",
         "icon": "file-down",
         "kinds": [
           "summary"
         ],
-        "output": "text",
-        "saveFirst": true
+        "output": "text"
       },
       {
         "id": "roles",
@@ -389,6 +437,26 @@
       {
         "id": "conventions",
         "label": "action.conventions",
+        "output": "none"
+      },
+      {
+        "id": "tasks",
+        "label": "action.letter.tasks",
+        "output": "none"
+      },
+      {
+        "id": "todo",
+        "label": "action.letter.todo",
+        "output": "none"
+      },
+      {
+        "id": "reply",
+        "label": "action.letter.reply",
+        "output": "none"
+      },
+      {
+        "id": "keep",
+        "label": "action.letter.keep",
         "output": "none"
       }
     ],

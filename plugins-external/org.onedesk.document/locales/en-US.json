@@ -97,5 +97,18 @@
   "signoff.known.self": "signature valid, yours",
   "signoff.withComment": "{line} — {comment}",
   "signoff.withSig": "{line} ({sig})",
-  "signoff.summary": "{how}: {comment}"
+  "signoff.summary": "{how}: {comment}",
+  "action.send": "Send to the other party",
+  "tab.out": "Result",
+  "action.letter.keep": "What the paper says",
+  "letter.task.keep": "Keep",
+  "keep.item.number": "Number",
+  "keep.item.issuer": "Issuer",
+  "keep.item.date": "Date",
+  "keep.item.amount": "Amount",
+  "keep.item.currency": "Currency",
+  "send.notFinal": "Only a document signed to the end, or voided, can be sent to the other party.",
+  "send.noLetters": "Install the letters plugin to send it.",
+  "send.failed": "The letter was not made.",
+  "send.done": "Open the letter"
 }

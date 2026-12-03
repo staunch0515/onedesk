@@ -9,6 +9,7 @@ import { catalogEntries, catalogEvent, renderCatalog, renderRegister, renderSetu
 import { numberVoucher, postAction, renderVoucher, voucherEvent } from "./voucher.js";
 import { exportAction, renderSummary, summaryEvent } from "./summary.js";
 import { ROLES } from "./roles.js";
+import { letterKeep, letterReply, letterTasks, letterTodo, sendAction } from "./letter.js";
 
 export default {
   activate(host) {
@@ -25,6 +26,14 @@ export default {
 
     host.actions.handle("post", postAction);
     host.actions.handle("export", exportAction);
+    // Stage 6 §7.6: “Send to the other party” (a letter by the letters plugin, `onedesk.compose/1`).
+    host.actions.handle("send", sendAction);
+
+    // Stage 6 §7.2–§7.3: `onedesk.letter/1` — a posted receipt or issue is kept by the other party.
+    host.actions.handle("tasks", letterTasks);
+    host.actions.handle("todo", letterTodo);
+    host.actions.handle("reply", letterReply);
+    host.actions.handle("keep", letterKeep);
 
     // `onedesk.book/1`.
     host.actions.handle("roles", async () => ({ output: NONE, data: ROLES }));

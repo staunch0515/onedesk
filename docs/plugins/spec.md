@@ -593,11 +593,15 @@ export default {
 **`host.letters`**（D487 §35，K19；要 `requires.resources`）：
 - `write(root, { pages, to, subject, comment, due, tasks, rootKind, route })` → `{ path, letter }`：把自己类型的 `root` 和附上的 `pages`（各带它下面的子树）写成签了名的来件（`.odletter`）。`route` 是寄到哪：`{ file: 路径 }` 写到授权的文件夹（要 `requires.files`；旧写法 `path` 也行），`{ post: 信箱编号 }` 放进那个信箱（阶段 6，D572；要写了收件人，否则 `invalid/noRecipient`；这时 `path` 是 `post:<信箱编号>`）。收件人 `to` 是联系人的编号或指纹（空 = 谁都可以收）；`root` 若是收到的来件，则 `{ reply: { pages: [{ page, task, data, summary }], response }, route }` 写回件。只在用户的操作里；工作区没有身份时 `invalid/noIdentity`。写明收件人的来件和所有回件加密给对方和自己的设备（阶段 6，D571）；这里没有对方的身份卡时 `invalid/noCard`（`params.name` 是谁）。
 - `info(id)` → 一份来件或发件（按它的资源或它下面的任何资源找）：方向、对方（签名者）、收件人、事由、附言、期限、要做的事、页的对照；发件还有收到的回件。
+- `write` 的选项（阶段 6 §7，D573）：`kept: [{ page, facts, text }]` 要留存的页是什么（`page` 是附的一页，`text` ≤ 64 KB；`onedesk.letter/1` 的 `keep` 给出）、`receipt: true` 要回执；附页的签章内核自己带上，插件不用传。事件处理函数里只能写**回执**：`{ reply: { pages: [], response: { received: true } }, route: { post } }`（只经信箱），别的都是 `denied/notInRun`。
+- `place(page, parent)` → `{ name }`：把自己类型的来件附的一页挪到 `parent` 下面（归档，阶段 6 §7.4，D573），返回 `parent` 的名字（它多半是别的插件的，比如书，收发文插件读不到，靠这个说“归到了哪里”）；挪了仍是只读副本、仍属那份来件。不是来件附的页 `invalid/notALetterPage`；别的插件的来件 `denied/foreignKind`。事件处理函数里也能用（按规则自动归档）。
+- `info(id)` 多给（阶段 6）：`kept`、`receipt`、`stamps: [{ page, parent, stamps: [{ label, signer, at, verified, signedBy }] }]`（附页上开具方的章，按寄出处的编号验）。附页挪走以后用它也找得到那份来件。`pages` 的每一项带 `name`（页的名字：附页多半是别的插件的类型，收发文插件读不到，归档后也不在来件下面了）。
 - `mailboxes()` → 这个工作区用上了的信箱：`[{ id, name }]`（阶段 6，D572）。寄的时候给用户选“经由”哪个。
 - `contacts()` → 通讯录：`[{ id, name, fingerprint, checked, canEncrypt }]`；`canEncrypt`：这里有他的身份卡，能给他寄加密的来件（D571）。
 - 类型的清单字段 `letters: true`：这种资源收信（收下的来件放在它下面）。
 - 事件：`letter.received` `{ letter, parent }`（给收信那种类型的插件）、`letter.replied` `{ letter, from, response }`（给发件那种类型的插件）、`letter.reply` `{ letter, page, task, data, summary, from }`（给那一页的插件：回件里交回给它的东西）。
-- 接口 `onedesk.letter/1`（`org.onedesk.inbox` 用，各角色实现）：`tasks` → `{ tasks: [{ task, label }] }`、`todo`（输入 `{ task }`）→ `{ state: "todo" | "done", summary }`、`reply`（输入 `{ task }`）→ `{ data, summary }`。参考 `org.onedesk.exercise` 的 `letters.js`、`org.onedesk.document` 的 `signoff.js`。
+- 接口 `onedesk.letter/1`（`org.onedesk.inbox` 用，各角色实现）：`tasks` → `{ tasks: [{ task, label }] }`、`todo`（输入 `{ task }`）→ `{ state: "todo" | "done", summary }`、`reply`（输入 `{ task }`）→ `{ data, summary }`；阶段 6 起 `tasks` 可以给 `keep`（留存：定稿的单据），可选动作 `keep` → `{ facts: { issuer?, number?, date?, amount?, currency?, reverses? }, text }`（都是文字，`text` 是 Markdown，公开规范 §13.5）。
+- 接口 `onedesk.compose/1`（收发文插件实现，阶段 6 §7.6）：`compose`（输入 `{ page, name?, task?: "keep", to?: 联系人编号 }`；`name` 是这一页的名字，由调用的插件给，因为别的插件的页收发文插件读不到）→ `{ data: { sent } }`，用这一页新建一份发件。账簿、文书的“发给对方”经 `interfaces.call` 调它，结果给一个打开发件的链接；没装收发文插件时说一句。参考 `org.onedesk.exercise` 的 `letters.js`、`org.onedesk.document` 的 `signoff.js`。
 
 **`host.proposals.pending()`** → `[{ id, title, at, proposer, items }]`（D565）：等着用户审的修改，新的在前（最多 50 份）；`items` 是还没处理的几处。只给这些，不给改了什么。需 `requires.resources`；纯计算里也能用。打开一份用 `resource:<id>`。
 

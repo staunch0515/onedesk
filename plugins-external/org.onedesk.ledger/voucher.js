@@ -2,7 +2,7 @@
 // (checked, then signed — a stamp, K6); posted into the items' ledger pages (another stamp); a posted one is never
 // changed: a red reversing voucher takes it back.
 
-import { allWords, bodyNow, bookAbove, contentsOf, full, monthOf, num, round, say, setupOf, str, today, VOUCHERS } from "./common.js";
+import { allWords, bodyNow, bookAbove, contentsOf, full, monthOf, num, refOf, round, say, setupOf, str, today, VOUCHERS } from "./common.js";
 import { balanceOf, ITEM, newPending, sendOut, sheetsOf, takeIn, undo, writeLines } from "./posting.js";
 
 const PREFIX = { receipt: "RK", issue: "CK", count: "PD" };
@@ -14,7 +14,7 @@ export function stateOf(ctx, res) {
   return { audited: has("stamp.audit"), posted: has("stamp.posted"), reversed: has("stamp.reversed"), stamps: labels.length };
 }
 
-const shortKind = (res) => str(res && res.kind).slice(str(res && res.kind).lastIndexOf(":") + 1);
+export const shortKind = (res) => str(res && res.kind).slice(str(res && res.kind).lastIndexOf(":") + 1);
 
 function columnsOf(ctx, kind) {
   const item = { name: "item", label: ctx.t("col.item"), kind: "ref", kinds: ["item"] };
@@ -24,9 +24,9 @@ function columnsOf(ctx, kind) {
 }
 
 const mdCell = (v) => String(v ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
-const mdTable = (head, rows) => [`| ${head.map(mdCell).join(" | ")} |`, `| ${head.map(() => "---").join(" | ")} |`, ...rows.map((r) => `| ${r.map(mdCell).join(" | ")} |`)].join("\n");
+export const mdTable = (head, rows) => [`| ${head.map(mdCell).join(" | ")} |`, `| ${head.map(() => "---").join(" | ")} |`, ...rows.map((r) => `| ${r.map(mdCell).join(" | ")} |`)].join("\n");
 
-const linesOf = (body) => (Array.isArray(body && body.lines) ? body.lines.filter((l) => l && typeof l === "object") : []);
+export const linesOf = (body) => (Array.isArray(body && body.lines) ? body.lines.filter((l) => l && typeof l === "object") : []);
 
 /** The items' names and balances, by id. */
 async function itemsById(ctx, ids, s) {
@@ -65,7 +65,13 @@ export async function renderVoucher(ctx) {
       { name: "date", label: ctx.t("field.date"), kind: "date", bind: "body.date" },
       { name: "no", label: ctx.t("field.no"), kind: "text", bind: "body.no", placeholder: ctx.t("field.no.placeholder") },
       { name: "handler", label: ctx.t("field.handler"), kind: "text", bind: "body.handler" },
-      ...(kind === "count" ? [] : [{ name: "party", label: ctx.t(kind === "receipt" ? "field.supplier" : "field.department"), kind: "text", bind: "body.party" }]),
+      ...(kind === "count"
+        ? []
+        : [
+            { name: "party", label: ctx.t(kind === "receipt" ? "field.supplier" : "field.department"), kind: "text", bind: "body.party" },
+            // Stage 6 §7.6: who in the address book it goes to when it is sent to the other party.
+            { name: "partner", label: ctx.t("field.partner"), kind: "ref", kinds: ["core:contact"], bind: "body.partner" },
+          ]),
       { name: "summary", label: ctx.t("field.summary"), kind: "text", bind: "body.summary" },
     ],
   });
@@ -152,7 +158,9 @@ async function signerOf(ctx) {
 
 function unsaved(ctx) {
   const saved = (ctx.resource && ctx.resource.body) || {};
-  return Object.entries(ctx.draft || {}).some(([k, v]) => k.startsWith("body.") && JSON.stringify(v ?? "") !== JSON.stringify(saved[k.slice(5)] ?? ""));
+  // A reference (`partner`) is saved `{ ref }` and comes back to the form as the id alone.
+  const plain = (v) => (v && typeof v === "object" && !Array.isArray(v) && "ref" in v ? refOf(v) : v ?? "");
+  return Object.entries(ctx.draft || {}).some(([k, v]) => k.startsWith("body.") && JSON.stringify(plain(v)) !== JSON.stringify(plain(saved[k.slice(5)])));
 }
 
 /** “Audit”: checked, then signed (the voucher is fixed from now on). */
@@ -216,7 +224,7 @@ async function reverse(ctx) {
     kind,
     parent: res.parentId || undefined,
     name: say(ctx, "reverse.name", { name: res.name }),
-    body: { date: today(), no: "", handler: str(res.body.handler), party: str(res.body.party), summary: say(ctx, "reverse.summary", { no: str(res.body.no) }), lines, reverses: res.id, reversesNo: str(res.body.no) },
+    body: { date: today(), no: "", handler: str(res.body.handler), party: str(res.body.party), ...(refOf(res.body.partner) ? { partner: { ref: refOf(res.body.partner) } } : {}), summary: say(ctx, "reverse.summary", { no: str(res.body.no) }), lines, reverses: res.id, reversesNo: str(res.body.no) },
   });
   await ctx.host.ui.open(`resource:${made.id}`);
   return { message: ctx.t("reverse.made") };

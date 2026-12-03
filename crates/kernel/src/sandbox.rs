@@ -521,7 +521,7 @@ const BOOTSTRAP: &str = r#"
       listing: Object.freeze({ write: c("listing.write"), read: c("listing.read"), official: c("listing.official"), identities: c("listing.identities") }),
       sealed: Object.freeze({ check: c("sealed.check"), open: c("sealed.open") }),
       proposals: Object.freeze({ create: c("proposals.create"), pending: c("proposals.pending") }),
-      letters: Object.freeze({ write: c("letters.write"), info: c("letters.info"), contacts: c("letters.contacts"), mailboxes: c("letters.mailboxes") }),
+      letters: Object.freeze({ write: c("letters.write"), info: c("letters.info"), contacts: c("letters.contacts"), mailboxes: c("letters.mailboxes"), place: c("letters.place") }),
       network: Object.freeze({ request: (opts) => runNetwork(callId, opts), hasSession: c("network.hasSession"),
         endSession: c("network.endSession"), oauth: c("network.oauth") }),
       secrets: Object.freeze({ get: c("secrets.get") }),
@@ -955,7 +955,7 @@ fn writes(method: &str) -> bool {
         "resources" => !matches!(op, "get" | "list" | "tree" | "embed" | "refs" | "children" | "path" | "find" | "byKey"),
         "storage" => matches!(op, "set" | "remove"),
         "proposals" => op == "create",
-        "packages" | "letters" | "listing" | "sealed" => !matches!(op, "read" | "info" | "list" | "official" | "identities" | "changes"),
+        "packages" | "letters" | "listing" | "sealed" => !matches!(op, "read" | "info" | "list" | "official" | "identities" | "changes" | "contacts" | "mailboxes"),
         _ => false,
     }
 }

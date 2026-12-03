@@ -3,6 +3,7 @@
 // once sent it is fixed, and shows who has answered and what came back.
 
 import { bodyNow, day, failed, folderOf, freePath, full, mailboxesOf, mailboxFor, NONE, safeName, say, str, tasksOf, viaField, whoText } from "./common.js";
+import { KEEP, keepOf } from "./keep.js";
 
 const rows = (v) => (Array.isArray(v) ? v.filter((r) => r && typeof r === "object") : []);
 
@@ -37,6 +38,8 @@ export async function renderSent(ctx) {
       ],
     },
   ];
+  // Stage 6 §7.8: whether the recipient is to say it arrived (asked by default).
+  view[0].fields.push({ name: "receipt", label: say(ctx, "field.receipt"), kind: "boolean", bind: "body.receipt" });
   const boxes = await mailboxesOf(ctx);
   const via = viaField(ctx, boxes, "body.via");
   if (via) view[0].fields.push(via);
@@ -60,9 +63,9 @@ async function renderAfter(ctx, res) {
   for (const t of to) {
     const r = replies.find((x) => x.from && x.from.fingerprint === t.fingerprint);
     if (r) seen.add(r.from.fingerprint);
-    table.push([t.name || t.fingerprint, r ? say(ctx, "sent.replied", { at: day(r.at) }) : say(ctx, "sent.waiting"), r ? summaryOf(ctx, r) : ""]);
+    table.push([t.name || t.fingerprint, r ? stateOf(ctx, r) : say(ctx, "sent.waiting"), r ? summaryOf(ctx, r) : ""]);
   }
-  for (const r of replies) if (!seen.has(r.from && r.from.fingerprint)) table.push([whoText(ctx, r.from), say(ctx, "sent.replied", { at: day(r.at) }), summaryOf(ctx, r)]);
+  for (const r of replies) if (!seen.has(r.from && r.from.fingerprint)) table.push([whoText(ctx, r.from), stateOf(ctx, r), summaryOf(ctx, r)]);
   view.push({ type: "text", id: "answersTitle", text: `**${say(ctx, "sent.answers", { n: replies.length, of: to.length || "—" })}**`, format: "markdown" });
   view.push({
     type: "table",
@@ -75,6 +78,13 @@ async function renderAfter(ctx, res) {
     rows: table,
   });
   return { view, readOnly: true };
+}
+
+/** Answered, or (a receipt, stage 6 §7.8) only told it arrived. */
+function stateOf(ctx, r) {
+  const resp = r.response || {};
+  const onlyReceipt = resp.received === true && !(Array.isArray(r.pages) && r.pages.length) && !resp.agree && !resp.read && !str(resp.comment);
+  return say(ctx, onlyReceipt ? "sent.received" : "sent.replied", { at: day(r.at) });
 }
 
 function summaryOf(ctx, r) {
@@ -96,11 +106,18 @@ export async function sendAction(ctx) {
   const chosen = rows(b.pages).filter((r) => r.page);
   if (chosen.length === 0) return failed(ctx, "sent.noPages");
   const tasks = [];
+  const kept = [];
   for (const r of chosen) {
     const offered = await tasksOf(ctx, r.page);
     const t = offered.find((x) => x.task === r.task) || offered[0];
     if (!t) return failed(ctx, "sent.cannotAsk");
     tasks.push({ page: r.page, task: t.task, label: t.label });
+    // Stage 6 §7.3: a page to keep goes with what it is, readable without its plugin.
+    if (t.task === KEEP) {
+      const k = await keepOf(ctx, r.page);
+      if (!k) return failed(ctx, "sent.cannotKeep");
+      kept.push({ page: r.page, facts: k.facts, text: k.text });
+    }
   }
   const to = rows(b.to).map((r) => r.who).filter(Boolean);
   // Through a mailbox when the letter is for someone and one is set up (stage 6 §6.3); else a file to hand over.
@@ -114,7 +131,7 @@ export async function sendAction(ctx) {
   }
   let w;
   try {
-    w = await ctx.host.letters.write(res.id, { pages: chosen.map((r) => r.page), to, subject: str(b.subject), comment: str(b.comment), due: str(b.due), tasks, rootKind: "letter", route });
+    w = await ctx.host.letters.write(res.id, { pages: chosen.map((r) => r.page), to, subject: str(b.subject), comment: str(b.comment), due: str(b.due), tasks, kept, receipt: b.receipt !== false, rootKind: "letter", route });
   } catch (e) {
     if (e && e.params && e.params.reason === "noIdentity") return failed(ctx, "sent.noIdentity");
     if (e && e.params && e.params.reason === "noCard") return failed(ctx, "sent.noCard", { name: e.params.name || "" });

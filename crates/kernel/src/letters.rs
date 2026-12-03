@@ -39,6 +39,8 @@ pub const EVENT_REPLY: &str = "letter.reply";
 pub const MAX_PAGES: usize = 50;
 pub const MAX_REPLY_BYTES: usize = 1024 * 1024;
 const MAX_TEXT: usize = 4000;
+/// Most bytes of the readable text of one page kept (stage 6 §7.3).
+pub const MAX_KEPT_TEXT: usize = 64 * 1024;
 
 /// What a letter or reply says beside its resources (`package.json` → `letter`; the format library's).
 pub use onedesk_formats::package::LetterMeta;
@@ -83,6 +85,19 @@ const LETTER_COLUMNS: &str = "id, dir, resource_id, peer_key, peer_name, subject
 
 pub fn letter_by_resource(c: &Connection, id: &str) -> rusqlite::Result<Option<LetterRow>> {
     c.query_row(&format!("SELECT {LETTER_COLUMNS} FROM letters WHERE resource_id = ?1"), [id], letter_row).optional()
+}
+
+/// A letter found by its resource, with what it says beside its pages and tasks (stage 6 §7: `kept`, `receipt`,
+/// `stamps`; `{}` for letters before it).
+pub fn letter_with_extra(c: &Connection, id: &str) -> rusqlite::Result<Option<(LetterRow, Value)>> {
+    let Some(l) = letter_by_resource(c, id)? else { return Ok(None) };
+    let extra: Option<String> = c.query_row("SELECT extra_json FROM letters WHERE id = ?1 AND dir = ?2", params![l.id, l.dir], |r| r.get(0)).optional()?.flatten();
+    Ok(Some((l, extra.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({})))))
+}
+
+/// What a received letter says beside its pages and tasks, as kept in `letters.extra_json`.
+fn extra_of(m: &LetterMeta) -> Option<String> {
+    (m.receipt || !m.kept.is_empty() || !m.stamps.is_empty()).then(|| json!({ "kept": m.kept, "receipt": m.receipt, "stamps": m.stamps }).to_string())
 }
 
 pub fn letter_by_id(c: &Connection, id: &str, dir: &str) -> rusqlite::Result<Option<LetterRow>> {
@@ -201,13 +216,14 @@ impl Tx<'_> {
         let m = &plan.meta;
         self.tx
             .execute(
-                &format!("INSERT INTO letters ({LETTER_COLUMNS}) VALUES (?1, 'in', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
-                params![m.id, plan.root, plan.from_key, plan.from_name, m.subject, m.comment, m.due, json!(m.to).to_string(), json!(m.tasks).to_string(), pages.to_string(), self.at],
+                &format!("INSERT INTO letters ({LETTER_COLUMNS}, extra_json) VALUES (?1, 'in', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"),
+                params![m.id, plan.root, plan.from_key, plan.from_name, m.subject, m.comment, m.due, json!(m.to).to_string(), json!(m.tasks).to_string(), pages.to_string(), self.at, extra_of(m)],
             )
             .map_err(crate::pipeline::db_err)?;
         self.aux_of(&plan.root, "letter", json!({
             "id": m.id, "dir": "in", "resource": plan.root, "peerKey": plan.from_key, "peerName": plan.from_name, "subject": m.subject,
             "comment": m.comment, "due": m.due, "to": m.to, "tasks": m.tasks, "pages": plan.pages, "at": self.at,
+            "kept": m.kept, "receipt": m.receipt, "stamps": m.stamps,
         }))?;
         self.audit("letter.receive", &plan.root, &json!({ "letter": m.id, "from": crate::identity::fingerprint(&plan.from_key), "pages": rows_out.len() - 1 }))?;
         Ok(Outcome { id: Some(plan.root.clone()), changed: true, rows: rows_out, ..Default::default() })
@@ -237,8 +253,31 @@ impl Inner {
                         .collect(),
                 ))
             }
+            // Stage 6 §7.4 (共-12, D573): a page a received letter of this plugin's came with, filed where the user
+            // keeps such things (the user's choice, or a rule of theirs when it arrives); it stays a read-only copy.
+            "place" => {
+                if info.pure {
+                    return Err(denied("notInRun"));
+                }
+                let page = args.get(0).and_then(Value::as_str).ok_or_else(|| invalid_params("page must be a string"))?;
+                let parent = args.get(1).and_then(Value::as_str).ok_or_else(|| invalid_params("parent must be a string"))?;
+                let row = self.read(|c| store::get(c, page))?.ok_or_else(|| not_found("resource"))?;
+                let letter = row.origin_ref.as_deref().filter(|_| row.origin == ORIGIN_COPY).map(|r| self.read(|c| letter_by_resource(c, r))).transpose()?.flatten();
+                let Some(letter) = letter.filter(|l| l.dir == "in" && l.pages.contains_key(page)) else { return Err(invalid("notALetterPage")) };
+                let root = self.read(|c| store::get_any(c, &letter.resource_id))?.ok_or_else(|| not_found("resource"))?;
+                if crate::manifest::Registry::split(&root.kind).map(|(p, _)| p) != Some(plugin.id.as_str()) {
+                    return Err(denied("foreignKind"));
+                }
+                let place = self.read(|c| store::get(c, parent))?.ok_or_else(|| not_found("resource"))?;
+                // Done for the user (their choice, or a rule of theirs): the page and the place are mostly other
+                // plugins' kinds, which a plugin may not move itself; the checks above keep it to its own letters' pages, and
+                // the move is recorded as the user's.
+                self.execute(Actor::User, Command::Move { id: page.to_string(), dest: crate::pipeline::MoveDest::Inside(Some(parent.to_string())) }).await?;
+                // The place may be another plugin's (a book): its name, for saying where the page went.
+                Ok(json!({ "name": place.name }))
+            }
             "write" => {
-                if info.event || info.pure {
+                if info.pure {
                     return Err(denied("notInRun"));
                 }
                 if !plugin.manifest.requires.files {
@@ -250,6 +289,15 @@ impl Inner {
                 // Stage 6 §6.7: through a mailbox (`route: { post: <mailbox> }`), or into a file (`path`, or `route: { file }`).
                 let route = o.get("route").cloned().unwrap_or(Value::Null);
                 let mailbox = route.get("post").and_then(Value::as_str).map(String::from);
+                // Stage 6 §7.8 (D573): in an event handler only a receipt goes — a reply saying it arrived, nothing
+                // else, through a mailbox (no files, no dialogs).
+                if info.event {
+                    let r = o.get("reply");
+                    let receipt = r.is_some_and(|r| r.get("pages").and_then(Value::as_array).is_none_or(|p| p.is_empty()) && r.get("response") == Some(&json!({ "received": true })));
+                    if !receipt || mailbox.is_none() {
+                        return Err(denied("notInRun"));
+                    }
+                }
                 let raw = match &mailbox {
                     Some(_) => String::new(),
                     None => route.get("file").or_else(|| o.get("path")).and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string(),
@@ -454,6 +502,29 @@ impl Inner {
             .into_iter()
             .map(|r| PackRow { id: map[&r.id].clone(), parent: r.parent.as_ref().map(|p| map.get(p).cloned().unwrap_or_else(|| p.clone())), ..r })
             .collect();
+        // Stage 6 §7.2–§7.3 (D573): what to keep of which page, readable without its plugin; the stamps as issued here.
+        let mut kept = Vec::new();
+        for k in o.get("kept").and_then(Value::as_array).into_iter().flatten().take(MAX_PAGES) {
+            let Some(n) = k.get("page").and_then(Value::as_str).and_then(|p| map.get(p)).filter(|n| page_map.contains_key(*n)) else { return Err(invalid_params("kept")) };
+            let text = k.get("text").and_then(Value::as_str).unwrap_or_default();
+            if text.len() > MAX_KEPT_TEXT {
+                return Err(invalid_params("kept"));
+            }
+            let facts: serde_json::Map<String, Value> =
+                k.get("facts").and_then(Value::as_object).map(|f| f.iter().filter_map(|(a, v)| v.as_str().map(|x| (a.clone(), json!(cut(x))))).take(32).collect()).unwrap_or_default();
+            kept.push(json!({ "page": n, "facts": facts, "text": text }));
+        }
+        let mut stamps = Vec::new();
+        for (orig, local) in &map {
+            if *orig == root_row.id {
+                continue;
+            }
+            for mut st in self.carried_stamps(orig)? {
+                st["page"] = json!(local);
+                stamps.push(st);
+            }
+        }
+        let receipt = o.get("receipt").and_then(Value::as_bool).unwrap_or(false);
         let me = self.me()?.ok_or_else(|| invalid("noIdentity"))?;
         let pkg = PackageFile {
             format: onedesk_formats::package::WRITE_FORMAT,
@@ -469,7 +540,7 @@ impl Inner {
             sealed,
             publisher_key: None,
             signature: None,
-            letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map }),
+            letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map, kept, receipt, stamps }),
             requires: vec![],
             starter: false,
             changed: None,
@@ -517,7 +588,11 @@ impl Inner {
     pub(crate) fn letter_info(&self, id: &str) -> KResult<Option<Value>> {
         let mut cur = self.read(|c| store::get(c, id))?;
         let mut letter = None;
-        while let Some(r) = cur {
+        // Stage 6 §7.4: a page of a received letter moved elsewhere still belongs to it.
+        if let Some(root) = cur.as_ref().filter(|r| r.origin == ORIGIN_COPY).and_then(|r| r.origin_ref.clone()) {
+            letter = self.read(|c| letter_by_resource(c, &root))?;
+        }
+        while let Some(r) = cur.filter(|_| letter.is_none()) {
             if let Some(l) = self.read(|c| letter_by_resource(c, &r.id))? {
                 letter = Some(l);
                 break;
@@ -537,9 +612,31 @@ impl Inner {
                 json!({ "fingerprint": fp, "name": c.as_ref().map(|x| x.0.clone()), "checked": c.and_then(|x| x.1).unwrap_or(false) })
             })
             .collect();
-        let pages: Vec<Value> = l.pages.iter().map(|(local, sent)| json!({ "id": local, "sent": sent })).collect();
+        // With each page's name: pages are mostly other plugins' kinds, which the letters plugin cannot read, and a
+        // filed one is no longer below the letter.
+        let pages: Vec<Value> = l
+            .pages
+            .iter()
+            .map(|(local, sent)| {
+                let name = self.read(|c| store::get(c, local)).ok().flatten().map(|r| r.name);
+                json!({ "id": local, "sent": sent, "name": name })
+            })
+            .collect();
         let mut out = json!({ "id": l.id, "dir": l.dir, "resource": l.resource_id, "from": who(&l.peer_key, &l.peer_name), "subject": l.subject, "comment": l.comment,
                               "due": l.due, "to": to, "tasks": l.tasks, "pages": pages, "at": l.at });
+        // Stage 6 §7 (D573): the pages to keep with what they are, whether a receipt is asked, the issuer's stamps.
+        if let Some((_, extra)) = self.read(|c| letter_with_extra(c, &l.resource_id))? {
+            out["kept"] = extra.get("kept").cloned().unwrap_or(json!([]));
+            out["receipt"] = json!(extra.get("receipt").and_then(Value::as_bool).unwrap_or(false));
+            let mut stamped = Vec::new();
+            for local in l.pages.keys() {
+                let Some(row) = self.read(|c| store::get(c, local))? else { continue };
+                if let Some(st) = self.letter_stamps_of(&row)? {
+                    stamped.push(json!({ "page": local, "parent": row.parent_id, "stamps": st }));
+                }
+            }
+            out["stamps"] = Value::Array(stamped);
+        }
         if l.dir == "out" {
             type Rep = (String, String, i64, String);
             let reps: Vec<Rep> = self.read(|c| {

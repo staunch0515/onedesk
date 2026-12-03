@@ -358,3 +358,72 @@ describe("review by letter (D487 §35.6)", () => {
     expect(nodes[0].text).toContain("王主任：同意——同意出院（签名有效，已核对）");
   });
 });
+
+describe("kept by the other party (stage 6 §7)", () => {
+  const RECEIPT = "# 收款收据\n编号 {{?编号 | 文字}}　开具单位 {{?开具单位 | 文字}}\n日期 {{?日期 | 日期}}　金额 {{?金额 | 数字}}\n事由 {{?事由 | 文字}}";
+  function paper(text = RECEIPT, values: Record<string, string> = { "v.编号": "SJ-001", "v.开具单位": "某某商店", "v.日期": "2026-12-03", "v.金额": "1280.00", "v.事由": "货款" }) {
+    const w = world([["doc", k("document"), "收款收据", null, { text, levels: "开具", ...values }]], { 签名人: "王会计" });
+    const calls: any[] = [];
+    let composers = ["org.onedesk.inbox"];
+    (w.ctx(null).host as any).interfaces = {
+      async list(i: string) {
+        return i === "onedesk.compose/1" ? composers.map((plugin) => ({ plugin })) : [];
+      },
+      async call(_i: string, action: string, input: any, opts: any) {
+        calls.push({ action, input, opts });
+        return { data: { sent: "L1" } };
+      },
+    };
+    return { w, calls, noComposer: () => (composers = []) };
+  }
+  const P = registry(plugin);
+  const taskIds = async (w: any) => (await P.actions.tasks(w.ctx("doc"), {})).data.tasks.map((x: any) => x.task);
+
+  it("keep only once signed to the end; its facts from the items, its text as fixed; voided, the notice reverses it", async () => {
+    const { w } = paper();
+    expect(await taskIds(w)).toEqual(["sign", "read"]);
+    expect((await P.actions.keep(w.ctx("doc"), {})).failed.message).toBe(ZH["send.notFinal"]);
+    await P.pages.document.onEvent(w.ctx("doc"), "sign");
+    expect(await taskIds(w)).toEqual(["sign", "read", "keep"]);
+    expect((await P.actions.tasks(w.ctx("doc"), {})).data.tasks[2]).toEqual({ task: "keep", label: "留存" });
+    const kept = (await P.actions.keep(w.ctx("doc"), {})).data;
+    expect(kept.facts).toEqual({ issuer: "某某商店", number: "SJ-001", date: "2026-12-03", amount: "1280.00" });
+    expect(kept.text).toMatch(/^# 收款收据 SJ-001\n/);
+    expect(kept.text).toContain("金额 1280.00");
+    expect(kept.text).toContain("开具：王会计");
+    expect((await P.actions.todo(w.ctx("doc"), { task: "keep" })).data.state).toBe("done");
+    // Voided: still kept, as the notice that it is void.
+    await P.pages.document.onEvent(w.ctx("doc"), "void");
+    expect(await taskIds(w)).toContain("keep");
+    const notice = (await P.actions.keep(w.ctx("doc"), {})).data;
+    expect(notice.facts).toMatchObject({ number: "SJ-001-VOID", reverses: "SJ-001", amount: "1280.00" });
+    expect(notice.text).toContain("**已作废**");
+  });
+
+  it("two levels: not final at the first; no number item: the name, the date of the last signature", async () => {
+    const { w } = paper("# 证明\n兹证明 {{?事由 | 文字}}", { "v.事由": "在职", levels: "书写 / 审签" } as any);
+    await P.pages.document.onEvent(w.ctx("doc"), "sign");
+    expect(await taskIds(w)).not.toContain("keep");
+    await P.pages.document.onEvent(w.ctx("doc", { params: { signer: "李主任" } }), "sign");
+    const kept = (await P.actions.keep(w.ctx("doc"), {})).data;
+    expect(kept.facts.number).toBe("收款收据");
+    expect(kept.facts.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(kept.facts.issuer).toBeUndefined();
+    expect(kept.facts.amount).toBeUndefined();
+  });
+
+  it("“Send to the other party”: a letter by the letters plugin; refused before it is final or without it", async () => {
+    const { w, calls, noComposer } = paper();
+    expect(await P.actions.send(w.ctx("doc"), {})).toEqual({ failed: { message: ZH["send.notFinal"] } });
+    await P.pages.document.onEvent(w.ctx("doc"), "sign");
+    const r = await P.actions.send(w.ctx("doc"), {});
+    expect(r.output).toEqual({ type: "link", label: ZH["send.done"], target: "resource:L1" });
+    expect(calls).toEqual([{ action: "compose", input: { page: "doc", name: "收款收据", task: "keep" }, opts: { plugin: "org.onedesk.inbox" } }]);
+    expect(w.opened).toEqual(["resource:L1"]);
+    noComposer();
+    expect(await P.actions.send(w.ctx("doc"), {})).toEqual({ failed: { message: ZH["send.noLetters"] } });
+    expect(manifest.uses).toEqual(["onedesk.compose/1"]);
+    expect(manifest.implements["onedesk.letter/1"].actions).toEqual(["tasks", "todo", "reply", "keep"]);
+    expect(manifest.contributes.actions.find((a: any) => a.id === "send")).toMatchObject({ kinds: ["document"], output: "link" });
+  });
+});

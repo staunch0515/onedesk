@@ -165,6 +165,11 @@ describe("a stock ledger (D487 §27)", () => {
     expect(JSON.stringify(await P.pages.voucher.onEvent(w.ctx(w.voucher("receipt", "2026-11-03", [{ qty: 1 }])), "audit"))).toContain("第 1 行：选存货");
     expect(JSON.stringify(await P.pages.voucher.onEvent(w.ctx(w.voucher("receipt", "", [{ item: "screw", qty: 1 }])), "audit"))).toContain("先写日期");
     expect(JSON.stringify(await P.actions.post(w.ctx(w.voucher("receipt", "2026-11-03", [{ item: "screw", qty: 1 }])), {}))).toContain("先审核");
+    // The contact is saved `{ ref }` and the form gives it back as the id: that is not a change (stage 6 §7.6).
+    const withPartner = w.voucher("receipt", "2026-11-03", [{ item: "screw", qty: 1, price: 1 }], { partner: { ref: "c1" } });
+    expect(JSON.stringify(await P.pages.voucher.onEvent(w.ctx(withPartner, { draft: { "body.partner": "c1" } }), "audit"))).not.toContain("保存");
+    const changed = w.voucher("receipt", "2026-11-03", [{ item: "screw", qty: 1, price: 1 }], { partner: { ref: "c1" } });
+    expect(JSON.stringify(await P.pages.voucher.onEvent(w.ctx(changed, { draft: { "body.partner": "c2" } }), "audit"))).toContain("保存");
     // Two items: the second fails; the first is undone.
     const v = w.voucher("receipt", "2026-11-03", [{ item: "screw", qty: 10, price: 1 }, { item: "plate", qty: 1, price: 50 }]);
     await P.pages.voucher.onEvent(w.ctx(v), "audit");
@@ -248,5 +253,99 @@ describe("what the book's conventions say of a ledger (D487 §31.6)", () => {
     const r = await P.actions.conventions(ctx("setup", { method: "fifo", qtyDecimals: 0, amountDecimals: 2 }), {});
     expect(r.data.lines).toEqual([ZH["conv.method.fifo"], ZH["conv.decimals"].replace("{qty}", "0").replace("{amount}", "2"), ZH["conv.numbers"], ZH["conv.closed"]]);
     expect((await P.actions.conventions(ctx("sheet", {}), {})).data.lines).toEqual([]);
+  });
+});
+
+describe("kept by the other party (stage 6 §7)", () => {
+  /** A ledger whose workspace has (or has not) a letters plugin answering `onedesk.compose/1`. */
+  function sendable(composers: string[] = ["org.onedesk.inbox"]) {
+    const w = world();
+    const host = w.ctx(null).host as any;
+    const base = host.interfaces;
+    const calls: any[] = [];
+    host.interfaces = {
+      async list(i: string) {
+        return i === "onedesk.compose/1" ? composers.map((plugin) => ({ plugin })) : base.list(i);
+      },
+      async call(i: string, action: string, input: any, opts: any) {
+        if (i !== "onedesk.compose/1") return base.call(i, action, input, opts);
+        calls.push({ action, input, opts });
+        return { data: { sent: "L1" } };
+      },
+    };
+    return { w, calls };
+  }
+  const tasks = async (w: ReturnType<typeof world>, id: string) => (await P.actions.tasks(w.ctx(id), {})).data.tasks;
+
+  it("a receipt or issue offers keep only once posted; its facts and text; a reversal names what it reverses", async () => {
+    const w = world();
+    w.res.get("setup")!.body.unitName = "某某商店";
+    const rk = w.voucher("receipt", "2026-11-03", [{ item: "screw", qty: 500, price: 0.13 }], { party: "五金厂" });
+    expect(await tasks(w, rk)).toEqual([]);
+    expect((await P.actions.keep(w.ctx(rk), {})).failed.message).toBe(ZH["send.notFinal"]);
+    await P.pages.voucher.onEvent(w.ctx(rk), "audit");
+    expect(await tasks(w, rk)).toEqual([]);
+    await P.actions.post(w.ctx(rk), {});
+    expect(await tasks(w, rk)).toEqual([{ task: "keep", label: "留存" }]);
+    const kept = (await P.actions.keep(w.ctx(rk), {})).data;
+    expect(kept.facts).toEqual({ issuer: "某某商店", number: rk, date: "2026-11-03", amount: "65.00" });
+    expect(kept.text).toContain(`# 入库单 ${rk}`);
+    expect(kept.text).toContain("供应商：五金厂");
+    expect(kept.text).toContain("| 螺丝 M6 | 个 | 500 | 0.13 | 65.00 |");
+    expect(kept.text).toContain("**合计：65.00**");
+    // An issue: at the price it went out at; reversed in red, both kept; the red one names the first.
+    w.res.get("setup")!.body.unitName = "";
+    const ck = w.voucher("issue", "2026-11-05", [{ item: "screw", qty: 600 }]);
+    await auditPost(w, ck);
+    expect((await P.actions.keep(w.ctx(ck), {})).data.facts).toEqual({ issuer: "原料库存账", number: ck, date: "2026-11-05", amount: "66.00" });
+    await P.pages.voucher.onEvent(w.ctx(ck), "reverse");
+    const red = w.opened.at(-1)!.slice("resource:".length);
+    w.res.get(red)!.body.no = "CK-202611-009";
+    expect(await tasks(w, red)).toEqual([]);
+    await auditPost(w, red);
+    expect(await tasks(w, red)).toEqual([{ task: "keep", label: "留存" }]);
+    const redKept = (await P.actions.keep(w.ctx(red), {})).data;
+    expect(redKept.facts).toMatchObject({ number: "CK-202611-009", amount: "-66.00", reverses: ck });
+    expect(redKept.text).toContain(`**冲销 ${ck}**`);
+    expect(await tasks(w, ck)).toEqual([{ task: "keep", label: "留存" }]);
+    // A stocktake is not a slip for anyone.
+    const pd = w.voucher("count", "2026-11-28", [{ item: "screw", actual: 1490 }]);
+    await auditPost(w, pd);
+    expect(await tasks(w, pd)).toEqual([]);
+    expect((await P.actions.todo(w.ctx(rk), { task: "keep" })).data.state).toBe("done");
+  });
+
+  it("“Send to the other party”: a letter by the letters plugin, to the contact chosen; refused before posting or without it", async () => {
+    const { w, calls } = sendable();
+    const rk = w.voucher("issue", "2026-11-05", [{ item: "screw", qty: 10 }], { partner: { ref: "c1" } });
+    expect(await P.actions.send(w.ctx(rk), {})).toEqual({ failed: { message: ZH["send.notFinal"] } });
+    expect(calls).toEqual([]);
+    await auditPost(w, rk);
+    const r = await P.actions.send(w.ctx(rk), {});
+    expect(r.output).toEqual({ type: "link", label: ZH["send.done"], target: "resource:L1" });
+    expect(calls).toEqual([{ action: "compose", input: { page: rk, name: rk, task: "keep", to: "c1" }, opts: { plugin: "org.onedesk.inbox" } }]);
+    expect(w.opened.at(-1)).toBe("resource:L1");
+    // No contact chosen: the letter asks whom to.
+    const rk2 = w.voucher("receipt", "2026-11-06", [{ item: "screw", qty: 1, price: 1 }]);
+    await auditPost(w, rk2);
+    await P.actions.send(w.ctx(rk2), {});
+    expect(calls.at(-1).input).toEqual({ page: rk2, name: rk2, task: "keep" });
+    // Without a letters plugin.
+    const none = sendable([]);
+    const v = none.w.voucher("receipt", "2026-11-03", [{ item: "screw", qty: 1, price: 1 }]);
+    await auditPost(none.w, v);
+    expect(await P.actions.send(none.w.ctx(v), {})).toEqual({ failed: { message: ZH["send.noLetters"] } });
+  });
+
+  it("the counterparty field; the manifest declares the interfaces", async () => {
+    const w = world();
+    const v = w.voucher("receipt", "2026-11-03", [{ item: "screw", qty: 1, price: 1 }]);
+    const view = (await P.pages.voucher.render(w.ctx(v))).view;
+    expect(checkView(view)).toEqual([]);
+    expect(view.find((n: any) => n.id === "head").fields.find((f: any) => f.name === "partner")).toMatchObject({ kind: "ref", kinds: ["core:contact"], bind: "body.partner" });
+    expect(manifest.uses).toEqual(["onedesk.book/1", "onedesk.compose/1"]);
+    expect(manifest.implements["onedesk.letter/1"]).toEqual({ actions: ["tasks", "todo", "reply", "keep"], kind: "receipt", kinds: ["issue"] });
+    expect(manifest.contributes.actions.find((a: any) => a.id === "send").output).toBe("link");
+    expect(manifest.contributes.kinds.find((x: any) => x.id === "issue").fields.partner.type).toBe("ref");
   });
 });

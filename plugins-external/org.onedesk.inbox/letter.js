@@ -3,6 +3,13 @@
 // response (read, agree or not, a comment); "Reply…" writes the signed reply file with what each page's role gives back.
 
 import { bodyNow, day, failed, folderOf, freePath, mailboxesOf, mailboxFor, overdue, replyOf, safeName, say, str, todoOf, viaField, whoText } from "./common.js";
+import { KEEP, keptByPage, keptView, onlyKeep, PLACES, reversals } from "./keep.js";
+
+/** A page's name as the letter knows it (a page filed elsewhere is no longer below the letter). */
+const pageName = (info, id) => {
+  const p = (Array.isArray(info && info.pages) ? info.pages : []).find((x) => x && x.id === id);
+  return p && typeof p.name === "string" ? p.name : "";
+};
 
 export async function renderLetter(ctx) {
   const res = ctx.resource || {};
@@ -13,6 +20,10 @@ export async function renderLetter(ctx) {
   if (info.due) head.push(say(ctx, overdue(info.due, Date.now()) && !body.repliedAt ? "letter.overdue" : "letter.due", { due: info.due }));
   if (info.comment) head.push(str(info.comment));
   if (body.repliedAt) head.push(say(ctx, "letter.repliedAt", { at: day(body.repliedAt) }));
+  // Stage 6 §7: filed where, receipt said or asked.
+  if (body.filedTo) head.push(say(ctx, body.filedBy === "rule" ? "keep.filedByRule" : "keep.filedTo", { where: str(body.filedTo) }));
+  if (body.receiptAt) head.push(say(ctx, "receipt.saidAt", { at: day(body.receiptAt) }));
+  else if (info.receipt) head.push(say(ctx, "receipt.asked"));
   // One paragraph each.
   const view = [{ type: "text", id: "head", text: head.join("\n\n"), format: "markdown" }];
   // What is asked of each page, and whether it is done.
@@ -27,13 +38,22 @@ export async function renderLetter(ctx) {
   const table = [];
   const targets = [];
   for (const t of tasks) {
-    const name = names.get(t.page) || t.page;
+    const name = names.get(t.page) || pageName(info, t.page) || t.page;
+    if (t.task === KEEP) {
+      table.push([name, str(t.label || t.task), say(ctx, "todo.kept")]);
+      targets.push(`resource:${t.page}`);
+      continue;
+    }
     const s = await todoOf(ctx, t.page, t.task);
     table.push([name, str(t.label || t.task), s.state === "done" ? say(ctx, "todo.done", { what: str(s.summary) }) : say(ctx, "todo.todo")]);
     targets.push(`resource:${t.page}`);
   }
   view.push({ type: "text", id: "tasksTitle", text: `**${say(ctx, "letter.tasks")}**`, format: "markdown" });
   view.push({ type: "table", id: "tasks", columns: [{ key: "page", label: say(ctx, "col.page") }, { key: "task", label: say(ctx, "col.task") }, { key: "state", label: say(ctx, "col.state") }], rows: table, rowTargets: targets });
+  // The slips to keep: what each is, the issuer's stamp, reversals among what this register holds.
+  view.push(...keptView(ctx, info, await linksFor(ctx, res, info)));
+  view.push({ type: "form", id: "file", layout: "stack", fields: [{ name: "fileTo", label: say(ctx, "field.fileTo"), kind: "ref", kinds: PLACES, bind: "body.fileTo" }] });
+  if (onlyKeep(info)) return { view };
   view.push({
     type: "form",
     id: "response",
@@ -58,6 +78,7 @@ export async function replyAction(ctx) {
   const pages = [];
   const missing = [];
   for (const t of Array.isArray(info.tasks) ? info.tasks : []) {
+    if (t.task === KEEP) continue;
     const r = await replyOf(ctx, t.page, t.task);
     if (r) pages.push({ page: t.page, task: t.task, data: r.data, summary: str(r.summary) });
     else missing.push(str(t.label || t.task));
@@ -83,4 +104,21 @@ export async function replyAction(ctx) {
   const lines = [box ? say(ctx, "letter.posted", { name: str(box.name) }) : say(ctx, "letter.wrote", { path: w.path })];
   if (missing.length) lines.push(say(ctx, "letter.notDone", { what: missing.join("、") }));
   return { output: { type: "text", text: lines.join("\n") }, summary: { message: say(ctx, "letter.replied") } };
+}
+
+/** Reversals between this letter's slips and the others kept in the same register (§7.7). */
+async function linksFor(ctx, res, info) {
+  const slips = [];
+  const mine = keptByPage(info);
+  for (const [page, k] of Object.entries(mine)) slips.push({ id: page, facts: k.facts || {} });
+  if (slips.length === 0) return {};
+  const parent = res.parentId;
+  if (parent) {
+    for (const l of await ctx.host.resources.list({ kind: "letter", parent })) {
+      if (l.id === res.id) continue;
+      const other = await ctx.host.letters.info(l.id);
+      for (const [page, k] of Object.entries(keptByPage(other))) slips.push({ id: page, facts: k.facts || {} });
+    }
+  }
+  return reversals(slips);
 }

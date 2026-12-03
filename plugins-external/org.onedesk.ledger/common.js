@@ -7,6 +7,12 @@ export const NONE = { type: "none" };
 export const str = (v) => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 export const VOUCHERS = ["receipt", "issue", "count"];
 
+/** The id a reference field holds: stored `{ ref: id }`; typed in a form and not saved, the id. */
+export function refOf(v) {
+  if (v && typeof v === "object") return typeof v.ref === "string" ? v.ref : "";
+  return str(v);
+}
+
 /** A plugin text as a string in the context's language, `{name}` filled from `vars`. */
 export function say(ctx, key, vars) {
   const label = ctx.t(key);
@@ -122,5 +128,6 @@ export async function setupOf(ctx, bookId) {
     amountDecimals: Number.isInteger(b.amountDecimals) ? b.amountDecimals : 2,
     closed: Array.isArray(b.closed) ? b.closed : [],
     started: str(b.started),
+    unitName: str(b.unitName),
   };
 }

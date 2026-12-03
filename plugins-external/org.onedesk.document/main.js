@@ -8,7 +8,8 @@ import { copyTemplate, documentEvent, embedDocument, renderDocument } from "./do
 import { renderTemplate } from "./template-page.js";
 import { keepInOrder, placeInSeries, renderSeries, seriesEvent } from "./series.js";
 import { ROLES } from "./roles.js";
-import { letterReply, letterTasks, letterTodo, onLetterReply, renderSignoff } from "./signoff.js";
+import { letterReply, onLetterReply, renderSignoff } from "./signoff.js";
+import { letterKeep, sendAction, tasksWithKeep, todoWithKeep } from "./keep.js";
 
 export default {
   activate(host) {
@@ -20,10 +21,13 @@ export default {
     host.pages.handle("series", { render: renderSeries, onEvent: seriesEvent });
     host.pages.handle("signoff", { render: renderSignoff });
 
-    // D487 §35: `onedesk.letter/1` — a document sent for review or reading.
-    host.actions.handle("tasks", letterTasks);
-    host.actions.handle("todo", letterTodo);
+    // D487 §35: `onedesk.letter/1` — a document sent for review or reading; stage 6 §7: a final one, to keep.
+    host.actions.handle("tasks", tasksWithKeep);
+    host.actions.handle("todo", todoWithKeep);
     host.actions.handle("reply", letterReply);
+    host.actions.handle("keep", letterKeep);
+    // Stage 6 §7.6: “Send to the other party” (a letter by the letters plugin, `onedesk.compose/1`).
+    host.actions.handle("send", sendAction);
     host.events.on("letter.reply", onLetterReply);
 
     // `onedesk.book/1`.

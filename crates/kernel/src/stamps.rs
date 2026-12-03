@@ -93,7 +93,11 @@ impl Inner {
             v.collect()
         })?;
         if raw.is_empty() {
-            return Ok(None);
+            // Stage 6 §7.2: a page of a received letter shows the issuer's stamps.
+            return match self.read(|c| store::get_any(c, id))? {
+                Some(row) => self.letter_stamps_of(&row),
+                None => Ok(None),
+            };
         }
         // D487 §33: each signature checked against the content as it is now.
         let now = match self.read(|c| store::get_any(c, id))? {
@@ -120,6 +124,75 @@ impl Inner {
                     (Some(key), Some(hash), Some(sig)) => {
                         let ok = now.as_deref() == Some(hash.as_str()) && crate::identity::verify(&key, stamp_message(id, &hash, &label, &signer, at).as_bytes(), &sig);
                         (if ok { "valid" } else { "invalid" }, Some(self.signed_by(&key, name.as_deref().unwrap_or(""))))
+                    }
+                    _ => ("unsigned", None),
+                };
+                StampInfo { label, signer, at, verified: Some(verified.into()), signed_by }
+            })
+            .collect();
+        Ok(Some(v))
+    }
+
+    /// Stage 6 §7.2 (D573): a resource's stamps as a letter carries them — what each signed and the results its
+    /// references showed then — so the recipient can check them against the copy (`page` is filled in by the letter).
+    pub(crate) fn carried_stamps(&self, id: &str) -> KResult<Vec<Value>> {
+        type Raw = (String, String, i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
+        let (raw, frozen): (Vec<Raw>, Vec<(String, String)>) = self.read(|c| {
+            let mut st = c.prepare_cached("SELECT label, signer, at, signer_key, signer_name, content_hash, signature, seal FROM stamps WHERE resource_id = ?1 ORDER BY ts, seq")?;
+            let v = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?.collect::<rusqlite::Result<Vec<Raw>>>()?;
+            Ok((v, frozen_of(c, id)?))
+        })?;
+        let mut frozen = frozen;
+        frozen.sort();
+        Ok(raw
+            .into_iter()
+            .map(|(label, signer, at, key, name, hash, sig, seal)| {
+                json!({ "label": label, "signer": signer, "at": at, "signerKey": key, "signerName": name, "contentHash": hash,
+                        "signature": sig, "seal": seal, "frozen": frozen })
+            })
+            .collect())
+    }
+
+    /// Stage 6 §7.2 (D573): the stamps a received letter carried for one of its pages (wherever it was moved), each
+    /// checked against the page as it is here: signed for its id where it was issued, the results its references
+    /// showed then as the letter gives them.
+    #[cfg(not(feature = "letters"))]
+    pub(crate) fn letter_stamps_of(&self, _row: &store::Row) -> KResult<Option<Vec<StampInfo>>> {
+        Ok(None)
+    }
+
+    #[cfg(feature = "letters")]
+    pub(crate) fn letter_stamps_of(&self, row: &store::Row) -> KResult<Option<Vec<StampInfo>>> {
+        if row.origin != store::ORIGIN_COPY {
+            return Ok(None);
+        }
+        let Some(root) = row.origin_ref.as_deref() else { return Ok(None) };
+        let Some((letter, extra)) = self.read(|c| crate::letters::letter_with_extra(c, root))? else { return Ok(None) };
+        let Some(sent_id) = letter.pages.get(&row.id) else { return Ok(None) };
+        let carried: Vec<&Value> = extra.get("stamps").and_then(Value::as_array).into_iter().flatten().filter(|s| s.get("page").and_then(Value::as_str) == Some(row.id.as_str())).collect();
+        if carried.is_empty() {
+            return Ok(None);
+        }
+        let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(String::from);
+        let v = carried
+            .into_iter()
+            .map(|st| {
+                let (label, signer, at) = (s(st, "label").unwrap_or_default(), s(st, "signer").unwrap_or_default(), st.get("at").and_then(Value::as_i64).unwrap_or(0));
+                let frozen: Vec<(String, String)> = st.get("frozen").and_then(Value::as_array).into_iter().flatten().filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1)?.as_str()?.to_string()))).collect();
+                let now = content_hash(row, &frozen);
+                let (key, hash, name) = (s(st, "signerKey"), s(st, "contentHash"), s(st, "signerName").unwrap_or_default());
+                let (verified, signed_by) = match (key, hash) {
+                    (Some(key), Some(hash)) => {
+                        let msg = stamp_message(sent_id, &hash, &label, &signer, at);
+                        let ok = now == hash
+                            && match s(st, "seal").and_then(|x| serde_json::from_str::<onedesk_formats::seal::SealFile>(&x).ok()) {
+                                Some(b) => {
+                                    let signing = onedesk_formats::seal::verify_block(&b, msg.as_bytes(), "stamp", &|r: &str| self.known_person(r));
+                                    matches!(signing, onedesk_formats::Signing::Valid { .. }) && signing.public_key() == Some(key.as_str())
+                                }
+                                None => s(st, "signature").is_some_and(|sig| crate::identity::verify(&key, msg.as_bytes(), &sig)),
+                            };
+                        (if ok { "valid" } else { "invalid" }, Some(self.signed_by(&key, &name)))
                     }
                     _ => ("unsigned", None),
                 };

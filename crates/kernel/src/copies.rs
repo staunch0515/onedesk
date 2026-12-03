@@ -14,12 +14,26 @@ fn in_copy(conn: &Connection, id: &str) -> KResult<Option<Row>> {
         .filter(|r| r.origin == ORIGIN_COPY))
 }
 
+/// Stage 6 §7.4 (共-12, D573): a page a received letter came with (not a page inside one): a copy whose origin is
+/// the letter (not itself a copy) and whose parent is not a copy. It may be moved anywhere writable — the user files
+/// it — and stays a read-only copy; or deleted.
+fn letter_page(conn: &Connection, r: &Row) -> KResult<bool> {
+    let Some(origin) = r.origin_ref.as_deref().filter(|o| *o != r.id) else { return Ok(false) };
+    if store::get_any(conn, origin).map_err(crate::pipeline::db_err)?.is_none_or(|o| o.origin == ORIGIN_COPY) {
+        return Ok(false);
+    }
+    Ok(match r.parent_id.as_deref() {
+        Some(p) => in_copy(conn, p)?.is_none(),
+        None => true,
+    })
+}
+
 /// D487 §21 (K9): nothing writes inside a read-only copy but its import; the whole copy may be deleted (its root).
 pub fn guard_copy(conn: &Connection, cmd: &Command, rules: &std::collections::HashMap<String, crate::pipeline::KindRule>) -> KResult<()> {
     let refuse = || Err(err_p(ErrorCode::Denied, &[("reason", "readOnlyCopy")]));
     // Stage 5 §15 (书-21): a reader's layer (bookmarks, notes) may go into a copy.
     let reader = |kind: &str| rules.get(kind).is_some_and(|r| r.reader_layer);
-    let is_root = |r: &Row| r.origin_ref.as_deref() == Some(r.id.as_str());
+    let is_root = |r: &Row| r.origin_ref.as_deref() == Some(r.id.as_str()) || letter_page(conn, r).unwrap_or(false);
     match cmd {
         Command::Update { id, .. } | Command::Params { id, .. } | Command::Restore { id, .. } => {
             if in_copy(conn, id)?.is_some() {

@@ -1,26 +1,48 @@
 // The registers (收文簿, 发文簿; docs/redesign/book.md §35.5): one line per letter received or sent, with its state.
 
 import { day, overdue, say, str, whoText } from "./common.js";
+import { inboxSettings, onlyKeep, reversals } from "./keep.js";
 
 async function kids(ctx, parent, kind) {
   return (await ctx.host.resources.list({ kind, parent })).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
 }
 
-/** 收文簿: received date, from whom, what about, by when, state (to do, answered, overdue). */
+/**
+ * 收文簿: received date, from whom, what about; for slips kept (stage 6 §7.3) the issuer, number and amount; by when;
+ * state (to do, answered, overdue, kept — and reversed). Below: whether to say slips arrived, and the filing rules.
+ */
 export async function renderInbox(ctx) {
   const res = ctx.resource || {};
   if (!res.id) return { view: [{ type: "text", id: "new", text: say(ctx, "inbox.new"), tone: "muted" }] };
   const letters = await kids(ctx, res.id, "letter");
+  const found = [];
+  for (const l of letters) {
+    const info = await ctx.host.letters.info(l.id);
+    if (info) found.push({ l, info });
+  }
+  // Reversals among the slips of this register, by the letter that holds each.
+  const slips = [];
+  for (const { l, info } of found) for (const k of Array.isArray(info.kept) ? info.kept : []) slips.push({ id: k.page, letter: l.id, facts: k.facts || {} });
+  const links = reversals(slips);
   const rows = [];
   const targets = [];
   let todo = 0;
-  for (const l of letters) {
-    const info = await ctx.host.letters.info(l.id);
-    if (!info) continue;
+  for (const { l, info } of found) {
     const replied = l.body && l.body.repliedAt;
-    const state = replied ? say(ctx, "state.replied") : overdue(info.due, Date.now()) ? say(ctx, "state.overdue") : say(ctx, "state.todo");
-    if (!replied) todo += 1;
-    rows.push([day(info.at), whoText(ctx, info.from), str(info.subject), str(info.due), state]);
+    const kept = (Array.isArray(info.kept) ? info.kept : [])[0];
+    const f = (kept && kept.facts) || {};
+    let state;
+    if (onlyKeep(info)) {
+      const marks = slips.filter((x) => x.letter === l.id).map((x) => links[x.id] || {});
+      const by = marks.find((m) => m.reversedBy);
+      const rev = marks.find((m) => m.reverses);
+      state = by ? say(ctx, "state.reversedBy", { number: by.reversedBy }) : rev ? say(ctx, "state.reverses", { number: rev.reverses }) : say(ctx, "state.kept");
+    } else {
+      state = replied ? say(ctx, "state.replied") : overdue(info.due, Date.now()) ? say(ctx, "state.overdue") : say(ctx, "state.todo");
+      if (!replied) todo += 1;
+    }
+    const amount = f.amount ? (f.currency ? `${f.amount} ${f.currency}` : f.amount) : "";
+    rows.push([day(info.at), whoText(ctx, info.from), str(info.subject), str(f.issuer), str(f.number), amount, str(info.due), state]);
     targets.push(`resource:${l.id}`);
   }
   const view = [{ type: "text", id: "hint", text: say(ctx, rows.length ? "inbox.count" : "inbox.empty", { n: rows.length, todo }), tone: "muted" }];
@@ -28,10 +50,11 @@ export async function renderInbox(ctx) {
     view.push({
       type: "table",
       id: "letters",
-      columns: ["at", "from", "subject", "due", "state"].map((k) => ({ key: k, label: say(ctx, `col.${k}`) })),
+      columns: ["at", "from", "subject", "issuer", "number", "amount", "due", "state"].map((k) => ({ key: k, label: say(ctx, `col.${k}`) })),
       rows,
       rowTargets: targets,
     });
+  view.push(inboxSettings(ctx));
   return { view };
 }
 

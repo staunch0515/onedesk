@@ -34,6 +34,11 @@ type Node = { key: string; label: string };
 const call = <T = unknown>(page: Page, method: string, params: unknown = null) => rpc<T>(page, host, method, params);
 const shot = (page: Page, name: string) => page.screenshot({ path: path.join(OUT, `document-${name}.png`) });
 const action = (page: Page, name: string) => page.locator(".od-titlebar__actions").getByRole("button", { name, exact: true });
+/** An action under “More actions” (stage 6: “Send to the other party” takes the fourth place on the bar). */
+async function more(page: Page, name: string) {
+  await page.locator(".od-titlebar__actions").getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
 const roots = async (page: Page) => (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "resources" })).nodes;
 const kids = async (page: Page, parent: string) => (await call<{ nodes: Node[] }>(page, "tree.children", { tree: "resources", parent })).nodes;
 
@@ -120,10 +125,10 @@ test("signing: required first, out of range confirmed; then fixed and read only,
   await expect(page.getByText("Reviewed: Dr Li")).toBeVisible({ timeout: 15_000 });
 
   // Revise: a reason first; then back to a draft, live again.
-  await action(page, "Revise").click();
+  await more(page, "Revise");
   await expect(page.getByText("Write the reason for revising first.").first()).toBeVisible({ timeout: 15_000 });
   await page.getByRole("textbox", { name: "Reason for revising" }).fill("Temperature mistyped");
-  await action(page, "Revise").click();
+  await more(page, "Revise");
   await expect(page.getByText("Draft", { exact: true })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("textbox", { name: "Temp" })).toBeVisible();
   await expect(info.getByText(/Revised · Temperature mistyped/)).toBeVisible();

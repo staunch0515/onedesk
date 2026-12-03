@@ -23,6 +23,7 @@ function world(spec: Array<[string, string, string, string | null, Record<string
   const files = new Set<string>();
   const written: any[] = [];
   const stamps: any[] = [];
+  const placed: any[] = [];
   const host = {
     resources: {
       async get(id: string) {
@@ -43,6 +44,12 @@ function world(spec: Array<[string, string, string, string | null, Record<string
         stamps.push({ id, ...s });
         return { stamps: [s] };
       },
+      async create(o: { kind: string; name?: string; parent?: string; body?: Record<string, any> }) {
+        const id = `new${++clock}`;
+        const r = { id, kind: k(o.kind), name: o.name ?? "", parentId: o.parent ?? null, body: o.body ?? {}, createdAt: clock };
+        res.set(id, r);
+        return r;
+      },
     },
     letters: {
       async info(id: string) {
@@ -55,6 +62,17 @@ function world(spec: Array<[string, string, string, string | null, Record<string
       },
       async mailboxes() {
         return boxes;
+      },
+      async place(page: string, parent: string) {
+        placed.push({ page, parent });
+        const r = res.get(page);
+        if (r) r.parentId = parent;
+        const to = res.get(parent);
+        if (!to) throw Object.assign(new Error("notFound"), { code: "notFound" });
+        return { name: to.name };
+      },
+      async contacts() {
+        return [{ id: "c1", name: "某某商店", fingerprint: "F", checked: true, canEncrypt: true }];
       },
     },
     interfaces: {
@@ -75,10 +93,13 @@ function world(spec: Array<[string, string, string, string | null, Record<string
     },
   };
   const ctx = (id: string | null, extra: Record<string, any> = {}) => ({ t, locale: "zh-CN", host, params: {}, resource: id ? res.get(id) : null, ...extra });
-  return { res, ctx, written, stamps, files };
+  return { res, ctx, written, stamps, files, placed };
 }
 
+const SLIP = { facts: { issuer: "某某商店", number: "CK-003", date: "2026-12-20", amount: "1280.00", currency: "JPY" }, text: "# 出库单 CK-003" };
 const roles = {
+  k1: { tasks: () => ({ tasks: [{ task: "keep", label: "留存" }] }), keep: () => SLIP },
+  k0: { tasks: () => ({ tasks: [{ task: "keep", label: "留存" }] }) },
   p1: { tasks: () => ({ tasks: [{ task: "answer", label: "作答" }] }), todo: () => ({ state: "done", summary: "8/10" }), reply: () => ({ data: { score: 8 }, summary: "8/10" }) },
   p2: { tasks: () => ({ tasks: [{ task: "sign", label: "审签" }, { task: "read", label: "阅" }] }), todo: () => ({ state: "todo" }), reply: () => ({}) },
 };
@@ -182,6 +203,91 @@ describe("a letter received", () => {
   });
 });
 
+describe("keeping (stage 6 §7)", () => {
+  const boxes = [{ id: "m1", name: "和商店" }];
+  it("a page to keep goes with what it is and a receipt asked; one that cannot say is refused", async () => {
+    const { actions } = registry(plugin);
+    const w = world([["s", k("sent"), "出库单", null, { subject: "出库单 CK-003", to: [{ who: "c1" }], pages: [{ page: "k1", task: "keep" }] }]], {}, roles, boxes);
+    await actions.send(w.ctx("s"), {});
+    expect(w.written[0]).toMatchObject({ tasks: [{ page: "k1", task: "keep", label: "留存" }], kept: [{ page: "k1", ...SLIP }], receipt: true, route: { post: "m1" } });
+    const w2 = world([["s", k("sent"), "x", null, { subject: "x", receipt: false, to: [{ who: "c1" }], pages: [{ page: "k0", task: "keep" }] }]], {}, roles, boxes);
+    expect((await actions.send(w2.ctx("s"), {})).failed.message).toBe(ZH["sent.cannotKeep"]);
+  });
+  it("compose: a letter to send from a page, in the register of letters sent (made when there is none)", async () => {
+    const { actions } = registry(plugin);
+    const w = world([["k1", "x:issue", "出库单 CK-003", null]], {}, roles);
+    const r = await actions.compose(w.ctx(null), { page: "k1", task: "keep", to: "c1" });
+    const sent = w.res.get(r.data.sent)!;
+    expect(sent.kind).toBe(k("sent"));
+    expect(w.res.get(sent.parentId!)!.kind).toBe(k("outbox"));
+    expect(sent.body).toMatchObject({ subject: "出库单 CK-003", to: [{ who: "c1" }], pages: [{ page: "k1", task: "keep" }], receipt: true });
+    const again = await actions.compose(w.ctx(null), { page: "k1" });
+    expect(w.res.get(again.data.sent)!.parentId).toBe(sent.parentId);
+    // Another plugin's page is not readable here: the caller names it.
+    const named = await actions.compose(w.ctx(null), { page: "elsewhere", name: "出库单 CK-009" });
+    expect(w.res.get(named.data.sent)!.body.subject).toBe("出库单 CK-009");
+  });
+  const kept = (page: string, facts: Record<string, string>) => ({ dir: "in", subject: "出库单", at: NOW, from: { name: "某某商店", fingerprint: "F", known: "checked" }, tasks: [{ page, task: "keep", label: "留存" }], pages: [{ id: page, sent: "x" }], kept: [{ page, facts, text: `# ${facts.number}` }], receipt: true, stamps: [{ page, stamps: [{ label: "记账", signer: "王", verified: "valid", signedBy: { name: "某某商店" } }] }] });
+  const info = {
+    a: kept("pa", { issuer: "某某商店", number: "CK-001", amount: "500" }),
+    b: kept("pb", { issuer: "某某商店", number: "CK-005", amount: "-500", reverses: "CK-001" }),
+    c: { dir: "in", subject: "作业", at: NOW, from: { name: "张老师" }, tasks: [{ page: "q", task: "answer" }], due: "" },
+  };
+  it("the register: issuer, number, amount; kept slips are not to do; a reversal marks both", async () => {
+    const w = world([["in", k("inbox"), "收文簿", null], ["a", k("letter"), "出库单", "in"], ["b", k("letter"), "红字", "in"], ["c", k("letter"), "作业", "in"]], info);
+    const v = await registry(plugin).pages.inbox.render(w.ctx("in"));
+    checkView(v.view);
+    expect(v.view[0].text).toBe(ZH["inbox.count"].replace("{n}", "3").replace("{todo}", "1"));
+    const byNumber = Object.fromEntries(v.view[1].rows.map((r: string[]) => [r[4], r]));
+    expect(byNumber["CK-001"].slice(3, 6)).toEqual(["某某商店", "CK-001", "500"]);
+    expect(byNumber["CK-001"][7]).toBe(ZH["state.reversedBy"].replace("{number}", "CK-005"));
+    expect(byNumber["CK-005"][7]).toBe(ZH["state.reverses"].replace("{number}", "CK-001"));
+    expect(v.view.find((n: any) => n.id === "settings").fields.map((f: any) => f.name)).toEqual(["receipt", "rules"]);
+  });
+  it("the letter: the issuer's stamp, what it is, readable; nothing to answer; filed by hand", async () => {
+    const w = world([["in", k("inbox"), "收文簿", null], ["a", k("letter"), "出库单", "in", { fileTo: "book" }], ["b", k("letter"), "红字", "in"], ["pa", "x:issue", "CK-001", "a"], ["book", "org.onedesk.book:book", "票据册", null]], info);
+    const { pages, actions } = registry(plugin);
+    const v = await pages.letter.render(w.ctx("a"));
+    checkView(v.view);
+    expect(v.view.find((n: any) => n.id === "tasks").rows[0][2]).toBe(ZH["todo.kept"]);
+    const slip = v.view.find((n: any) => n.id === "kept0").text;
+    expect(slip).toContain(ZH["keep.stampValid"].replace("{label}", "记账").replace("{who}", "某某商店"));
+    expect(slip).toContain(ZH["keep.reversedBy"].replace("{number}", "CK-005"));
+    expect(v.view.find((n: any) => n.id === "keptText0").text).toBe("# CK-001");
+    expect(v.view.find((n: any) => n.id === "response")).toBeUndefined();
+    const r = await actions.file(w.ctx("a"), {});
+    expect(w.placed).toEqual([{ page: "pa", parent: "book" }]);
+    expect(r.output.text).toBe(ZH["keep.filed"].replace("{n}", "1").replace("{where}", "票据册"));
+    expect(w.res.get("a")!.body.filedTo).toBe("票据册");
+    // Filed, the page is no longer below the letter: its name comes from what the letter knows.
+    (info.a as any).pages = [{ id: "pa", sent: "x", name: "出库单 CK-001" }];
+    const after = await pages.letter.render(w.ctx("a"));
+    expect(after.view.find((n: any) => n.id === "tasks").rows[0][0]).toBe("出库单 CK-001");
+  });
+  it("when it arrives: the first rule that matches files it; a receipt goes back through the mailbox by itself", async () => {
+    const rules = [{ from: "c2", to: "x" }, { issuer: "商店", to: "book" }, { to: "other" }];
+    const w = world([["in", k("inbox"), "收文簿", null, { rules }], ["a", k("letter"), "出库单", "in"], ["pa", "x:issue", "CK-001", "a"], ["book", "org.onedesk.book:book", "票据册", null], ["other", "core:group", "其他", null]], info, {}, boxes);
+    await registry(plugin).events["letter.received"](w.ctx(null), { letter: "a", parent: "in" });
+    expect(w.placed).toEqual([{ page: "pa", parent: "book" }]);
+    expect(w.res.get("a")!.body).toMatchObject({ filedTo: "票据册", filedBy: "rule" });
+    expect(w.written[0]).toMatchObject({ root: "a", reply: { pages: [], response: { received: true } }, route: { post: "m1" } });
+    expect(w.res.get("a")!.body.receiptAt).toBeGreaterThan(0);
+    // "Let me say it": nothing by itself; the letter's button says it, once.
+    const w2 = world([["in", k("inbox"), "收文簿", null, { receipt: "ask" }], ["a", k("letter"), "出库单", "in"]], info, {}, boxes);
+    await registry(plugin).events["letter.received"](w2.ctx(null), { letter: "a", parent: "in" });
+    expect(w2.written).toEqual([]);
+    const r = await registry(plugin).actions.receipt(w2.ctx("a"), {});
+    expect(r.output.text).toBe(ZH["receipt.sent"].replace("{name}", "和商店"));
+    expect((await registry(plugin).actions.receipt(w2.ctx("a"), {})).failed.message).toBe(ZH["receipt.already"]);
+  });
+  it("the sender sees it arrived", async () => {
+    const info = { s: { dir: "out", to: [{ fingerprint: "F", name: "客户" }], replies: [{ from: { name: "客户", fingerprint: "F" }, at: NOW, pages: [], response: { received: true } }] } };
+    const w = world([["s", k("sent"), "出库单", null, { subject: "出库单", sentAt: NOW }]], info);
+    const v = await registry(plugin).pages.sent.render(w.ctx("s"));
+    expect(v.view.find((n: any) => n.id === "answers").rows[0][1]).toMatch(/已收到/);
+  });
+});
+
 describe("through a mailbox (stage 6 §6.3)", () => {
   const boxes = [{ id: "m1", name: "和王老师" }, { id: "m2", name: "和科室" }];
   // A fresh body each time: sending marks it sent.
@@ -232,7 +338,7 @@ describe("the registers", () => {
     checkView(v.view);
     expect(v.view[0].text).toBe(ZH["inbox.count"].replace("{n}", "2").replace("{todo}", "1"));
     const rows = v.view[1].rows;
-    expect(rows.map((r: string[]) => r[4])).toEqual([ZH["state.overdue"], ZH["state.replied"]]);
+    expect(rows.map((r: string[]) => r[7])).toEqual([ZH["state.overdue"], ZH["state.replied"]]);
   });
   it("sent: subject, recipients, answered", async () => {
     const info = { s: { dir: "out", to: [{ fingerprint: "A" }, { fingerprint: "B" }], replies: [{}] } };

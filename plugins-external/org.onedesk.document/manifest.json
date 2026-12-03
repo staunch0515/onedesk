@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.document",
-  "version": "0.1.1",
-  "upgradesFrom": ">=0.1.0, <0.1.1",
+  "version": "0.2.0",
+  "upgradesFrom": ">=0.1.0, <0.2.0",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -12,6 +12,9 @@
   "requires": {
     "resources": true
   },
+  "uses": [
+    "onedesk.compose/1"
+  ],
   "implements": {
     "onedesk.book/1": {
       "actions": [
@@ -29,7 +32,8 @@
       "actions": [
         "tasks",
         "todo",
-        "reply"
+        "reply",
+        "keep"
       ],
       "kind": "document"
     }
@@ -41,7 +45,8 @@
       "conventions",
       "tasks",
       "todo",
-      "reply"
+      "reply",
+      "keep"
     ]
   },
   "contributes": {
@@ -179,6 +184,13 @@
             "icon": "stamp"
           },
           {
+            "id": "send",
+            "role": "run",
+            "action": "send",
+            "label": "action.send",
+            "icon": "send"
+          },
+          {
             "id": "revise",
             "role": "event",
             "label": "action.revise",
@@ -200,6 +212,14 @@
               "Mod",
               "S"
             ]
+          }
+        ],
+        "resultTabs": [
+          {
+            "id": "out",
+            "type": "output",
+            "label": "tab.out",
+            "icon": "file-text"
           }
         ]
       },
@@ -260,6 +280,20 @@
         "id": "reply",
         "label": "action.letter.reply",
         "output": "none"
+      },
+      {
+        "id": "keep",
+        "label": "action.letter.keep",
+        "output": "none"
+      },
+      {
+        "id": "send",
+        "label": "action.send",
+        "icon": "send",
+        "kinds": [
+          "document"
+        ],
+        "output": "link"
       }
     ],
     "events": [

@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.inbox",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "upgradesFrom": ">=0.1.0, <0.1.1",
   "apiVersion": "2",
   "name": "plugin.name",
@@ -16,6 +16,18 @@
   "uses": [
     "onedesk.letter/1"
   ],
+  "implements": {
+    "onedesk.compose/1": {
+      "actions": [
+        "compose"
+      ]
+    }
+  },
+  "exports": {
+    "actions": [
+      "compose"
+    ]
+  },
   "contributes": {
     "kinds": [
       {
@@ -25,7 +37,10 @@
         "tree": "resources",
         "page": "inbox",
         "newName": "kind.inbox.new",
-        "defaults": {},
+        "defaults": {
+          "receipt": "auto",
+          "rules": []
+        },
         "draggable": true,
         "accepts": [
           "letter"
@@ -70,7 +85,8 @@
           "comment": "",
           "due": "",
           "to": [],
-          "pages": []
+          "pages": [],
+          "receipt": true
         },
         "draggable": true,
         "accepts": []
@@ -115,7 +131,7 @@
         "actions": [
           {
             "id": "send",
-            "role": "run",
+            "role": "save-run",
             "action": "send",
             "label": "action.send",
             "icon": "send"
@@ -147,10 +163,24 @@
         "actions": [
           {
             "id": "reply",
-            "role": "run",
+            "role": "save-run",
             "action": "reply",
             "label": "action.reply",
             "icon": "reply"
+          },
+          {
+            "id": "file",
+            "role": "save-run",
+            "action": "file",
+            "label": "action.file",
+            "icon": "folder-input"
+          },
+          {
+            "id": "receipt",
+            "role": "run",
+            "action": "receipt",
+            "label": "action.receipt",
+            "icon": "mail-check"
           },
           {
             "id": "save",
@@ -182,8 +212,7 @@
         "kinds": [
           "sent"
         ],
-        "output": "text",
-        "saveFirst": true
+        "output": "text"
       },
       {
         "id": "reply",
@@ -192,9 +221,34 @@
         "kinds": [
           "letter"
         ],
-        "output": "text",
-        "saveFirst": true
+        "output": "text"
+      },
+      {
+        "id": "file",
+        "label": "action.file",
+        "icon": "folder-input",
+        "kinds": [
+          "letter"
+        ],
+        "output": "text"
+      },
+      {
+        "id": "receipt",
+        "label": "action.receipt",
+        "icon": "mail-check",
+        "kinds": [
+          "letter"
+        ],
+        "output": "text"
+      },
+      {
+        "id": "compose",
+        "label": "action.compose",
+        "output": "none"
       }
+    ],
+    "events": [
+      "letter.received"
     ],
     "menus": {
       "new": [

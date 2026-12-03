@@ -6,6 +6,7 @@
 import { renderInbox, renderOutbox } from "./registers.js";
 import { renderSent, sendAction } from "./sent.js";
 import { renderLetter, replyAction } from "./letter.js";
+import { composeAction, fileAction, onReceived, receiptAction } from "./keep.js";
 
 export default {
   activate(host) {
@@ -15,5 +16,10 @@ export default {
     host.pages.handle("letter", { render: renderLetter });
     host.actions.handle("send", sendAction);
     host.actions.handle("reply", replyAction);
+    // Stage 6 §7: filing a slip, saying it arrived, a letter made from a page (`onedesk.compose/1`), the rules.
+    host.actions.handle("file", fileAction);
+    host.actions.handle("receipt", receiptAction);
+    host.actions.handle("compose", composeAction);
+    host.events.on("letter.received", onReceived);
   },
 };

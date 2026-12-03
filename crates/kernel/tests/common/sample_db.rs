@@ -299,6 +299,11 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         )
         .unwrap();
     }
+    if k >= 36 {
+        // 0036 (stage 6 §7): the letter asks to be told it arrived and keeps its page, with what it is.
+        let extra = json!({ "receipt": true, "kept": [{ "page": "p1", "facts": { "issuer": "某某商店", "number": "CK-202612-003" }, "text": "# 出库单" }], "stamps": [] });
+        conn.execute("UPDATE letters SET extra_json = ?1 WHERE extra_json IS NULL", [extra.to_string()]).unwrap();
+    }
     if k >= 35 && !rows_in(&conn, "post_sent") {
         // 0035 (stage 6 §6.7): a letter through a mailbox written and not taken yet; one taken from this person's slot.
         conn.execute(
