@@ -435,9 +435,10 @@ function LetterDialog({ letter, path, busy, run, close }: { letter: LetterInfo |
               <Text size="xs" tone="muted" mono>{letter.from.fingerprint}</Text>
             </Pane>
           ) : null}
-          <Text size="sm" tone="muted">{t("letter.sentAt", { at: dateTime(letter.sentAt) })}</Text>
+          {/* Sealed and not for this device (D571): nothing of it is known. */}
+          {letter.sentAt > 0 && <Text size="sm" tone="muted">{t("letter.sentAt", { at: dateTime(letter.sentAt) })}</Text>}
           {letter.comment && <Text as="p">{letter.comment}</Text>}
-          {!reply && <Text size="sm">{t("letter.what", { pages: letter.pages, tasks: letter.tasks })}</Text>}
+          {!reply && letter.sentAt > 0 && <Text size="sm">{t("letter.what", { pages: letter.pages, tasks: letter.tasks })}</Text>}
           {!reply && letter.due && <Text size="sm">{t("letter.due", { due: letter.due })}</Text>}
           {!reply && places.length > 1 && (
             <FormField label={t("letter.place")}>
@@ -445,7 +446,7 @@ function LetterDialog({ letter, path, busy, run, close }: { letter: LetterInfo |
             </FormField>
           )}
           {!reply && places.length === 1 && <Text size="sm" tone="muted">{t("letter.goesTo", { name: places[0]!.name })}</Text>}
-          <Text size="xs" tone="muted">{t("letter.plain")}</Text>
+          <Text size="xs" tone="muted">{t(letter.sealed ? "letter.sealed" : "letter.plain")}</Text>
         </Pane>
       )}
     </Dialog>

@@ -160,13 +160,21 @@ async fn a_letter_goes_to_its_recipient_and_the_reply_comes_back_to_it() {
     make(&c3.c, "box", None, "Inbox", json!({})).await;
     assert_eq!(c3.c.ok("letter.inspect", json!({ "path": path })).await["refused"], "notForYou");
     assert_eq!(a.c.ok("letter.inspect", json!({ "path": path })).await["refused"], "ownPackage");
-    // Changed on the way.
+    // Sealed (stage 6 §6.2): nothing of what it says can be read in the file; a stranger sees only that.
     let mut bytes = std::fs::read(&path).unwrap();
-    let at = String::from_utf8_lossy(&bytes).find("by Friday").unwrap();
-    bytes[at] = b'B';
-    let bad = c3.out.join("bad.odletter");
+    for word in ["by Friday", "Homework", "2+2", "Quiz"] {
+        assert!(!String::from_utf8_lossy(&bytes).contains(word), "{word} in the file");
+    }
+    let i = c3.c.ok("letter.inspect", json!({ "path": path })).await;
+    assert_eq!((i["sealed"].clone(), i["subject"].as_str(), i["from"].clone()), (json!(true), Some(""), Value::Null), "{i}");
+    let e = c3.c.call("letter.receive", json!({ "path": path })).await.unwrap_err();
+    assert_eq!(e.params.get("reason").map(String::as_str), Some("notForYou"));
+    // Changed on the way: not taken.
+    let at = bytes.len() * 3 / 4;
+    bytes[at] ^= 1;
+    let bad = b.out.join("bad.odletter");
     std::fs::write(&bad, &bytes).unwrap();
-    let r = c3.c.call("letter.inspect", json!({ "path": bad.display().to_string() })).await;
+    let r = b.c.call("letter.inspect", json!({ "path": bad.display().to_string() })).await;
     assert!(r.is_err() || r.as_ref().unwrap()["refused"] != Value::Null, "{r:?}");
 
     // The reply: what was done for each page, and the response; only back to the letter sent.
@@ -175,7 +183,8 @@ async fn a_letter_goes_to_its_recipient_and_the_reply_comes_back_to_it() {
     assert!(w["ok"]["path"].is_string(), "{w}");
     let i = a.c.ok("letter.inspect", json!({ "path": rpath })).await;
     assert_eq!((i["kind"].as_str(), i["inReplyTo"].as_str(), i["from"]["name"].as_str(), i["refused"].clone()), (Some("reply"), Some("Homework 1"), Some("Student"), Value::Null));
-    assert_eq!(c3.c.ok("letter.inspect", json!({ "path": rpath })).await["refused"], "noLetter");
+    assert_eq!(i["sealed"], true, "a reply is sealed too");
+    assert_eq!(c3.c.ok("letter.inspect", json!({ "path": rpath })).await["refused"], "notForYou");
     a.c.ok("letter.receive", json!({ "path": rpath })).await;
     let info = a.c.probe("test.mail", "letters.info", json!([sent])).await["ok"].clone();
     assert_eq!(info["replies"].as_array().unwrap().len(), 1);
@@ -260,8 +269,10 @@ async fn a_letter_of_format_1_is_received_and_answered_in_format_2() {
     let page = make(&a.c, "page", None, "Quiz", json!({ "text": "2+2" })).await;
     let sent = make(&a.c, "sent", None, "Homework", json!({})).await;
     let path = a.out.join("hw.odletter").display().to_string();
-    let w = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "to": [to_b], "subject": "Homework", "rootKind": "letter", "path": path }])).await;
+    // To anyone: format 1 letters were never sealed.
+    let w = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "to": [], "subject": "Homework", "rootKind": "letter", "path": path }])).await;
     assert!(w["ok"]["letter"].is_string(), "{w}");
+    let _ = to_b;
     let format = |p: &str| onedesk_formats::package::read(&std::fs::read(p).unwrap()).unwrap().format;
     assert_eq!(format(&path), 2);
     let old = a.out.join("hw-v1.odletter").display().to_string();
@@ -275,11 +286,51 @@ async fn a_letter_of_format_1_is_received_and_answered_in_format_2() {
     let unsigned = a.out.join("hw-v1-unsigned.odletter").display().to_string();
     std::fs::write(&unsigned, as_format_1(&std::fs::read(&path).unwrap(), None)).unwrap();
     assert_eq!(b.c.ok("letter.inspect", json!({ "path": unsigned })).await["refused"], "badSignature");
+    // A format 1 signature carries no card: the reply is sealed only once A's card is here.
     let rpath = b.out.join("reply.odletter").display().to_string();
+    let e = b.c.probe("test.mail", "letters.write", json!([letter, { "reply": { "pages": [], "response": { "agree": true } }, "path": rpath }])).await;
+    assert_eq!((reason(&e).as_str(), e["params"]["name"].as_str()), ("noCard", Some("Teacher")), "{e}");
+    know(&b, &a).await;
     let w = b.c.probe("test.mail", "letters.write", json!([letter, { "reply": { "pages": [], "response": { "agree": true } }, "path": rpath }])).await;
     assert!(w["ok"]["path"].is_string(), "{w}");
-    assert_eq!(format(&rpath), 2);
+    assert!(onedesk_formats::envelope::header(&std::fs::read(&rpath).unwrap()).is_ok(), "sealed");
     a.c.ok("letter.receive", json!({ "path": rpath })).await;
     let info = a.c.probe("test.mail", "letters.info", json!([sent])).await["ok"].clone();
     assert_eq!(info["replies"][0]["response"]["agree"], true);
+}
+
+/// Stage 6 §6.2: no card, no letter; the card a letter carries is kept, so the answer can be sealed; the sender's own
+/// devices can read what it sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_letter_is_sealed_only_for_people_whose_card_is_here() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    let a = side(&root, "Teacher").await;
+    let b = side(&root, "Student").await;
+    let page = make(&a.c, "page", None, "Quiz", json!({ "text": "2+2" })).await;
+    let sent = make(&a.c, "sent", None, "Homework", json!({})).await;
+    let path = a.out.join("hw.odletter").display().to_string();
+    // A fingerprint with no card here: refused, saying whose card is needed.
+    let stranger = "aaaa bbbb cccc dddd eeee ffff 0000 1111";
+    let e = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "to": [stranger], "subject": "Homework", "path": path }])).await;
+    assert_eq!((reason(&e).as_str(), e["params"]["name"].as_str()), ("noCard", Some(stranger)), "{e}");
+    assert!(!std::path::Path::new(&path).exists(), "nothing written");
+    // With the card: sealed; the contact says it can be.
+    let to_b = know(&a, &b).await;
+    let contacts = a.c.probe("test.mail", "letters.contacts", json!([])).await["ok"].clone();
+    assert_eq!(contacts[0]["canEncrypt"], true, "{contacts}");
+    a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "to": [to_b], "subject": "Homework", "path": path }])).await;
+    assert!(onedesk_formats::envelope::header(&std::fs::read(&path).unwrap()).is_ok());
+    // The sender opens its own (another of its computers would too).
+    assert_eq!(a.c.ok("letter.inspect", json!({ "path": path })).await["refused"], "ownPackage");
+    // B keeps A's card from the letter: A can be answered, sealed, without exchanging cards first.
+    make(&b.c, "box", None, "Inbox", json!({})).await;
+    let letter = b.c.ok("letter.receive", json!({ "path": path })).await["resource"].as_str().unwrap().to_string();
+    let contacts = b.c.probe("test.mail", "letters.contacts", json!([])).await["ok"].clone();
+    assert_eq!((contacts[0]["name"].as_str(), contacts[0]["canEncrypt"].clone()), (Some("Teacher"), json!(true)), "{contacts}");
+    let rpath = b.out.join("reply.odletter").display().to_string();
+    let w = b.c.probe("test.mail", "letters.write", json!([letter, { "reply": { "pages": [], "response": { "agree": true } }, "path": rpath }])).await;
+    assert!(w["ok"]["path"].is_string(), "{w}");
+    a.c.ok("letter.receive", json!({ "path": rpath })).await;
+    let _ = (&a.env, &b.env);
 }

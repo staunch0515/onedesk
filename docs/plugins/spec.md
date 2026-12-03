@@ -591,9 +591,9 @@ export default {
 插件拿到的资源还带 `externalKey` 和 `missing`。
 
 **`host.letters`**（D487 §35，K19；要 `requires.resources`）：
-- `write(root, { pages, to, subject, comment, due, tasks, rootKind, path })` → `{ path, letter }`：把自己类型的 `root` 和附上的 `pages`（各带它下面的子树）写成签了名的来件（`.odletter`）到授权的文件夹（要 `requires.files`），收件人 `to` 是联系人的编号或指纹（空 = 谁都可以收）；`root` 若是收到的来件，则 `{ reply: { pages: [{ page, task, data, summary }], response }, path }` 写回件。只在用户的操作里；工作区没有身份时 `invalid/noIdentity`。
+- `write(root, { pages, to, subject, comment, due, tasks, rootKind, path })` → `{ path, letter }`：把自己类型的 `root` 和附上的 `pages`（各带它下面的子树）写成签了名的来件（`.odletter`）到授权的文件夹（要 `requires.files`），收件人 `to` 是联系人的编号或指纹（空 = 谁都可以收）；`root` 若是收到的来件，则 `{ reply: { pages: [{ page, task, data, summary }], response }, path }` 写回件。只在用户的操作里；工作区没有身份时 `invalid/noIdentity`。写明收件人的来件和所有回件加密给对方和自己的设备（阶段 6，D571）；这里没有对方的身份卡时 `invalid/noCard`（`params.name` 是谁）。
 - `info(id)` → 一份来件或发件（按它的资源或它下面的任何资源找）：方向、对方（签名者）、收件人、事由、附言、期限、要做的事、页的对照；发件还有收到的回件。
-- `contacts()` → 通讯录：`[{ id, name, fingerprint, checked }]`。
+- `contacts()` → 通讯录：`[{ id, name, fingerprint, checked, canEncrypt }]`；`canEncrypt`：这里有他的身份卡，能给他寄加密的来件（D571）。
 - 类型的清单字段 `letters: true`：这种资源收信（收下的来件放在它下面）。
 - 事件：`letter.received` `{ letter, parent }`（给收信那种类型的插件）、`letter.replied` `{ letter, from, response }`（给发件那种类型的插件）、`letter.reply` `{ letter, page, task, data, summary, from }`（给那一页的插件：回件里交回给它的东西）。
 - 接口 `onedesk.letter/1`（`org.onedesk.inbox` 用，各角色实现）：`tasks` → `{ tasks: [{ task, label }] }`、`todo`（输入 `{ task }`）→ `{ state: "todo" | "done", summary }`、`reply`（输入 `{ task }`）→ `{ data, summary }`。参考 `org.onedesk.exercise` 的 `letters.js`、`org.onedesk.document` 的 `signoff.js`。

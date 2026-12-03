@@ -43,6 +43,7 @@
   "sent.cannotAsk": "有一页不能要人做什么。",
   "sent.pickFolder": "先给收发文授权一个文件夹。",
   "sent.noIdentity": "先建立你的身份（设置 → 我的身份）：来件要签名。",
+  "sent.noCard": "要有{name}的身份卡才能寄：来件只加密给收件的人。请{name}先给你寄一份来件，或者把身份卡发给你（设置 → 我的身份 → 导出身份卡），导入到通讯录。",
   "sent.wrote": "已写好：{path}\n把这个文件交给收件人。",
   "sent.done": "已寄出",
   "stamp.sent": "已寄出",

@@ -126,6 +126,17 @@ describe("a letter to send", () => {
     expect(await run({ subject: "a", pages: [{ page: "nobody" }] })).toBe(ZH["sent.cannotAsk"]);
   });
 
+  it("without the recipient's card it says whose card is needed (D571: letters are sealed)", async () => {
+    const { actions } = registry(plugin);
+    const w = world([["s", k("sent"), "x", null, { subject: "a", to: [{ who: "c1" }], pages: [{ page: "p1" }] }]], {}, roles);
+    w.ctx("s").host.letters.write = async () => {
+      throw Object.assign(new Error("invalid"), { code: "invalid", params: { reason: "noCard", name: "王老师" } });
+    };
+    const r = await actions.send(w.ctx("s"), {});
+    expect(r.failed.message).toBe(ZH["sent.noCard"].split("{name}").join("王老师"));
+    expect(w.res.get("s")!.body.sentAt).toBeUndefined();
+  });
+
   it("once sent: who answered, when, what came back", async () => {
     const info = {
       s: {

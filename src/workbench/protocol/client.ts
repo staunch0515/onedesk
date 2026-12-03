@@ -81,6 +81,8 @@ export interface LetterInfo {
   /** A reply: the subject of the letter it answers. */
   inReplyTo?: string | null;
   refused?: string | null;
+  /** Stage 6 (D571): the file was encrypted (only its recipients can open it). Not for this device: nothing else is said. */
+  sealed?: boolean;
   places: Array<{ id: string; name: string }>;
 }
 

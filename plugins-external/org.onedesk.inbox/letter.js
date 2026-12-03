@@ -64,7 +64,13 @@ export async function replyAction(ctx) {
   const folder = await folderOf(ctx);
   if (!folder) return failed(ctx, "sent.pickFolder");
   const path = await freePath(ctx, folder, `${safeName(info.subject)}-${say(ctx, "letter.replyName")}`, ".odletter");
-  const w = await ctx.host.letters.write(res.id, { reply: { pages, response }, path });
+  let w;
+  try {
+    w = await ctx.host.letters.write(res.id, { reply: { pages, response }, path });
+  } catch (e) {
+    if (e && e.params && e.params.reason === "noCard") return failed(ctx, "sent.noCard", { name: e.params.name || "" });
+    throw e;
+  }
   await ctx.host.resources.update(res.id, { "body.repliedAt": Date.now() });
   const lines = [say(ctx, "letter.wrote", { path: w.path })];
   if (missing.length) lines.push(say(ctx, "letter.notDone", { what: missing.join("、") }));

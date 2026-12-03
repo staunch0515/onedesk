@@ -10,6 +10,10 @@
 //! - `host.letters.info(id)`: a letter (by its resource or any resource in it) as this workspace knows it.
 //! - `host.letters.contacts()`: the contacts one may write to (name, fingerprint, checked).
 //! - `letter.inspect` / `letter.receive` (the user's).
+//!
+//! Stage 6 §6.2 (共-13, D571): a letter with recipients, and every reply, is sealed whole into an envelope (spec §12.11)
+//! for each live device of each recipient and of the sender; a letter to anyone is only signed. Reading opens the
+//! envelope with this device's receiving key first. The card a signature carries is merged into the contacts.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,6 +24,7 @@ use serde_json::{json, Value};
 use crate::kernel::Inner;
 use crate::manifest::Plugin;
 use crate::packages::{write_package, PackRow, PackageFile, ReadPackage, ORIGIN_COPY};
+use onedesk_formats::envelope::{self, Recipient};
 use onedesk_formats::Signing;
 use crate::pipeline::{Actor, Command, Outcome, Tx};
 use crate::sandbox::CallInfo;
@@ -225,7 +230,10 @@ impl Inner {
                 let rows = self.read(|c| store::of_kind(c, store::KIND_CONTACT))?;
                 Ok(Value::Array(
                     rows.into_iter()
-                        .map(|r| json!({ "id": r.id, "name": r.name, "fingerprint": r.body.get("fingerprint"), "checked": r.body.get("checked").and_then(Value::as_bool).unwrap_or(false) }))
+                        .map(|r| {
+                            let can = crate::identity::stored_person(&r).is_some_and(|p| !live_devices(&p).is_empty());
+                            json!({ "id": r.id, "name": r.name, "fingerprint": r.body.get("fingerprint"), "checked": r.body.get("checked").and_then(Value::as_bool).unwrap_or(false), "canEncrypt": can })
+                        })
                         .collect(),
                 ))
             }
@@ -244,13 +252,28 @@ impl Inner {
                 if crate::manifest::Registry::split(&row.kind).map(|(p, _)| p) != Some(plugin.id.as_str()) {
                     return Err(denied("foreignKind"));
                 }
-                let (pkg, blobs) = match self.read(|c| letter_by_resource(c, &root))?.filter(|l| l.dir == "in") {
-                    Some(letter) => self.reply_package(&letter, &o)?,
-                    None => self.letter_package(plugin, &row, &o).await?,
+                // Who it is sealed for (stage 6 §6.2): a reply, the letter's sender; a letter, its recipients (none: anyone).
+                let (pkg, blobs, sealed_for) = match self.read(|c| letter_by_resource(c, &root))?.filter(|l| l.dir == "in") {
+                    Some(letter) => {
+                        let (p, b) = self.reply_package(&letter, &o)?;
+                        let fp = letter.peer_key.as_deref().and_then(crate::identity::fingerprint).ok_or_else(|| no_card(&letter.peer_name))?;
+                        (p, b, vec![(fp, letter.peer_name.clone())])
+                    }
+                    None => {
+                        let (p, b) = self.letter_package(plugin, &row, &o).await?;
+                        let to = p.letter.as_ref().map(|m| m.to.clone()).unwrap_or_default();
+                        let named = to.into_iter().map(|fp| { let n = self.contact_name(&fp).unwrap_or_else(|| fp.clone()); (fp, n) }).collect();
+                        (p, b, named)
+                    }
                 };
+                let recipients = self.letter_recipients(&sealed_for)?;
                 // Signed by this workspace's identity (stage 1: `signature.json`, over the bytes as they are).
                 let who = self.sealer(None, "letters")?;
-                let data = write_package(&pkg, &blobs, Some(&who))?;
+                let mut data = write_package(&pkg, &blobs, Some(&who))?;
+                if !recipients.is_empty() {
+                    let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, box_key: k }).collect();
+                    data = envelope::seal(&r, &data).map_err(format_error)?;
+                }
                 let (grants, rawp) = self.files_scope_pub(plugin, &raw)?;
                 let path = tokio::task::spawn_blocking(move || -> KResult<String> {
                     use std::io::Write;
@@ -287,6 +310,26 @@ impl Inner {
             }
             _ => Err(err_p(ErrorCode::UnknownMethod, &[("method", &format!("letters.{op}"))])),
         }
+    }
+
+    /// The devices a letter or reply for `people` (root fingerprint, name) is sealed to: each live device of each of
+    /// them and of the sender. None for nobody (a letter to anyone). Someone whose card is not here: `noCard`.
+    fn letter_recipients(&self, people: &[(String, String)]) -> KResult<Vec<(String, String, String)>> {
+        if people.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut out = Vec::new();
+        for (fp, name) in people {
+            let devices = self.known_person(fp).map(|p| live_devices(&p)).unwrap_or_default();
+            if devices.is_empty() {
+                return Err(no_card(name));
+            }
+            out.extend(devices);
+        }
+        out.extend(self.person().map(|p| live_devices(&p)).unwrap_or_default());
+        let mut seen = HashSet::new();
+        out.retain(|(d, _, _)| seen.insert(d.clone()));
+        Ok(out)
     }
 
     /// A letter: its root (as the plugin's `rootKind`, if given) and each attached page with what is below it; withheld
@@ -464,16 +507,39 @@ impl Inner {
 
     pub(crate) async fn handle_letters(&self, m: &str, params: Value) -> KResult<Value> {
         let path = params.get("path").and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string();
-        let mut read = tokio::task::spawn_blocking(move || crate::packages::read_package_path(&path)).await.map_err(internal)??;
+        let bytes = tokio::task::spawn_blocking(move || read_letter_file(&path)).await.map_err(internal)??;
+        // Sealed (stage 6 §6.2): opened with this device's receiving key; not for it, or changed: `notForYou`.
+        let sealed = match envelope::header(&bytes) {
+            Ok(_) => true,
+            Err(e) if matches!(e.reason, onedesk_formats::Reason::TooNew { .. }) => return Err(format_error(e)),
+            Err(_) => false,
+        };
+        let bytes = if sealed {
+            let opened = self.person_store().and_then(|s| s.device_box().ok()).and_then(|b| envelope::open(&bytes, &b).ok());
+            match opened {
+                Some(b) => b,
+                None if m == method5::LETTER_INSPECT => {
+                    return Ok(json!({ "kind": "letter", "subject": "", "comment": "", "due": null, "tasks": 0, "pages": 0, "from": null, "fromName": "",
+                                      "sentAt": 0, "inReplyTo": null, "refused": "notForYou", "sealed": true, "places": [] }));
+                }
+                None => return Err(invalid("notForYou")),
+            }
+        } else {
+            bytes
+        };
+        let mut read = tokio::task::spawn_blocking(move || crate::packages::read_package(&bytes)).await.map_err(internal)??;
         read.signing = self.recheck(&read.signing);
         // A signature in a newer way: "update OneDesk first" (stage 1 §3.8).
         if let Signing::Invalid { why: onedesk_formats::Reason::TooNew { .. } } = &read.signing {
             return Err(crate::packages::signing_error(&read.signing).unwrap_or_else(|| invalid("badSignature")));
         }
         let check = self.letter_check(&read)?;
+        let read_signing = read.signing.clone();
         let ReadPackage { pkg, blobs, .. } = read;
         if m == method5::LETTER_INSPECT {
-            return Ok(check.info);
+            let mut info = check.info;
+            info["sealed"] = json!(sealed);
+            return Ok(info);
         }
         if let Some(why) = check.refused {
             return Err(err_p(ErrorCode::Invalid, &[("reason", &why)]));
@@ -481,7 +547,9 @@ impl Inner {
         let key = pkg.publisher_key.clone().unwrap_or_default();
         let meta = pkg.letter.clone().unwrap_or_default();
         if pkg.variant == "reply" {
-            return self.take_reply(&pkg, &meta, &key).await;
+            let out = self.take_reply(&pkg, &meta, &key).await?;
+            self.learn_from(&read_signing).await;
+            return Ok(out);
         }
         let parent = match params.get("parent").and_then(Value::as_str) {
             Some(p) => p.to_string(),
@@ -511,7 +579,7 @@ impl Inner {
             self.secret_set(&crate::packages::sealed_secret(&s.resource, &s.field), &s.value, false).await?;
         }
         self.contact_put(&key, &pkg.publisher_name, "", "letter", None, None, None).await?;
-        self.learn_from(&read.signing).await;
+        self.learn_from(&read_signing).await;
         if let Some(r) = self.read(|c| store::get(c, &parent))? {
             if let Some((pid, _)) = crate::manifest::Registry::split(&r.kind) {
                 self.deliver(pid, EVENT_RECEIVED, json!({ "letter": root, "parent": parent }));
@@ -646,4 +714,27 @@ pub fn write_reply(c: &Connection, letter: &str, from_key: &str, from_name: &str
         params![letter, from_key, from_name, at, payload.to_string()],
     )?;
     Ok(())
+}
+
+/// The devices of a person that are not revoked: (device id, root, receiving key).
+fn live_devices(p: &onedesk_formats::card2::Person) -> Vec<(String, String, String)> {
+    p.devices
+        .values()
+        .filter(|(d, _)| p.revoked_at("device", &d.device).is_none())
+        .map(|(d, _)| (d.device.clone(), d.root.clone(), d.box_key.clone()))
+        .collect()
+}
+
+/// Cannot seal for someone whose card is not here (only their key): say who.
+fn no_card(name: &str) -> ProtocolError {
+    err_p(ErrorCode::Invalid, &[("reason", "noCard"), ("name", name)])
+}
+
+/// A letter file's bytes (sealed or not), as big as a package may be.
+fn read_letter_file(path: &str) -> KResult<Vec<u8>> {
+    let meta = std::fs::metadata(path).map_err(|_| not_found("file"))?;
+    if !meta.is_file() || meta.len() > crate::packages::MAX_PACKAGE_BYTES + 64 * 1024 {
+        return Err(invalid("badPackage"));
+    }
+    std::fs::read(path).map_err(|_| not_found("file"))
 }

@@ -6,7 +6,7 @@
  * reviewer reviews it (a stamped, signed review), replies; the sender's document lists the review.
  * Screenshots (not checked in): test-results/screenshots/letters-*.png.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -105,6 +105,9 @@ test("the teacher sends a test as homework; the student takes it, answers and re
   await expect(dialog).toContainText("Teacher Zhang (checked)", { timeout: 15_000 });
   await expect(dialog).toContainText("Please hand in by Friday.");
   await expect(dialog).toContainText("Due: 2099-12-01");
+  // Stage 6 (D571): sealed for the student (and the teacher's own devices); nothing of it readable in the file.
+  await expect(dialog).toContainText("only the people it is addressed to can open it");
+  expect(readFileSync(path.join(outA, "Homework 1.odletter")).includes("Please hand in by Friday")).toBe(false);
   await shot(page, "take");
   await dialog.getByRole("button", { name: "Take it" }).click();
   await expect(page.getByText(/What is asked of you/)).toBeVisible({ timeout: 15_000 });

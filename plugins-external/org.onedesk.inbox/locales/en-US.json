@@ -43,6 +43,7 @@
   "sent.cannotAsk": "Nothing can be asked of one of the pages.",
   "sent.pickFolder": "Grant a folder for letters first.",
   "sent.noIdentity": "Make your identity first (Settings → My identity): letters are signed.",
+  "sent.noCard": "You need {name}'s identity card to send this: letters are encrypted to the people they are for. Ask {name} to send you a letter or their card (Settings → My identity → Export card), then import it into Contacts.",
   "sent.wrote": "Written: {path}\nGive this file to the recipients.",
   "sent.done": "Letter sent",
   "stamp.sent": "Sent",

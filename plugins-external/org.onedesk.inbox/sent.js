@@ -106,6 +106,7 @@ export async function sendAction(ctx) {
     w = await ctx.host.letters.write(res.id, { pages: chosen.map((r) => r.page), to, subject: str(b.subject), comment: str(b.comment), due: str(b.due), tasks, rootKind: "letter", path });
   } catch (e) {
     if (e && e.params && e.params.reason === "noIdentity") return failed(ctx, "sent.noIdentity");
+    if (e && e.params && e.params.reason === "noCard") return failed(ctx, "sent.noCard", { name: e.params.name || "" });
     throw e;
   }
   await ctx.host.resources.update(res.id, { "body.sentAt": Date.now(), "body.file": w.path });
