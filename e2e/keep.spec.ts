@@ -211,13 +211,11 @@ test("a reversal sent too: the first slip is marked reversed; without the ledger
   await page.reload();
   await open(page, "Letters received");
   await expect(page.getByRole("row", { name: /Reversed by/ })).toHaveCount(1);
-  // Wide enough for every column of the register.
-  await page.setViewportSize({ width: 2000, height: 900 });
-  await page.getByRole("button", { name: "Hide info panel" }).first().click();
-  await expect(page.getByRole("cell", { name: /Reversed by/ })).toBeInViewport();
+  // The State column right after the subject, as wide as what it holds: whole at 1440 wide with both panels open.
+  const cell = page.getByRole("cell", { name: /Reversed by/ });
   await s6(page, "7-reversed");
-  await page.getByRole("button", { name: "Show info panel" }).first().click();
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(cell).toBeInViewport({ ratio: 1 });
+  expect(await cell.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 
   // The ledger plugin turned off here: the slip still says what it is, and the shop's stamp still checks.
   await rpc(page, b, "plugin.setEnabled", { plugin: L, enabled: false });

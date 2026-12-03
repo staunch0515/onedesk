@@ -2,11 +2,23 @@
 
 import { day, overdue, say, str, whoText } from "./common.js";
 import { inboxSettings, onlyKeep, reversals } from "./keep.js";
-import { registerForm, sourceShort, withFiled } from "./voucher.js";
+import { registerButtons, registerForm, registerIsOpen, sourceShort, withFiled } from "./voucher.js";
 
 async function kids(ctx, parent, kind) {
   return (await ctx.host.resources.list({ kind, parent })).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
 }
+
+/**
+ * A slip's number made short for the State column (its full number is in the other row's Number column):
+ * "CK-2026-0002" → "CK-…0002"; a number of one or two parts stays as it is.
+ */
+export function shortNumber(n) {
+  const parts = str(n).trim().split("-");
+  return parts.length > 2 ? `${parts[0]}-…${parts[parts.length - 1]}` : str(n).trim();
+}
+
+/** The register's columns, in this order: a row is built the same way. */
+const COLS = ["at", "from", "subject", "state", "issuer", "number", "amount", "due"];
 
 /**
  * 收文簿: received date, from whom, what about; for slips kept (stage 6 §7.3) the issuer, number and amount; by when;
@@ -14,7 +26,7 @@ async function kids(ctx, parent, kind) {
  */
 export async function renderInbox(ctx) {
   const res = ctx.resource || {};
-  if (!res.id) return { view: [{ type: "text", id: "new", text: say(ctx, "inbox.new"), tone: "muted" }] };
+  if (!res.id) return { view: [{ type: "text", id: "new", text: say(ctx, "inbox.new"), tone: "muted" }], actions: ["save"] };
   const letters = await kids(ctx, res.id, "letter");
   const found = [];
   for (const l of letters) {
@@ -38,27 +50,30 @@ export async function renderInbox(ctx) {
       const marks = slips.filter((x) => x.letter === l.id).map((x) => links[x.id] || {});
       const by = marks.find((m) => m.reversedBy);
       const rev = marks.find((m) => m.reverses);
-      state = by ? say(ctx, "state.reversedBy", { number: by.reversedBy }) : rev ? say(ctx, "state.reverses", { number: rev.reverses }) : say(ctx, "state.kept");
+      state = by ? say(ctx, "state.reversedBy", { number: shortNumber(by.reversedBy) }) : rev ? say(ctx, "state.reverses", { number: shortNumber(rev.reverses) }) : say(ctx, "state.kept");
     } else {
       state = replied ? say(ctx, "state.replied") : overdue(info.due, Date.now()) ? say(ctx, "state.overdue") : say(ctx, "state.todo");
       if (!replied) todo += 1;
     }
     const amount = f.amount ? (f.currency ? `${f.amount} ${f.currency}` : f.amount) : "";
-    rows.push([day(info.at), info.source ? sourceShort(ctx, info.source) : whoText(ctx, info.from), str(info.subject), str(f.issuer), str(f.number), amount, str(info.due), state]);
+    rows.push([day(info.at), info.source ? sourceShort(ctx, info.source) : whoText(ctx, info.from), str(info.subject), state, str(f.issuer), str(f.number), amount, str(info.due)]);
     targets.push(`resource:${l.id}`);
   }
-  const view = [{ type: "text", id: "hint", text: say(ctx, rows.length ? "inbox.count" : "inbox.empty", { n: rows.length, todo }), tone: "muted" }];
+  // The form “Register a voucher” only when asked for, above the list (§8.4).
+  const view = registerIsOpen(ctx) ? registerForm(ctx) : [];
+  view.push({ type: "text", id: "hint", text: say(ctx, rows.length ? "inbox.count" : "inbox.empty", { n: rows.length, todo }), tone: "muted" });
+  // The state next to what it is about (it must show on a narrow window); a column empty in every row is left out.
+  const cols = COLS.map((_, i) => i).filter((i) => i < 4 || rows.some((r) => r[i]));
   if (rows.length)
     view.push({
       type: "table",
       id: "letters",
-      columns: ["at", "from", "subject", "issuer", "number", "amount", "due", "state"].map((k) => ({ key: k, label: say(ctx, `col.${k}`) })),
-      rows,
+      columns: cols.map((i) => ({ key: COLS[i], label: say(ctx, `col.${COLS[i]}`) })),
+      rows: rows.map((r) => cols.map((i) => r[i])),
       rowTargets: targets,
     });
-  view.push(...registerForm(ctx));
   view.push(inboxSettings(ctx));
-  return { view };
+  return { view, actions: registerButtons(ctx) };
 }
 
 /** 发文簿: sent date, what about, how many asked, how many answered. */
@@ -81,6 +96,8 @@ export async function renderOutbox(ctx) {
     targets.push(`resource:${s.id}`);
   }
   const view = [];
+  // The state next to what it is about (it must show on a narrow window); a column empty in every row is left out.
+  const cols = COLS.map((_, i) => i).filter((i) => i < 4 || rows.some((r) => r[i]));
   if (rows.length)
     view.push({
       type: "table",

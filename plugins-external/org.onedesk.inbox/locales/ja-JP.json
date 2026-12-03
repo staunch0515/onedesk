@@ -149,5 +149,7 @@
   "action.register": "登録",
   "action.letter.tasks": "すること",
   "action.letter.todo": "済んだか",
-  "action.letter.keep": "何か"
+  "action.letter.keep": "何か",
+  "action.registerOpen": "伝票を登録…",
+  "action.cancel": "キャンセル"
 }

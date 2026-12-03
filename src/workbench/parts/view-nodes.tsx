@@ -4,6 +4,7 @@ import { useI18n } from "../i18n";
 import type { OutputCell, RefInfo, ViewNode } from "../protocol";
 import { RefMarkdown, useTabEnv } from "./embeds";
 import { BlobImage } from "./blobs";
+import { columnWidths } from "./column-widths";
 import { SequenceNodeView } from "./sequence";
 import { useQuery, useUi, useWorkbench } from "../state/context";
 import { textLines } from "./terminal-lines";
@@ -105,7 +106,11 @@ export function ViewNodes({
             );
           }
           case "table": {
-            const columns: Array<DataGridColumn<Indexed>> = node.columns.map((c, i) => ({ key: c.key, header: c.label, numeric: c.numeric, value: (row) => row.cells[i], width: i === 0 ? 320 : 144 }));
+            const widths = columnWidths(
+              node.columns.map((c) => c.label),
+              node.rows as OutputCell[][],
+            );
+            const columns: Array<DataGridColumn<Indexed>> = node.columns.map((c, i) => ({ key: c.key, header: c.label, numeric: c.numeric, value: (row) => row.cells[i], width: widths[i] }));
             const rowActions = onRowAction ? (node.rowActions ?? []) : [];
             if (rowActions.length > 0) {
               columns.push({

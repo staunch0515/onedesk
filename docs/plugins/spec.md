@@ -382,7 +382,7 @@ export default {
 
 ### 5.3 页面处理函数 `host.pages.handle(id, { render, onEvent?, save? })`
 
-- `render(ctx)` → `{ view, values?, basis?, title?, icon?, breadcrumb?, readOnly?, actions? }`（只能有这些键，`RENDER_KEYS`）。`actions`（D565，只对树节点页）：这个节点显示页面动作里的哪几个（编号），不写就全显示；一个树页面画几种节点时用。`view` 是视图节点数组（§6）；`breadcrumb` 每项 `{ label, key? }`。
+- `render(ctx)` → `{ view, values?, basis?, title?, icon?, breadcrumb?, readOnly?, actions? }`（只能有这些键，`RENDER_KEYS`）。`actions`（D565；D576 起所有页面都可以）：这一页此刻显示页面动作里的哪几个（清单里页面按钮的 `id`），不写就全显示；只能从清单里已声明的按钮里挑，写了清单里没有的 `id` 也不会多出按钮。一个树页面画几种节点时用；资源页按自己的状态换按钮时也用它，例如收文簿平时只有“登记一张单据…”（`role: "event"`），点了以后展开登记表，工具栏换成“登记”（`save-run`）和“取消”——同一时刻不摆两个作用重叠的按钮（§0.5）。按钮随视图状态变，页面要写 `recompute: true`，视图状态一变外壳就重新 `render`。`view` 是视图节点数组（§6）；`breadcrumb` 每项 `{ label, key? }`。
 - `onEvent(ctx, event)` → `{ changes?, params?, message? }` 或 `undefined`。`changes`：bind 路径 → 新值，外壳写进草稿（仍未保存；只接受本页显示的、非受保护的字段）；`params`：新的页面参数（每个值是字符串）；`message`：提示（`Label`，可直接给 `ctx.t(...)`）。
 - `save(ctx, changes, basis)`：只有**不编辑资源**的页面（`node:`、`page:` 目标）才会被调用，返回 `{ basis? }`。资源页的保存由内核做：表单字段 `bind: "body.x"` 经写入管线（权限 → 事务 → 修订 → 审计 → 事件）写进资源 body。
 
@@ -536,7 +536,7 @@ export default {
 
 ### 6.5 界面状态
 
-**页面的视图状态（D467）**：不由字段显示、只属于这个标签页的状态（例如笔记的“阅读/编辑”），用名为 `view.<名字>` 的页面参数保存。页面事件可以在返回的 `params` 里设置它（不需要对应的字段），之后 `render` 和 `onEvent` 的 `ctx.params` 里都有它；它**不会**交给运行——只有一个例外（D566）：页面里服务器分页的表格的 `queryParam`（翻页、排序、筛选那段 JSON）会交给运行，所以页面动作（例如“导出”）能按用户眼前的筛选和排序做。值是字符串，最长 1000 个字符。操作栏的切换按钮就用它，页面里不要再放同作用的控件（§0.5）。
+**页面的视图状态（D467）**：不由字段显示、只属于这个标签页的状态（例如笔记的“阅读/编辑”），用名为 `view.<名字>` 的页面参数保存。页面事件可以在返回的 `params` 里设置它（不需要对应的字段），之后 `render` 和 `onEvent` 的 `ctx.params` 里都有它；它**不会**交给运行——只有一个例外（D566）：页面里服务器分页的表格的 `queryParam`（翻页、排序、筛选那段 JSON）会交给运行，所以页面动作（例如“导出”）能按用户眼前的筛选和排序做。值是字符串，最长 1000 个字符。操作栏的切换按钮就用它，页面里不要再放同作用的控件（§0.5）。资源页要在视图状态变了以后重画（例如展开一张表单），页面写 `recompute: true`；按状态换工具栏上的按钮用 `render` 返回的 `actions`（D576）。
 
 插件自己负责用这些节点表达**空状态、错误状态、加载/未就绪状态**：例如没有数据时给一条 `tone: "muted"` 的 `text` 说明下一步；出错时给 `tone: "danger"` 的 `text`；需要用户先授权文件夹或配置连接时说明并提供按钮（页面 `event`/`command`）。颜色、间距、明暗主题由外壳和设计 token 负责，插件不管。
 

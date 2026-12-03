@@ -7,11 +7,11 @@ import { renderInbox, renderOutbox } from "./registers.js";
 import { renderSent, sendAction } from "./sent.js";
 import { renderLetter, replyAction } from "./letter.js";
 import { composeAction, fileAction, onReceived, receiptAction } from "./keep.js";
-import { registerAction, renderVoucher, voucherKeep, voucherTasks, voucherTodo } from "./voucher.js";
+import { registerAction, registerEvent, renderVoucher, voucherKeep, voucherTasks, voucherTodo } from "./voucher.js";
 
 export default {
   activate(host) {
-    host.pages.handle("inbox", { render: renderInbox });
+    host.pages.handle("inbox", { render: renderInbox, onEvent: registerEvent });
     host.pages.handle("outbox", { render: renderOutbox });
     host.pages.handle("sent", { render: renderSent });
     host.pages.handle("letter", { render: renderLetter });

@@ -234,3 +234,53 @@ async fn a_node_opens_an_old_admin_page_shows_its_own_buttons_and_opens_a_form_f
     assert_eq!(p["target"], "node:t.drawer:t/form");
     assert_eq!(p["params"], json!({ "note": "from the row" }));
 }
+
+// D576: D565 widened to resource pages — a page shows the buttons that fit its state, picked among its manifest's.
+const FORMER: &str = r#"
+export default { activate(host) {
+  host.pages.handle("p", {
+    async render(ctx) {
+      if (ctx.params["view.all"]) return { view: [] };
+      return { view: [], actions: ctx.params["view.open"] ? ["submit", "cancel", "made-up"] : ["open"] };
+    },
+  });
+  host.actions.handle("submit", async () => ({ output: { type: "none" } }));
+} };
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resource_page_shows_the_buttons_that_fit_its_state_and_only_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plugins = tmp.path().join("plugins");
+    package(
+        &plugins,
+        "t.former",
+        json!({ "contributes": {
+            "kinds": [{ "id": "k", "label": "k", "icon": "box", "tree": "resources", "page": "p", "fields": {} }],
+            "pages": [{ "id": "p", "actions": [
+                { "id": "open", "role": "event", "label": "open", "icon": "box" },
+                { "id": "submit", "role": "save-run", "action": "submit", "label": "submit", "icon": "box" },
+                { "id": "cancel", "role": "event", "label": "cancel", "icon": "box" },
+                { "id": "save", "role": "save", "label": "save", "icon": "save" }] }],
+            "actions": [{ "id": "submit", "label": "submit", "output": "none", "kinds": ["k"] }] } }),
+        FORMER,
+    );
+    let env = open_with(tmp, &plugins, test_config());
+    let c = Client::in_proc(env.kernel.clone());
+    c.ok("hello", json!({ "protocol": PROTOCOL_VERSION })).await;
+    let ids = |page: &Value| page["actions"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+
+    // Not saved yet: the same choice.
+    let fresh = c.ok("page.resolve", json!({ "target": "new:t.former:k" })).await;
+    assert_eq!(ids(&fresh), ["open"], "{fresh}");
+
+    let saved = c.ok("page.save", json!({ "target": "new:t.former:k", "changes": { "name": "x" } })).await;
+    let target = format!("resource:{}", saved["page"]["resourceId"].as_str().unwrap());
+    let closed = c.ok("page.resolve", json!({ "target": target })).await;
+    assert_eq!(ids(&closed), ["open"], "{closed}");
+    let open = c.ok("page.resolve", json!({ "target": target, "context": { "params": { "view.open": "1" } } })).await;
+    assert_eq!(ids(&open), ["submit", "cancel"], "an id the manifest does not declare shows nothing: {open}");
+    // No `actions` from render: every button, as before.
+    let all = c.ok("page.resolve", json!({ "target": target, "context": { "params": { "view.all": "1" } } })).await;
+    assert_eq!(ids(&all), ["open", "submit", "cancel", "save"], "{all}");
+}

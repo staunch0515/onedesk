@@ -94,8 +94,9 @@ struct RenderOut {
     breadcrumb: Option<Vec<PluginCrumb>>,
     #[serde(default)]
     read_only: Option<bool>,
-    /// D565, node pages: which of the page's manifest actions this node shows (ids); absent = all. One tree page
-    /// draws several sorts of node (a list, an approval), each with its own buttons.
+    /// D565: which of the page's manifest actions this page shows (ids); absent = all. One tree page draws several
+    /// sorts of node (a list, an approval), each with its own buttons; D576: any page — a resource page shows the
+    /// buttons that fit its state (a form opened or not).
     #[serde(default)]
     actions: Option<Vec<String>>,
 }
@@ -294,9 +295,19 @@ fn borrowed_frame(d: &mut PageDescriptor) {
     d.result_tabs.retain(|t| t.tab_type != ResultTabType::View);
 }
 
-/// Manifest page settings the frame needs (D284): actions, result tabs, recompute, environment use.
-fn page_frame(d: &mut PageDescriptor, p: &Plugin, page: &str) {
-    d.actions = actions(p, page);
+/// D565, widened to every page (D576): of the page's manifest actions only the ones `render` named, by id; absent =
+/// all. Ids the manifest does not declare show nothing — a page picks among its buttons, it never makes new ones.
+fn shown(mut all: Vec<ActionDecl>, ids: Option<&[String]>) -> Vec<ActionDecl> {
+    if let Some(ids) = ids {
+        all.retain(|a| ids.contains(&a.id));
+    }
+    all
+}
+
+/// Manifest page settings the frame needs (D284): actions (those `render` chose, D576), result tabs, recompute,
+/// environment use.
+fn page_frame(d: &mut PageDescriptor, p: &Plugin, page: &str, ids: Option<&[String]>) {
+    d.actions = shown(actions(p, page), ids);
     if let Some(pg) = p.page(page) {
         d.recompute = pg.recompute;
         d.uses_env = pg.uses_env;
@@ -583,7 +594,7 @@ impl Inner {
                 *v = Value::Bool(v.get("secret").and_then(Value::as_str).is_some());
             }
         }
-        page_frame(&mut d, drawer, &page);
+        page_frame(&mut d, drawer, &page, out.actions.as_deref());
         if borrowed {
             borrowed_frame(&mut d);
             // Then the kind's own plugin's actions for this kind (they run as that plugin).
@@ -704,7 +715,7 @@ impl Inner {
         let ctx = json!({ "target": target, "resource": resource, "draft": draft, "run": protocol_run,
                           "locale": cx.locale, "envId": run.env_id, "params": ctx_params(cx) });
         let out = self.render(plugin, &page, ctx, client).await?;
-        page_frame(&mut d, plugin, &page);
+        page_frame(&mut d, plugin, &page, out.actions.as_deref());
         // D351: a dependent's run shows only the kernel's own result tabs (output, history).
         if run.plugin != plugin.id {
             d.result_tabs.retain(|t| t.tab_type != ResultTabType::View);
@@ -786,7 +797,7 @@ impl Inner {
             ..blank(target)
         };
         // K-R1: an unsaved page can run, so it has the same frame (result tabs…) as a saved one.
-        page_frame(&mut d, drawer, &page);
+        page_frame(&mut d, drawer, &page, out.actions.as_deref());
         if borrowed {
             borrowed_frame(&mut d);
             d.actions.extend(self.own_kind_actions(plugin, kind));
@@ -827,13 +838,7 @@ impl Inner {
                     icon: None,
                 })
                 .collect(),
-            actions: {
-                let mut all = actions(plugin, &page);
-                if let Some(shown) = &out.actions {
-                    all.retain(|a| shown.contains(&a.id));
-                }
-                all
-            },
+            actions: shown(actions(plugin, &page), out.actions.as_deref()),
             // D564: a node page asked again when its view state changes (another system's table paged), as a resource page is.
             recompute: plugin.page(&page).is_some_and(|pg| pg.recompute),
             read_only: out.read_only.unwrap_or(false),
@@ -877,7 +882,7 @@ impl Inner {
             view: out.view,
             ..blank(target)
         };
-        page_frame(&mut d, p, page);
+        page_frame(&mut d, p, page, out.actions.as_deref());
         Ok(d)
     }
 

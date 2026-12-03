@@ -149,5 +149,7 @@
   "action.register": "登记",
   "action.letter.tasks": "要做什么",
   "action.letter.todo": "做完没有",
-  "action.letter.keep": "是什么"
+  "action.letter.keep": "是什么",
+  "action.registerOpen": "登记一张单据…",
+  "action.cancel": "取消"
 }

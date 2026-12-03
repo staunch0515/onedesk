@@ -141,6 +141,29 @@ export async function withFiled(ctx, info) {
 const regKey = (name) => `reg${name[0].toUpperCase()}${name.slice(1)}`;
 const REG = [...FACTS.filter((k) => k !== "reverses"), "note"];
 
+/**
+ * Whether the form is open in this tab: opened (`view.reg`, when) after the last registering (`body.regAt`), so it
+ * closes once a voucher is registered, wherever the user comes back from.
+ */
+export function registerIsOpen(ctx) {
+  const at = Number((ctx.params || {})["view.reg"]) || 0;
+  return at > (Number(((ctx.resource || {}).body || {}).regAt) || 0);
+}
+
+/** The register's toolbar: “Register a voucher…” while the form is closed; “Register” and “Cancel” while it is open. */
+export const registerButtons = (ctx) => (registerIsOpen(ctx) ? ["register", "registerCancel", "save"] : ["registerOpen", "save"]);
+
+/** Opening and cancelling the form (page events): cancelling empties it. */
+export function registerEvent(ctx, event) {
+  if (event === "registerOpen") return { params: { "view.reg": String(Date.now()) } };
+  if (event === "registerCancel") {
+    const changes = { "body.regOriginal": [] };
+    for (const k of REG) changes[`body.${regKey(k)}`] = "";
+    return { changes, params: { "view.reg": "" } };
+  }
+  return undefined;
+}
+
 /** The register's form “Register a voucher”: the file(s) and a few facts. */
 export function registerForm(ctx) {
   const text = (name, kind = "text") => ({ name, label: say(ctx, `col.${name}`), kind, bind: `body.${regKey(name)}` });
@@ -163,7 +186,7 @@ export function registerForm(ctx) {
   ];
 }
 
-/** “Register”: what the form holds goes into this register as a filing of the user's own, and the form is emptied. */
+/** “Register”: what the form holds goes into this register as a filing of the user's own; the form is emptied and closes. */
 export async function registerAction(ctx) {
   const res = ctx.resource;
   const b = (res && res.body) || {};
@@ -180,7 +203,7 @@ export async function registerAction(ctx) {
     register: res.id,
     pages: [{ name, body, files: files.map((f) => (f.name ? { blob: f.blob, name: f.name } : { blob: f.blob })) }],
   });
-  const empty = { "body.regOriginal": [] };
+  const empty = { "body.regOriginal": [], "body.regAt": Date.now() };
   for (const k of REG) empty[`body.${regKey(k)}`] = "";
   await ctx.host.resources.update(res.id, empty);
   try {

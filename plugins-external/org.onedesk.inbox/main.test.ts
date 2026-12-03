@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 // @ts-ignore plain JS modules, no types
 import plugin from "./main.js";
+import { shortNumber } from "./registers.js";
 import { checkView, registry } from "../../plugins/_testing/view-check";
 
 const manifest = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
@@ -249,11 +250,18 @@ describe("keeping (stage 6 §7)", () => {
     const v = await registry(plugin).pages.inbox.render(w.ctx("in"));
     checkView(v.view);
     expect(v.view[0].text).toBe(ZH["inbox.count"].replace("{n}", "3").replace("{todo}", "1"));
-    const byNumber = Object.fromEntries(v.view[1].rows.map((r: string[]) => [r[4], r]));
-    expect(byNumber["CK-001"].slice(3, 6)).toEqual(["某某商店", "CK-001", "500"]);
-    expect(byNumber["CK-001"][7]).toBe(ZH["state.reversedBy"].replace("{number}", "CK-005"));
-    expect(byNumber["CK-005"][7]).toBe(ZH["state.reverses"].replace("{number}", "CK-001"));
+    // The state right after the subject; the due column, empty in every row, left out.
+    expect(v.view[1].columns.map((c: any) => c.key)).toEqual(["at", "from", "subject", "state", "issuer", "number", "amount"]);
+    const byNumber = Object.fromEntries(v.view[1].rows.map((r: string[]) => [r[5], r]));
+    expect(byNumber["CK-001"].slice(4, 7)).toEqual(["某某商店", "CK-001", "500"]);
+    expect(byNumber["CK-001"][3]).toBe(ZH["state.reversedBy"].replace("{number}", "CK-005"));
+    expect(byNumber["CK-005"][3]).toBe(ZH["state.reverses"].replace("{number}", "CK-001"));
     expect(v.view.find((n: any) => n.id === "settings").fields.map((f: any) => f.name)).toEqual(["receipt", "rules"]);
+  });
+  it("a reversal's state names the other slip by a short number", () => {
+    expect(shortNumber("CK-2026-0002")).toBe("CK-…0002");
+    expect(shortNumber("CK-001")).toBe("CK-001");
+    expect(shortNumber("A1")).toBe("A1");
   });
   it("the letter: the issuer's stamp, what it is, readable; nothing to answer; filed by hand", async () => {
     const w = world([["in", k("inbox"), "收文簿", null], ["a", k("letter"), "出库单", "in", { fileTo: "book" }], ["b", k("letter"), "红字", "in"], ["pa", "x:issue", "CK-001", "a"], ["book", "org.onedesk.book:book", "票据册", null]], info);
@@ -349,7 +357,9 @@ describe("the registers", () => {
     checkView(v.view);
     expect(v.view[0].text).toBe(ZH["inbox.count"].replace("{n}", "2").replace("{todo}", "1"));
     const rows = v.view[1].rows;
-    expect(rows.map((r: string[]) => r[7])).toEqual([ZH["state.overdue"], ZH["state.replied"]]);
+    // No slip kept: issuer, number and amount left out; the due date there.
+    expect(v.view[1].columns.map((c: any) => c.key)).toEqual(["at", "from", "subject", "state", "due"]);
+    expect(rows.map((r: string[]) => r[3])).toEqual([ZH["state.overdue"], ZH["state.replied"]]);
   });
   it("sent: subject, recipients, answered", async () => {
     const info = { s: { dir: "out", to: [{ fingerprint: "A" }, { fingerprint: "B" }], replies: [{}] } };
@@ -407,8 +417,7 @@ describe("outside vouchers (stage 6 §8.2–§8.4)", () => {
     const v = await pages.inbox.render(w.ctx("in"));
     checkView(v.view);
     const row = v.view.find((n: any) => n.id === "letters").rows[0];
-    expect(row.slice(1, 6)).toEqual(["我自己登记（未签名）", "电力公司 E-2026-12", "电力公司", "E-2026-12", "86.40 CNY"]);
-    expect(row[7]).toBe("留存");
+    expect(row.slice(1, 7)).toEqual(["我自己登记（未签名）", "电力公司 E-2026-12", "留存", "电力公司", "E-2026-12", "86.40 CNY"]);
     const l = await pages.letter.render(w.ctx("f"));
     checkView(l.view);
     expect(l.view[0].text).toContain("**未签名** · 我自己登记（从文件 bill.pdf），2026-12-21 09:30");
@@ -419,8 +428,18 @@ describe("outside vouchers (stage 6 §8.2–§8.4)", () => {
     const reg = { regIssuer: "电力公司", regNumber: "E-2026-12", regDate: "2026-12-20", regAmount: "86.40", regCurrency: "CNY", regNote: "十二月" };
     const w = world([["in", k("inbox"), "收文簿", null, { ...reg, regOriginal: [] }]]);
     const { pages, actions } = registry(plugin);
-    const v = await pages.inbox.render(w.ctx("in"));
+    // Closed: only the list, and “Register a voucher…” on the toolbar.
+    const closed = await pages.inbox.render(w.ctx("in"));
+    checkView(closed.view);
+    expect(closed.view.find((n: any) => n.id === "register")).toBeUndefined();
+    expect(closed.actions).toEqual(["registerOpen", "save"]);
+    // Opened: the form above the list; “Register” and “Cancel”.
+    const opened = pages.inbox.onEvent(w.ctx("in"), "registerOpen");
+    const open = { params: opened.params };
+    const v = await pages.inbox.render(w.ctx("in", open));
     checkView(v.view);
+    expect(v.actions).toEqual(["register", "registerCancel", "save"]);
+    expect(v.view[0].id).toBe("regTitle");
     const form = v.view.find((n: any) => n.id === "register");
     expect(form.fields.map((f: any) => f.bind)).toEqual(["body.regOriginal", "body.regIssuer", "body.regNumber", "body.regDate", "body.regAmount", "body.regCurrency", "body.regNote"]);
     expect(form.fields[0]).toMatchObject({ kind: "attachment", accept: "file" });
@@ -440,6 +459,17 @@ describe("outside vouchers (stage 6 §8.2–§8.4)", () => {
     expect(w.res.get("in")!.body.regIssuer).toBe("");
     expect(w.res.get("in")!.body.regNote).toBe("");
     expect(w.opened).toEqual(["resource:F1"]);
+    // Registered: the form is closed again, even in the tab that opened it.
+    expect((await pages.inbox.render(w.ctx("in", open))).actions).toEqual(["registerOpen", "save"]);
+  });
+
+  it("cancelling the form empties it and closes it", () => {
+    const w = world([["in", k("inbox"), "收文簿", null, { regIssuer: "电力公司" }]]);
+    const { pages } = registry(plugin);
+    const r = pages.inbox.onEvent(w.ctx("in", { params: { "view.reg": "5" } }), "registerCancel");
+    expect(r.params).toEqual({ "view.reg": "" });
+    expect(r.changes["body.regIssuer"]).toBe("");
+    expect(r.changes["body.regOriginal"]).toEqual([]);
   });
 
   it("when a filing arrives the register's rules file it by the issuer", async () => {

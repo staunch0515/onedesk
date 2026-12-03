@@ -149,5 +149,7 @@
   "action.register": "Register",
   "action.letter.tasks": "What to do with it",
   "action.letter.todo": "Whether it is done",
-  "action.letter.keep": "What it is"
+  "action.letter.keep": "What it is",
+  "action.registerOpen": "Register a voucher…",
+  "action.cancel": "Cancel"
 }

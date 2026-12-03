@@ -1,6 +1,7 @@
 /**
  * Stage 6 §8.3–§8.4 (D574) against the REAL kernel and the real letters plugin: a bill the user has only as a PDF file
- * is registered from the register of letters received — the file dropped on the form, a few facts typed, "Register".
+ * is registered from the register of letters received — "Register a voucher…" opens the form above the list (only then;
+ * "Cancel" closes it), the file dropped on it, a few facts typed, "Register"; then the form is closed again.
  * The filing opens: not signed, "registered by me from the file …"; the register's row says so with the issuer,
  * number and amount; the voucher's page lists the original (PDF, its size) with "Save as…", which downloads it here
  * (a plain browser); "File into" moves the voucher into a book, still a read-only copy.
@@ -70,7 +71,18 @@ test("register a bill from a PDF file: the filing opens, not signed, from the fi
   book = await make(page, "org.onedesk.book:book", { name: "Bills" });
   await page.reload();
   await open(page, "Letters received");
+  // Only the list until asked for: “Register a voucher…” opens the form above it; “Cancel” closes it, emptied.
+  await expect(page.getByRole("group", { name: "Originals" })).toHaveCount(0);
+  await expect(action(page, "Register")).toHaveCount(0);
+  await action(page, "Register a voucher…").click();
   await expect(page.getByText("Register a voucher", { exact: true })).toBeVisible();
+  await page.getByRole("textbox", { name: "Issuer" }).fill("Someone");
+  await action(page, "Cancel").click();
+  await expect(page.getByRole("group", { name: "Originals" })).toHaveCount(0);
+  await expect(action(page, "Register a voucher…")).toBeVisible();
+  await action(page, "Register a voucher…").click();
+  await expect(page.getByRole("textbox", { name: "Issuer" })).toHaveValue("");
+  await expect(action(page, "Register a voucher…")).toHaveCount(0);
   const zone = page.getByRole("group", { name: "Originals" });
   await drop(zone, PDF, "power-2026-12.pdf", "application/pdf");
   await expect(page.getByText("power-2026-12.pdf", { exact: true })).toBeVisible();
@@ -88,9 +100,11 @@ test("register a bill from a PDF file: the filing opens, not signed, from the fi
   await shot(page, "letter");
 });
 
-test("the register: from me, not signed, with the bill's facts; the form is empty again", async ({ page }) => {
+test("the register: from me, not signed, with the bill's facts; the form closed again", async ({ page }) => {
   await openKernel(page, h);
   await open(page, "Letters received");
+  await expect(page.getByRole("group", { name: "Originals" })).toHaveCount(0);
+  await expect(action(page, "Register a voucher…")).toBeVisible();
   const row = page.getByRole("row").filter({ hasText: "City Power E-2026-12" });
   await expect(row).toContainText("Me (registered, not signed)");
   await expect(row).toContainText("86.40 CNY");

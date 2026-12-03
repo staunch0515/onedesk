@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.inbox",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "upgradesFrom": ">=0.1.0, <0.1.1",
   "apiVersion": "2",
   "name": "plugin.name",
@@ -150,20 +150,34 @@
     "pages": [
       {
         "id": "inbox",
+        "recompute": true,
         "actions": [
+          {
+            "id": "registerOpen",
+            "role": "event",
+            "label": "action.registerOpen",
+            "icon": "file-input"
+          },
           {
             "id": "register",
             "role": "save-run",
             "action": "register",
             "label": "action.register",
-            "icon": "file-input"
+            "icon": "file-input",
+            "primary": true
+          },
+          {
+            "id": "registerCancel",
+            "role": "event",
+            "label": "action.cancel",
+            "icon": "x",
+            "ignoreRequired": true
           },
           {
             "id": "save",
             "role": "save",
             "label": "action.save",
             "icon": "save",
-            "primary": true,
             "shortcut": [
               "Mod",
               "S"
