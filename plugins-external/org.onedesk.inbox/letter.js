@@ -5,6 +5,7 @@
 import { bodyNow, day, failed, folderOf, freePath, mailboxesOf, mailboxFor, overdue, replyOf, safeName, say, str, todoOf, viaField, whoText } from "./common.js";
 import { KEEP, keptByPage, keptView, onlyKeep, PLACES, reversals } from "./keep.js";
 import { sourceText, withFiled } from "./voucher.js";
+import { numberOf } from "./numbers.js";
 
 /** A page's name as the letter knows it (a page filed elsewhere is no longer below the letter). */
 const pageName = (info, id) => {
@@ -19,7 +20,10 @@ export async function renderLetter(ctx) {
   const body = bodyNow(ctx);
   // A filing (§8.3): nobody signed it; where it came from, as it is.
   const from = info.source ? `**${say(ctx, "voucher.unsigned")}** · ${sourceText(ctx, info.source, info.originals)}` : say(ctx, "letter.from", { who: whoText(ctx, info.from) });
+  // Its 收文号, as the register that holds it numbers it (书-29).
+  const no = await numberOf(ctx, res);
   const head = [`**${str(info.subject)}**`, from, say(ctx, "letter.receivedAt", { at: day(info.at) })];
+  if (no) head.splice(1, 0, say(ctx, "letter.inNo", { no }));
   if (info.due) head.push(say(ctx, overdue(info.due, Date.now()) && !body.repliedAt ? "letter.overdue" : "letter.due", { due: info.due }));
   if (info.comment) head.push(str(info.comment));
   if (body.repliedAt) head.push(say(ctx, "letter.repliedAt", { at: day(body.repliedAt) }));

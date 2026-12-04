@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.inbox",
-  "version": "0.6.0",
-  "upgradesFrom": ">=0.1.0, <0.6.0",
+  "version": "0.7.0",
+  "upgradesFrom": ">=0.1.0, <0.7.0",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -18,6 +18,18 @@
     "onedesk.letter/1"
   ],
   "implements": {
+    "onedesk.book/1": {
+      "actions": [
+        "roles",
+        "outline"
+      ],
+      "kind": "inbox",
+      "kinds": [
+        "outbox",
+        "letter",
+        "sent"
+      ]
+    },
     "onedesk.compose/1": {
       "actions": [
         "compose"
@@ -46,7 +58,9 @@
       "tasks",
       "todo",
       "keep",
-      "list"
+      "list",
+      "roles",
+      "outline"
     ]
   },
   "contributes": {
@@ -409,6 +423,16 @@
           "sent"
         ],
         "output": "text"
+      },
+      {
+        "id": "roles",
+        "label": "action.roles",
+        "output": "none"
+      },
+      {
+        "id": "outline",
+        "label": "action.outline",
+        "output": "none"
       }
     ],
     "events": [

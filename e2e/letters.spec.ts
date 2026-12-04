@@ -94,6 +94,12 @@ test("the teacher sends a test as homework; the student takes it, answers and re
   await action(page, "Send…").click();
   await expect.poll(() => letters(outA), { timeout: 30_000 }).toEqual(["Homework 1.odletter"]);
   await expect(page.getByText(/Answers: 0 of 1/).first()).toBeVisible({ timeout: 15_000 });
+  // 书-29 (D588): sent, it has its 发文号, worked out by the register; the register lists it first.
+  const year = new Date().getFullYear();
+  await expect(page.getByText(`Sent no. ${year}-0001`)).toBeVisible();
+  await open(page, "Letters sent");
+  await expect(page.getByRole("row", { name: new RegExp(`^${year}-0001 .*Homework 1`) })).toBeVisible({ timeout: 15_000 });
+  await page.screenshot({ path: path.join(OUT, "s6-12-sent.png") });
 
   // The student takes it: signed by the teacher, checked; then it is in the register.
   await openKernel(page, b);
@@ -111,6 +117,7 @@ test("the teacher sends a test as homework; the student takes it, answers and re
   await shot(page, "take");
   await dialog.getByRole("button", { name: "Take it" }).click();
   await expect(page.getByText(/What is asked of you/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(`Received no. ${new Date().getFullYear()}-0001`)).toBeVisible();
   await expect(page.getByRole("row", { name: /Unit 1 quiz Answer To do/ })).toBeVisible();
   // Answer the test (the copy in the letter).
   await open(page, "Unit 1 quiz");

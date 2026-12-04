@@ -4,6 +4,7 @@
 
 import { bodyNow, day, failed, folderOf, freePath, full, mailboxesOf, mailboxFor, NONE, safeName, say, str, tasksOf, viaField, whoText } from "./common.js";
 import { KEEP, keepOf } from "./keep.js";
+import { numberOf } from "./numbers.js";
 import { routeStatus, sendStep, slipOf, standing, statusTable } from "./routing.js";
 
 const rows = (v) => (Array.isArray(v) ? v.filter((r) => r && typeof r === "object") : []);
@@ -60,6 +61,9 @@ async function renderAfter(ctx, res) {
   const info = await ctx.host.letters.info(res.id);
   const b = res.body || {};
   const lines = [`**${str(b.subject)}**`, say(ctx, "sent.sentAt", { at: day(b.sentAt), file: str(b.file) })];
+  // Its 发文号, as the register that holds it numbers it (书-29).
+  const no = await numberOf(ctx, res);
+  if (no) lines.splice(1, 0, say(ctx, "sent.outNo", { no }));
   if (b.due) lines.push(say(ctx, "letter.due", { due: b.due }));
   if (b.comment) lines.push(str(b.comment));
   const view = [{ type: "text", id: "head", text: lines.join("\n\n"), format: "markdown" }];

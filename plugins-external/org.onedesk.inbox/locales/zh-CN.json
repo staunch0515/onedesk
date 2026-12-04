@@ -205,5 +205,11 @@
   "chain.invalid": "无效",
   "chain.badWarning": "{names} 的签名无效：这里显示的可能不是本人说的。",
   "routing.todo.stopped": "传阅停下了：{subject}（{name} 不同意）",
-  "routing.todo.next": "寄给下一位：{subject}，给 {name}"
+  "routing.todo.next": "寄给下一位：{subject}，给 {name}",
+  "col.inNo": "收文号",
+  "col.outNo": "发文号",
+  "letter.inNo": "收文号 {no}",
+  "sent.outNo": "发文号 {no}",
+  "action.roles": "在书里的角色",
+  "action.outline": "大纲"
 }

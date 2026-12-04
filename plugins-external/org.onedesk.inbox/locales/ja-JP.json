@@ -205,5 +205,11 @@
   "chain.invalid": "無効",
   "chain.badWarning": "{names} の署名が無効です：表示内容は本人の発言でない可能性があります。",
   "routing.todo.stopped": "回覧が止まりました：{subject}（{name} さんが不同意）",
-  "routing.todo.next": "次の人へ送る：{subject}、{name} さんへ"
+  "routing.todo.next": "次の人へ送る：{subject}、{name} さんへ",
+  "col.inNo": "受付番号",
+  "col.outNo": "発信番号",
+  "letter.inNo": "受付番号 {no}",
+  "sent.outNo": "発信番号 {no}",
+  "action.roles": "本での役割",
+  "action.outline": "アウトライン"
 }

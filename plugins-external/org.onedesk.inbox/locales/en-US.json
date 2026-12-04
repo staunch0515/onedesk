@@ -205,5 +205,11 @@
   "chain.invalid": "NOT valid",
   "chain.badWarning": "The signature of {names} does not hold: what is shown may not be what they said.",
   "routing.todo.stopped": "Routing stopped: {subject} ({name} disagreed)",
-  "routing.todo.next": "Send on: {subject}, to {name}"
+  "routing.todo.next": "Send on: {subject}, to {name}",
+  "col.inNo": "Reg. no.",
+  "col.outNo": "Reg. no.",
+  "letter.inNo": "Received no. {no}",
+  "sent.outNo": "Sent no. {no}",
+  "action.roles": "Roles in a book",
+  "action.outline": "Outline"
 }

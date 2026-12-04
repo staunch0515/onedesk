@@ -97,6 +97,7 @@ test("register a bill from a PDF file: the filing opens, not signed, from the fi
   await expect(page.getByRole("heading", { level: 1, name: "City Power E-2026-12" })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/Not signed · Registered by me from the file power-2026-12\.pdf/)).toBeVisible();
   await expect(page.getByText(/Number: E-2026-12/).first()).toBeVisible();
+  await expect(page.getByText(`Received no. ${new Date().getFullYear()}-0001`)).toBeVisible();
   await shot(page, "letter");
 });
 
@@ -109,6 +110,11 @@ test("the register: from me, not signed, with the bill's facts; the form closed 
   await expect(row).toContainText("Me (registered, not signed)");
   await expect(row).toContainText("86.40 CNY");
   await expect(row).toContainText("Kept");
+  // 书-29 (D588): its 收文号, first in the row; worked out by the register, the same on the letter.
+  const no = `${new Date().getFullYear()}-0001`;
+  await expect(page.getByRole("columnheader", { name: "Reg. no." })).toBeVisible();
+  await expect(row.getByRole("cell").first()).toHaveText(no);
+  await page.screenshot({ path: path.join(OUT, "s6-12-register.png") });
   await expect(page.getByText("power-2026-12.pdf")).toHaveCount(0);
   await shot(page, "register");
 });

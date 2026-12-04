@@ -3,6 +3,7 @@
 import { day, overdue, say, str, whoText } from "./common.js";
 import { inboxSettings, onlyKeep, reversals } from "./keep.js";
 import { registerButtons, registerForm, registerIsOpen, sourceShort, withFiled } from "./voucher.js";
+import { registerNumbers } from "./numbers.js";
 
 async function kids(ctx, parent, kind) {
   return (await ctx.host.resources.list({ kind, parent })).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
@@ -18,16 +19,17 @@ export function shortNumber(n) {
 }
 
 /** The register's columns, in this order: a row is built the same way. */
-const COLS = ["at", "from", "subject", "state", "issuer", "number", "amount", "due"];
+const COLS = ["inNo", "at", "from", "subject", "state", "issuer", "number", "amount", "due"];
 
 /**
- * 收文簿: received date, from whom, what about; for slips kept (stage 6 §7.3) the issuer, number and amount; by when;
+ * 收文簿: its number (收文号, worked out by the register: numbers.js), received date, from whom, what about; for slips kept (stage 6 §7.3) the issuer, number and amount; by when;
  * state (to do, answered, overdue, kept — and reversed). Below: whether to say slips arrived, and the filing rules.
  */
 export async function renderInbox(ctx) {
   const res = ctx.resource || {};
   if (!res.id) return { view: [{ type: "text", id: "new", text: say(ctx, "inbox.new"), tone: "muted" }], actions: ["save"] };
   const letters = await kids(ctx, res.id, "letter");
+  const { numbers } = await registerNumbers(ctx, res);
   const found = [];
   for (const l of letters) {
     // A filing (§8.3): its slips' facts are its vouchers' own.
@@ -56,14 +58,14 @@ export async function renderInbox(ctx) {
       if (!replied) todo += 1;
     }
     const amount = f.amount ? (f.currency ? `${f.amount} ${f.currency}` : f.amount) : "";
-    rows.push([day(info.at), info.source ? sourceShort(ctx, info.source) : whoText(ctx, info.from), str(info.subject), state, str(f.issuer), str(f.number), amount, str(info.due)]);
+    rows.push([numbers.get(l.id) || "", day(info.at), info.source ? sourceShort(ctx, info.source) : whoText(ctx, info.from), str(info.subject), state, str(f.issuer), str(f.number), amount, str(info.due)]);
     targets.push(`resource:${l.id}`);
   }
   // The form “Register a voucher” only when asked for, above the list (§8.4).
   const view = registerIsOpen(ctx) ? registerForm(ctx) : [];
   view.push({ type: "text", id: "hint", text: say(ctx, rows.length ? "inbox.count" : "inbox.empty", { n: rows.length, todo }), tone: "muted" });
   // The state next to what it is about (it must show on a narrow window); a column empty in every row is left out.
-  const cols = COLS.map((_, i) => i).filter((i) => i < 4 || rows.some((r) => r[i]));
+  const cols = COLS.map((_, i) => i).filter((i) => i < 5 || rows.some((r) => r[i]));
   if (rows.length)
     view.push({
       type: "table",
@@ -76,33 +78,32 @@ export async function renderInbox(ctx) {
   return { view, actions: registerButtons(ctx) };
 }
 
-/** 发文簿: sent date, what about, how many asked, how many answered. */
+/** 发文簿: its number (发文号, a draft has none), sent date, what about, how many asked, how many answered. */
 export async function renderOutbox(ctx) {
   const res = ctx.resource || {};
   if (!res.id) return { view: [{ type: "text", id: "new", text: say(ctx, "outbox.new"), tone: "muted" }] };
   const sent = await kids(ctx, res.id, "sent");
+  const { numbers } = await registerNumbers(ctx, res);
   const rows = [];
   const targets = [];
   for (const s of sent) {
     const b = s.body || {};
     if (!b.sentAt) {
-      rows.push(["—", str(b.subject) || s.name, "", "", say(ctx, "state.draft")]);
+      rows.push(["", "—", str(b.subject) || s.name, "", "", say(ctx, "state.draft")]);
     } else {
       const info = await ctx.host.letters.info(s.id);
       const n = info && Array.isArray(info.to) ? info.to.length : 0;
       const got = info && Array.isArray(info.replies) ? info.replies.length : 0;
-      rows.push([day(b.sentAt), str(b.subject), n ? String(n) : say(ctx, "outbox.anyone"), String(got), overdue(b.due, Date.now()) && got < n ? say(ctx, "state.overdue") : str(b.due)]);
+      rows.push([numbers.get(s.id) || "", day(b.sentAt), str(b.subject), n ? String(n) : say(ctx, "outbox.anyone"), String(got), overdue(b.due, Date.now()) && got < n ? say(ctx, "state.overdue") : str(b.due)]);
     }
     targets.push(`resource:${s.id}`);
   }
   const view = [];
-  // The state next to what it is about (it must show on a narrow window); a column empty in every row is left out.
-  const cols = COLS.map((_, i) => i).filter((i) => i < 4 || rows.some((r) => r[i]));
   if (rows.length)
     view.push({
       type: "table",
       id: "sent",
-      columns: ["at", "subject", "to", "answered", "due"].map((k) => ({ key: k, label: say(ctx, `col.${k}`) })),
+      columns: ["outNo", "at", "subject", "to", "answered", "due"].map((k) => ({ key: k, label: say(ctx, `col.${k}`) })),
       rows,
       rowTargets: targets,
     });
