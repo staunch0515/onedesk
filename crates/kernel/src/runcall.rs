@@ -66,7 +66,8 @@ impl Inner {
             input.remove(&f);
         }
         let resource = serde_json::to_value(self.resource(&row)?).map_err(internal)?;
-        let ctx = json!({ "target": target, "resource": resource, "envId": info.env_id, "params": params, "runId": run, "caller": plugin.id });
+        let locale = self.call_locale(info);
+        let ctx = json!({ "target": target, "resource": resource, "envId": info.env_id, "params": params, "runId": run, "caller": plugin.id, "locale": locale });
         // The callee stops with the caller's run.
         let parent = self.runs_active.lock().unwrap().get(&run).map(|a| a.token.clone());
         let token = crate::sandbox::CancelToken::default();
@@ -79,7 +80,7 @@ impl Inner {
         });
         let mut callers = info.callers.clone();
         callers.push(plugin.id.clone());
-        let sub = CallInfo { client: info.client.clone(), env_id: info.env_id.clone(), run_id: Some(run.clone()), resource_id: Some(row.id.clone()), callers, scheduled: info.scheduled, ..Default::default() };
+        let sub = CallInfo { client: info.client.clone(), env_id: info.env_id.clone(), run_id: Some(run.clone()), resource_id: Some(row.id.clone()), callers, scheduled: info.scheduled, locale, ..Default::default() };
         let me = self.me.upgrade().ok_or_else(|| internal("kernel stopped"))?;
         me.execute(plugin.actor(), crate::pipeline::Command::Audit { op: "run.call".into(), object: row.id.clone(), summary: json!({ "action": callee.full(&action.id), "params": given.keys().collect::<Vec<_>>() }) })
             .await?;

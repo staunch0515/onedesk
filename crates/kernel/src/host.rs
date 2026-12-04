@@ -146,7 +146,7 @@ impl Inner {
             "code.run", "plugins.check", "params.get", "params.config", "storage.get", "storage.keys", "storage.readFrom", "settings.get", "process.ready",
             // Stage 6 §10.2 (D578): a resource's own alarm, read; a letter's information, read (a to-do source lists the
             // letters waiting for an answer when a schedule or the to-do list asks it).
-            "wake.get", "letters.info",
+            "wake.get", "letters.info", "letters.me",
         ];
         // Review #7: `process.*` answers `notInRun` itself (and audits `run`), in `migrate` too;
         // so does `transfer.*` (round 8).
@@ -465,7 +465,8 @@ impl Inner {
                     .get("name")
                     .and_then(Value::as_str)
                     .map(String::from)
-                    .or_else(|| decl.new_name.as_deref().map(|k| plugin.text(k, None)))
+                    // D591: a name the plugin did not give is in the language of the call.
+                    .or_else(|| decl.new_name.as_deref().map(|k| plugin.text(k, self.call_locale(info).as_deref())))
                     .unwrap_or_default();
                 let body: JsonMap = match spec.get("body") {
                     Some(b) => serde_json::from_value(b.clone()).map_err(|_| invalid_params("body must be an object"))?,

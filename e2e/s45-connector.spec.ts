@@ -16,6 +16,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { DEVHOST, OUT, ROOT, linkAllPlugins, openKernel, rpc, startHost, stopHost, type Host } from "./kernel-host";
 
 test.describe.configure({ mode: "serial" });
+// The interface follows the browser's language (D591); this walk reads the English words.
+test.use({ locale: "en-US" });
 test.setTimeout(120_000);
 
 const PASSWORD = "pw-ODTEST-81c2";

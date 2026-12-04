@@ -112,8 +112,10 @@ impl Inner {
     }
 
     async fn handle_event(&self, plugin: &str, d: Delivery, batch: u64) {
-        let ctx = json!({ "event": d.name });
-        let info = CallInfo { event: true, ..Default::default() };
+        // D591: nobody's page asked; what the handler writes (a new book's cover and contents) is in the workspace's language.
+        let locale = self.ui_locale();
+        let ctx = json!({ "event": d.name, "locale": locale });
+        let info = CallInfo { event: true, locale, ..Default::default() };
         let timeout = if d.name == WORKSPACE_OPENED { OPEN_TIMEOUT } else { EVENT_TIMEOUT };
         let res = self
             .call_plugin_with(plugin, "events", &d.name, "", json!([ctx, d.payload]), info, None, Some(timeout))

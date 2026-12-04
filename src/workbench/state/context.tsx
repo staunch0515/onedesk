@@ -122,7 +122,7 @@ export function WorkbenchProvider({ store, children }: { store: Store; children:
       const s = store.get();
       const tab = s.tabs.find((t) => t.id === tabId);
       const draft = s.drafts[tabId];
-      if (!tab || !draft || Object.keys(draft).length === 0) return true;
+      if (!tab || (!tab.target.startsWith("new:") && (!draft || Object.keys(draft).length === 0))) return true;
       try {
         const created = await saveTab(client, store, tabId);
         // A new resource: show it in its tree.

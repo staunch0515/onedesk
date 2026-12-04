@@ -213,5 +213,6 @@
   "send.notFinal": "Only a posted receipt or issue can be sent to the other party.",
   "send.noLetters": "Install the letters plugin to send it.",
   "send.failed": "The letter was not made.",
-  "send.done": "Open the letter"
+  "send.done": "Open the letter",
+  "signer.fromIdentity": "your identity"
 }

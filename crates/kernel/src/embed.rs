@@ -171,7 +171,7 @@ impl Inner {
         let resource = serde_json::to_value(self.resource(&row)?).map_err(internal)?;
         let resource = crate::deps::without_secrets(resource, &self.secret_fields(&row.kind, row.plugin_version.as_deref()));
         let ctx = json!({ "resource": resource, "envId": p.env_id, "locale": p.locale, "params": {} });
-        let info = crate::sandbox::CallInfo { env_id: p.env_id.clone(), resource_id: Some(row.id.clone()), ..Default::default() };
+        let info = crate::sandbox::CallInfo { env_id: p.env_id.clone(), resource_id: Some(row.id.clone()), locale: p.locale.clone(), ..Default::default() };
         let bad = |why: String| {
             let mut e = err_p(ErrorCode::PluginError, &[("reason", "badOutput"), ("plugin", &plugin.id)]);
             e.detail = Some(format!("embed: {why}"));
@@ -268,7 +268,7 @@ impl Inner {
         let resource = serde_json::to_value(self.resource(&row)?).map_err(internal)?;
         let resource = crate::deps::without_secrets(resource, &self.secret_fields(&row.kind, row.plugin_version.as_deref()));
         let ctx = json!({ "resource": resource, "envId": p.env_id, "locale": p.locale, "params": {} });
-        let info = crate::sandbox::CallInfo { env_id: p.env_id.clone(), resource_id: Some(row.id.clone()), page_event: true, ..Default::default() };
+        let info = crate::sandbox::CallInfo { env_id: p.env_id.clone(), resource_id: Some(row.id.clone()), page_event: true, locale: p.locale.clone(), ..Default::default() };
         let ask = json!({ "section": p.section, "args": call_args.map(Value::Object), "action": p.action, "values": p.values });
         let bad = |why: String| {
             let mut e = err_p(ErrorCode::PluginError, &[("reason", "badOutput"), ("plugin", &plugin.id)]);

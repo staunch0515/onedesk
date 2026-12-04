@@ -2,7 +2,7 @@
 import "../../design/testing/jsdom-setup";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { useLanguage } from "../app";
+import { matchLocale, useLanguage } from "../app";
 import { ProtocolProvider, type LanguageInfo, type ProtocolClient } from "../protocol";
 import { StatusBarPart } from "../parts/status-bar";
 import { kernelLikeClient, renderInShell } from "../testing/harness";
@@ -109,5 +109,16 @@ describe("the language picker", () => {
     });
     fireEvent.click(await screen.findByText("日本語"));
     expect(onSetting).toHaveBeenCalledWith("ui.language", "ja-JP");
+  });
+});
+
+describe("the first language follows the system's (D591)", () => {
+  const offered: LanguageInfo[] = [{ locale: "en-US", name: "English" }, { locale: "zh-CN", name: "简体中文" }];
+  it("takes the same tag, then the same language, else nothing", () => {
+    expect(matchLocale(["zh-CN"], offered)).toBe("zh-CN");
+    expect(matchLocale(["zh-Hans-CN", "en-US"], offered)).toBe("zh-CN");
+    expect(matchLocale(["zh"], offered)).toBe("zh-CN");
+    expect(matchLocale(["fr-FR", "en-GB"], offered)).toBe("en-US");
+    expect(matchLocale(["fr-FR"], offered)).toBeUndefined();
   });
 });

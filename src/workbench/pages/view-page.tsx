@@ -534,7 +534,8 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kindsKey, tab.id, store]);
 
-  const dirty = Object.keys(draft).length > 0;
+  // D591: a new page can be saved as it comes (a register named “收文簿”, nothing filled in yet).
+  const dirty = Object.keys(draft).length > 0 || tab.target.startsWith("new:");
   // A workspace configuration page is a list of parameters: it can add the ones the kernel knows (round 5).
   const isConfig = descriptor.breadcrumb[descriptor.breadcrumb.length - 1]?.tree === "config" && Boolean(descriptor.resourceId) && descriptor.autosave;
   const items: ActionBarItem[] = descriptor.actions.map((a) => ({

@@ -138,11 +138,28 @@ async function signerField(ctx) {
     if (found && found.found) {
       f.envValue = String(found.value);
       f.envSource = found.sourceName;
+      return f;
     }
   } catch {
     // no environment
   }
+  // D591: nothing in the environment — the workspace's own identity signs.
+  const me = await myName(ctx);
+  if (me) {
+    f.envValue = me;
+    f.envSource = say(ctx, "signer.fromIdentity");
+  }
   return f;
+}
+
+/** The name of this workspace's identity (`host.letters.me`, D591); "" before one is made. */
+async function myName(ctx) {
+  try {
+    const me = await ctx.host.letters.me();
+    return me && typeof me.name === "string" ? me.name.trim() : "";
+  } catch {
+    return "";
+  }
 }
 
 async function signerOf(ctx) {
@@ -150,10 +167,11 @@ async function signerOf(ctx) {
   if (typed) return typed;
   try {
     const f = await ctx.host.params.get(say(ctx, "env.signer"));
-    return f && f.found ? str(f.value).trim() : "";
+    if (f && f.found && str(f.value).trim()) return str(f.value).trim();
   } catch {
-    return "";
+    // no environment
   }
+  return myName(ctx);
 }
 
 function unsaved(ctx) {

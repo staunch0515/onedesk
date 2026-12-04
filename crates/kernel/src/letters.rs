@@ -253,6 +253,9 @@ impl Inner {
                 let id = args.get(0).and_then(Value::as_str).ok_or_else(|| invalid_params("id must be a string"))?;
                 Ok(self.letter_info(id)?.unwrap_or(Value::Null))
             }
+            // Stage 6 (D591): who this workspace signs as — the name of its identity, the one its stamps and letters are
+            // signed with (null before one is made). A page offers it as the signer when nothing else is given.
+            "me" => Ok(self.person().map(|p| json!({ "name": p.name })).unwrap_or(Value::Null)),
             "contacts" => {
                 let rows = self.read(|c| store::of_kind(c, store::KIND_CONTACT))?;
                 Ok(Value::Array(

@@ -110,5 +110,6 @@
   "send.notFinal": "署名がすべて済んだ文書か、無効にした文書だけを相手に送れます。",
   "send.noLetters": "送るには、まず文書の送受信プラグインをインストールしてください。",
   "send.failed": "送付文書を作れませんでした。",
-  "send.done": "送付文書を開く"
+  "send.done": "送付文書を開く",
+  "signer.fromIdentity": "あなたの身元"
 }

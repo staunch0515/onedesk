@@ -932,6 +932,9 @@ async fn a_starter_gets_ids_of_its_own_and_another_import_is_another_one() {
     assert!(ids.contains(&target));
     // The reader changes it as their own.
     s.c.ok("page.save", json!({ "target": format!("resource:{mine}"), "changes": { "name": "My ledger" } })).await;
+    // …and “New” with a page of it chosen puts the new page inside it, as in a book of their own (D591).
+    let eff = s.c.ok("command.execute", json!({ "id": "new:test.pub:q", "context": { "tree": "resources", "nodeKey": mine } })).await;
+    assert_eq!(eff[0]["target"], json!(format!("new:test.pub:q?parent={mine}")), "{eff}");
     // Again: another one, named with its edition.
     let again = s.c.ok("package.import", json!({ "path": file(&t, "l1.odpack") })).await;
     assert_ne!(again["root"], json!(mine));

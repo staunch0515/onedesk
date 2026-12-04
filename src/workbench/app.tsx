@@ -8,11 +8,37 @@ import { noticeKeeper } from "./state/notices";
 import type { Store } from "./state/store";
 import { Workbench } from "./workbench";
 
+/** The system's preferred languages, most wanted first (the browser's, which follow the computer's). */
+function systemLocales(): string[] {
+  if (typeof navigator === "undefined") return [];
+  const list = navigator.languages && navigator.languages.length > 0 ? navigator.languages : navigator.language ? [navigator.language] : [];
+  return [...list];
+}
+
+/**
+ * D591: the offered language that best fits what the system asks for — the same tag first (`zh-CN`), then the same
+ * language (`zh-Hans-CN`, `zh` → `zh-CN`); undefined when none fits.
+ */
+export function matchLocale(wanted: readonly string[], offered: readonly LanguageInfo[]): Locale | undefined {
+  const lower = (s: string) => s.toLowerCase();
+  for (const w of wanted) {
+    const exact = offered.find((l) => lower(l.locale) === lower(w));
+    if (exact) return exact.locale;
+    const primary = lower(w).split("-")[0];
+    const same = offered.find((l) => lower(l.locale).split("-")[0] === primary);
+    if (same) return same.locale;
+  }
+  return undefined;
+}
+
 export async function readSettings(client: ProtocolClient): Promise<Settings> {
   const [language, theme, density] = await Promise.all([client.workspace.getConfig("ui.language"), client.workspace.getConfig("ui.theme"), client.workspace.getConfig("ui.density")]);
+  const chosen = language && language.trim() !== "" ? language : undefined;
   return {
-    // Whatever is configured; `Shell` falls back to English when no enabled language plugin offers it (D379).
-    locale: language && language.trim() !== "" ? language : BUILT_IN_LOCALE,
+    // Whatever is configured; `Shell` falls back to English when no enabled language plugin offers it (D379). Nothing
+    // configured yet: the system's language (D591), which `Shell` keeps once it knows it is on offer.
+    locale: chosen ?? systemLocales()[0] ?? BUILT_IN_LOCALE,
+    ...(chosen ? {} : { fromSystem: true }),
     theme: (["system", "light", "dark"].includes(theme ?? "") ? theme : "system") as ThemePreference,
     density: (density === "compact" ? "compact" : "comfortable") as Density,
   };
@@ -24,7 +50,7 @@ const ENGLISH: LanguageInfo = { locale: BUILT_IN_LOCALE, name: "English" };
  * The languages on offer (`i18n.languages`, refreshed on the `languages` topic) and the chosen one's texts (D379).
  * The chosen language is the configured one if it is on offer, else English; its texts overlay the built-in English.
  */
-export function useLanguage(configured: Locale): { languages: LanguageInfo[]; locale: Locale; texts: Record<string, string> | undefined; builtin: boolean } {
+export function useLanguage(configured: Locale): { languages: LanguageInfo[]; locale: Locale; texts: Record<string, string> | undefined; builtin: boolean; loaded: boolean } {
   const client = useClient();
   const [languages, setLanguages] = useState<LanguageInfo[]>([ENGLISH]);
   const [loaded, setLoaded] = useState(!client.i18n);
@@ -46,7 +72,8 @@ export function useLanguage(configured: Locale): { languages: LanguageInfo[]; lo
   }, [client]);
 
   // Until the list is known the configured language is trusted, so the first paint is not English-then-Chinese.
-  const locale = !loaded || languages.some((l) => l.locale === configured) ? configured : BUILT_IN_LOCALE;
+  // One not offered as written may be offered under its language (`zh` → `zh-CN`, D591); else English.
+  const locale = !loaded || languages.some((l) => l.locale === configured) ? configured : (matchLocale([configured], languages) ?? BUILT_IN_LOCALE);
   const [shell, setShell] = useState<{ locale: Locale; texts: Record<string, string> } | null>(null);
   const plugin = languages.find((l) => l.locale === locale)?.plugin;
   useEffect(() => {
@@ -66,7 +93,7 @@ export function useLanguage(configured: Locale): { languages: LanguageInfo[]; lo
     };
   }, [client, locale, plugin]);
   const builtin = languages.find((l) => l.locale === locale)?.builtin === true;
-  return { languages, locale, texts: shell?.locale === locale ? shell.texts : undefined, builtin };
+  return { languages, locale, texts: shell?.locale === locale ? shell.texts : undefined, builtin, loaded };
 }
 
 function Toasts({ store, children }: { store: Store; children: React.ReactNode }) {
@@ -113,6 +140,15 @@ function Shell({ store, initial, startupError }: { store: Store; initial: Settin
   useEffect(() => {
     document.documentElement.lang = language.locale;
   }, [language.locale]);
+
+  // D591: the first time (nothing chosen yet) the system's language is kept as the workspace's, once it is on offer —
+  // so what the kernel and plugins write unasked (a new book's first pages) is in it too. A later choice is the user's.
+  const kept = useRef(false);
+  useEffect(() => {
+    if (!settings.fromSystem || !language.loaded || kept.current || language.locale === BUILT_IN_LOCALE) return;
+    kept.current = true;
+    void client.workspace.setConfig("ui.language", language.locale).catch(() => undefined);
+  }, [client, settings.fromSystem, language.loaded, language.locale]);
 
   const onSetting = useCallback(
     (name: "ui.language" | "ui.theme" | "ui.density", value: string) => {

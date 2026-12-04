@@ -29,6 +29,17 @@ impl Inner {
         Ok(self.config_holder(name)?.map(|(r, p)| (r.name, p.value)))
     }
 
+    /// Stage 6 (D591): the workspace's interface language (`ui.language`), when one is set and looks like a locale.
+    pub(crate) fn ui_locale(&self) -> Option<String> {
+        let l = self.config_param(crate::policy::UI_LANGUAGE).ok().flatten().map(|(_, v)| v)?;
+        crate::kernel::valid_locale(Some(l.as_str())).map(String::from)
+    }
+
+    /// The language of a call: the one it was made in, else the workspace's.
+    pub(crate) fn call_locale(&self, info: &crate::sandbox::CallInfo) -> Option<String> {
+        info.locale.clone().or_else(|| self.ui_locale())
+    }
+
     pub(crate) fn get_config(&self, p: KResult<ConfigGetParams>) -> KResult<Option<String>> {
         Ok(self.config_holder(&p?.name)?.map(|(_, p)| p.value))
     }

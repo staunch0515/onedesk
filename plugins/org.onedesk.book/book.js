@@ -53,8 +53,10 @@ export async function onBookCreated(ctx, event) {
   // One being built from an outline (build.js) gets them there, before its pages.
   const book = await ctx.host.resources.get(event.id);
   if (book && book.body && book.body.building) return;
-  await ctx.host.resources.create({ kind: "cover", parent: event.id });
-  await ctx.host.resources.create({ kind: "toc", parent: event.id });
+  // One that came with its pages (a starter imported, a book copied) has them already (D591).
+  const has = async (kind) => (await ctx.host.resources.list({ kind: full(kind), parent: event.id })).length > 0;
+  if (!(await has("cover"))) await ctx.host.resources.create({ kind: "cover", parent: event.id });
+  if (!(await has("toc"))) await ctx.host.resources.create({ kind: "toc", parent: event.id });
 }
 
 /** The cover of a book shown as the book's face: one item (the title) whose content is the cover's own. */

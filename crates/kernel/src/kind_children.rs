@@ -64,7 +64,7 @@ impl Inner {
         let resource = serde_json::to_value(self.resource(row)?).map_err(internal)?;
         let resource = crate::deps::without_secrets(resource, &self.secret_fields(&row.kind, row.plugin_version.as_deref()));
         let ctx = json!({ "tree": tree, "locale": valid_locale(locale), "resource": resource });
-        let info = CallInfo { client, resource_id: Some(row.id.clone()), ..Default::default() };
+        let info = CallInfo { client, resource_id: Some(row.id.clone()), locale: valid_locale(locale).map(String::from), ..Default::default() };
         let parent_key = match node {
             Some(k) => format!("{CHILD_PREFIX}{}/{k}", row.id),
             None => row.id.clone(),

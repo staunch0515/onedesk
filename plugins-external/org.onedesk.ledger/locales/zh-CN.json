@@ -213,5 +213,6 @@
   "send.notFinal": "只有记过账的入库单、出库单能发给对方。",
   "send.noLetters": "要发给对方，先安装收发文插件。",
   "send.failed": "没有建成发件。",
-  "send.done": "打开发件"
+  "send.done": "打开发件",
+  "signer.fromIdentity": "你的身份"
 }

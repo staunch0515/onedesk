@@ -156,6 +156,10 @@ pub struct CallInfo {
     /// Stage 6 §10.2 (D578): the call the kernel makes right after the user saved a resource of a `wakes` kind (its
     /// action `wake` with `{ saved: true }`): pure, except that it may set this resource's alarm.
     pub arming: Option<String>,
+    /// Stage 6 (D591): the interface language the call is made in. A call into another plugin (`actions.call`,
+    /// `interfaces.call`, `runs.call`) passes it on, so what the callee says is in the caller's language; where no
+    /// page or run gave one (an event handler), the workspace's `ui.language`.
+    pub locale: Option<String>,
 }
 
 /// The only capability a plugin has. One instance per plugin version.
@@ -662,7 +666,7 @@ const BOOTSTRAP: &str = r#"
       sealed: Object.freeze({ check: c("sealed.check"), open: c("sealed.open") }),
       proposals: Object.freeze({ create: c("proposals.create"), pending: c("proposals.pending") }),
       wake: Object.freeze({ set: c("wake.set"), get: c("wake.get") }),
-      letters: Object.freeze({ write: c("letters.write"), info: c("letters.info"), contacts: c("letters.contacts"), mailboxes: c("letters.mailboxes"), place: c("letters.place"), file: c("letters.file") }),
+      letters: Object.freeze({ write: c("letters.write"), info: c("letters.info"), me: c("letters.me"), contacts: c("letters.contacts"), mailboxes: c("letters.mailboxes"), place: c("letters.place"), file: c("letters.file") }),
       network: Object.freeze({ request: (opts) => runNetwork(callId, opts), hasSession: c("network.hasSession"),
         endSession: c("network.endSession"), oauth: c("network.oauth") }),
       secrets: Object.freeze({ get: c("secrets.get") }),

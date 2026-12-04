@@ -30,6 +30,9 @@ function world(failAt = 0) {
       async get(id: string) {
         return res.get(id) ?? null;
       },
+      async list(o: { kind?: string; parent?: string }) {
+        return [...res.values()].filter((r) => !r.deleted && (o.kind === undefined || r.kind === o.kind) && (o.parent === undefined || r.parentId === o.parent));
+      },
       async update(id: string, changes: Record<string, any>) {
         const r = res.get(id);
         for (const [k, v] of Object.entries(changes)) {
@@ -123,6 +126,14 @@ describe("building a book from an outline (stage 6 §13, D587)", () => {
   it("a book being built does not also get the cover and contents the “new book” event makes", async () => {
     const w = world();
     const start = await buildBook(w.ctx, { step: "start", name: "X" });
+    await onBookCreated(w.ctx, { change: "created", kind: `${B}:book`, id: start.data.book });
+    expect(w.tree(null).filter((l) => l.includes("cover") || l.includes("toc"))).toHaveLength(2);
+  });
+
+  it("a book that comes with its cover and contents (a starter imported) gets no second ones (D591)", async () => {
+    const w = world();
+    const start = await buildBook(w.ctx, { step: "start", name: "X" });
+    await w.ctx.host.resources.update(start.data.book, { "body.building": false });
     await onBookCreated(w.ctx, { change: "created", kind: `${B}:book`, id: start.data.book });
     expect(w.tree(null).filter((l) => l.includes("cover") || l.includes("toc"))).toHaveLength(2);
   });

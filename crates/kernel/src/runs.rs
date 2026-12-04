@@ -536,6 +536,7 @@ impl Inner {
             resource_id: res.map(|r| r.id.clone()),
             ai: ai.is_some(),
             scheduled,
+            locale: p.locale.clone(),
             ..Default::default()
         };
         let started = Instant::now();

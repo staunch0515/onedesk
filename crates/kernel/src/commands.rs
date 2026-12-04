@@ -249,9 +249,9 @@ impl Inner {
                 // D473, widened in stage 0 (docs/blueprint/stages/0-check-and-tidy.md §5): inside the chosen node when
                 // it takes this kind — a group, but also a book, a register, a box of letters — else inside the
                 // nearest node above it that does, else at the top of the tree in view. A copy never takes anything
-                // (the write would be refused), nor does a deleted node.
+                // (the write would be refused), nor does a deleted node; a starter's pages are the reader's own and do (D591).
                 let rules = self.registry.rules();
-                let takes = |r: &store::Row| r.deleted_at.is_none() && r.origin == "original" && rules.get(&r.kind).is_some_and(|x| x.accepts.iter().any(|a| a == "*" || a == kind));
+                let takes = |r: &store::Row| r.deleted_at.is_none() && r.origin != store::ORIGIN_COPY && rules.get(&r.kind).is_some_and(|x| x.accepts.iter().any(|a| a == "*" || a == kind));
                 let parent = match &c.node_key {
                     Some(k) => self.read(|conn| {
                         let Some(row) = store::get(conn, k)? else { return Ok(None) };

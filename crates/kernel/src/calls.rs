@@ -102,10 +102,12 @@ impl Inner {
         if crate::runs::json_size(&input) > crate::runs::MAX_INPUT_BYTES {
             return Err(invalid("tooLarge"));
         }
+        // D591: the callee speaks the caller's language.
+        let locale = self.call_locale(info);
         let ctx = json!({
             "target": "core:none",
             "resource": match &resource { Some(r) => Some(serde_json::to_value(self.resource(r)?).map_err(internal)?), None => None },
-            "envId": info.env_id, "params": {}, "runId": Value::Null, "caller": p.id,
+            "envId": info.env_id, "params": {}, "runId": Value::Null, "caller": p.id, "locale": locale,
         });
         // D564: drawing something for the person (not inside a run, an event handler, an AI's call or another pure call).
         // A pure call such a call makes is one too (a to-do list asks its sources, which ask their connections).
@@ -118,6 +120,7 @@ impl Inner {
             resource_id: resource.as_ref().map(|r| r.id.clone()),
             callers,
             ai: info.ai,
+            locale,
             ..Default::default()
         };
         let res = self.call_version(callee, "actions", &action.id, "", json!([ctx, input]), sub, None, Some(if page_call { PAGE_CALL_TIMEOUT } else { PURE_CALL_TIMEOUT })).await;
@@ -173,10 +176,11 @@ impl Inner {
                 child.cancel_with(parent.reason());
             })
         });
+        let locale = self.call_locale(info);
         let ctx = json!({
             "target": "core:none",
             "resource": match &resource { Some(r) => Some(serde_json::to_value(self.resource(r)?).map_err(internal)?), None => None },
-            "envId": info.env_id, "params": {}, "runId": run, "caller": p.id,
+            "envId": info.env_id, "params": {}, "runId": run, "caller": p.id, "locale": locale,
         });
         let sub = CallInfo {
             client: info.client.clone(),
@@ -186,6 +190,7 @@ impl Inner {
             callers,
             ai: info.ai,
             scheduled: info.scheduled,
+            locale,
             ..Default::default()
         };
         let started = Instant::now();

@@ -15,9 +15,11 @@ import type { Store } from "./store";
  */
 export async function saveTab(client: ProtocolClient, store: Store, tabId: string): Promise<string | undefined> {
   const tab = store.get().tabs.find((t) => t.id === tabId);
-  const draft = store.get().drafts[tabId];
-  if (!tab || !draft || Object.keys(draft).length === 0) return undefined;
+  if (!tab) return undefined;
   const isNew = tab.target.startsWith("new:");
+  // A new page is saved even untouched (D591): its kind's name and defaults are a page of their own (a register, a book).
+  const draft = store.get().drafts[tabId] ?? (isNew ? {} : undefined);
+  if (!draft || (!isNew && Object.keys(draft).length === 0)) return undefined;
   // Stage 6 §9.2 (D577): a copy's page while changes are proposed: what is saved goes into the proposal, the copy stays.
   const proposing = store.get().proposing[tabId];
   if (proposing && client.proposal) {

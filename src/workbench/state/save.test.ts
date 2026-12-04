@@ -29,6 +29,18 @@ function setup(target: string, save: (c: Call) => unknown = () => ({ target, tit
 }
 
 describe("saveTab", () => {
+  it("saves a new page even untouched (D591): a register named as its kind is a page of its own", async () => {
+    const { client, store, calls } = setup("new:x:inbox", () => ({ target: "resource:n1", title: "收文簿", basis: "1", resourceId: "n1" }));
+    store.set({ drafts: {} });
+    await saveTab(client, store, "t1");
+    expect(calls).toEqual([{ target: "new:x:inbox", changes: {}, basis: undefined }]);
+    // an existing page with nothing changed is not saved
+    const old = setup("resource:r1");
+    old.store.set({ drafts: {} });
+    await saveTab(old.client, old.store, "t1");
+    expect(old.calls).toEqual([]);
+  });
+
   it("saves into the proposal while changes to a copy are proposed (stage 6 §9.2), never the copy", async () => {
     const { client, store, calls } = setup("resource:c1");
     const draftEdit = vi.fn(async () => ({ id: "p1", count: 1 }));

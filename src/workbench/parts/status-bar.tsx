@@ -8,6 +8,8 @@ export interface Settings {
   locale: Locale;
   theme: ThemePreference;
   density: Density;
+  /** D591: no language was chosen yet — `locale` is the system's; the shell keeps it once it is on offer. */
+  fromSystem?: boolean;
 }
 
 export function StatusBarPart({ settings, languages, onSetting, resolvedTheme }: { settings: Settings; languages: LanguageInfo[]; onSetting: (name: "ui.language" | "ui.theme" | "ui.density", value: string) => void; resolvedTheme: "light" | "dark" }) {

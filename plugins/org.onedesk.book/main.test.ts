@@ -59,6 +59,9 @@ function world(spec: Array<[string, string, string, string | null, Record<string
       async get(id: string) {
         return res.get(id) ?? null;
       },
+      async list(o: { kind?: string; parent?: string }) {
+        return [...res.values()].filter((r) => (o.kind === undefined || r.kind === o.kind) && (o.parent === undefined || r.parentId === o.parent));
+      },
       async create(spec: { kind: string; parent: string }) {
         const id = `new${++next}`;
         const kind = `${B}:${spec.kind}`;
