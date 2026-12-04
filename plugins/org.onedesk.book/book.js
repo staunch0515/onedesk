@@ -50,6 +50,9 @@ export async function place(ctx, ask) {
 /** A new book gets the two pages every book has: a cover and a contents. */
 export async function onBookCreated(ctx, event) {
   if (!event || event.change !== "created" || event.kind !== full("book")) return;
+  // One being built from an outline (build.js) gets them there, before its pages.
+  const book = await ctx.host.resources.get(event.id);
+  if (book && book.body && book.body.building) return;
   await ctx.host.resources.create({ kind: "cover", parent: event.id });
   await ctx.host.resources.create({ kind: "toc", parent: event.id });
 }

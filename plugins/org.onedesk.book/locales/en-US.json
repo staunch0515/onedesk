@@ -271,5 +271,16 @@
   "color.pink": "Pink",
   "field.annotation": "Your note",
   "mark.noBook": "This is not in a book with contents.",
-  "export.cycle": "({name} embeds itself here: left out)"
+  "export.cycle": "({name} embeds itself here: left out)",
+  "action.build": "Build a book from an outline",
+  "build.unfinished": "{name} (import not finished)",
+  "build.noName": "A chapter or page in the outline has no name.",
+  "build.tooLong": "A name is too long: “{what}…”.",
+  "build.unknown": "There is no book being built here (it was finished or taken back).",
+  "build.badOutline": "The outline handed over is not one a book can be built from.",
+  "build.tooDeep": "Chapters go more than {max} levels deep.",
+  "build.tooBig": "The page “{name}” is too long (at most 1 MB of text).",
+  "build.partTooBig": "Too much in one part (at most {max} pages and chapters).",
+  "build.tooManyPages": "A book built this way holds at most {max} pages.",
+  "build.tooManyChapters": "A book built this way holds at most {max} chapters."
 }

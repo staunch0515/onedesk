@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- The mirror now really clears what it wrote last time: it read its list of files wrongly (the host answers a file
+  with its text inside, not the bare text), so a page taken out of the book stayed in the folder.
+
 ## 0.3.0
 
 - Stage 6 §12.4 (同-2, D583): a third kind, the readable mirror. Pick a book and a folder; “Write out” clears what it

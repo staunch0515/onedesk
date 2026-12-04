@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.book",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "upgradesFrom": ">=0.1.0, <0.1.6",
   "apiVersion": "2",
   "name": "plugin.name",
@@ -54,7 +54,8 @@
       "number",
       "cite",
       "print",
-      "export"
+      "export",
+      "build"
     ]
   },
   "contributes": {
@@ -789,6 +790,11 @@
         "kinds": [
           "colophon"
         ],
+        "output": "none"
+      },
+      {
+        "id": "build",
+        "label": "action.build",
         "output": "none"
       },
       {

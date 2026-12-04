@@ -512,7 +512,7 @@ export default {
 
 `{ type: "image", id, blob, alt?, width? }`：显示一张存在工作区里的图片。`blob` 是文件号（附件字段值里的 `blob`），内核检查它确实存在；界面只为“用到它的资源”读取它，所以插件只能显示自己资源（或正在嵌入的资源）的图片。`width` 是 `small`、`medium`（默认）、`large`、`original`。
 
-**附件字段**（`fields.<键>.type: "attachment"`）：值是 `{ blob, name?, type, size, width?, height? }` 或 `null`。在 `render` 里把它写成 `kind: "attachment"` 的表单字段，外壳会画成放图片的区域：拖入、粘贴，或者用系统对话框选择文件。阶段 6（D574）：声明了 `accept` 含 `"file"` 的字段，表单字段写 `accept: "file"`，值是一组附件 `[{ blob, name, type, size }]`，外壳列出每个文件（名字、类型、大小），可以添加、删掉、“另存为…”（只读时只能另存为）；文档类型由内核按文件内容认（PDF、xlsx、docx、zip、JSON、XML；CSV、文本按文件名），认不出的不收（`invalid/notAnImage`，沿用旧的原因码）。插件不能上传文件，也读不到文件内容。声明了 `refs: true` 的文本字段里，`![说明](blob:文件号)` 是正文里的图片，粘贴截图时外壳会自动写进去。参考 `org.onedesk.image`。
+**附件字段**（`fields.<键>.type: "attachment"`）：值是 `{ blob, name?, type, size, width?, height? }` 或 `null`。在 `render` 里把它写成 `kind: "attachment"` 的表单字段，外壳会画成放图片的区域：拖入、粘贴，或者用系统对话框选择文件。阶段 6（D574）：声明了 `accept` 含 `"file"` 的字段，表单字段写 `accept: "file"`，值是一组附件 `[{ blob, name, type, size }]`，外壳列出每个文件（名字、类型、大小），可以添加、删掉、“另存为…”（只读时只能另存为）；文档类型由内核按文件内容认（PDF、xlsx、docx、zip、JSON、XML；CSV、文本按文件名），认不出的不收（`invalid/notAnImage`，沿用旧的原因码）。插件读不到文件内容；能把授权文件夹里的文件存进工作区（`host.files.importBlob`，阶段 6，D585），拿到的只是文件号，写进字段里用。声明了 `refs: true` 的文本字段里，`![说明](blob:文件号)` 是正文里的图片，粘贴截图时外壳会自动写进去。参考 `org.onedesk.image`。
 
 ### 6.4c `sequence`（D487）
 
@@ -585,7 +585,7 @@ export default {
 |---|---|---|
 | `get(id)` | → 资源或 `null` | 别的插件的资源：对方导出可读时返回（无密钥字段），否则 `denied/foreignKind` |
 | `list({ kind?, parent? })` | → 资源数组 | 不给 `kind` = 自己所有 kind；`parent: null` = 顶层 |
-| `create({ kind, name?, description?, tags?, body?, parent? })` | → 新资源 | `kind` 必须是自己的；`body` 不给则用 `defaults`，`name` 不给则用 `newName` |
+| `create({ kind, name?, description?, tags?, body?, parent? })` | → 新资源 | `kind` 必须是自己的，或者 `core:group`（分组，书里的章；阶段 6，D586）：只能建在**自己类型的资源下面**（`parent` 是自己类型的资源，或往上第一个不是分组的祖先是自己类型的分组），别处（没给 `parent` 也一样）`denied/foreignKind`；删自己的资源时里面的分组跟着进回收站；`body` 不给则用 `defaults`，`name` 不给则用 `newName` |
 | `update(id, changes, basis?)` | → `{ rev }` | `changes` 是 bind 路径 → 值（`{ "body.text": "…", "name": "…" }`）；给 `basis`（rev）时有冲突抛 `conflict`；受保护字段不能写 |
 | `upsertByKey(kind, items, { othersMissing? })` | → 报告 | 按外部键批量新建/更新，`items` 每项只能有 `key`、`name`、`description`、`body`、`parent`；≤ 5000 项；键 1–1024 字、不重复（`badKey`/`duplicateKey`）；`othersMissing: true` 把没出现的标为“来源已不在” |
 | `move(id, { parent? } \| { before })` | → `null` | |
@@ -631,6 +631,7 @@ export default {
 | `mkdir(path, { recursive? })`、`copy(from, to, opts)`、`move(from, to, opts)`、`trash(path)`、`remove(path)` | 改；事件处理函数里不能用 |
 | `open(path)`、`reveal(path)` | 用系统打开/在访达中显示；只限授权文件夹 |
 | `writeBlob(blob, path)` | D487：把工作区里存着的一个文件（图片，阶段 6 起也可以是文档）写到授权文件夹 → `{ path }`。文件号必须被本插件自己的资源用到（有 `requires.contents` 时任何资源都可以）；不覆盖已有文件（`conflict/exists`）；`path` 没有扩展名时按图片类型补上（`.png`、`.jpg`、`.gif`、`.webp`）；事件处理函数里不能用 |
+| `importBlob(path)` | 阶段 6（D585）：把授权文件夹里的一个文件存进工作区的文件存放处（和用户拖进来的图片同一处）→ `{ blob, type, size, width?, height? }`。**只给编号，不给内容**：能做的只是把编号写进资源的附件字段，或正文里的 `![说明](blob:编号)`。要 `requires.files` 和 `requires.contents`（否则 `denied/notRequested`）；`path` 在授权文件夹外 `denied`；只收内核认得的图片和文档（`invalid/notAnImage`，和附件字段一样），最大 20 MB（`invalid/tooLarge`）；只在运行里（`denied/notInRun`）。同一个文件同一个编号；一天里没被哪个资源用到的照常清掉。参考 `org.onedesk.import.markdown` |
 | `addRoot()`、`replaceRoot(path)`、`removeRoot(path)` | 请用户选择/替换文件夹（系统对话框，用户的选择即同意）；结果稍后以插件事件和树刷新到达 |
 
 在网页版的多人主机上（阶段 4.5 §7.3，D557）：`roots()` 只有这个人的“文件”文件夹（不用授权就有）；`addRoot`、`replaceRoot`、`removeRoot` 和用户的“授权文件夹”都被拒绝（`denied/hostPolicy`）；`trash` 放进这个文件夹里的 `.deleted/`。插件不用为此分两种写法：照旧先看 `roots()`。

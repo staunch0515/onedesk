@@ -222,6 +222,56 @@ impl Inner {
         Ok(json!({ "path": path }))
     }
 
+    /// Stage 6 §13 (D585): a file in a granted folder stored in the workspace's file store, the way a user's dropped
+    /// picture is. The plugin gets its number, type, size (and an image's size in pixels), never its content: all it
+    /// can do with the number is put it in a resource's field. Only in a run; needs `files` and `contents`; only what
+    /// the kernel takes as an image or a document (`invalid/notAnImage`), at most the store's size (`invalid/tooLarge`).
+    /// Not used by anything within a day, it goes (as every stored file).
+    #[cfg(feature = "files")]
+    pub(crate) async fn host_import_blob(&self, plugin: &Plugin, info: &CallInfo, args: &Value) -> KResult<Value> {
+        if info.event || info.pure || info.ai || info.run_id.is_none() {
+            return Err(denied("notInRun"));
+        }
+        if !plugin.manifest.requires.files || !plugin.manifest.requires.contents {
+            return Err(denied("notRequested"));
+        }
+        let raw = args.get(0).and_then(Value::as_str).ok_or_else(|| invalid_params("path must be a string"))?.to_string();
+        let (grants, raw) = self.files_scope_pub(plugin, &raw)?;
+        let dir = self.ws.dir.clone();
+        let stored = tokio::task::spawn_blocking(move || -> KResult<BlobInfo> {
+            use std::io::Read;
+            // Checked and read through the same descriptor (as `readText`).
+            let (p, f, len) = crate::files::open_source(&grants, &raw)?;
+            let max = crate::blobs::MAX_BYTES;
+            let too_large = || err_p(ErrorCode::Invalid, &[("reason", "tooLarge"), ("max", &max.to_string())]);
+            if len as usize > max {
+                return Err(too_large());
+            }
+            let mut bytes = Vec::new();
+            f.take(max as u64 + 1).read_to_end(&mut bytes).map_err(internal)?;
+            if bytes.len() > max {
+                return Err(too_large());
+            }
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+            crate::blobs::prepare_named(&dir, &bytes, name.as_deref())
+        })
+        .await
+        .map_err(internal)??;
+        let out = self
+            .pipeline
+            .execute(plugin.actor(), crate::pipeline::Command::BlobPut { info: stored.clone(), cutoff: now_ms() - crate::blobs::UNUSED_MS })
+            .await?;
+        for gone in out.report.get("gone").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            let _ = std::fs::remove_file(crate::blobs::path(&self.ws.dir, gone));
+        }
+        let mut v = json!({ "blob": stored.blob, "type": stored.r#type, "size": stored.size });
+        if let (Some(w), Some(h)) = (stored.width, stored.height) {
+            v["width"] = json!(w);
+            v["height"] = json!(h);
+        }
+        Ok(v)
+    }
+
     /// K-c: where a node (`id`, `kind`, `name`; `id` empty for one about to be made) lands when the user moves it
     /// into, or makes it in, a resource whose kind declares `place`. `dest` is what the user asked for; the answer is
     /// the place to use, or the kind's refusal (its message). No answer within `PLACE_TIMEOUT`, or a broken one: the

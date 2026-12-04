@@ -271,5 +271,16 @@
   "color.pink": "ピンク",
   "field.annotation": "書き込み",
   "mark.noBook": "目次のある本の中にありません。",
-  "export.cycle": "（{name}：循環する埋め込みのため省略）"
+  "export.cycle": "（{name}：循環する埋め込みのため省略）",
+  "action.build": "アウトラインから本を作る",
+  "build.unfinished": "{name}（取り込み未完了）",
+  "build.noName": "アウトラインに名前のない章またはページがあります。",
+  "build.tooLong": "名前が長すぎます：「{what}…」。",
+  "build.unknown": "作成中の本はありません（完成したか、取り消されました）。",
+  "build.badOutline": "渡されたアウトラインからは本を作れません。",
+  "build.tooDeep": "章の階層が {max} 段を超えています。",
+  "build.tooBig": "ページ「{name}」が長すぎます（本文は 1 MB まで）。",
+  "build.partTooBig": "一度に渡された量が多すぎます（章とページ合わせて {max} 個まで）。",
+  "build.tooManyPages": "この方法で作る本は {max} ページまでです。",
+  "build.tooManyChapters": "この方法で作る本は {max} 章までです。"
 }

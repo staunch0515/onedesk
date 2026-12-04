@@ -34,7 +34,8 @@ function world(opts: { repo?: boolean; ask?: boolean; snapshot?: (o: any) => any
       mkdir: async () => ({}),
       readText: async (p: string) => {
         if (!files.has(p)) throw new Error("notFound");
-        return files.get(p)!;
+        // As the host answers (D583 fix): the text and its basis, not the bare text.
+        return { text: files.get(p)!, basis: "" };
       },
       writeText: async (p: string, text: string) => {
         files.set(p, text);

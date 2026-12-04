@@ -1,0 +1,22 @@
+{
+  "plugin.name": "Markdown folder import",
+  "plugin.description": "Makes a book from a folder of Markdown files: folders become chapters, files become pages, pictures come along, links become the book's references.",
+  "kind.import": "Book imported from a Markdown folder",
+  "kind.import.new": "Markdown import",
+  "action.run": "Import",
+  "action.save": "Save",
+  "field.folder": "Folder",
+  "field.folderHint": "A folder you have allowed (empty: the first one)",
+  "field.split": "Split each file at its headings (for a book exported as one file)",
+  "text.hint": "Each folder becomes a chapter and each .md file a page, in the order of the numbers their names start with. Pictures the pages show come along; links between files become references in the book. Other files are listed, not imported. At most {max} files. Importing again makes another book.",
+  "import.pickFolder": "Allow a folder to import from, then import again.",
+  "import.tooMany": "The folder holds more than {max} files: nothing was imported. Pick a smaller folder.",
+  "import.noPages": "There are no Markdown files in {folder}.",
+  "import.again": "{name} (import {n})",
+  "import.failed": "“{name}” could not be made, and nothing of it was kept: {error}",
+  "result.done": "Imported on {at}: made “{name}” (pages: {pages}, pictures: {images}).",
+  "result.unfinished": "Import on {at} did not finish: “{name}” was not made.",
+  "result.open": "Open “{name}”",
+  "result.skipped": "Not imported ({n}):",
+  "result.broken": "Links that led nowhere, left as plain text ({n}):"
+}

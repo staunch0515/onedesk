@@ -1187,6 +1187,25 @@ impl Tx<'_> {
         self.rules.get(kind).ok_or_else(|| err_p(ErrorCode::Invalid, &[("reason", "unknownKind"), ("kind", kind)]))
     }
 
+    /// Stage 6 §13 (D586): a plugin makes a group only inside a resource of its own kind — `parent` is one, or a group
+    /// whose nearest ancestor that is not a group is one. By kind only.
+    fn permit_group(&self, parent: Option<&str>) -> KResult<()> {
+        let mut at = match parent {
+            Some(p) => store::get(self.tx, p).map_err(db_err)?.ok_or_else(|| denied("foreignKind"))?,
+            None => return Err(denied("foreignKind")),
+        };
+        for _ in 0..64 {
+            if at.kind != KIND_GROUP {
+                return self.permit(&at.kind);
+            }
+            match at.parent_id.as_deref() {
+                Some(p) => at = store::get(self.tx, p).map_err(db_err)?.ok_or_else(|| denied("foreignKind"))?,
+                None => break,
+            }
+        }
+        Err(denied("foreignKind"))
+    }
+
     /// Plugins write only their own kinds (§7.5, D268); the kernel's own kinds are not theirs.
     fn permit(&self, kind: &str) -> KResult<()> {
         match self.actor {
@@ -1456,7 +1475,11 @@ impl Tx<'_> {
     }
 
     pub(crate) fn create(&mut self, n: NewResource) -> KResult<Outcome> {
-        self.permit(&n.kind)?;
+        if n.kind == KIND_GROUP && matches!(self.actor, Actor::Plugin { .. }) {
+            self.permit_group(n.parent.as_deref())?;
+        } else {
+            self.permit(&n.kind)?;
+        }
         self.guard_protected(&n.kind, None, &n.body)?;
         let rule_tree = self.rule(&n.kind)?.tree.clone();
         let tree = if n.kind == KIND_GROUP { n.tree.clone().or(rule_tree) } else { rule_tree };
@@ -2651,9 +2674,12 @@ impl Tx<'_> {
         }
         let mut batch = vec![root];
         batch.extend(store::descendants(self.tx, id).map_err(db_err)?);
-        // All or nothing: one refused row refuses the batch.
-        for r in &batch {
-            self.permit(&r.kind)?;
+        // All or nothing: one refused row refuses the batch. Stage 6 §13 (D586): the groups inside a plugin's own
+        // resource go with it.
+        for r in &batch[1..] {
+            if r.kind != KIND_GROUP {
+                self.permit(&r.kind)?;
+            }
         }
         let batch_id = new_id();
         for r in &mut batch {

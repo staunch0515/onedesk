@@ -1,0 +1,84 @@
+{
+  "id": "org.onedesk.import.markdown",
+  "version": "0.1.0",
+  "apiVersion": "2",
+  "name": "plugin.name",
+  "description": "plugin.description",
+  "icon": "folder-input",
+  "main": "main.js",
+  "author": "OneDesk",
+  "license": "MIT",
+  "requires": {
+    "files": true,
+    "contents": true
+  },
+  "depends": [
+    {
+      "id": "org.onedesk.book",
+      "version": ">=0.1.8, <1.0.0"
+    }
+  ],
+  "contributes": {
+    "kinds": [
+      {
+        "id": "import",
+        "label": "kind.import",
+        "icon": "folder-input",
+        "tree": "resources",
+        "page": "import",
+        "newName": "kind.import.new",
+        "defaults": {
+          "folder": "",
+          "split": false
+        },
+        "draggable": true,
+        "accepts": []
+      }
+    ],
+    "actions": [
+      {
+        "id": "run",
+        "label": "action.run",
+        "icon": "folder-input",
+        "kinds": [
+          "import"
+        ],
+        "output": "text"
+      }
+    ],
+    "pages": [
+      {
+        "id": "import",
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          },
+          {
+            "id": "run",
+            "role": "save-run",
+            "action": "run",
+            "label": "action.run",
+            "icon": "folder-input"
+          }
+        ]
+      }
+    ],
+    "menus": {
+      "new": [
+        "import"
+      ]
+    },
+    "locales": {
+      "en-US": "locales/en-US.json",
+      "zh-CN": "locales/zh-CN.json",
+      "ja-JP": "locales/ja-JP.json"
+    }
+  }
+}

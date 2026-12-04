@@ -1,0 +1,22 @@
+{
+  "plugin.name": "导入 Markdown 文件夹",
+  "plugin.description": "把一个 Markdown 文件夹变成一本书：子文件夹成章，每个文件成页，图片跟着进来，文件之间的链接变成书里的引用。",
+  "kind.import": "从 Markdown 文件夹导入的书",
+  "kind.import.new": "Markdown 导入",
+  "action.run": "导入",
+  "action.save": "保存",
+  "field.folder": "文件夹",
+  "field.folderHint": "你允许过的文件夹（空着就用第一个）",
+  "field.split": "按标题把每个文件分成页（用于导出成一个文件的书）",
+  "text.hint": "每个子文件夹成一章，每个 .md 文件成一页，按文件名前面的数字排。页里用到的图片跟着进来；文件之间的链接变成书里的引用。别的文件列出来，不导入。最多 {max} 个文件。再导一次会另建一本书。",
+  "import.pickFolder": "先允许一个要导入的文件夹，再点导入。",
+  "import.tooMany": "文件夹里超过 {max} 个文件，什么也没导入。请选小一点的文件夹。",
+  "import.noPages": "{folder} 里没有 Markdown 文件。",
+  "import.again": "{name}（第 {n} 次导入）",
+  "import.failed": "《{name}》没建成，建了一半的也没留下：{error}",
+  "result.done": "导入于 {at}，建了《{name}》（{pages} 页、{images} 张图）。",
+  "result.unfinished": "{at} 的导入没完成，《{name}》没有建成。",
+  "result.open": "打开《{name}》",
+  "result.skipped": "没导入的 {n} 个文件：",
+  "result.broken": "{n} 个链接找不到对象，留成了普通文字："
+}

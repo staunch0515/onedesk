@@ -232,6 +232,9 @@ impl Inner {
             // D487 §13 (K-g): a stored file written to a granted folder.
             #[cfg(feature = "files")]
             "files" if op == "writeBlob" => self.host_write_blob(plugin, info, &args).await,
+            // Stage 6 §13 (D585): a file in a granted folder stored; the plugin gets its number, not its content.
+            #[cfg(feature = "files")]
+            "files" if op == "importBlob" => self.host_import_blob(plugin, info, &args).await,
             #[cfg(feature = "files")]
             "files" if ROUND17_FILES.contains(&op) => self.host_files17(plugin, info, op, &args).await,
             #[cfg(feature = "files")]
@@ -358,6 +361,47 @@ impl Inner {
         }
     }
 
+    /// Stage 6 §13 (D586): a group (the kernel's chapter, `core:group`) a plugin makes, only inside a resource of its
+    /// own kind — the parent is one, or a group whose nearest non-group ancestor is one (a chapter in a chapter of
+    /// the book it is making). Anywhere else (no parent too) `denied/foreignKind`. Only by kind: no
+    /// plugin is named here.
+    async fn plugin_group(&self, plugin: &Plugin, spec: &Value, quiet: Option<&str>) -> KResult<Value> {
+        let parent_id = spec.get("parent").and_then(Value::as_str).ok_or_else(|| denied("foreignKind"))?.to_string();
+        let parent = self.read(|c| store::get(c, &parent_id))?.ok_or_else(|| not_found("resource"))?;
+        let mut at = parent.clone();
+        for _ in 0..64 {
+            if at.kind != store::KIND_GROUP {
+                break;
+            }
+            match at.parent_id.as_deref().map(|p| self.read(|c| store::get(c, p))).transpose()?.flatten() {
+                Some(up) => at = up,
+                None => break,
+            }
+        }
+        if at.kind == store::KIND_GROUP || self.own_kind(plugin, &at.kind).is_err() {
+            return Err(denied("foreignKind"));
+        }
+        let name = spec.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(crate::kernel::DEFAULT_GROUP_NAME);
+        let out = self
+            .execute_quiet(
+                plugin.actor(),
+                Command::Create(NewResource {
+                    kind: store::KIND_GROUP.into(),
+                    tree: parent.tree.clone(),
+                    parent: Some(parent_id),
+                    name: name.to_string(),
+                    description: spec.get("description").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    tags: vec![],
+                    body: JsonMap::new(),
+                    plugin_version: None,
+                }),
+                quiet,
+            )
+            .await?;
+        let row = self.live_row(&out.id.unwrap_or_default())?;
+        self.plugin_resource(&row)
+    }
+
     fn own_row(&self, plugin: &Plugin, id: &str) -> KResult<Option<store::Row>> {
         match self.read(|c| store::get(c, id))? {
             Some(r) if self.own_kind(plugin, &r.kind).is_ok() => Ok(Some(r)),
@@ -410,6 +454,9 @@ impl Inner {
             "create" => {
                 let spec = arg(args, 0);
                 let kind = spec.get("kind").and_then(Value::as_str).ok_or_else(|| invalid_params("kind"))?;
+                if kind == store::KIND_GROUP {
+                    return self.plugin_group(plugin, &spec, quiet).await;
+                }
                 let kind = self.own_kind(plugin, kind)?;
                 // D356: not while a tree or page the kind borrows is not exported.
                 self.kind_usable(&kind)?;

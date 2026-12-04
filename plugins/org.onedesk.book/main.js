@@ -6,6 +6,7 @@
 import { renderAppendix } from "./appendix.js";
 import { markEvent, renderBookmark, renderMark, renderMarksList } from "./marks.js";
 import { embedBook, onBookCreated, place, renderBook } from "./book.js";
+import { buildBook } from "./build.js";
 import { embedCover, renderCover } from "./cover.js";
 import { full, rolesData, split } from "./roles.js";
 import { embedText, outlineOf, renderText, TEXT_KINDS, toggleText } from "./text-page.js";
@@ -116,6 +117,8 @@ export default {
 
     // D487 §29.4: what an AI reads of a book (tools; read only).
     host.actions.handle("aiContents", aiContents);
+    // Stage 6 §13 (D587): a book made from an outline another plugin tidied (an import).
+    host.actions.handle("build", buildBook);
     host.actions.handle("aiPage", aiPage);
     host.actions.handle("aiRefs", aiRefs);
     host.actions.handle("aiCheck", aiCheck);

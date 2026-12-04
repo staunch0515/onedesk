@@ -125,7 +125,7 @@ test("the reader proposes changes on the copy's page: saved into the proposal, t
   await dialog.getByRole("textbox").first().fill("Two small fixes from a reader.");
   await s6(page, "2-send");
   await dialog.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(page.getByText(/Sent: Ann and Bo/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/Sent: Ann and Bo/).first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("Proposing changes to “Field guide”")).toBeHidden();
   await look(page, b);
 });

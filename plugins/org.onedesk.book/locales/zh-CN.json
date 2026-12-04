@@ -271,5 +271,16 @@
   "color.pink": "粉",
   "field.annotation": "你的批注",
   "mark.noBook": "它不在一本有目录的书里。",
-  "export.cycle": "（{name}：循环嵌入，略去）"
+  "export.cycle": "（{name}：循环嵌入，略去）",
+  "action.build": "按大纲建一本书",
+  "build.unfinished": "{name}（导入未完成）",
+  "build.noName": "大纲里有一章或一页没有名字。",
+  "build.tooLong": "名字太长：“{what}…”。",
+  "build.unknown": "这里没有正在建的书（已经建完，或已经撤回）。",
+  "build.badOutline": "交来的大纲建不成一本书。",
+  "build.tooDeep": "章的层次超过 {max} 层。",
+  "build.tooBig": "“{name}”这一页太长（正文最多 1 MB）。",
+  "build.partTooBig": "一次交来的太多（章和页一共最多 {max} 个）。",
+  "build.tooManyPages": "这样建的书最多 {max} 页。",
+  "build.tooManyChapters": "这样建的书最多 {max} 章。"
 }

@@ -551,7 +551,7 @@ const BOOTSTRAP: &str = r#"
         mkdir: c("files.mkdir"), copy: c("files.copy"), move: c("files.move"), trash: c("files.trash"),
         remove: c("files.remove"), open: c("files.open"), reveal: c("files.reveal"), find: c("files.find"),
         addRoot: c("files.addRoot"), replaceRoot: c("files.replaceRoot"), removeRoot: c("files.removeRoot"),
-        writeBlob: c("files.writeBlob"),
+        writeBlob: c("files.writeBlob"), importBlob: c("files.importBlob"),
       }),
       pages: Object.freeze({ fields: c("pages.fields") }),
       tools: Object.freeze({ list: c("tools.list"), call: c("tools.call") }),
@@ -1009,6 +1009,7 @@ fn writes(method: &str) -> bool {
         "resources" => !matches!(op, "get" | "list" | "tree" | "embed" | "refs" | "children" | "path" | "find" | "byKey" | "snapshot"),
         "storage" => matches!(op, "set" | "remove"),
         "proposals" => op == "create",
+        "files" => op == "importBlob",
         "packages" | "letters" | "listing" | "sealed" => !matches!(op, "read" | "info" | "list" | "official" | "identities" | "changes" | "contacts" | "mailboxes"),
         _ => false,
     }

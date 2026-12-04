@@ -1,0 +1,22 @@
+{
+  "plugin.name": "Markdown フォルダーの取り込み",
+  "plugin.description": "Markdown ファイルのフォルダーから本を作ります。フォルダーは章、ファイルはページ、画像も一緒に取り込み、ファイル間のリンクは本の参照になります。",
+  "kind.import": "Markdown フォルダーから取り込んだ本",
+  "kind.import.new": "Markdown の取り込み",
+  "action.run": "取り込む",
+  "action.save": "保存",
+  "field.folder": "フォルダー",
+  "field.folderHint": "許可したフォルダー（空欄なら最初のもの）",
+  "field.split": "各ファイルを見出しでページに分ける（1 ファイルに書き出した本向け）",
+  "text.hint": "サブフォルダーは章、各 .md ファイルはページになり、ファイル名の先頭の番号順に並びます。ページで使う画像も取り込み、ファイル間のリンクは本の参照になります。その他のファイルは一覧に出し、取り込みません。最大 {max} ファイル。もう一度取り込むと別の本ができます。",
+  "import.pickFolder": "取り込むフォルダーを許可してから、もう一度取り込んでください。",
+  "import.tooMany": "フォルダーに {max} を超えるファイルがあるため、何も取り込みませんでした。小さいフォルダーを選んでください。",
+  "import.noPages": "{folder} に Markdown ファイルがありません。",
+  "import.again": "{name}（{n} 回目の取り込み）",
+  "import.failed": "『{name}』は作れず、途中まで作ったものも残していません：{error}",
+  "result.done": "{at} に取り込み、『{name}』を作りました（{pages} ページ、画像 {images} 枚）。",
+  "result.unfinished": "{at} の取り込みは完了せず、『{name}』は作られませんでした。",
+  "result.open": "『{name}』を開く",
+  "result.skipped": "取り込まなかったファイル {n} 件：",
+  "result.broken": "行き先のないリンク {n} 件は普通の文字のまま残しました："
+}

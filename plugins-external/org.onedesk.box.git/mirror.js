@@ -147,7 +147,7 @@ export async function writeMirror(ctx) {
   // 1. What was written last time, and only that, is cleared.
   let before = [];
   try {
-    const was = JSON.parse(await ctx.host.files.readText(`${folder}/${LIST}`));
+    const was = JSON.parse(((await ctx.host.files.readText(`${folder}/${LIST}`)) || {}).text || "{}");
     before = Array.isArray(was.files) ? was.files.filter((f) => typeof f === "string" && !f.startsWith("/") && !f.split("/").includes("..")) : [];
   } catch (_) {
     before = [];
