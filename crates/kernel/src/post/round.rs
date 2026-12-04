@@ -138,13 +138,26 @@ impl Inner {
         for name in &names {
             let Some(from) = sender_of(name, &mine) else { continue };
             let last = name.rsplit('/').next().unwrap_or_default().to_string();
-            if let Some(o) = seen.get(name) {
-                if o == "ok" {
+            let bytes = match seen.get(name) {
+                Some(o) if o == "ok" => {
                     taken.insert(last);
+                    continue;
                 }
-                continue;
-            }
-            let Some(bytes) = store.read(name).await? else { continue };
+                // A file refused may only have been half there (a cloud drive still bringing it down): looked at again
+                // once its length changed. A refusal is kept as `<reason>@<length>`.
+                Some(o) => {
+                    let Some(b) = store.read(name).await? else { continue };
+                    if o.rsplit_once('@').and_then(|(_, n)| n.parse::<usize>().ok()) == Some(b.len()) {
+                        continue;
+                    }
+                    b
+                }
+                None => {
+                    let Some(b) = store.read(name).await? else { continue };
+                    b
+                }
+            };
+            let len = bytes.len();
             let outcome = match self.letter_from_bytes(bytes, parent.clone(), Some(&from), Some(mailbox)).await {
                 Ok(v) => {
                     if let Some(r) = v.get("resource").and_then(Value::as_str) {
@@ -163,7 +176,7 @@ impl Inner {
                         }
                         _ => {
                             out.notices.push(json!({ "code": "refused", "reason": reason, "file": last }));
-                            reason
+                            format!("{reason}@{len}")
                         }
                     }
                 }

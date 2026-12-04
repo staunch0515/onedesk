@@ -478,3 +478,94 @@ async fn a_routing_goes_from_one_to_the_next_with_the_replies_before_checked() {
     let _ = (&a.env, &b.env, &c.env, &d.env);
 }
 
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_letter_seen_half_written_is_taken_once_it_is_whole() {
+    // Found by the two-people random test (stage 6 §16): a cloud drive may show a file before all of it is down. It is
+    // refused then (not a letter yet), and looked at again once its length changed; the same bad file is not.
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    let ftmp = tempfile::tempdir().unwrap();
+    let f = Folder::new(&ftmp.path().join("mailbox"));
+    *f.litter.lock().unwrap() = false;
+    let a = person(&root, "Teacher", &f).await;
+    let b = person(&root, "Student", &f).await;
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let name = y.c.ok("identity.get", json!({})).await["person"]["name"].clone();
+        let fp = x.env.kernel.post_cards(&*f).await.unwrap().as_array().unwrap().iter().find(|v| v["name"] == name).unwrap()["fingerprint"].as_str().unwrap().to_string();
+        x.env.kernel.post_add_card(&*f, &fp, true).await.unwrap();
+    }
+    let to_b = probe(&a.c, "letters.contacts", json!([])).await["ok"][0]["id"].as_str().unwrap().to_string();
+    let page = make(&a.c, "page", "Quiz", json!({ "text": "x" })).await;
+    let sent = make(&a.c, "sent", "Homework", json!({})).await;
+    probe(&a.c, "letters.write", json!([sent, { "pages": [page], "to": [to_b], "subject": "Homework", "rootKind": "letter", "route": { "post": a.mailbox } }])).await;
+    a.round(&f).await;
+    let file = f.letters_in(&b.root)[0].clone();
+    let whole = std::fs::read(f.dir.join(&file)).unwrap();
+    std::fs::write(f.dir.join(&file), &whole[..whole.len() / 2]).unwrap();
+    let r = b.round(&f).await;
+    assert_eq!((r["received"].clone(), r["notices"][0]["code"].as_str()), (json!([]), Some("refused")), "{r}");
+    // Still half: not looked at again, not told again.
+    let r = b.round(&f).await;
+    assert_eq!((r["received"].clone(), r["notices"].clone()), (json!([]), json!([])), "{r}");
+    // Whole now: taken.
+    std::fs::write(f.dir.join(&file), &whole).unwrap();
+    let r = b.round(&f).await;
+    assert_eq!(r["received"].as_array().unwrap().len(), 1, "{r}");
+    let _ = (&a.env, &b.env);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn measure_an_empty_round_and_a_fifty_page_letter() {
+    // Stage 6 §16 performance targets, run by hand (`cargo test -p onedesk-kernel --features post --test post --release
+    // -- --ignored --nocapture measure`): a round that finds nothing within 50 ms; a 50-page letter taken within 2 s.
+    // The folder is local here; a cloud drive's own delay is not the kernel's and is not counted.
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    let ftmp = tempfile::tempdir().unwrap();
+    let f = Folder::new(&ftmp.path().join("mailbox"));
+    *f.litter.lock().unwrap() = false;
+    let a = person(&root, "Teacher", &f).await;
+    let b = person(&root, "Student", &f).await;
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let name = y.c.ok("identity.get", json!({})).await["person"]["name"].clone();
+        let fp = x.env.kernel.post_cards(&*f).await.unwrap().as_array().unwrap().iter().find(|v| v["name"] == name).unwrap()["fingerprint"].as_str().unwrap().to_string();
+        x.env.kernel.post_add_card(&*f, &fp, true).await.unwrap();
+    }
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        v[v.len() / 2]
+    };
+    b.round(&f).await;
+    let mut empty = Vec::new();
+    for _ in 0..21 {
+        let t = std::time::Instant::now();
+        b.round(&f).await;
+        empty.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let to_b = probe(&a.c, "letters.contacts", json!([])).await["ok"][0]["id"].as_str().unwrap().to_string();
+    let mut took = Vec::new();
+    let mut size = 0;
+    for n in 0..5 {
+        // 50 pages of about 3,000 characters (the baseline's average page).
+        let text = "Seven times eight is fifty-six; nine times nine is eighty-one. ".repeat(48);
+        let mut pages = Vec::new();
+        for i in 0..50 {
+            pages.push(make(&a.c, "page", &format!("Page {n}-{i}"), json!({ "text": text })).await);
+        }
+        let sent = make(&a.c, "sent", &format!("Fifty {n}"), json!({})).await;
+        let w = probe(&a.c, "letters.write", json!([sent, { "pages": pages, "to": [to_b], "subject": "Fifty pages", "rootKind": "letter", "route": { "post": a.mailbox } }])).await;
+        assert!(w["ok"].is_object(), "{w}");
+        a.round(&f).await;
+        let file = f.letters_in(&b.root)[0].clone();
+        size = std::fs::metadata(f.dir.join(&file)).unwrap().len();
+        let t = std::time::Instant::now();
+        let r = b.round(&f).await;
+        took.push(t.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(r["received"].as_array().unwrap().len(), 1, "{r}");
+    }
+    let (e, l) = (median(empty), median(took));
+    println!("empty round: median {e:.1} ms (target < 50); a 50-page letter ({size} bytes, sealed) taken: median {l:.0} ms (target < 2000)");
+    let _ = (&a.env, &b.env);
+}
