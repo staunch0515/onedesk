@@ -610,7 +610,7 @@ export default {
 - `info(id)` 多给（阶段 6）：`kept`、`receipt`、`stamps: [{ page, parent, stamps: [{ label, signer, at, verified, signedBy }] }]`（附页上开具方的章，按寄出处的编号验）。附页挪走以后用它也找得到那份来件。`pages` 的每一项带 `name`（页的名字：附页多半是别的插件的类型，收发文插件读不到，归档后也不在来件下面了）。
 - `file({ subject, source: { system, ref?, fetchedAt? }, pages: [{ name, body?, files?: [{ path } | { blob }, name?] }], register? })` → `{ letter, refreshed }`（阶段 6 §8.3，D574；要 `requires.letters`，只在运行里，不在纯计算、事件里：`denied/notInRun`）：在收文簿下面建一份**登记**——没有签名的来件，信是读者自己的资源，下面的页是副本（只读）。收文簿是 `register`（一种 `letters: true` 的资源）或最早建的那个（没有 `invalid/noInbox`）；登记和页的类型是收文簿那个插件的 `filed` 类型（没有 `invalid/noFiling`）。`files` 里的文件（`path` 是自己数据文件夹里的相对路径或授权文件夹里的绝对路径，`blob` 是已存的文件号）存好后放进页类型里收文件的附件字段。`source.by` 由内核写成调用的插件；同一个插件、同一个 `system`、同一个 `ref` 再登记一次是**刷新**：页换成新的内容（多出来的删掉），旧的在历史里，`refreshed: true`，不再发 `letter.received`。运行显示为“不留”的值（D563）——任何一段 6 个字以上的文字和不留的结果里的文字相同或互相包含——写不进来（`denied/notKept`），“不留”的文件也一样。新登记给收文簿的插件发 `letter.received`（多 `filed: true`）。`info` 对登记多给 `source`、`filed: true`，`from` 是空。
 - `mailboxes()` → 这个工作区用上了的信箱：`[{ id, name }]`（阶段 6，D572）。寄的时候给用户选“经由”哪个。
-- `me()` → 这个工作区的身份：`{ name }`，还没领身份时 `null`（阶段 6，D591）。页上“签名人”没填、环境里也没有时，用它当缺省签名人（章和来件本来就是用这个身份签的）。纯计算里也能读。
+- `me()` → 这个工作区的身份：`{ name }`，还没领身份时 `null`（阶段 6，D591）。页上“签名人”没填、环境里也没有时，用它当缺省签名人（章和来件本来就是用这个身份签的）。纯计算里也能读。只给名字：不给指纹、设备名、恢复信息或别的身份资料；能读资源（`requires.resources`）的插件就能用，不另要权限。
 - `contacts()` → 通讯录：`[{ id, name, fingerprint, checked, canEncrypt }]`；`canEncrypt`：这里有他的身份卡，能给他寄加密的来件（D571）。
 - 类型的清单字段 `letters: true`：这种资源收信（收下的来件放在它下面）。
 - 事件：`letter.received` `{ letter, parent }`（给收信那种类型的插件）、`letter.replied` `{ letter, from, response }`（给发件那种类型的插件）、`letter.reply` `{ letter, page, task, data, summary, from }`（给那一页的插件：回件里交回给它的东西）。

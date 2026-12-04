@@ -324,13 +324,26 @@ pub fn named(conn: &Connection, name: &str) -> rusqlite::Result<Vec<Row>> {
     Ok(if synced.is_empty() { local } else { synced })
 }
 
-/// D322: among several, the ones under the source's parent first, then the one nearest the top of the tree.
+/// D322: among several, the ones under the source's parent first; then (D592) the ones in the source's unit — a page
+/// in a book means that book's page, as "see chapter three" in a book does — then the one nearest the top of the tree.
 pub fn pick(conn: &Connection, mut cands: Vec<Row>, source: &Row) -> rusqlite::Result<Option<String>> {
     if cands.len() > 1 {
         let near: Vec<Row> =
             cands.iter().filter(|c| c.parent_id == source.parent_id && c.tree == source.tree).cloned().collect();
         if !near.is_empty() {
             cands = near;
+        }
+    }
+    if cands.len() > 1 {
+        let mine = crate::units::unit_of(conn, &source.id)?;
+        let mut same = Vec::new();
+        for c in &cands {
+            if crate::units::unit_of(conn, &c.id)? == mine {
+                same.push(c.clone());
+            }
+        }
+        if !same.is_empty() {
+            cands = same;
         }
     }
     let mut best: Option<(PathKey, String)> = None;
@@ -788,6 +801,32 @@ mod rebuild_tests {
         let s = store::get(&conn, "s").unwrap().unwrap();
         let shown = display(&conn, rules.get("p:doc"), &s).unwrap();
         assert_eq!(shown.body["text"], "[[Renamed]] [[None]]");
+    }
+
+    #[test]
+    fn a_name_in_a_book_means_that_books_page_first_d592() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::workspace::migrate(&mut conn).unwrap();
+        // Two books named alike, each with "Part two/Lesson 2"; the first is nearer the top.
+        for (b, pos) in [("b1", 0), ("b2", 1)] {
+            insert(&conn, b, "p:book", None, pos, "Maths", serde_json::json!({}));
+            conn.execute("UPDATE resources SET unit_root = 1 WHERE id = ?1", [b]).unwrap();
+            insert(&conn, &format!("{b}-p2"), "p:ch", Some(b), 0, "Part two", serde_json::json!({}));
+            insert(&conn, &format!("{b}-l2"), "p:doc", Some(&format!("{b}-p2")), 0, "Lesson 2", serde_json::json!({}));
+            insert(&conn, &format!("{b}-p1"), "p:ch", Some(b), 1, "Part one", serde_json::json!({}));
+            insert(&conn, &format!("{b}-s"), "p:doc", Some(&format!("{b}-p1")), 0, "Lesson 1", serde_json::json!({}));
+        }
+        insert(&conn, "loose", "p:doc", None, 2, "Loose", serde_json::json!({}));
+        let src = |id: &str| store::get(&conn, id).unwrap().unwrap();
+        for text in ["Maths/Part two/Lesson 2", "Part two/Lesson 2", "Lesson 2"] {
+            assert_eq!(resolve_mark(&conn, text, &src("b2-s")).unwrap().as_deref(), Some("b2-l2"), "{text}");
+            assert_eq!(resolve_mark(&conn, text, &src("b1-s")).unwrap().as_deref(), Some("b1-l2"), "{text}");
+            // Outside both books: the one nearest the top, as before.
+            assert_eq!(resolve_mark(&conn, text, &src("loose")).unwrap().as_deref(), Some("b1-l2"), "{text}");
+        }
+        // Not in the source's book: found outside it.
+        conn.execute("UPDATE resources SET deleted_at = 1 WHERE id = 'b2-l2'", []).unwrap();
+        assert_eq!(resolve_mark(&conn, "Lesson 2", &src("b2-s")).unwrap().as_deref(), Some("b1-l2"));
     }
 }
 

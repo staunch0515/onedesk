@@ -167,31 +167,21 @@ export async function buildBook(ctx, input) {
       return { output: { type: "none" }, data: { pages: s.pages, chapters: s.chapters } };
     }
     if (step === "finish") {
-      // References are written twice: first by the book's unfinished name, which no other book has, so each finds its
-      // page here (not a namesake in another book of the same name); then, the book renamed, by its name — a
-      // reference keeps the page it found (the kernel goes by the target already found when the text names it still).
-      const unfinished = (await ctx.host.resources.get(book)).name;
-      const turn = (text, bookName) =>
+      // The book gets its name, then each reference is written by it: the kernel looks in the same book first (D592),
+      // so a namesake in another book of the same name is not meant.
+      await ctx.host.resources.update(book, { name: s.name, "body.building": null });
+      const turn = (text) =>
         text.replace(MARK, (all, key, section) => {
           const at = s.keys[key];
           if (!at) return key;
-          const p = [bookName, ...at.path].map(refName).join("/");
+          const p = [s.name, ...at.path].map(refName).join("/");
           return `[[${section ? `${p}#${refName(section)}` : p}]]`;
         });
-      const texts = new Map();
       for (const id of s.marked) {
         const page = await ctx.host.resources.get(id);
         const text = String((page && page.body && page.body.text) || "");
-        texts.set(id, text);
-        const first = turn(text, unfinished);
-        if (first !== text) await ctx.host.resources.update(id, { "body.text": first });
-      }
-      await ctx.host.resources.update(book, { name: s.name, "body.building": null });
-      if (s.name !== unfinished) {
-        for (const [id, text] of texts) {
-          const last = turn(text, s.name);
-          if (last !== text) await ctx.host.resources.update(id, { "body.text": last });
-        }
+        const done = turn(text);
+        if (done !== text) await ctx.host.resources.update(id, { "body.text": done });
       }
       await ctx.host.storage.remove(state(book));
       return { output: { type: "none" }, data: { book, name: s.name, pages: s.pages, chapters: s.chapters } };
