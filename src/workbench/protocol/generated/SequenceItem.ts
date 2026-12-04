@@ -9,4 +9,8 @@ export type SequenceItem = { key: string, title: string, level: number, resource
 /**
  * D553 (stage 5 §26): the reader's marks drawn on this item's words; clicking one opens the resource `id`.
  */
-marks?: Array<SequenceMark>, };
+marks?: Array<SequenceMark>, 
+/**
+ * Stage 6 §12.2 (D582): printed, the item starts a new sheet (a book's table of contents sets it before each chapter).
+ */
+pageBreak?: boolean, };

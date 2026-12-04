@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.box.git",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -9,7 +9,10 @@
   "author": "OneDesk",
   "license": "MIT",
   "requires": {
-    "files": false,
+    "files": true,
+    "resources": true,
+    "contents": true,
+    "snapshot": true,
     "programs": [
       {
         "name": "git",
@@ -92,6 +95,28 @@
         },
         "draggable": true,
         "accepts": []
+      },
+      {
+        "id": "mirror",
+        "label": "kind.mirror",
+        "icon": "folder-git-2",
+        "tree": "resources",
+        "page": "mirror",
+        "newName": "kind.mirror.new",
+        "defaults": {
+          "folder": "",
+          "mode": "commit",
+          "withData": true,
+          "author": ""
+        },
+        "fields": {
+          "book": {
+            "type": "ref",
+            "label": "field.mirrorBook"
+          }
+        },
+        "draggable": true,
+        "accepts": []
       }
     ],
     "actions": [
@@ -160,6 +185,15 @@
         ],
         "output": "text",
         "confirm": null
+      },
+      {
+        "id": "writeOut",
+        "label": "action.writeOut",
+        "icon": "folder-output",
+        "kinds": [
+          "mirror"
+        ],
+        "output": "text"
       }
     ],
     "pages": [
@@ -192,6 +226,28 @@
             ]
           }
         ]
+      },
+      {
+        "id": "mirror",
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          },
+          {
+            "id": "writeOut",
+            "role": "save-run",
+            "action": "writeOut",
+            "label": "action.writeOut",
+            "icon": "folder-output"
+          }
+        ]
       }
     ],
     "locales": {
@@ -199,5 +255,14 @@
       "zh-CN": "locales/zh-CN.json",
       "ja-JP": "locales/ja-JP.json"
     }
-  }
+  },
+  "uses": [
+    "onedesk.book/1"
+  ],
+  "depends": [
+    {
+      "id": "org.onedesk.book",
+      "version": ">=0.1.0, <1.0.0"
+    }
+  ]
 }

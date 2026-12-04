@@ -51,6 +51,9 @@ export async function createTauriTransport(): Promise<Transport> {
     async notifySystem(title, body) {
       await invoke("notify_system", { title, body });
     },
+    async print() {
+      await invoke("print_window");
+    },
     async openWindow(workspaceId) {
       try {
         await invoke("open_window", { workspace: workspaceId });

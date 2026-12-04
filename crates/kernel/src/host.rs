@@ -170,6 +170,9 @@ impl Inner {
     async fn host_dispatch(&self, plugin: &'static Plugin, info: &CallInfo, cap: &str, op: &str, method: &str, args: &Value) -> KResult<Value> {
         let args = args.clone();
         match cap {
+            // Stage 6 §12.4 (D583): the raw rows of the subtree the user chose (never in an AI's run: checked there).
+            #[cfg(feature = "letters")]
+            "resources" if op == "snapshot" => self.host_snapshot(plugin, info, &args),
             // D487 §29: in an AI's run the subtree, embeds and references are those it may see (checked there).
             "resources" if info.ai && op == "tree" => self.host_tree(plugin, info, &args),
             "resources" if info.ai && op == "embed" => self.host_embed(plugin, info, &args).await,

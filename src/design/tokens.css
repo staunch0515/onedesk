@@ -200,6 +200,9 @@
   --sequence-placeholder-height: 160px;
   --sequence-reading-width: 760px;
   --env-select-width: 168px;
+  /* Stage 6 §12.2 (D582): on paper — the text size and the line height (the margins are in `@page` below). */
+  --print-text: 11pt;
+  --print-leading: 1.5;
 
   /* Focus ring */
   --focus-ring-width: 2px;
@@ -535,4 +538,10 @@ input,
 select,
 textarea {
   font-family: inherit;
+}
+
+/* ------------------------------------------------------------------ paper
+ * Stage 6 §12.2 (D582): the margins of a printed page (`@page` cannot read custom properties, so the value is here). */
+@page {
+  margin: 16mm 14mm;
 }

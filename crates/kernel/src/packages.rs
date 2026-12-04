@@ -183,6 +183,24 @@ impl Inner {
 
     /// The subtree below (and with) `root` as it is now, with the blobs it uses.
     fn snapshot(&self, root: &Row) -> KResult<(Vec<PackRow>, Entries)> {
+        let out = self.snapshot_rows(root)?;
+        let ids: Vec<String> = out.iter().map(|r| r.id.clone()).collect();
+        let hashes: Vec<String> = self.read(|c| {
+            let mut st = c.prepare("SELECT DISTINCT hash FROM blob_uses WHERE resource_id IN (SELECT value FROM json_each(?1))")?;
+            let v = st.query_map([serde_json::to_string(&ids).unwrap_or_default()], |r| r.get(0))?;
+            v.collect()
+        })?;
+        let mut blobs = Vec::new();
+        for h in hashes {
+            if let Ok(b) = std::fs::read(crate::blobs::path(&self.ws.dir, &h)) {
+                blobs.push((h, b));
+            }
+        }
+        Ok((out, blobs))
+    }
+
+    /// The rows of `root` and what is below it, as a package holds them (no blobs).
+    pub(crate) fn snapshot_rows(&self, root: &Row) -> KResult<Vec<PackRow>> {
         let mut rows = vec![root.clone()];
         rows.extend(self.read(|c| store::descendants(c, &root.id))?);
         let mut seen = HashSet::new();
@@ -208,19 +226,7 @@ impl Inner {
                 links: self.read(|c| links_of(c, &r.id))?,
             });
         }
-        let ids: Vec<String> = out.iter().map(|r| r.id.clone()).collect();
-        let hashes: Vec<String> = self.read(|c| {
-            let mut st = c.prepare("SELECT DISTINCT hash FROM blob_uses WHERE resource_id IN (SELECT value FROM json_each(?1))")?;
-            let v = st.query_map([serde_json::to_string(&ids).unwrap_or_default()], |r| r.get(0))?;
-            v.collect()
-        })?;
-        let mut blobs = Vec::new();
-        for h in hashes {
-            if let Ok(b) = std::fs::read(crate::blobs::path(&self.ws.dir, &h)) {
-                blobs.push((h, b));
-            }
-        }
-        Ok((out, blobs))
+        Ok(out)
     }
 
     /// `host.packages.publish` / `host.packages.reprint`.

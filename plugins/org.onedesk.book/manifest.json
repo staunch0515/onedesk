@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.book",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "upgradesFrom": ">=0.1.0, <0.1.6",
   "apiVersion": "2",
   "name": "plugin.name",
@@ -53,7 +53,8 @@
       "entries",
       "number",
       "cite",
-      "print"
+      "print",
+      "export"
     ]
   },
   "contributes": {

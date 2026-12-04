@@ -543,7 +543,7 @@ const BOOTSTRAP: &str = r#"
         update: c("resources.update"), move: c("resources.move"), remove: c("resources.remove"),
         search: c("resources.search"), kinds: c("resources.kinds"), upsertByKey: c("resources.upsertByKey"),
         tree: c("resources.tree"), embed: c("resources.embed"), refs: c("resources.refs"),
-        stamp: c("resources.stamp"), unstamp: c("resources.unstamp"),
+        stamp: c("resources.stamp"), unstamp: c("resources.unstamp"), snapshot: c("resources.snapshot"),
       }),
       files: Object.freeze({
         roots: c("files.roots"), list: c("files.list"), stat: c("files.stat"),
@@ -1006,7 +1006,7 @@ async fn host_call_inner(
 fn writes(method: &str) -> bool {
     let Some((cap, op)) = method.split_once('.') else { return false };
     match cap {
-        "resources" => !matches!(op, "get" | "list" | "tree" | "embed" | "refs" | "children" | "path" | "find" | "byKey"),
+        "resources" => !matches!(op, "get" | "list" | "tree" | "embed" | "refs" | "children" | "path" | "find" | "byKey" | "snapshot"),
         "storage" => matches!(op, "set" | "remove"),
         "proposals" => op == "create",
         "packages" | "letters" | "listing" | "sealed" => !matches!(op, "read" | "info" | "list" | "official" | "identities" | "changes" | "contacts" | "mailboxes"),

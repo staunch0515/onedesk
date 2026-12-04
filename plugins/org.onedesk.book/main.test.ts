@@ -14,7 +14,7 @@ import { chapterOf, entriesOf, numberText, settingsOf } from "./toc.js";
 import { chineseNumber, letter } from "./words.js";
 // @ts-ignore
 import { arrangementOf, findTerms, replaceTerms } from "./conventions.js";
-import { checkView, onlyKeys, registry, RENDER_KEYS } from "../_testing/view-check";
+import { checkActionResult, checkView, onlyKeys, registry, RENDER_KEYS } from "../_testing/view-check";
 
 const manifest = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
 const locale = (f: string) => JSON.parse(readFileSync(new URL(`./locales/${f}.json`, import.meta.url), "utf8"));
@@ -598,6 +598,57 @@ describe("step ④: equations and inline results in a book (D487 §17)", () => {
     expect(outlineOf("式：\n图：\n表：x").figures).toEqual([{ type: "equation", caption: "" }, { type: "table", caption: "x" }]);
     const list = await registry(plugin).pages.figures.render(w.ctx("fg"));
     expect(list.view.find((n: any) => n.id === "equation").rows).toEqual([["式（1-1）", "温度换算", "第一章"], ["式（1-2）", "另一式", "第一章"]]);
+  });
+
+  it("export prints what a page embeds in its place, two deep; a page that embeds itself round says so (D582)", async () => {
+    const w = world(
+      [
+        ["bk", k("book"), "书", null],
+        ["tc", k("toc"), "目录", "bk", { numbering: "none" }],
+        ["c1", k("page"), "第一课", "bk", { text: "前 ![[甲]] 后" }],
+        ["a", "org.onedesk.note:note", "甲", null, { text: "甲文 ![[乙]]" }],
+        ["b", "org.onedesk.note:note", "乙", null, { text: "乙文 ![[甲]]" }],
+      ],
+      { refs: { c1: [{ text: "甲", to: "a", embed: true }], a: [{ text: "乙", to: "b", embed: true }], b: [{ text: "甲", to: "a", embed: true }] } },
+    );
+    const host = w.host as any;
+    host.resources.embed = async (id: string) => ({ view: [{ type: "text", id: "t", text: String(w.res.get(id)?.body.text ?? ""), format: "markdown" }] });
+    await registry(plugin).actions.export(w.ctx("tc"), {});
+    const md = w.files.get("/out/书.md")!;
+    expect(md).not.toContain("![[");
+    expect(md).toContain("前 甲文 乙文 ");
+    expect(md).toContain(ZH["export.cycle"].replace("{name}", "甲"));
+    expect(md).toContain(" 后");
+    // On paper each chapter starts a sheet.
+    const toc = await registry(plugin).pages.toc.render(w.ctx("tc"));
+    expect(toc.view[1].items.map((x: any) => [x.level, x.pageBreak])).toEqual([[1, true]]);
+  });
+
+  it("export hands the book over in parts, writing nothing, when another plugin asks (a mirror, D583)", async () => {
+    const w = world(
+      [
+        ["bk", k("book"), "书", null],
+        ["tc", k("toc"), "目录", "bk", { numbering: "none" }],
+        ["c1", k("page"), "第一课", "bk", { text: "一 ![图](blob:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)" }],
+        ["c2", k("page"), "第二课", "bk", { text: "二 ![图](blob:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)" }],
+      ],
+    );
+    const host = w.host as any;
+    host.resources.embed = async (id: string) => ({ view: [{ type: "text", id: "t", text: String(w.res.get(id)?.body.text ?? ""), format: "markdown" }] });
+    const { actions } = registry(plugin);
+    const one = await actions.export(w.ctx("tc"), { toData: true, limit: 1 });
+    expect(checkActionResult(one)).toEqual([]);
+    expect(one.data.text).toContain("# 书");
+    expect(one.data.text).toContain("## 第一课");
+    expect(one.data.text).not.toContain("第二课\n\n二");
+    expect(one.data.next).toBe(1);
+    expect(one.data.images).toHaveLength(1);
+    expect(one.data.text).toContain(`(<${one.data.images[0].path}>)`);
+    const two = await actions.export(w.ctx("tc"), { toData: true, offset: 1, limit: 1 });
+    expect(two.data.text).not.toContain("# 书\n");
+    expect(two.data.text).toContain("## 第二课");
+    expect(two.data.next).toBeNull();
+    expect([...w.files.keys()].filter((f: string) => f.startsWith("/out/"))).toEqual([]);
   });
 
   it("export prints an inline call as its result", async () => {

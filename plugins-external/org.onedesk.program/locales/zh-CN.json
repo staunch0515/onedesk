@@ -20,6 +20,7 @@
   "action.roles": "角色",
   "action.outline": "提纲",
   "action.conventions": "凡例",
+  "action.sources": "源码文件",
   "tab.result": "结果",
   "tab.tests": "测试结果",
   "field.text": "清单（manifest.json）",

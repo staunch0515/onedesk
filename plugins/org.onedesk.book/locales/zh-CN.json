@@ -270,5 +270,6 @@
   "color.blue": "蓝",
   "color.pink": "粉",
   "field.annotation": "你的批注",
-  "mark.noBook": "它不在一本有目录的书里。"
+  "mark.noBook": "它不在一本有目录的书里。",
+  "export.cycle": "（{name}：循环嵌入，略去）"
 }

@@ -799,6 +799,8 @@ pub struct SequenceItem {
     pub book: Option<bool>,
     /// D553 (stage 5 §26): the reader's marks drawn on this item's words; clicking one opens the resource `id`.
     pub marks: Option<Vec<SequenceMark>>,
+    /// Stage 6 §12.2 (D582): printed, the item starts a new sheet (a book's table of contents sets it before each chapter).
+    pub page_break: Option<bool>,
 }
 
 /// D553 (stage 5 §26): one mark on an item's words. Found by `start`–`end` when the words there are `exact`, else by

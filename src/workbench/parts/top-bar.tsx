@@ -6,6 +6,7 @@ import { IDENTITY_TARGET } from "../pages/identity-page";
 import { WORKSPACE_TARGET } from "../pages/workspace-page";
 import { SECRETS_TARGET } from "../pages/secrets-page";
 import { startExport, startImport, startPackageImport } from "./transfer-dialogs";
+import { printCurrent } from "./printing";
 import type { SearchHit } from "../protocol";
 import { useQuery, useUi, useWorkbench } from "../state/context";
 import { switchWorkspace, WorkspaceDialogs, type WorkspaceDialog } from "./workspace-dialogs";
@@ -126,6 +127,7 @@ export function TopBarPart({ onSettings }: { onSettings: () => void }) {
                 // Stage 4 §18.1: size, tidying the history, rules lifted on another device.
                 ...(client.retention ? [{ key: "workspace", label: t("workspace.page"), icon: "hard-drive", onSelect: () => actions.open(WORKSPACE_TARGET) }] : []),
                 { type: "separator", key: "sep-transfer" } as MenuEntry,
+                { key: "print", label: t("print.action"), icon: "printer", shortcut: ["⌘", "P"], onSelect: () => void printCurrent(client.platform?.print).then((ok) => (ok ? undefined : toast({ tone: "info", title: t("print.nothing") }))) },
                 { key: "export", label: t("transfer.export"), icon: "folder-output", onSelect: () => void startExport(client, store, actions, (resources, folder) => toast({ tone: "success", title: t("transfer.exportDone", { resources, folder }) })) },
                 { key: "import", label: t("transfer.import"), icon: "folder-input", onSelect: () => void startImport(client, store, actions) },
                 ...(client.workspace.packageImport ? [{ key: "package", label: t("package.import"), icon: "package-open", onSelect: () => void startPackageImport(client, store, actions) }] : []),

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ActionBar, Badge, Banner, IconButton, PageFrame, PageTitleBar, Pane, Select, Sized, Splitter, TitleBarSlot, type ActionBarItem, type Tone } from "../../design";
+import { ActionBar, Badge, Banner, IconButton, PageFrame, PageTitleBar, Pane, PrintArea, Select, Sized, Splitter, TitleBarSlot, type ActionBarItem, type Tone } from "../../design";
 import { useI18n } from "../i18n";
 import { isSourceMissing, type NodeState, type PageDescriptor } from "../protocol";
 import { useQuery, useUi, useWorkbench } from "../state/context";
@@ -163,7 +163,9 @@ export function Frame({ tab, descriptor, meta, actions, children, panel }: Frame
           <Splitter axis="x" label={t("info.resize")} {...infoResize} />
         </>
       )}
-      <Pane grow>{children}</Pane>
+      <Pane grow>
+        <PrintArea>{children}</PrintArea>
+      </Pane>
       {showInfo && infoOpen && !infoLeft && (
         <>
           <Splitter axis="x" label={t("info.resize")} {...infoResize} />

@@ -231,6 +231,10 @@ pub struct Requires {
     /// Stage 6 §8.3 (D574): `host.letters.file` — put what it fetched into the user's register of letters received.
     #[serde(default)]
     pub letters: bool,
+    /// Stage 6 §12.4 (D583): `host.resources.snapshot` — read the raw rows of the one subtree the user chose on the
+    /// plugin's page (a reference field of the resource being run), in a run.
+    #[serde(default)]
+    pub snapshot: bool,
 }
 
 /// Stage 3: `requires.packages`.
@@ -696,6 +700,8 @@ pub const PERM_RUNS: &str = "runs";
 pub const PERM_CODE: &str = "code";
 /// Stage 6 §8.3 (D574): the permission id of `requires.letters: true`.
 pub const PERM_LETTERS: &str = "letters";
+/// Stage 6 §12.4 (D583): the permission id of `requires.snapshot: true`.
+pub const PERM_SNAPSHOT: &str = "snapshot";
 
 /// Stage 3: the permission ids of `requires.packages`.
 pub const PERM_PACKAGES_IMPORT: &str = "packages.import";
@@ -753,6 +759,9 @@ pub fn permission_atoms(m: &Manifest) -> BTreeSet<String> {
     }
     if r.letters {
         a.insert(PERM_LETTERS.to_string());
+    }
+    if r.snapshot {
+        a.insert(PERM_SNAPSHOT.to_string());
     }
     // Stage 6 §10.2 (补-28, D578): the kinds that may wake on time and run (said when the plugin is installed).
     for k in m.contributes.kinds.iter().filter(|k| k.wakes) {

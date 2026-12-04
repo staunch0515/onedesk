@@ -270,5 +270,6 @@
   "color.blue": "Blue",
   "color.pink": "Pink",
   "field.annotation": "Your note",
-  "mark.noBook": "This is not in a book with contents."
+  "mark.noBook": "This is not in a book with contents.",
+  "export.cycle": "({name} embeds itself here: left out)"
 }

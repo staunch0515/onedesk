@@ -22,7 +22,7 @@ const NODE_KEYS: Record<string, string[]> = {
   // D487 §23 (K4)
   flow: ["type", "id", "text", "fields"],
 };
-const SEQUENCE_ITEM_KEYS = new Set(["key", "title", "level", "resource", "args", "book", "marks"]);
+const SEQUENCE_ITEM_KEYS = new Set(["key", "title", "level", "resource", "args", "book", "marks", "pageBreak"]);
 /** D553: a mark on an item's words. */
 const MARK_KEYS = new Set(["id", "exact", "prefix", "suffix", "start", "end", "type", "color"]);
 const TURN_KEYS = new Set(["role", "text", "caption", "actions", "steps"]);

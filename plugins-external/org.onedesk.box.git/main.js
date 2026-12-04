@@ -5,6 +5,7 @@
 // repository is git's own (keys, a credential helper). Desktop and host only (it runs the system's git).
 
 import { renderMailbox } from "./mailbox.js";
+import { renderMirror, writeMirror } from "./mirror.js";
 
 const GIT = ["-c", "user.name=OneDesk", "-c", "user.email=onedesk@localhost", "-c", "commit.gpgsign=false"];
 const TRIES = 3;
@@ -164,6 +165,9 @@ export default {
     host.actions.handle("about", (ctx) => done({ kind: "git", everyHint: 300, note: String((ctx.resource.body || {}).remote || "") }));
     // Stage 6 §6.3: the mailbox kind, kept by the same actions; its own page.
     host.pages.handle("mailbox", { render: renderMailbox });
+    // Stage 6 §12.4 (同-2): a readable mirror of a book, written out into a folder and recorded in git.
+    host.pages.handle("mirror", { render: renderMirror });
+    host.actions.handle("writeOut", writeMirror);
     host.pages.handle("box", {
       async render(ctx) {
         const ro = ctx.run ? { readOnly: true } : {};

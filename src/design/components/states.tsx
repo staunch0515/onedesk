@@ -17,7 +17,7 @@ export interface LoadingStateProps extends StateBase {
 
 export function LoadingState({ label, layout = "page", className }: LoadingStateProps) {
   return (
-    <div className={cx("od-state", `od-state--${layout}`, className)} role="status" aria-live="polite">
+    <div className={cx("od-state", `od-state--${layout}`, className)} role="status" aria-live="polite" data-od-loading="">
       <Spinner size="md" />
       <p className="od-state__muted">{label}</p>
     </div>

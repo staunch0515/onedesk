@@ -18,6 +18,7 @@ import { TabsPart } from "./parts/tabs";
 import { NoticePanel } from "./parts/notice-panel";
 import { TaskPanel } from "./parts/task-panel";
 import { TopBarPart } from "./parts/top-bar";
+import { printCurrent } from "./parts/printing";
 import { useResize } from "./parts/hooks";
 import { useQuery, useUi, useWorkbench } from "./state/context";
 import { isSelfNamed, tabFieldsFromPage } from "./state/tab-fields";
@@ -37,6 +38,10 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
   const onSetting = useMemo(() => (name: "ui.language" | "ui.theme" | "ui.density", value: string) => void storeSetting(name, value).catch(actions.fail), [storeSetting, actions]);
   const { t, tx, locale } = useI18n();
   const { toast } = useToast();
+  // Stage 6 §12.2 (D582): the view in the current tab, on paper (or “Save as PDF” in the print dialog).
+  const print = async () => {
+    if (!(await printCurrent(client.platform?.print))) toast({ tone: "info", title: t("print.nothing") });
+  };
   const { resolvedTheme } = useTheme();
   // D473: the resource trees are the user's: the list follows their changes.
   const trees = useQuery((c) => c.tree.list(), [], ["tree:resources", "plugins"]);
@@ -208,6 +213,7 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
       else if (key === "b") store.set({ sideOpen: !s.sideOpen });
       else if (key === "j") store.set({ panelOpen: !s.panelOpen });
       else if (key === ",") void openSettings();
+      else if (key === "p") void print();
       else if (/^[1-9]$/.test(key) && trees.data?.[Number(key) - 1]) store.set({ activity: trees.data[Number(key) - 1]!.id, sideOpen: true });
       else return;
       e.preventDefault();
@@ -235,6 +241,7 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
           ...(client.secrets ? [{ id: "secrets", label: t("secrets.title"), icon: "key-round", onSelect: () => actions.open(SECRETS_TARGET) }] : []),
           { id: "ai-settings", label: t("ai.title"), icon: "bot", keywords: ["mcp", "claude"], onSelect: () => actions.open(AI_SETTINGS_TARGET) },
           ...(client.identity ? [{ id: "identity", label: t("identity.title"), icon: "fingerprint", keywords: ["key", "signature"], onSelect: () => actions.open(IDENTITY_TARGET) }] : []),
+          { id: "print", label: t("print.action"), icon: "printer", shortcut: ["⌘", "P"], keywords: ["pdf"], onSelect: () => void print() },
           { id: "workspace.export", label: t("transfer.export"), icon: "folder-output", onSelect: () => void startExport(client, store, actions, (resources, folder) => toast({ tone: "success", title: t("transfer.exportDone", { resources, folder }) })) },
           { id: "workspace.import", label: t("transfer.import"), icon: "folder-input", onSelect: () => void startImport(client, store, actions) },
           ...(client.workspace.packageImport ? [{ id: "package.import", label: t("package.import"), icon: "package-open", onSelect: () => void startPackageImport(client, store, actions) }] : []),

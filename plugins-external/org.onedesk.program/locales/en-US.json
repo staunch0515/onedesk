@@ -20,6 +20,7 @@
   "action.roles": "Roles",
   "action.outline": "Outline",
   "action.conventions": "Conventions",
+  "action.sources": "Source files",
   "tab.result": "Result",
   "tab.tests": "Test results",
   "field.text": "Manifest (manifest.json)",

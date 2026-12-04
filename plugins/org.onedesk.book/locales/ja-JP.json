@@ -270,5 +270,6 @@
   "color.blue": "青",
   "color.pink": "ピンク",
   "field.annotation": "書き込み",
-  "mark.noBook": "目次のある本の中にありません。"
+  "mark.noBook": "目次のある本の中にありません。",
+  "export.cycle": "（{name}：循環する埋め込みのため省略）"
 }

@@ -86,7 +86,7 @@ const ctxOf = (host: unknown) => ({ target: "resource:b1", locale: "en-US", host
 describe("git sync box", () => {
   it("implements the store actions and its page", async () => {
     const r = registry(plugin);
-    expect(Object.keys(r.actions).sort()).toEqual(["about", "list", "read", "remove", "replace", "write"]);
+    expect(Object.keys(r.actions).sort()).toEqual(["about", "list", "read", "remove", "replace", "write", "writeOut"]);
     const out = await r.pages.box.render(ctxOf({}));
     expect(checkView(out.view)).toEqual([]);
     expect(onlyKeys(out, RENDER_KEYS)).toEqual([]);

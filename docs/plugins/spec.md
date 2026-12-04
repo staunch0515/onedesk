@@ -522,6 +522,8 @@ export default {
 - `positionEvent`：读者在某一项停下 1 秒后，外壳发这个页面事件，`ctx.row` 是那一项的 `key`（不能以 `view.` 开头）。
 - `selectParam`（D553，阶段 5 §26）：一个视图状态参数 `view.<名字>`。读者在某一项的正文里选中一段字、松开鼠标或按键以后，外壳把它设成 JSON `{ key, exact, prefix, suffix, start, end }`：那一项的 `key`、选中的字、前后最多 32 个字、从这一项显示出来的文字开头数第几个字到第几个字（照 W3C《网页标注数据模型》的 TextQuoteSelector 和 TextPositionSelector）。跨了几项只算第一项；取消选中就清空；太长的从后面截短（参数最多 1000 字）。工具栏的按钮作用于“选中的那段字”时用它（§0.5）。只在最外层的序列上有。
 - `items[].marks`（D553）：画在这一项文字上的读者笔记，每项最多 2000 条 `{ id, exact, prefix?, suffix?, start?, end?, type, color? }`。`type` 是 `highlight`（涂底色，`color` 是 `yellow`、`green`、`blue`、`pink`，默认黄）或 `comment`（批注：字下一道线、页边一个记号；两个词照 W3C 标注模型的 highlighting、commenting）。外壳先按 `start`–`end`（那里的字就是 `exact` 时），再按 `exact` 和前后文，再按唯一一处 `exact` 找；都对不上就不画。点画出来的笔记打开资源 `id`。`exact` 1–1000 字，`prefix`、`suffix` 最多 64 字，`start` 要小于 `end`，否则 `badOutput`。
+- `items[].pageBreak`（阶段 6，D582）：`true` 时打印出来这一项从新的一张纸开始（第一项除外）。屏幕上不变。书的目录给每一章（第一级）都设上。
+- **打印**（阶段 6，D582）：外壳的“打印…”（⌘P）印眼前这个标签页的内容；序列印的时候一律连着排、所有项都加载完才出打印框，目录栏、页面上的按钮不印，表格、图片、代码尽量不跨页断开。插件不用为打印另做什么。
 - 可以出现在嵌入视图里；嵌套最多 3 层，更深的只列标题。参考 `org.onedesk.book` 的 `toc.js`（划线和批注见它的 `marks.js`）。
 
 ### 6.4a `conversation`（D479）
@@ -561,6 +563,7 @@ export default {
 | `"runs": true` | `host.runs.call` 运行别的资源（D487 §25，K14） | `runs` |
 | `"code": true` | `host.code.run` 在一个空沙箱里运行一组文件（D487 §37，K21）：纯计算，那里没有任何宿主接口 | `code` |
 | `"plugins": { "install": true }` | `host.plugins.list`、请用户安装其他插件。只允许 `install` 一个键（否则 `badPlugins`） | `plugins` |
+| `"snapshot": true`（阶段 6，D583） | `host.resources.snapshot` 读出用户在本插件页面上选定的那一棵子树（一本书）的全部原始内容；装插件时告诉用户“能读出你在它页面上选定的一本书的全部原始内容”（不含保留的答案、“不留”的值、别人发来的副本） | `snapshot` |
 | `"letters": true`（阶段 6，D574） | `host.letters.file` 把从别的系统取来的东西（或用户手里的文件）登记进收文簿；装插件时告诉用户“可以把外来单据登记进收文簿” | `letters` |
 | 类型的 `wakes: true`（阶段 6，D578） | 这种资源用 `host.wake.*` 定闹钟，到点运行 | `wakes:<插件>:<类型>` |
 | `"packages": { "import": true, "publishAny": true, "listing": true }`（阶段 3） | `import`：`host.packages.requestImport` 请用户导入资源包；`publishAny`：发布任何资源（不只是自己的类型），只在用户点了的地方；`listing`：`host.listing.write` 用用户的身份签发行清单，只在用户点了的地方。只认这三个键 | `packages.import`、`packages.publishAny`、`packages.listing` |
@@ -592,6 +595,7 @@ export default {
 | `embed(id, { section?, args?, params?, inline?, within? })` | → 和外壳的 `resource.embed` 一样（`view`、`name`、`refs`…；行内调用是 `text`、`error`；参数写错是 `badParams`） | D487：需 `requires.contents`；按调用所在标签页的环境；`params` 是引用里 `\|` 后面的原文；`within`（D487 §23）：这个引用写在哪个资源里——有签章的资源给的是签章时的样子 |
 | `stamp(id, { label, signer })` / `unstamp(id, { reason })` | → `{ stamps }` | D487 §23（K6）：只对自己的类型；页面事件、命令或运行里（不能在事件处理函数、纯计算、AI 里）。第一个签章落下时资源变成只读（改、恢复、删除都是 `denied/stamped`，可以移动），它的嵌入和带参数引用取快照；`unstamp` 撤下全部签章，理由必填（`invalid/noReason`）。签章的名称、签名人只存不解释；`ctx.resource.stamps`、`stampLog` 能读到。这台电脑有身份时内核自动给签章签名（D487 §33，K18；阶段 2 起由这台电脑的设备钥匙签，D512），`stamps[]` 多了 `verified`（`valid`、`invalid`、`unsigned`）和 `signedBy`（`{ name, fingerprint, known, deviceName?, via?, mark? }`：`fingerprint` 是签名人的根指纹；`deviceName` 是签名的电脑；以单位名义签时 `name` 是单位、`via` 是经办人；`mark` 为 `revokedLater` 表示那台电脑后来作废了，`direct` 表示阶段 2 之前由根钥匙直接签的）。没有身份时宿主接口给 `invalid/noIdentity`；有阶段 2 之前的身份还没升级时给 `invalid/notUpgraded`。参考 `org.onedesk.document` |
 | `refs(id)` | → `[{ text, target: { id, name, kind } \| null, section, embed }]` | D487 §15：需 `requires.resources`；这个资源正文里每个 `[[…]]`、`![[…]]` 现在指向谁（`text` 是写下的样子；读者看到的是目标现在的名字） |
+| `snapshot(root, { offset?, limit? })` | → `{ rows, total, next, left }` | 阶段 6（D583）：需 `requires.snapshot`；只在运行里（不在纯计算、事件处理函数、AI 的运行里：`denied/notInRun`）；只读。`root` 必须是**正在运行的资源**的某个 `type: "ref"` 字段里存着的那个资源（用户在页面上选的；否则 `denied/notChosen`），不能是只读副本（`denied/readOnlyCopy`）。`rows` 是 `root` 和它下面整棵子树按树的顺序的第 `offset` 起 `limit` 行（默认 200，最多 500；超了 `invalidParams`），每行是公开规范 §9.3 一个资源的写法；`total` 是一共几行（超过 20 000 行 `invalid/tooLarge`）；`next` 是下一批的 `offset`，读完了是 `null`。**一律不带**：保留字段（`withheld`）、和运行标着“不留”的值（D563）相同或互相包含的字段（`name`、`description` 也查）、别人发来的只读副本的行；`left` 逐条说明这一批里没带的 `{ id, field?, name?, reason }`（`withheld`、`notKept`、`copy`）。参考 git 插件的“可读的镜像”（`mirror.js`） |
 | `kinds()` | → `[{ kind, label, icon }]` | 需 `requires.resources`；资源树里能有的所有类型（已启用的插件，`kind` 是全名，`label` 是 Label），供“按类型”的条件让用户勾选，不要让用户手写类型全名（D477） |
 
 插件拿到的资源还带 `externalKey` 和 `missing`。

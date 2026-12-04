@@ -41,6 +41,7 @@ export { isOpenableUrl, normalizeLinkHref } from "./components/open-url";
 export { MarkdownText, renderMarkdown, type CallValue, type MarkdownTextProps, type ReferenceState } from "./components/markdown-text";
 export { EmbedBlock, type EmbedBlockProps } from "./components/embed-block";
 export { SequenceView, type SequenceEntry, type SequenceViewProps } from "./components/sequence-view";
+export { PrintArea, preparePrint, stillLoading } from "./components/print";
 export { FlowText, type FlowPiece, type FlowTextProps } from "./components/flow-text";
 export { RowsEditor, type RowsEditorColumn, type RowsEditorProps, type RowsEditorRow } from "./components/rows-editor";
 export { FileList, ImageDrop, ImageView, type FileListItem, type FileListProps, type ImageDropProps, type ImageViewProps, type ImageWidth } from "./components/image-view";

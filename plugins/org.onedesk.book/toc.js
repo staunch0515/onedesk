@@ -412,6 +412,8 @@ export async function renderToc(ctx) {
   // Stage 5 §26 (D553): the reader picks words to highlight or annotate (`view.sel`); their marks are drawn on the words.
   const marks = await marksByPage(ctx, book.id);
   for (const it of items) if (marks.has(it.key)) it.marks = marks.get(it.key);
+  // Stage 6 §12.2 (D582): printed, each chapter (an item at the top level) starts a new sheet.
+  for (const it of items) if (it.level === 1) it.pageBreak = true;
   const node = { type: "sequence", id: "book", items, toc: true, mode: ctx.params && ctx.params["view.mode"] === "pages" ? "pages" : "scroll", positionEvent: "position", selectParam: "view.sel" };
   if (typeof pos === "string" && items.some((x) => x.key === pos)) node.start = pos;
   // "Look in the book" from a highlight or a note opens the contents at that page (once).
@@ -498,6 +500,9 @@ function tableMarkdown(node) {
 }
 
 const BLOB_REF = /\(blob:([0-9a-f]{64})\)/g;
+// Stage 6 §12.3 (D582): an embed `![[name]]` (with `#section`, `| params`), and how many embeds deep the export goes.
+const EMBED = /!\[\[([^[\]\n]{1,400})\]\]/g;
+const MAX_EMBED_DEPTH = 5;
 // D487 §17: an inline call `[[=name | …]]` is printed as its result.
 const CALL = /\[\[(=[^[\]\n]{1,200})\]\]/g;
 
@@ -533,19 +538,27 @@ async function withCalls(ctx, resource, text) {
 }
 
 /** Prints the book (in contents order, numbered) to `<granted folder>/<book>.md`, its images beside it (§13.4.7). */
+/** Most pages one part of a handed-over export holds (another plugin asks for the rest, D583). */
+const EXPORT_PART = 100;
+
 export async function exportBook(ctx, input) {
   const book = await bookOf(ctx, ctx.resource);
   if (!book) return { output: { type: "text", text: say(ctx, "toc.alone") }, failed: { message: say(ctx, "toc.alone") } };
-  const roots = await ctx.host.files.roots();
-  if (!roots || roots.length === 0) {
-    try {
-      await ctx.host.files.addRoot();
-    } catch {
-      // The dialog could not be shown: the message says what to do.
+  // Stage 6 §12.4 (D583): handed over in parts instead of written (a mirror writes it where it keeps the book).
+  const handOver = !!(input && input.toData);
+  let folder = "";
+  if (!handOver) {
+    const roots = await ctx.host.files.roots();
+    if (!roots || roots.length === 0) {
+      try {
+        await ctx.host.files.addRoot();
+      } catch {
+        // The dialog could not be shown: the message says what to do.
+      }
+      return { output: { type: "text", text: say(ctx, "export.pickFolder") }, failed: { message: say(ctx, "export.pickFolder") } };
     }
-    return { output: { type: "text", text: say(ctx, "export.pickFolder") }, failed: { message: say(ctx, "export.pickFolder") } };
+    folder = roots[0].path;
   }
-  const folder = roots[0].path;
   let { items } = await entriesOf(ctx, book.id, settingsOf(ctx, ctx.resource.body, null));
   if (input && input.exportFor === "student") {
     const out = new Set(await teacherOnly(ctx, book.id));
@@ -557,13 +570,22 @@ export async function exportBook(ctx, input) {
       return !under;
     });
   }
-  const md = await freePath(ctx, folder, safeName(book.name), ".md");
-  const stem = md.slice(folder.length + 1, -".md".length);
-  const imageDir = `${folder}/${stem}-${say(ctx, "export.images")}`;
+  const md = handOver ? "" : await freePath(ctx, folder, safeName(book.name), ".md");
+  const stem = handOver ? "" : md.slice(folder.length + 1, -".md".length);
+  const imageDir = handOver ? say(ctx, "export.images") : `${folder}/${stem}-${say(ctx, "export.images")}`;
   const written = new Map();
+  const handed = [];
   let made = false;
   const image = async (blob) => {
     if (written.has(blob)) return written.get(blob);
+    // Handed over: where the receiver puts it (it adds the file type's ending, then puts that in the text), named by
+    // its content so that the parts agree and a picture keeps its name from one write-out to the next.
+    if (handOver) {
+      const rel = `${imageDir}/${blob.slice(0, 16)}`;
+      handed.push({ blob, path: rel });
+      written.set(blob, rel);
+      return rel;
+    }
     if (!made) {
       await ctx.host.files.mkdir(imageDir, { recursive: true });
       made = true;
@@ -579,35 +601,97 @@ export async function exportBook(ctx, input) {
     return out;
   };
 
-  const out = [`# ${book.name}`, ""];
+  const head = [`# ${book.name}`, ""];
   const kids = await ctx.host.resources.tree(book.id, { limit: 2000 });
   const coverNode = kids.nodes.find((n) => n.depth === 1 && n.kind === full("cover"));
   if (coverNode) {
     const c = await ctx.host.resources.get(coverNode.id);
     const b = (c && c.body) || {};
-    for (const k of ["subtitle", "authors", "blurb"]) if (typeof b[k] === "string" && b[k].trim()) out.push(b[k].trim(), "");
+    for (const k of ["subtitle", "authors", "blurb"]) if (typeof b[k] === "string" && b[k].trim()) head.push(b[k].trim(), "");
   }
-  out.push(`## ${say(ctx, "export.contents")}`, "");
-  for (const x of items) out.push(`${"  ".repeat(Math.max(0, x.level - 1))}- ${x.title}`);
-  out.push("");
-  for (const x of items) {
-    out.push(`${"#".repeat(Math.min(x.level + 1, 6))} ${x.title}`, "");
-    if (!x.resource) continue;
+  head.push(`## ${say(ctx, "export.contents")}`, "");
+  for (const x of items) head.push(`${"  ".repeat(Math.max(0, x.level - 1))}- ${x.title}`);
+  head.push("");
+  // Stage 6 §12.3 (D582): what a page embeds (`![[…]]`) is printed in its place, embeds inside it too (at most
+  // MAX_EMBED_DEPTH deep); a page that comes round to embedding itself says so instead of going on.
+  const pageMarkdown = async (id, e, chain) => {
+    const parts = [];
+    for (const n of (e && e.view) || []) {
+      if (n.type === "text") parts.push(await withImages(await withEmbeds(await withCalls(ctx, id, n.text), await refsOf(id, e), id, chain)));
+      else if (n.type === "table") parts.push(tableMarkdown(n));
+      else if (n.type === "image") parts.push(`![${n.alt || ""}](<${await image(n.blob)}>)`);
+      else if (n.type === "link") parts.push(labelText(ctx, n.label));
+    }
+    if ((!e || !e.view) && e && e.description) parts.push(e.description);
+    return parts.join("\n\n");
+  };
+  const refsOf = async (id, e) => {
+    if (e && Array.isArray(e.refs)) return e.refs;
+    try {
+      return await ctx.host.resources.refs(id);
+    } catch {
+      return [];
+    }
+  };
+  const withEmbeds = async (text, refs, within, chain) => {
+    if (!EMBED.test(text)) return text;
+    EMBED.lastIndex = 0;
+    let out = String(text);
+    for (const m of [...out.matchAll(EMBED)]) {
+      const inner = m[1];
+      const ref = refs.find((r) => r.embed && r.text === inner) || refs.find((r) => r.text === inner);
+      const bar = inner.indexOf("|");
+      const name = (ref && ref.target && ref.target.name) || (bar < 0 ? inner : inner.slice(0, bar)).split("#")[0].trim();
+      let value = name;
+      if (ref && ref.target) {
+        if (chain.includes(ref.target.id)) value = say(ctx, "export.cycle", { name });
+        else if (chain.length <= MAX_EMBED_DEPTH) {
+          try {
+            const params = bar < 0 ? undefined : inner.slice(bar + 1).trim();
+            const e = await ctx.host.resources.embed(ref.target.id, { section: ref.section || undefined, params, within });
+            value = await pageMarkdown(ref.target.id, e, [...chain, ref.target.id]);
+          } catch {
+            // As its name.
+          }
+        }
+      }
+      out = out.split(m[0]).join(value);
+    }
+    return out;
+  };
+  const pageText = async (x) => {
+    const lines = [`${"#".repeat(Math.min(x.level + 1, 6))} ${x.title}`, ""];
+    if (!x.resource) return lines;
     let e;
     try {
       e = await ctx.host.resources.embed(x.resource, { args: x.args });
     } catch {
-      continue;
+      return lines;
     }
-    for (const n of (e && e.view) || []) {
-      if (n.type === "text") out.push(await withImages(await withCalls(ctx, x.resource, n.text)), "");
-      else if (n.type === "table") out.push(tableMarkdown(n), "");
-      else if (n.type === "image") out.push(`![${n.alt || ""}](<${await image(n.blob)}>)`, "");
-      else if (n.type === "link") out.push(labelText(ctx, n.label), "");
+    const text = await pageMarkdown(x.resource, e, [x.resource]);
+    if (text) lines.push(text, "");
+    return lines;
+  };
+  const tidy = (lines) => lines.join("\n").replace(/\n{3,}/g, "\n\n");
+  if (handOver) {
+    // One part: the head with the first one; `next` says where the next part starts (none: that was all).
+    const offset = Math.max(0, Number(input.offset) || 0);
+    const limit = Math.min(EXPORT_PART, Math.max(1, Number(input.limit) || EXPORT_PART));
+    const lines = offset === 0 ? [...head] : [];
+    for (const x of items.slice(offset, offset + limit)) lines.push(...(await pageText(x)));
+    const next = offset + limit < items.length ? offset + limit : null;
+    // The last edition published (the colophon's record; 0 before the first).
+    let edition = 0;
+    const colophon = kids.nodes.find((n) => n.depth === 1 && n.kind === full("colophon"));
+    if (colophon) {
+      const h = ((((await ctx.host.resources.get(colophon.id)) || {}).body || {}).history) || [];
+      for (const x of Array.isArray(h) ? h : []) if (x && Number.isInteger(x.edition)) edition = Math.max(edition, x.edition);
     }
-    if ((!e || !e.view) && e && e.description) out.push(e.description, "");
+    return { output: { type: "none" }, data: { name: book.name, edition, text: tidy(lines), images: handed, next } };
   }
-  await ctx.host.files.writeText(md, out.join("\n").replace(/\n{3,}/g, "\n\n"));
+  const out = [...head];
+  for (const x of items) out.push(...(await pageText(x)));
+  await ctx.host.files.writeText(md, tidy(out));
   const text = say(ctx, "export.done", { path: md, images: written.size });
   return { output: { type: "text", text }, summary: { message: text } };
 }

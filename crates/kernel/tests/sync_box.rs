@@ -821,6 +821,16 @@ async fn two_computers_through_a_git_repository_box() {
             let id = m["id"].as_str().unwrap().to_string();
             copy_dir(&e.path(), &p.plugins.join(&id).join(m["version"].as_str().unwrap()));
             kind = format!("{id}:{}", m["implements"]["onedesk.store/1"]["kind"].as_str().unwrap());
+            // What it depends on comes along (stage 6 §12.4: the mirror in the same plugin uses the book's export).
+            for d in m["depends"].as_array().into_iter().flatten() {
+                let dep = d["id"].as_str().unwrap();
+                for base in ["../../plugins", "../../plugins-external"] {
+                    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join(base).join(dep);
+                    let Ok(dm) = std::fs::read(src.join("manifest.json")) else { continue };
+                    let dm: Value = serde_json::from_slice(&dm).unwrap();
+                    copy_dir(&src, &p.plugins.join(dep).join(dm["version"].as_str().unwrap()));
+                }
+            }
         }
     }
     assert!(!kind.is_empty(), "no plugin keeps a sync box in git");

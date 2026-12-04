@@ -4,6 +4,7 @@ import { useI18n } from "../i18n";
 import type { ViewNode } from "../protocol";
 import { useQuery } from "../state/context";
 import { EmbedBody, useTabEnv } from "./embeds";
+import { usePrinting } from "./printing";
 import { useOpenHere } from "./view-nodes";
 
 type SequenceNode = Extract<ViewNode, { type: "sequence" }>;
@@ -32,6 +33,7 @@ export function SequenceNodeView({
 }) {
   const { t } = useI18n();
   const depth = useContext(Depth);
+  const printing = usePrinting();
   const openHere = useOpenHere();
   const byKey = new Map(node.items.map((x) => [x.key, x]));
   const renderContent = useCallback(
@@ -101,7 +103,8 @@ export function SequenceNodeView({
     <Depth.Provider value={depth + 1}>
       <SequenceView
         label={node.id}
-        items={node.items.map((x) => ({ key: x.key, title: x.title, level: x.level, book: x.book ?? undefined }))}
+        items={node.items.map((x) => ({ key: x.key, title: x.title, level: x.level, book: x.book ?? undefined, pageBreak: x.pageBreak ?? undefined }))}
+        printing={printing}
         toc={(node.toc ?? false) && depth === 0}
         mode={depth === 0 ? (node.mode ?? "scroll") : "scroll"}
         startKey={node.start ?? null}
@@ -126,6 +129,11 @@ function ItemContent({ id, args, level }: { id: string; args?: unknown; level: n
   const envId = useTabEnv();
   const q = useQuery((c) => (c.refs.embed ? c.refs.embed({ id, envId, args }) : Promise.resolve(null)), [id, envId, JSON.stringify(args ?? null)], [`resource:${id}`]);
   const e = q.data;
-  if (!e) return <Text tone="muted">{q.error ? t("embed.failed") : t("common.loading")}</Text>;
+  if (!e)
+    return (
+      <span data-od-loading={q.error ? undefined : ""}>
+        <Text tone="muted">{q.error ? t("embed.failed") : t("common.loading")}</Text>
+      </span>
+    );
   return <EmbedBody e={e} args={args} headingShift={level} place={{ refs: e.refs, envId, depth: 1, chain: [e.id] }} />;
 }

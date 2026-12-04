@@ -20,6 +20,7 @@
   "action.roles": "役割",
   "action.outline": "アウトライン",
   "action.conventions": "凡例",
+  "action.sources": "ソースファイル",
   "tab.result": "結果",
   "tab.tests": "テスト結果",
   "field.text": "マニフェスト（manifest.json）",

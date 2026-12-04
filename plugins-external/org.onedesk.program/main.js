@@ -3,7 +3,7 @@
 // the kernel checks them as a plugin and builds the signed package (K20), and runs the tests in an empty sandbox (K21).
 // Runs in the sandbox: no console, timers or fetch; everything goes through ctx.host.
 
-import { NONE } from "./common.js";
+import { NONE, assemble, bookAbove } from "./common.js";
 import { embedCode, embedLocale, embedManifest, embedTest, manifestConventions, renderCode, renderLocale, renderManifest, renderTest, testAction } from "./pages.js";
 import { buildAction, checkAction, renderBuild, tryAction } from "./build.js";
 import { aiTest } from "./ai.js";
@@ -32,5 +32,10 @@ export default {
     host.actions.handle("roles", async () => ({ output: NONE, data: ROLES }));
     host.actions.handle("outline", async () => ({ output: NONE, data: { headings: [], figures: [], cites: [], terms: [] } }));
     host.actions.handle("conventions", async (ctx) => ({ output: NONE, data: manifestConventions(ctx) }));
+    // Stage 6 §12.4 (D583): the files the book's pages make up, by their names (a mirror writes them as source files).
+    host.actions.handle("sources", async (ctx) => {
+      const book = ctx.resource && ctx.resource.id ? await bookAbove(ctx, ctx.resource.id) : null;
+      return { output: NONE, data: { files: book ? (await assemble(ctx, book.id)).files : {} } };
+    });
   },
 };

@@ -9,6 +9,8 @@ export interface SequenceEntry {
   title: string;
   level: number;
   book?: boolean;
+  /** Stage 6 §12.2 (D582): on paper it starts a new sheet. */
+  pageBreak?: boolean;
 }
 
 export interface SequenceViewProps {
@@ -30,6 +32,8 @@ export interface SequenceViewProps {
   labels: { toc: string; previous: string; next: string; page: (n: number, total: number) => string };
   /** D553: the reader let go of the mouse or a key — a selection of words may have been made (or cleared) inside. */
   onSelectEnd?: (root: HTMLElement) => void;
+  /** Stage 6 §12.2 (D582): being printed — every item drawn with its content, one after another. */
+  printing?: boolean;
 }
 
 /** Items loaded on each side of those in view. */
@@ -41,7 +45,8 @@ const SETTLE_MS = 1000;
  * D487 §13: a run of items read one after another — a book, or a part of one. Only the items in view (and a few on
  * each side) are drawn with their content; the list of titles jumps to an item and marks where the reader is.
  */
-export function SequenceView({ label, items, toc, mode = "scroll", startKey, renderContent, renderActions, onPosition, labels, onSelectEnd }: SequenceViewProps) {
+export function SequenceView({ label, items, toc, mode: asked = "scroll", startKey, renderContent, renderActions, onPosition, labels, onSelectEnd, printing }: SequenceViewProps) {
+  const mode = printing ? "scroll" : asked;
   const startIndex = Math.max(0, items.findIndex((x) => x.key === startKey));
   const [current, setCurrent] = useState(startIndex);
   const [visible, setVisible] = useState<Set<number>>(() => new Set([startIndex]));
@@ -123,6 +128,7 @@ export function SequenceView({ label, items, toc, mode = "scroll", startKey, ren
   );
 
   const near = (i: number) => {
+    if (printing) return true;
     if (mode === "pages") return i === current;
     for (const v of visible) if (Math.abs(v - i) <= AROUND) return true;
     return Math.abs(current - i) <= AROUND;
@@ -147,7 +153,7 @@ export function SequenceView({ label, items, toc, mode = "scroll", startKey, ren
         else sections.current.delete(i);
       }}
       data-index={i}
-      className={cx("od-sequence__item", x.book && "od-sequence__item--book")}
+      className={cx("od-sequence__item", x.book && "od-sequence__item--book", x.pageBreak && "od-sequence__item--break")}
       aria-label={x.title}
     >
       <div className="od-sequence__head">

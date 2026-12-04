@@ -140,6 +140,13 @@ async fn open_external(url: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Stage 6 §12.2 (D582): the system's print dialog for this window (it offers “Save as PDF”). The page's own
+/// `window.print()` does not always bring one up in the web view (§21.1), so the window is asked from here.
+#[tauri::command]
+fn print_window(window: WebviewWindow) -> Result<(), String> {
+    window.print().map_err(|e| e.to_string())
+}
+
 /// Stage 6 §10.3 (D578): a notification of the system's, for what a scheduled run says while nobody is at the page.
 /// macOS's own (`osascript`'s `display notification`, no new dependency); the words go as arguments, never as script.
 #[tauri::command]
@@ -202,7 +209,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![protocol_request, pick_folder, pick_package_file,
-            pick_resource_package, pick_identity_card, pick_image_file, pick_document_file, pick_save_file, open_external, notify_system, open_window])
+            pick_resource_package, pick_identity_card, pick_image_file, pick_document_file, pick_save_file, open_external, notify_system, print_window, open_window])
         .on_window_event(|window, event| {
             let Some(state) = window.try_state::<HostState>() else { return };
             let Some(host) = state.host.clone() else { return };

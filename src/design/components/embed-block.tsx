@@ -17,13 +17,15 @@ export interface EmbedBlockProps {
   broken?: boolean;
   /** A muted line under the content (e.g. "section not found"). */
   note?: string;
+  /** Stage 6 (D582): still being fetched (printing waits for it). */
+  loading?: boolean;
   children?: ReactNode;
 }
 
 /** D481: another resource's content inside this one, read only, with a head that opens it. */
-export function EmbedBlock({ title, icon, kind, onOpen, place, broken, note, children }: EmbedBlockProps) {
+export function EmbedBlock({ title, icon, kind, onOpen, place, broken, note, loading, children }: EmbedBlockProps) {
   return (
-    <figure className={cx("od-embed", broken && "od-embed--broken")} aria-label={title}>
+    <figure className={cx("od-embed", broken && "od-embed--broken")} aria-label={title} data-od-loading={loading ? "" : undefined}>
       <figcaption className="od-embed__head">
         {onOpen ? (
           <button type="button" className="od-embed__title" title={place} onClick={onOpen}>

@@ -22,6 +22,8 @@ export interface Transport {
   pickSaveFile?(name?: string): Promise<string | null>;
   /** Stage 6 §10.3 (D578): a notification of the system's (desktop only). */
   notifySystem?(title: string, body: string): Promise<void>;
+  /** Stage 6 (D582): the system's print dialog for this window. */
+  print?(): Promise<void>;
   /** Opens an address with the system's default browser (desktop only; the main process checks the protocol). */
   openExternal?(url: string): Promise<void>;
   /** Opens a window (desktop) or a browser tab for a workspace (D403); the new one belongs to that workspace. */

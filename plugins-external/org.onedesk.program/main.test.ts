@@ -166,7 +166,7 @@ describe("the manifest (D487 §37)", () => {
     expect(manifest.contributes.kinds.map((x: any) => x.id)).toEqual(["manifest", "code", "locale", "test", "build"]);
     expect(manifest.contributes.menus.new).toEqual(["manifest", "code", "locale", "test", "build"]);
     expect(manifest.requires).toEqual({ resources: true, files: true, code: true, plugins: { install: true } });
-    expect(manifest.implements["onedesk.book/1"].actions).toEqual(["roles", "outline", "conventions"]);
+    expect(manifest.implements["onedesk.book/1"].actions).toEqual(["roles", "outline", "conventions", "sources"]);
     expect(manifest.contributes.aiTools.map((x: any) => x.name)).toEqual(["program_test"]);
     for (const f of ["en-US", "ja-JP"]) expect(Object.keys(locale(f)).sort(), f).toEqual(Object.keys(ZH).sort());
   });
@@ -350,6 +350,11 @@ describe("the build page", () => {
     expect((await registry(plugin).actions.build(n.ctx("build"), {})).failed.message).toBe(ZH["build.noIdentity"]);
     const bad = world({ man: { text: MANIFEST.replace('"main.js"', '"app.js"') } });
     expect((await registry(plugin).actions.build(bad.ctx("build"), {})).failed.message).toBe(fill(ZH["check.problems"], { n: 1 }));
+  });
+  it("sources: the files the book's pages make up, by their names (a mirror writes them, D583)", async () => {
+    const r = await registry(plugin).actions.sources(world().ctx("man"), {});
+    expect(Object.keys(r.data.files)).toContain("manifest.json");
+    expect(Object.keys(r.data.files)).toContain("main.js");
   });
   it("conventions: what the manifest page says of the program book", async () => {
     const r = await registry(plugin).actions.conventions(world().ctx("man"), {});

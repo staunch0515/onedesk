@@ -122,7 +122,7 @@ export function Embed({ text, refs, envId, depth, chain }: Place & { text: strin
   const open = () => openHere(`resource:${target.id}`);
   if (!shown) return <EmbedBlock title={title} icon="link" onOpen={open} note={t("embed.tooDeep")} />;
   const e = q.data;
-  if (!e) return <EmbedBlock title={title} icon="loader" onOpen={open} note={q.error ? t("embed.failed") : t("common.loading")} />;
+  if (!e) return <EmbedBlock title={title} icon="loader" onOpen={open} loading={!q.error} note={q.error ? t("embed.failed") : t("common.loading")} />;
   const inner: Place = { refs: e.refs, envId, depth: depth + 1, chain: [...chain, e.id] };
   return (
     <EmbedBlock

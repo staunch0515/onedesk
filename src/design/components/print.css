@@ -1,0 +1,60 @@
+/* Stage 6 §12.2 (D582): printing the view in the current tab. The page's content is copied into `.od-print-root` (a
+   child of <body>); on paper only that copy shows, in the light theme, every part drawn and nothing to click. */
+.od-print-area {
+  display: contents;
+}
+
+.od-print-root {
+  display: none;
+}
+
+@media print {
+  html.od-printing body > :not(.od-print-root) {
+    display: none;
+  }
+
+  html.od-printing .od-print-root {
+    display: block;
+    background: var(--bg-app);
+    color: var(--fg-default);
+    font-size: var(--print-text);
+    line-height: var(--print-leading);
+  }
+
+  /* Nothing scrolls on paper: every box as tall as what is in it. */
+  .od-print-root * {
+    overflow: visible;
+    max-height: none;
+  }
+
+  .od-print-root .od-sequence,
+  .od-print-root .od-sequence__reader {
+    display: block;
+    height: auto;
+  }
+
+  /* A page's settings in one row (how a contents page numbers, what it shows) are for the screen. */
+  .od-print-root .od-strip,
+  .od-print-root .od-sequence__toc,
+  .od-print-root .od-sequence__actions,
+  .od-print-root .od-sequence__pager,
+  .od-print-root .od-sequence__placeholder,
+  .od-print-root [data-od-noprint] {
+    display: none;
+  }
+
+  /* A chapter starts a new sheet (the table of contents says which, `pageBreak`); the first does not leave one blank. */
+  .od-print-root .od-sequence__item--break {
+    break-before: page;
+  }
+
+  .od-print-root .od-sequence__item--break:first-child {
+    break-before: auto;
+  }
+
+  .od-print-root img,
+  .od-print-root table,
+  .od-print-root pre {
+    break-inside: avoid;
+  }
+}
