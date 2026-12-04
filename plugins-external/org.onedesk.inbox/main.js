@@ -10,7 +10,7 @@ import { composeAction, fileAction, onReceived, receiptAction } from "./keep.js"
 import { registerAction, registerEvent, renderVoucher, voucherKeep, voucherTasks, voucherTodo } from "./voucher.js";
 import { inboxTasks } from "./todo.js";
 import { onReplied, renderRouting, ROUTING, sendNextAction, slipTasks } from "./routing.js";
-import { ROLES } from "./numbers.js";
+import { onLetterChanged, ROLES } from "./numbers.js";
 import { NONE } from "./common.js";
 
 export default {
@@ -39,7 +39,9 @@ export default {
     host.pages.handle("routing", { render: renderRouting });
     host.events.on("letter.replied", onReplied);
     host.actions.handle("sendNext", sendNextAction);
-    // 书-29 (D588): the registers are a book's registers (`onedesk.book/1`); 收文号 and 发文号 are worked out by them.
+    // 书-29 (D588, D589): the registers are a book's registers (`onedesk.book/1`); each letter is entered with its
+    // 收文号 / 发文号 when it comes in or goes out, for good.
+    host.events.on("resource.changed", onLetterChanged);
     host.actions.handle("roles", async () => ({ output: NONE, data: ROLES }));
     host.actions.handle("outline", async () => ({ output: NONE, data: { headings: [], figures: [], cites: [], terms: [] } }));
   },

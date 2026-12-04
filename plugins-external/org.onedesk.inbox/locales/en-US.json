@@ -211,5 +211,8 @@
   "letter.inNo": "Received no. {no}",
   "sent.outNo": "Sent no. {no}",
   "action.roles": "Roles in a book",
-  "action.outline": "Outline"
+  "action.outline": "Outline",
+  "state.deleted": "Deleted",
+  "state.purged": "Purged",
+  "state.moved": "Moved elsewhere"
 }

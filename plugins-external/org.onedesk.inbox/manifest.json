@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.inbox",
-  "version": "0.7.0",
-  "upgradesFrom": ">=0.1.0, <0.7.0",
+  "version": "0.7.1",
+  "upgradesFrom": ">=0.1.0, <0.7.1",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -437,7 +437,8 @@
     ],
     "events": [
       "letter.received",
-      "letter.replied"
+      "letter.replied",
+      "resource.changed"
     ],
     "menus": {
       "new": [

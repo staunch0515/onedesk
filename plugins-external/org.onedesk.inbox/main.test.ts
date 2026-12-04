@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import plugin from "./main.js";
 import { shortNumber } from "./registers.js";
 // @ts-ignore
-import { ROLES, yearNumbers } from "./numbers.js";
+import { entriesOf, nextNumber, ROLES, settle } from "./numbers.js";
 import { checkView, registry } from "../../plugins/_testing/view-check";
 
 const manifest = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
@@ -374,41 +374,95 @@ describe("the registers", () => {
   });
 });
 
-describe("收文号 and 发文号: the registers are a book's registers (书-29, D588)", () => {
+describe("收文号 and 发文号: given once by the register, never changed (书-29, D588, D589)", () => {
   const at = (y: number, m: number, d: number) => new Date(y, m - 1, d, 10).getTime();
-  it("numbered by year in time order; the same time goes by id; nothing without a time", () => {
-    const n = yearNumbers([
-      { id: "c", at: at(2027, 1, 2) },
-      { id: "b", at: at(2026, 12, 30) },
-      { id: "a", at: at(2026, 3, 1) },
-      { id: "a2", at: at(2026, 3, 1) },
-      { id: "d", at: 0 },
-    ]);
-    expect(Object.fromEntries(n)).toEqual({ a: "2026-0001", a2: "2026-0002", b: "2026-0003", c: "2027-0001" });
+  const changed = (w: any, id: string, change: string) => registry(plugin).events["resource.changed"](w.ctx(null), { id, kind: w.res.get(id)?.kind ?? k("letter"), change });
+  const rowsOf = async (w: any, id: string, table: string) => (await registry(plugin).pages[table === "letters" ? "inbox" : "outbox"].render(w.ctx(id))).view.find((x: any) => x.id === table);
+  it("the next number goes on from the year's highest; a number two computers both gave: the first keeps it, the later gets -2", () => {
+    expect(nextNumber([{ no: "2026-0003" }, { no: "2026-0007-2" }, { no: "2025-0040" }] as any, 2026)).toBe("2026-0008");
+    expect(nextNumber([], 2027)).toBe("2027-0001");
+    const s = settle([
+      { id: "x", no: "2026-0005", at: 20 },
+      { id: "y", no: "2026-0005", at: 10 },
+      { id: "z", no: "2026-0006", at: 30 },
+    ] as any);
+    expect(Object.fromEntries(s)).toEqual({ y: "2026-0005", x: "2026-0005-2", z: "2026-0006" });
   });
-  it("received: the register numbers its letters as they came in, not stored on them; the letter shows its own", async () => {
+  it("received: entered when it comes in, by year, in the register's own record (not on the letter); the letter shows it", async () => {
     const info = { a: { dir: "in", at: NOW, from: { name: "甲" }, subject: "一" }, b: { dir: "in", at: NOW, from: { name: "乙" }, subject: "二" }, c: { dir: "in", at: NOW, from: { name: "丙" }, subject: "三" } };
-    const w = world([["in", k("inbox"), "收文簿", null], ["a", k("letter"), "一", "in"], ["b", k("letter"), "二", "in"], ["c", k("letter"), "三", "in"]], info);
+    const w = world([["in", k("inbox"), "收文簿", null, { receipt: "auto", rules: [] }], ["a", k("letter"), "一", "in"], ["b", k("letter"), "二", "in"], ["c", k("letter"), "三", "in"]], info);
     w.res.get("a")!.createdAt = at(2026, 12, 30);
     w.res.get("b")!.createdAt = at(2026, 12, 31);
     w.res.get("c")!.createdAt = at(2027, 1, 1);
-    const { pages } = registry(plugin);
-    const v = await pages.inbox.render(w.ctx("in"));
-    checkView(v.view);
-    const table = v.view.find((x: any) => x.id === "letters");
+    // Before anything is entered (letters from before 0.7.0): listed, no number.
+    expect((await rowsOf(w, "in", "letters")).rows.map((r: string[]) => r[0])).toEqual(["", "", ""]);
+    // One event enters every letter not entered yet, in time order.
+    await changed(w, "c", "created");
+    const table = await rowsOf(w, "in", "letters");
     expect(table.columns[0].label).toBe("收文号");
-    // Newest first, as the register shows them.
     expect(table.rows.map((r: string[]) => [r[0], r[3]])).toEqual([["2027-0001", "三"], ["2026-0002", "二"], ["2026-0001", "一"]]);
-    const l = await pages.letter.render(w.ctx("b"));
-    expect(l.view[0].text).toContain(ZH["letter.inNo"].replace("{no}", "2026-0002"));
+    expect(entriesOf(w.res.get("in")).map((e: any) => [e.id, e.no, e.subject])).toEqual([["a", "2026-0001", "一"], ["b", "2026-0002", "二"], ["c", "2027-0001", "三"]]);
     expect(JSON.stringify(w.res.get("b")!.body)).not.toContain("2026-0002");
-    // Moved to another register (or deleted): the numbers are worked out again from what the register holds.
-    w.res.get("a")!.parentId = "elsewhere";
-    const again = (await pages.inbox.render(w.ctx("in"))).view.find((x: any) => x.id === "letters");
-    expect(again.rows.map((r: string[]) => r[0])).toEqual(["2027-0001", "2026-0001"]);
+    const l = await registry(plugin).pages.letter.render(w.ctx("b"));
+    expect(l.view[0].text).toContain(ZH["letter.inNo"].replace("{no}", "2026-0002"));
   });
-  it("sent: numbered as they went out; a draft has no number", async () => {
-    const info = { s1: { dir: "out", to: [], replies: [] }, s2: { dir: "out", to: [], replies: [] } };
+  it("deleted, restored, purged: the number stays; a new letter goes on after the highest, the gap is not filled", async () => {
+    const w = world([["in", k("inbox"), "收文簿", null], ["a", k("letter"), "一", "in", { subject: "一" }], ["b", k("letter"), "二", "in", { subject: "二" }]], {
+      a: { dir: "in", at: NOW, from: { name: "甲" }, subject: "一" },
+      b: { dir: "in", at: NOW, from: { name: "乙" }, subject: "二" },
+      n: { dir: "in", at: NOW, from: { name: "丙" }, subject: "新" },
+    });
+    w.res.get("a")!.createdAt = at(2026, 12, 1);
+    w.res.get("b")!.createdAt = at(2026, 12, 2);
+    await changed(w, "b", "created");
+    const b = w.res.get("b")!;
+    // To the recycle bin: the row stays, marked deleted, with its number.
+    w.res.delete("b");
+    let rows = (await rowsOf(w, "in", "letters")).rows;
+    expect(rows.map((r: string[]) => [r[0], r[3], r[4]])).toEqual([["2026-0002", "二", ZH["state.deleted"]], ["2026-0001", "一", ZH["state.todo"]]]);
+    // Back from the recycle bin: the same number.
+    w.res.set("b", b);
+    await changed(w, "b", "restored");
+    expect((await rowsOf(w, "in", "letters")).rows[0][0]).toBe("2026-0002");
+    // Purged: the row stays with number, date and subject; marked purged.
+    w.res.delete("b");
+    await registry(plugin).events["resource.changed"](w.ctx(null), { id: "b", kind: k("letter"), change: "purged" });
+    rows = (await rowsOf(w, "in", "letters")).rows;
+    expect(rows[0].slice(0, 5)).toEqual(["2026-0002", "2026-12-02", "", "二", ZH["state.purged"]]);
+    expect(entriesOf(w.res.get("in")).find((e: any) => e.id === "b")).toMatchObject({ no: "2026-0002", subject: "二", purged: true });
+    // A new letter: 0003, not 0002 again.
+    w.res.set("n", { id: "n", kind: k("letter"), name: "新", parentId: "in", body: {}, createdAt: at(2026, 12, 3) });
+    await changed(w, "n", "created");
+    expect((await rowsOf(w, "in", "letters")).rows.map((r: string[]) => r[0])).toEqual(["2026-0003", "2026-0002", "2026-0001"]);
+    // Entering again changes nothing.
+    const before = JSON.stringify(w.res.get("in")!.body);
+    await changed(w, "a", "updated");
+    expect(JSON.stringify(w.res.get("in")!.body)).toBe(before);
+  });
+  it("moved elsewhere: the row stays and opens it; the letter keeps the number this register gave", async () => {
+    const w = world([["in", k("inbox"), "收文簿", null], ["box2", k("inbox"), "另一本", null], ["a", k("letter"), "一", "in", { subject: "一" }]], { a: { dir: "in", at: NOW, from: { name: "甲" }, subject: "一" } });
+    w.res.get("a")!.createdAt = at(2026, 5, 1);
+    await changed(w, "a", "created");
+    w.res.get("a")!.parentId = "box2";
+    const t = await rowsOf(w, "in", "letters");
+    expect([t.rows[0][0], t.rows[0][4], t.rowTargets[0]]).toEqual(["2026-0001", ZH["state.moved"], "resource:a"]);
+    const l = await registry(plugin).pages.letter.render(w.ctx("a"));
+    expect(l.view[0].text).toContain("2026-0001");
+  });
+  it("two computers offline gave the same number: shown settled at once, written down when the register next enters one", async () => {
+    const w = world([["out", k("outbox"), "发文簿", null], ["s1", k("sent"), "甲", "out", { subject: "甲", sentAt: at(2026, 12, 4) }], ["s2", k("sent"), "乙", "out", { subject: "乙", sentAt: at(2026, 12, 5) }]], { s1: { dir: "out", to: [], replies: [] }, s2: { dir: "out", to: [], replies: [] }, s3: { dir: "out", to: [], replies: [] } });
+    // As sync brings them: each computer entered its own letter as 2026-0001.
+    const out = w.res.get("out")!;
+    out.body["no-s1"] = { no: "2026-0001", at: at(2026, 12, 4), subject: "甲" };
+    out.body["no-s2"] = { no: "2026-0001", at: at(2026, 12, 5), subject: "乙" };
+    const shown = async () => Object.fromEntries((await rowsOf(w, "out", "sent")).rows.map((r: string[]) => [r[2], r[0]]));
+    expect(await shown()).toEqual({ 甲: "2026-0001", 乙: "2026-0001-2" });
+    w.res.set("s3", { id: "s3", kind: k("sent"), name: "丙", parentId: "out", body: { subject: "丙", sentAt: at(2026, 12, 6) }, createdAt: 9 });
+    await changed(w, "s3", "updated");
+    expect(out.body["no-s2"]).toMatchObject({ no: "2026-0001-2", was: "2026-0001" });
+    expect(await shown()).toEqual({ 甲: "2026-0001", 乙: "2026-0001-2", 丙: "2026-0002" });
+  });
+  it("sent: entered when it goes out; a draft has none; the sent letter shows its number", async () => {
     const w = world(
       [
         ["out", k("outbox"), "发文簿", null],
@@ -416,14 +470,14 @@ describe("收文号 and 发文号: the registers are a book's registers (书-29,
         ["s1", k("sent"), "先", "out", { subject: "先", sentAt: at(2026, 12, 4) }],
         ["d", k("sent"), "草稿", "out", { subject: "草稿" }],
       ],
-      info,
+      { s1: { dir: "out", to: [], replies: [] }, s2: { dir: "out", to: [], replies: [] } },
     );
-    const { pages } = registry(plugin);
-    const v = await pages.outbox.render(w.ctx("out"));
-    checkView(v.view);
-    expect(v.view[0].columns[0].label).toBe("发文号");
-    expect(Object.fromEntries(v.view[0].rows.map((r: string[]) => [r[2], r[0]]))).toEqual({ 后: "2026-0002", 先: "2026-0001", 草稿: "" });
-    const s = await pages.sent.render(w.ctx("s2"));
+    await changed(w, "s2", "updated");
+    await changed(w, "d", "updated");
+    const v = await rowsOf(w, "out", "sent");
+    expect(v.columns[0].label).toBe("发文号");
+    expect(Object.fromEntries(v.rows.map((r: string[]) => [r[2], r[0]]))).toEqual({ 后: "2026-0002", 先: "2026-0001", 草稿: "" });
+    const s = await registry(plugin).pages.sent.render(w.ctx("s2"));
     expect(s.view[0].text).toContain(ZH["sent.outNo"].replace("{no}", "2026-0002"));
   });
   it("in a book: the registers are registers at the back, letters are their pages; vouchers and slips stay body", async () => {

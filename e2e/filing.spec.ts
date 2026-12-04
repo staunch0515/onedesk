@@ -115,6 +115,16 @@ test("the register: from me, not signed, with the bill's facts; the form closed 
   await expect(page.getByRole("columnheader", { name: "Reg. no." })).toBeVisible();
   await expect(row.getByRole("cell").first()).toHaveText(no);
   await page.screenshot({ path: path.join(OUT, "s6-12-register.png") });
+  // Fixed for good (D589): deleted, its row stays with its number; back from the recycle bin, the same number.
+  const filing = (await kids(page, inbox))[0]!.key;
+  await rpc(page, h, "resource.delete", { id: filing });
+  const gone = page.getByRole("row").filter({ hasText: "Deleted" });
+  await expect(gone).toBeVisible({ timeout: 15_000 });
+  await expect(gone.getByRole("cell").first()).toHaveText(no);
+  await page.screenshot({ path: path.join(OUT, "s6-12-deleted.png") });
+  await rpc(page, h, "resource.undelete", { id: filing });
+  await expect(row.getByRole("cell").first()).toHaveText(no, { timeout: 15_000 });
+  await expect(page.getByRole("row").filter({ hasText: "Deleted" })).toHaveCount(0);
   await expect(page.getByText("power-2026-12.pdf")).toHaveCount(0);
   await shot(page, "register");
 });

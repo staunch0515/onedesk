@@ -211,5 +211,8 @@
   "letter.inNo": "受付番号 {no}",
   "sent.outNo": "発信番号 {no}",
   "action.roles": "本での役割",
-  "action.outline": "アウトライン"
+  "action.outline": "アウトライン",
+  "state.deleted": "削除済み",
+  "state.purged": "完全に削除済み",
+  "state.moved": "別の場所へ移動"
 }
