@@ -117,8 +117,8 @@ const roles = {
 };
 
 describe("the manifest (D487 §35)", () => {
-  it("five kinds; the register of letters received takes letters; three languages", () => {
-    expect(manifest.contributes.kinds.map((x: any) => x.id)).toEqual(["inbox", "letter", "voucher", "outbox", "sent"]);
+  it("six kinds; the register of letters received takes letters; three languages", () => {
+    expect(manifest.contributes.kinds.map((x: any) => x.id)).toEqual(["inbox", "letter", "voucher", "outbox", "sent", "routing"]);
     expect(manifest.contributes.kinds[0].letters).toBe(true);
     expect(manifest.uses).toEqual(["onedesk.letter/1"]);
     for (const f of ["en-US", "ja-JP"]) expect(Object.keys(locale(f)).sort(), f).toEqual(Object.keys(ZH).sort());
@@ -411,7 +411,7 @@ describe("outside vouchers (stage 6 §8.2–§8.4)", () => {
     expect(kinds.voucher.filed).toBe("page");
     expect(kinds.voucher.fields.original).toEqual({ type: "attachment", accept: ["file"], label: "field.original" });
     expect(manifest.requires.letters).toBe(true);
-    expect(manifest.implements["onedesk.letter/1"]).toEqual({ actions: ["tasks", "todo", "keep"], kinds: ["voucher"] });
+    expect(manifest.implements["onedesk.letter/1"]).toEqual({ actions: ["tasks", "todo", "keep"], kinds: ["voucher", "routing"] });
   });
 
   it("its page: not signed, where it came from, the facts and lines, the originals to save", async () => {
@@ -508,5 +508,139 @@ describe("outside vouchers (stage 6 §8.2–§8.4)", () => {
     await events["letter.received"](w.ctx(null), { letter: "f", parent: "in", filed: true });
     expect(w.placed).toEqual([{ page: "v", parent: "book" }]);
     expect(w.res.get("f")!.body.filedTo).toBe("水电");
+  });
+});
+
+describe("a routing slip (stage 6 §11, D581)", () => {
+  const { actions, pages, events } = registry(plugin);
+  const people = [
+    { id: "c1", name: "Bo", fingerprint: "FB", checked: true, canEncrypt: true },
+    { id: "c2", name: "Cy", fingerprint: "FC", checked: true, canEncrypt: true },
+    { id: "c3", name: "Di", fingerprint: "FD", checked: true, canEncrypt: true },
+  ];
+  const slipRows = [{ who: "c1", task: "sign" }, { who: "c2", task: "sign" }, { who: "c3", task: "read" }];
+  const setup = (slip: Record<string, any>, sent: Record<string, any> = {}, letters: Record<string, any> = {}, boxes = [{ id: "mb", name: "Shared" }]) => {
+    const w = world(
+      [
+        ["ob", k("outbox"), "发文簿", null],
+        ["s1", k("sent"), "会签", "ob", { subject: "采购申请会签", pages: [{ page: "p2", task: "sign" }, { page: "rs" }], via: "mb", ...sent }],
+        ["p2", "org.onedesk.document:document", "采购申请", null],
+        ["rs", k("routing"), "传阅单", null, { rows: slipRows, onNo: "stop", status: [], ...slip }],
+      ],
+      letters,
+      roles,
+      boxes,
+    );
+    (w as any).ctx("s1").host.letters.contacts = async () => people;
+    return w;
+  };
+  const info = (sent: string[], replies: any[]) => ({ s1: { dir: "out", chain: { order: ["FB", "FC", "FD"], sent }, replies, to: [] } });
+
+  it("“Send…” goes to the first person only, in the slip's order, asking what that row asks; no receipt", async () => {
+    const w = setup({});
+    const out = await actions.send(w.ctx("s1"), {});
+    expect(out.failed).toBeUndefined();
+    expect(w.written).toHaveLength(1);
+    const x = w.written[0];
+    expect([x.root, x.to, x.chain, x.pages, x.receipt, x.route]).toEqual(["s1", ["c1"], { order: ["c1", "c2", "c3"] }, ["p2", "rs"], false, { post: "mb" }]);
+    expect(x.tasks).toEqual([{ page: "p2", task: "sign", label: "审签" }]);
+    expect(w.res.get("s1")!.body.sentAt).toBeTypeOf("number");
+  });
+
+  it("a slip needs two people, each once, and a letter takes one slip", async () => {
+    expect((await actions.send(setup({ rows: [{ who: "c1", task: "sign" }] }).ctx("s1"), {})).failed.message).toBe(ZH["routing.tooFew"]);
+    expect((await actions.send(setup({ rows: [{ who: "c1" }, { who: "c1" }] }).ctx("s1"), {})).failed.message).toBe(ZH["routing.twice"]);
+    const w = setup({}, { pages: [{ page: "p2", task: "sign" }, { page: "rs" }, { page: "rs" }] });
+    expect((await actions.send(w.ctx("s1"), {})).failed.message).toBe(ZH["routing.oneOnly"]);
+  });
+
+  it("a reply comes: written onto the slip, and the letter goes on to the next by itself through the mailbox", async () => {
+    const w = setup({}, { sentAt: NOW }, info(["FB"], [{ from: { fingerprint: "FB" }, at: NOW, pages: [{ page: "p2", data: { agree: "agree", comment: "同意采购" } }], response: {} }]));
+    await events["letter.replied"](w.ctx(null), { letter: "s1", from: { fingerprint: "FB" } });
+    expect(w.written.map((x) => [x.to, x.chain, x.route, x.tasks[0].task])).toEqual([[["c2"], { order: ["c1", "c2", "c3"] }, { post: "mb" }, "sign"]]);
+    expect(w.res.get("rs")!.body.status.map((s: any) => [s.name, s.state, s.comment])).toEqual([["Bo", "agree", "同意采购"], ["Cy", "notYet", ""], ["Di", "notYet", ""]]);
+    // A receipt alone is no answer: nothing more goes.
+    const r = setup({}, { sentAt: NOW }, info(["FB"], [{ from: { fingerprint: "FB" }, at: NOW, pages: [], response: { received: true } }]));
+    await events["letter.replied"](r.ctx(null), { letter: "s1" });
+    expect(r.written).toEqual([]);
+  });
+
+  it("someone disagrees: it stops and the letter says who and why; or goes on when the slip says so", async () => {
+    const replies = [{ from: { fingerprint: "FB" }, at: NOW, pages: [], response: { agree: "disagree", comment: "价格太高" } }];
+    const w = setup({}, { sentAt: NOW }, info(["FB"], replies));
+    await events["letter.replied"](w.ctx(null), { letter: "s1" });
+    expect(w.written).toEqual([]);
+    const page = await pages.sent.render(w.ctx("s1"));
+    expect(checkView(page.view)).toEqual([]);
+    const s = page.view.find((n: any) => n.id === "standing");
+    expect([s.text, s.tone]).toEqual(["停下了：Bo 不同意——价格太高", "danger"]);
+    expect(page.actions).toEqual([]);
+    const go = setup({ onNo: "go" }, { sentAt: NOW }, info(["FB"], replies));
+    await events["letter.replied"](go.ctx(null), { letter: "s1" });
+    expect(go.written.map((x) => x.to)).toEqual([["c2"]]);
+  });
+
+  it("no mailbox: nothing goes by itself; the letter waits for “Send to the next…”, which writes a file", async () => {
+    const w = setup({}, { sentAt: NOW, via: "" }, info(["FB"], [{ from: { fingerprint: "FB" }, at: NOW, pages: [], response: { agree: "agree" } }]), []);
+    await events["letter.replied"](w.ctx(null), { letter: "s1" });
+    expect(w.written).toEqual([]);
+    const page = await pages.sent.render(w.ctx("s1"));
+    expect(page.view.find((n: any) => n.id === "standing").text).toBe("等你寄给 Cy。");
+    expect(page.actions).toEqual(["sendNext"]);
+    const out = await actions.sendNext(w.ctx("s1"), {});
+    expect(out.failed).toBeUndefined();
+    expect(w.written.map((x) => [x.to, x.route])).toEqual([[["c2"], { file: "/out/采购申请会签-Cy.odletter" }]]);
+  });
+
+  it("the to-do list (and a schedule) shows a routing that stopped or waits for you; not one that is under way", async () => {
+    const titles = async (w: any) => ((await actions.list(w.ctx(null), {})).data.tasks as any[]).filter((t) => t.id === "route:s1").map((t) => t.title);
+    const no = [{ from: { fingerprint: "FB" }, at: NOW, pages: [], response: { agree: "disagree", comment: "价格太高" } }];
+    expect(await titles(setup({}, { sentAt: NOW }, info(["FB"], no)))).toEqual([ZH["routing.todo.stopped"].replace("{subject}", "采购申请会签").replace("{name}", "Bo")]);
+    const yes = [{ from: { fingerprint: "FB" }, at: NOW, pages: [], response: { agree: "agree" } }];
+    expect(await titles(setup({}, { sentAt: NOW, via: "" }, info(["FB"], yes), []))).toEqual([ZH["routing.todo.next"].replace("{subject}", "采购申请会签").replace("{name}", "Cy")]);
+    expect(await titles(setup({}, { sentAt: NOW }, info(["FB", "FC"], yes)))).toEqual([]);
+  });
+
+  it("all answered: all done, nothing to send", async () => {
+    const replies = ["FB", "FC", "FD"].map((f, i) => ({ from: { fingerprint: f }, at: NOW, pages: [], response: i === 2 ? { read: true } : { agree: "agree" } }));
+    const w = setup({}, { sentAt: NOW }, info(["FB", "FC", "FD"], replies));
+    const page = await pages.sent.render(w.ctx("s1"));
+    expect(page.view.find((n: any) => n.id === "standing").text).toBe("全部办完。");
+    const table = page.view.find((n: any) => n.id === "status");
+    expect(table.rows.map((r: any) => r[3].split(" ")[0])).toEqual(["同意", "同意", "已阅"]);
+    expect(page.actions).toEqual([]);
+  });
+
+  it("the slip's page: who, what, by when, in order; the tasks are what the letter's other pages offer", async () => {
+    const w = setup({ rows: [] });
+    const page = await pages.routing.render(w.ctx("rs"));
+    expect(checkView(page.view)).toEqual([]);
+    const rowsField = page.view[0].fields.find((f: any) => f.name === "rows");
+    expect(rowsField.columns.find((c: any) => c.name === "task").options).toEqual([{ value: "sign", label: "审签" }, { value: "read", label: "阅" }]);
+    expect(page.view.find((n: any) => n.id === "hint").text).toBe(ZH["routing.hint"]);
+    // As a copy in a letter: the status written on it, read only.
+    const c = setup({ status: [{ who: "c1", name: "Bo", task: "sign", state: "agree", at: NOW, comment: "好" }] });
+    (c.res.get("rs") as any).origin = "subscribed";
+    const copy = await pages.routing.render(c.ctx("rs"));
+    expect(copy.readOnly).toBe(true);
+    expect(copy.view.find((n: any) => n.id === "status").rows[0].slice(1, 3)).toEqual(["Bo", "审签"]);
+  });
+
+  it("a letter that is a step: which step, what those before said, whose signature does not hold", async () => {
+    const chain = {
+      step: 3,
+      ofTotal: 3,
+      before: [
+        { name: "Bo", verified: false, at: NOW, response: { agree: "agree", comment: "Fiine by me" }, pages: [] },
+        { name: "Cy", verified: true, at: NOW, response: {}, pages: [{ page: "lp", task: "sign", summary: "同意" }] },
+      ],
+    };
+    const w = world([["l1", k("letter"), "会签", null]], { l1: { dir: "in", subject: "采购申请会签", from: { name: "Ann", known: "checked" }, at: NOW, tasks: [], pages: [], chain } }, {});
+    const page = await pages.letter.render(w.ctx("l1"));
+    expect(checkView(page.view)).toEqual([]);
+    expect(page.view.find((n: any) => n.id === "chainHead").text).toBe("**传阅：第 3 位，共 3 位**");
+    const t = page.view.find((n: any) => n.id === "chain");
+    expect(t.rows.map((r: any) => [r[0], r[1], r[3].slice(0, 2)])).toEqual([["Bo", "同意", "无效"], ["Cy", "同意", "有效"]]);
+    expect(page.view.find((n: any) => n.id === "chainBad").tone).toBe("danger");
   });
 });

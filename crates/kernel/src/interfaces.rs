@@ -132,14 +132,17 @@ impl Inner {
         }
     }
 
-    /// `ViewField.kinds` entries `@implements:<interface>`: the connection kinds of the plugins
-    /// implementing it — only for a page of a plugin that `uses` the interface.
+    /// `ViewField.kinds` entries `@implements:<interface>`: the kinds through which the plugins implementing
+    /// it are reached (its `kind` and, D581, its further `kinds`) — only for a page of a plugin that `uses` the interface.
     pub(crate) fn expand_implements(&self, plugin: &Plugin, kinds: &[String]) -> Vec<String> {
         let mut out = Vec::new();
         for k in kinds {
             match k.strip_prefix("@implements:") {
                 Some(i) if plugin.manifest.uses.iter().any(|u| u == i) => {
-                    out.extend(self.implementers(i).into_iter().filter_map(|p| p.manifest.implements[i].kind.as_deref().map(|k| p.full(k))));
+                    for p in self.implementers(i) {
+                        let imp = &p.manifest.implements[i];
+                        out.extend(imp.kind.iter().chain(imp.kinds.iter()).map(|k| p.full(k)));
+                    }
                 }
                 Some(_) => {}
                 None => out.push(k.clone()),

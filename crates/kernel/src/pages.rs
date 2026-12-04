@@ -476,7 +476,7 @@ impl Inner {
         {
             {
                 let mut opts: Vec<(String, String)> = Vec::new();
-                // Round 18 (X15): `@implements:<interface>` stands for the connection kinds of its
+                // Round 18 (X15): `@implements:<interface>` stands for the kinds (connection and, D581, further) of its
                 // implementers, which a plugin that `uses` the interface may list.
                 let implemented: Vec<String> = self.expand_implements(plugin, &kinds.iter().filter(|k| k.starts_with("@implements:")).cloned().collect::<Vec<_>>());
                 let plain = kinds.iter().filter(|k| !k.starts_with("@implements:"));

@@ -316,6 +316,7 @@ export const KERNEL_ERRORS: Table = {
   "invalid.alreadyReceived": "kernel.error.invalid.alreadyReceived",
   "invalid.noLetter": "kernel.error.invalid.noLetter",
   "invalid.notRecipient": "kernel.error.invalid.notRecipient",
+  "invalid.chainNotAnswered": "kernel.error.invalid.chainNotAnswered",
   "invalid.noReason": "kernel.error.invalid.noReason",
   "invalid.tooManyStamps": "kernel.error.invalid.tooManyStamps",
   "reason.noExport|layerName": "kernel.error.reason.noExport|layerName",

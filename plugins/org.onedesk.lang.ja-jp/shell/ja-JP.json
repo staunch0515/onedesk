@@ -1257,6 +1257,7 @@
   "kernel.error.invalid.alreadyReceived": "この文書はすでに受け取りました。",
   "kernel.error.invalid.noLetter": "ここから送った文書への返信ではありません。",
   "kernel.error.invalid.notRecipient": "返信したのは宛先ではない人です。",
+  "kernel.error.invalid.chainNotAnswered": "まだ送れません：回覧票で前の人がまだ返信していません。",
   "kernel.audit.letter.send": "文書を送付",
   "kernel.audit.letter.receive": "文書を受付",
   "kernel.audit.letter.reply": "返信を作成",

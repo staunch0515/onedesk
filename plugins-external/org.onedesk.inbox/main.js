@@ -9,6 +9,7 @@ import { renderLetter, replyAction } from "./letter.js";
 import { composeAction, fileAction, onReceived, receiptAction } from "./keep.js";
 import { registerAction, registerEvent, renderVoucher, voucherKeep, voucherTasks, voucherTodo } from "./voucher.js";
 import { inboxTasks } from "./todo.js";
+import { onReplied, renderRouting, ROUTING, sendNextAction, slipTasks } from "./routing.js";
 
 export default {
   activate(host) {
@@ -26,10 +27,15 @@ export default {
     // Stage 6 §8.2–§8.4: outside vouchers (their page; kept through `onedesk.letter/1`), registering one by hand.
     host.pages.handle("voucher", { render: renderVoucher });
     host.actions.handle("register", registerAction);
-    host.actions.handle("tasks", voucherTasks);
+    // A routing slip asks nothing of anyone (it goes with the letter to be read); a voucher is kept.
+    host.actions.handle("tasks", (ctx, input) => (ctx.resource && ctx.resource.kind === ROUTING ? slipTasks() : voucherTasks(ctx, input)));
     host.actions.handle("todo", voucherTodo);
     host.actions.handle("keep", voucherKeep);
     // Stage 6 §10.4: letters to answer and to chase, for the to-do list and schedules (`onedesk.task-source/1`).
     host.actions.handle("list", inboxTasks);
+    // Stage 6 §11 (D581): the routing slip; a reply sends the letter on to the next person; or by hand.
+    host.pages.handle("routing", { render: renderRouting });
+    host.events.on("letter.replied", onReplied);
+    host.actions.handle("sendNext", sendNextAction);
   },
 };

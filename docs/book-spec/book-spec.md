@@ -235,7 +235,7 @@
 
 不是书的角色的类型（没有列进任何 `roles`，放进书里按正文处理）：
 - 练习的 `subject`、`attempt`、`grades`、`mistakes`（在练习自己的树里）；文书的 `signoff`；流程的 `logs`、`log`（在流程自己的树里）。
-- 收发文 `org.onedesk.inbox` 的五种类型 `inbox`、`letter`、`voucher`（外来单据，阶段 6，字段见 §13.8）、`outbox`、`sent`：这个插件现在没有实现 `onedesk.book/1`；外来单据归进书里按正文处理。
+- 收发文 `org.onedesk.inbox` 的六种类型 `inbox`、`letter`、`voucher`（外来单据，阶段 6，字段见 §13.8）、`routing`（传阅单，阶段 6，见 §13.10）、`outbox`、`sent`：这个插件现在没有实现 `onedesk.book/1`；外来单据归进书里按正文处理。
 
 ### 4.3 规矩
 
@@ -1189,6 +1189,7 @@ HTTP + JSON，`/v1/…`。写的请求带请求头 `OneDesk-Sig: <设备编号�
 | `receipt` | 真假 | 否，默认假 | 阶段 6：寄件人要回执（收到时回一份只说“收到了”的回件，§13.4） | 没有 |
 | `proposal` | 对象 | 修改意见必须 | 没有（修改意见见 §13.9） | 没有 |
 | `stamps` | 数组 | 否，默认空 | 阶段 6：附页（和它们下面的资源）的签章，每项是 `page`（来件里的编号）加上 §11.2 记下的那几样：`label`、`signer`、`at`、`signerKey`、`signerName`、`contentHash`、`signature` 或 `seal`，和 `frozen`（这个资源签章时的快照，`[键, 结果]` 的数组，§11.3）。签名是对寄出处的编号签的（用 `pages` 换回去） | 没有 |
+| `chain` | 对象 | 否 | 阶段 6：传阅的这一步（§13.10）。没有就没有这个键 | 没有 |
 
 文字（事由、附言、期限）去掉两头空白，各最多 4000 个字符。
 
@@ -1347,6 +1348,23 @@ HTTP + JSON，`/v1/…`。写的请求带请求头 `OneDesk-Sig: <设备编号�
 
    `index` 是 `letter.proposal.items` 里的序号（从 0 起）；`status` 是 `accepted`、`partial`、`rejected`。读者收到时，把寄出去的那份提案的结果改成这些（§14.1 的 `outgoing.answer`）。回不回由出版者定（OneDesk：`proposals.reply`，自动 / 自己寄 / 不回）。
 5. 接受的修改进了出版者的书，下一版或下一次印刷带出去；读者取到新的包，那几处就在副本里了。
+
+### 13.10 传阅（阶段 6）
+
+一份发件依次给几个人办（会签、传阅）：附一张传阅单，从上到下写着谁、办什么。文件每次回到寄件人那里，再交给下一位，不在收件人之间直接转。
+
+1. **传阅单**是发件附的一页，类型 `org.onedesk.inbox:routing`，`body`：`rows: [{ who, task?, due? }]`（`who` 是寄件人通讯录里的人，`task` 是对附的其它页要求的事），`onNo`：有人不同意时 `stop`（停下，缺省）或 `go`（接着传），`status`：每一行办到哪了（寄件人那边按回件填，只读）。
+2. **每一步**是同一份来件（同一个 `letter.id`）再寄一次，`letter.to` 只有这一步的人，`letter.chain`：
+
+   ```json
+   { "of": "<letter.id>", "step": 2, "ofTotal": 3,
+     "before": [ { "who": "<指纹>", "name": "Bo", "at": 1796340000000, "response": { … }, "reply": "<那份回件整个包的十六进制>" } ] }
+   ```
+
+   `before` 是排在前面的每一位的回件，`reply` 是他寄回来的整个回件（签名在里面，§9.7）原样，`response` 是寄件人抄的一份，方便看。
+3. **核对**：收到的人对 `before` 每一项查——`reply` 的签名有效、`variant` 是 `reply`、`inReplyTo` 是这份来件的 `letter.id`、签名人的指纹是 `who`、签过名的 `reply.response` 和 `response` 一字不差。有一条不成立，这一项就是“签名无效”；显示时用签过名的那份。
+4. **寄件人**收到第 n 位的回件，就把下一位（`onNo` 是 `stop` 时有人不同意就不往下）寄出；OneDesk 里经共用的信箱时自动寄，否则发件上有“寄给下一位”。
+5. 程序不在了：每一步的来件都带着前面每个人签过名的回件，另写程序就能核对整条链。
 
 ## 14. 修订提案
 

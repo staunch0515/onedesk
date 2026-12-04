@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.inbox",
-  "version": "0.5.0",
-  "upgradesFrom": ">=0.1.0, <0.1.1",
+  "version": "0.6.0",
+  "upgradesFrom": ">=0.1.0, <0.6.0",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -30,7 +30,8 @@
         "keep"
       ],
       "kinds": [
-        "voucher"
+        "voucher",
+        "routing"
       ]
     },
     "onedesk.task-source/1": {
@@ -151,6 +152,21 @@
         },
         "draggable": true,
         "accepts": []
+      },
+      {
+        "id": "routing",
+        "label": "kind.routing",
+        "icon": "list-ordered",
+        "tree": "resources",
+        "page": "routing",
+        "newName": "kind.routing.new",
+        "defaults": {
+          "rows": [],
+          "onNo": "stop",
+          "status": []
+        },
+        "draggable": true,
+        "accepts": []
       }
     ],
     "pages": [
@@ -217,6 +233,13 @@
             "action": "send",
             "label": "action.send",
             "icon": "send"
+          },
+          {
+            "id": "sendNext",
+            "role": "run",
+            "action": "sendNext",
+            "label": "action.sendNext",
+            "icon": "forward"
           },
           {
             "id": "save",
@@ -288,6 +311,23 @@
       {
         "id": "voucher",
         "actions": []
+      },
+      {
+        "id": "routing",
+        "recompute": true,
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
       }
     ],
     "actions": [
@@ -360,16 +400,27 @@
         "id": "list",
         "label": "action.list",
         "output": "none"
+      },
+      {
+        "id": "sendNext",
+        "label": "action.sendNext",
+        "icon": "forward",
+        "kinds": [
+          "sent"
+        ],
+        "output": "text"
       }
     ],
     "events": [
-      "letter.received"
+      "letter.received",
+      "letter.replied"
     ],
     "menus": {
       "new": [
         "inbox",
         "outbox",
-        "sent"
+        "sent",
+        "routing"
       ]
     },
     "locales": {

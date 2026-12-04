@@ -1456,6 +1456,7 @@ export const enUS = {
   "kernel.error.invalid.alreadyReceived": "This letter was taken already.",
   "kernel.error.invalid.noLetter": "This reply answers a letter not sent from here.",
   "kernel.error.invalid.notRecipient": "The reply comes from someone the letter was not sent to.",
+  "kernel.error.invalid.chainNotAnswered": "Not yet: someone earlier on the routing slip has not answered.",
   "kernel.audit.letter.send": "Letter sent",
   "kernel.audit.letter.receive": "Letter received",
   "kernel.audit.letter.reply": "Reply written",

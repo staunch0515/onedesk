@@ -315,7 +315,7 @@ impl Inner {
             pages: Default::default(),
             at: now_ms(),
         };
-        self.execute(Actor::User, Command::Letter { row: Box::new(letter), op: "proposal.send".into(), path: path.clone() }).await?;
+        self.execute(Actor::User, Command::Letter { row: Box::new(letter), op: "proposal.send".into(), path: path.clone(), extra: None }).await?;
         let mut o = out.clone();
         o.insert("sentAt".into(), json!(now_ms()));
         o.insert("path".into(), json!(path));

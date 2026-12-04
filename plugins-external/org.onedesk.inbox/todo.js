@@ -4,6 +4,7 @@
 
 import { NONE, say, str, whoText } from "./common.js";
 import { onlyKeep } from "./keep.js";
+import { nextStep, routeStatus, slipOf } from "./routing.js";
 
 /** `list`: `{ label, tasks: [{ id, title, system, at, due?, target }] }`. */
 export async function inboxTasks(ctx) {
@@ -24,7 +25,24 @@ export async function inboxTasks(ctx) {
   }
   for (const s of await ctx.host.resources.list({ kind: "sent" })) {
     const b = s.body || {};
-    if (!b.sentAt || !str(b.due)) continue;
+    if (!b.sentAt) continue;
+    // Stage 6 §11.3: a routing that stopped (someone disagreed), or waits for you to send it on.
+    const { slip } = await slipOf(ctx, b);
+    if (slip) {
+      const info = await ctx.host.letters.info(s.id);
+      if (!info || !info.chain) continue;
+      const { stop, next } = nextStep(slip.body || {}, await routeStatus(ctx, slip.body || {}, info));
+      if (!stop && !next) continue;
+      tasks.push({
+        id: `route:${s.id}`,
+        title: say(ctx, stop ? "routing.todo.stopped" : "routing.todo.next", { subject: str(b.subject) || s.name, name: (stop || next).name }),
+        at: new Date(Number(b.sentAt)).toISOString(),
+        ...(str(b.due) ? { due: str(b.due) } : {}),
+        target: `resource:${s.id}`,
+      });
+      continue;
+    }
+    if (!str(b.due)) continue;
     const info = await ctx.host.letters.info(s.id);
     const asked = info && Array.isArray(info.to) ? info.to.length : 0;
     const got = info && Array.isArray(info.replies) ? info.replies.length : 0;

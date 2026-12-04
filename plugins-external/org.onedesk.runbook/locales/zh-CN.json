@@ -134,5 +134,9 @@
   "schedule.wasMissed": "错过了 {n} 件；记下了，不补做。",
   "schedule.nothingDue": "没有到期的事。",
   "task.label": "流程",
-  "task.waiting": "{log}：停在“{step}”等人确认"
+  "task.waiting": "{log}：停在“{step}”等人确认",
+  "schedule.routine": "例行",
+  "schedule.every": "{repeat} {time}，下次 {day}",
+  "schedule.dayToday": "今天",
+  "schedule.dayTomorrow": "明天"
 }

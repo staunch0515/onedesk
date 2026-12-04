@@ -201,6 +201,12 @@ const whenText = (ctx, ms, now) => {
   return `${d} ${timeOf(ms)}`;
 };
 
+/** The day alone: today, tomorrow, or the date. */
+const dayText = (ctx, ms, now) => {
+  const n = daysBetween(dayOf(now), dayOf(ms));
+  return n === 0 ? say(ctx, "schedule.dayToday") : n === 1 ? say(ctx, "schedule.dayTomorrow") : dayOf(ms);
+};
+
 /** The schedule page. */
 export async function renderSchedule(ctx) {
   const b = bodyNow(ctx);
@@ -266,16 +272,19 @@ export async function renderSchedule(ctx) {
   // Overdue, today, this week (own rows and the sources' due dates); missed.
   const today = dayOf(now);
   const lines = { overdue: [], today: [], week: [] };
+  // A line that repeats is written once, under “Routine” (a desk calendar says “every day” once), so the deadlines and
+  // the things that happen once stand out above it.
+  const routine = [];
   for (const r of rowsOf(b)) {
-    let after = now - 60 * 1000;
-    for (let k = 0; k < 14; k += 1) {
-      const x = nextOf(r, after);
-      if (x === null) break;
-      const n = daysBetween(today, dayOf(x));
-      if (n > 7) break;
-      lines[n === 0 ? "today" : "week"].push({ sort: x, cells: [whenText(ctx, x, now), await whatOf(ctx, r), say(ctx, "schedule.mine")], target: r.flow ? `resource:${r.flow}` : `resource:${res.id}` });
-      after = x;
+    const x = nextOf(r, now - 60 * 1000);
+    if (x === null) continue;
+    const target = r.flow ? `resource:${r.flow}` : `resource:${res.id}`;
+    if (r.repeat !== "once") {
+      routine.push({ sort: x, cells: [say(ctx, "schedule.every", { repeat: say(ctx, `repeat.${r.repeat}`), time: timeOf(x), day: dayText(ctx, x, now) }), await whatOf(ctx, r), say(ctx, "schedule.mine")], target });
+      continue;
     }
+    const n = daysBetween(today, dayOf(x));
+    if (n <= 7) lines[n === 0 ? "today" : "week"].push({ sort: x, cells: [whenText(ctx, x, now), await whatOf(ctx, r), say(ctx, "schedule.mine")], target });
   }
   const sources = await askSources(ctx, b);
   for (const s of sources) {
@@ -293,6 +302,11 @@ export async function renderSchedule(ctx) {
     view.push({ type: "text", id: `${part}Title`, text: `**${say(ctx, `schedule.${part}`)}**`, format: "markdown" });
     if (!list.length) view.push({ type: "text", id: `${part}Empty`, text: say(ctx, "schedule.none"), tone: "muted" });
     else view.push({ type: "table", id: part, columns: cols, rows: list.map((x) => x.cells), rowTargets: list.map((x) => x.target) });
+  }
+  if (routine.length) {
+    const list = routine.sort((x, y) => x.sort - y.sort);
+    view.push({ type: "text", id: "routineTitle", text: `**${say(ctx, "schedule.routine")}**`, format: "markdown" });
+    view.push({ type: "table", id: "routine", columns: cols, rows: list.map((x) => x.cells), rowTargets: list.map((x) => x.target) });
   }
   const missed = Array.isArray(b.missed) ? b.missed : [];
   view.push({ type: "text", id: "missedTitle", text: `**${say(ctx, "schedule.missed")}**`, format: "markdown" });

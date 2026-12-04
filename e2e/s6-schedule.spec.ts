@@ -126,6 +126,9 @@ test("the student makes a schedule: a line every day, deadlines from the inbox; 
   // The letter's deadline is among this week's, from the inbox.
   const week = page.getByRole("row", { name: new RegExp(`due ${DUE} Answer: Homework 2`) });
   await expect(week).toBeVisible({ timeout: 15_000 });
+  // The daily line once, under “Routine” (not a line a day among the deadlines).
+  await expect(page.getByRole("row", { name: new RegExp(`Every day ${HOUR}, next (today|tomorrow) Look at the letters`) })).toHaveCount(1);
+  await expect(page.getByRole("row", { name: /^(today|tomorrow|\d{4}-\d\d-\d\d) \d\d:00 Look at the letters/ })).toHaveCount(0);
   await s6(page, "1-schedule");
   await week.scrollIntoViewIfNeeded();
   await s6(page, "2-this-week");

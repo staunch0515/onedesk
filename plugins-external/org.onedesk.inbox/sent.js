@@ -4,6 +4,7 @@
 
 import { bodyNow, day, failed, folderOf, freePath, full, mailboxesOf, mailboxFor, NONE, safeName, say, str, tasksOf, viaField, whoText } from "./common.js";
 import { KEEP, keepOf } from "./keep.js";
+import { routeStatus, sendStep, slipOf, standing, statusTable } from "./routing.js";
 
 const rows = (v) => (Array.isArray(v) ? v.filter((r) => r && typeof r === "object") : []);
 
@@ -15,6 +16,9 @@ export async function renderSent(ctx) {
   const options = new Map();
   for (const r of rows(body.pages)) if (r.page) for (const t of await tasksOf(ctx, r.page)) options.set(t.task, t.label);
   const taskOptions = [...options.entries()].map(([value, label]) => ({ value, label }));
+  // Stage 6 §11.3: with a routing slip among the pages, it goes to the people on the slip, in its order.
+  const { slip } = await slipOf(ctx, body);
+  const toField = { name: "to", label: say(ctx, "field.to"), kind: "rows", bind: "body.to", columns: [{ name: "who", label: say(ctx, "col.who"), kind: "ref", kinds: ["core:contact"] }] };
   const view = [
     {
       type: "form",
@@ -24,7 +28,7 @@ export async function renderSent(ctx) {
         { name: "subject", label: say(ctx, "field.subject"), kind: "text", bind: "body.subject" },
         { name: "comment", label: say(ctx, "field.note"), kind: "longtext", bind: "body.comment" },
         { name: "due", label: say(ctx, "field.due"), kind: "date", bind: "body.due" },
-        { name: "to", label: say(ctx, "field.to"), kind: "rows", bind: "body.to", columns: [{ name: "who", label: say(ctx, "col.who"), kind: "ref", kinds: ["core:contact"] }] },
+        ...(slip ? [] : [toField]),
         {
           name: "pages",
           label: say(ctx, "field.pages"),
@@ -38,15 +42,18 @@ export async function renderSent(ctx) {
       ],
     },
   ];
+  if (slip) view.push({ type: "text", id: "toBySlip", text: say(ctx, "routing.toBySlip", { name: str(slip.name) }), tone: "muted" });
   // Stage 6 §7.8: whether the recipient is to say it arrived (asked by default).
-  view[0].fields.push({ name: "receipt", label: say(ctx, "field.receipt"), kind: "boolean", bind: "body.receipt" });
+  // (Not with a slip: each person's answer is what comes back.)
+  if (!slip) view[0].fields.push({ name: "receipt", label: say(ctx, "field.receipt"), kind: "boolean", bind: "body.receipt" });
   const boxes = await mailboxesOf(ctx);
   const via = viaField(ctx, boxes, "body.via");
   if (via) view[0].fields.push(via);
   const box = mailboxFor(str(body.via), boxes);
-  const hint = !rows(body.to).some((r) => r.who) ? "sent.anyone" : box ? "sent.hintMailbox" : "sent.hint";
+  const hint = slip ? (box ? "routing.sendHintMailbox" : "routing.sendHint") : !rows(body.to).some((r) => r.who) ? "sent.anyone" : box ? "sent.hintMailbox" : "sent.hint";
   view.push({ type: "text", id: "hint", text: say(ctx, hint, { name: box ? str(box.name) : "" }), tone: "muted" });
-  return { view };
+  // Not sent yet: nothing to send on (D576).
+  return { view, actions: ["send", "save"] };
 }
 
 async function renderAfter(ctx, res) {
@@ -56,6 +63,16 @@ async function renderAfter(ctx, res) {
   if (b.due) lines.push(say(ctx, "letter.due", { due: b.due }));
   if (b.comment) lines.push(str(b.comment));
   const view = [{ type: "text", id: "head", text: lines.join("\n\n"), format: "markdown" }];
+  // Stage 6 §11: a routing — each person in the slip's order, where it stands; sent on by hand when no mailbox does it.
+  const { slip } = await slipOf(ctx, b);
+  if (slip && info && info.chain) {
+    const status = await routeStatus(ctx, slip.body || {}, info);
+    const s = standing(ctx, status, slip.body || {});
+    view.push({ type: "text", id: "standing", text: s.text, tone: s.tone });
+    view.push({ type: "text", id: "routingTitle", text: `**${say(ctx, "routing.title")}**`, format: "markdown" });
+    view.push(statusTable(ctx, status));
+    return { view, readOnly: true, actions: s.waiting ? ["sendNext"] : [] };
+  }
   const replies = (info && Array.isArray(info.replies) ? info.replies : []);
   const to = info && Array.isArray(info.to) ? info.to : [];
   const table = [];
@@ -77,7 +94,7 @@ async function renderAfter(ctx, res) {
     ],
     rows: table,
   });
-  return { view, readOnly: true };
+  return { view, readOnly: true, actions: [] };
 }
 
 /** Answered, or (a receipt, stage 6 §7.8) only told it arrived. */
@@ -105,6 +122,10 @@ export async function sendAction(ctx) {
   if (!str(b.subject).trim()) return failed(ctx, "sent.noSubject");
   const chosen = rows(b.pages).filter((r) => r.page);
   if (chosen.length === 0) return failed(ctx, "sent.noPages");
+  // Stage 6 §11.3: with a routing slip, to its first person only (the rest follow as the answers come).
+  const routed = await slipOf(ctx, b);
+  if (routed.count > 1) return failed(ctx, "routing.oneOnly");
+  if (routed.slip) return sendRouted(ctx, res, routed);
   const tasks = [];
   const kept = [];
   for (const r of chosen) {
@@ -141,6 +162,40 @@ export async function sendAction(ctx) {
   await ctx.host.resources.update(res.id, { "body.sentAt": Date.now(), "body.file": where });
   await ctx.host.resources.stamp(res.id, { label: say(ctx, "stamp.sent"), signer: "" });
   const text = box ? say(ctx, "sent.posted", { name: str(box.name) }) : say(ctx, "sent.wrote", { path: w.path });
+  return { output: { type: "text", text }, summary: { message: say(ctx, "sent.done") } };
+}
+
+/** The first step of a routing: checks the slip, sends to its first person, the letter is then fixed. */
+async function sendRouted(ctx, res, { slip, others }) {
+  const b = res.body || {};
+  const people = rows((slip.body || {}).rows);
+  if (others.length === 0) return failed(ctx, "sent.noPages");
+  if (people.length < 2) return failed(ctx, "routing.tooFew");
+  if (people.some((r) => !r.who)) return failed(ctx, "routing.noWho");
+  if (new Set(people.map((r) => r.who)).size !== people.length) return failed(ctx, "routing.twice");
+  const box = mailboxFor(str(b.via), await mailboxesOf(ctx));
+  const contacts = await ctx.host.letters.contacts();
+  const first = { ...people[0], name: str((contacts.find((c) => c.id === people[0].who) || {}).name) };
+  let route;
+  if (box) route = { post: box.id };
+  else {
+    const folder = await folderOf(ctx);
+    if (!folder) return failed(ctx, "sent.pickFolder");
+    route = { file: await freePath(ctx, folder, `${safeName(b.subject)}-${safeName(first.name)}`, ".odletter") };
+  }
+  let r;
+  try {
+    r = await sendStep(ctx, res, slip, first, route, others);
+  } catch (e) {
+    if (e && e.params && e.params.reason === "noIdentity") return failed(ctx, "sent.noIdentity");
+    if (e && e.params && e.params.reason === "noCard") return failed(ctx, "sent.noCard", { name: e.params.name || "" });
+    throw e;
+  }
+  if (r.error) return failed(ctx, r.error);
+  const where = box ? say(ctx, "via.mailbox", { name: str(box.name) }) : r.path;
+  await ctx.host.resources.update(res.id, { "body.sentAt": Date.now(), "body.file": where });
+  await ctx.host.resources.stamp(res.id, { label: say(ctx, "stamp.sent"), signer: "" });
+  const text = box ? say(ctx, "routing.firstPosted", { name: first.name, via: str(box.name) }) : say(ctx, "routing.wroteFor", { name: first.name, path: r.path });
   return { output: { type: "text", text }, summary: { message: say(ctx, "sent.done") } };
 }
 

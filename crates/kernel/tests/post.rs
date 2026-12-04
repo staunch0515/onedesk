@@ -25,7 +25,25 @@ async function probe(ctx, context) {
     return [{ type: "copy", text: JSON.stringify({ error: e.code || String(e), params: e.params || {} }) }];
   }
 }
-export default { activate(host) { host.commands.handle("probe", probe); } };
+// Stage 6 §11.3 (D581): a routing goes on by itself when a reply comes (to whom `route` in storage says).
+async function onReplied(ctx, e) {
+  const r = await ctx.host.storage.get("route");
+  if (!r) return;
+  const info = await ctx.host.letters.info(e.letter);
+  const sent = (info.chain && info.chain.sent) || [];
+  const next = r.force || r.order.find((fp) => !sent.includes(fp));
+  if (!next) return;
+  let out;
+  try {
+    out = await ctx.host.letters.write(e.letter, { pages: r.pages, to: [next], subject: r.subject, rootKind: "letter", chain: { order: r.order }, route: r.file ? { file: r.file } : { post: r.mailbox } });
+  } catch (err) {
+    out = { error: err.code, params: err.params || {} };
+  }
+  const log = (await ctx.host.storage.get("log")) || [];
+  log.push(out);
+  await ctx.host.storage.set("log", log);
+}
+export default { activate(host) { host.commands.handle("probe", probe); host.events.on("letter.replied", onReplied); } };
 "#;
 
 /// A plugin that keeps files: its sync box kind and a mailbox kind. Its actions are never called here (the test hands
@@ -54,7 +72,8 @@ fn plugins(dir: &Path) -> PathBuf {
             "requires": { "resources": true, "files": true },
             "contributes": {
                 "kinds": [k("box", json!({ "letters": true })), k("sent", json!({})), k("letter", json!({})), k("page", json!({ "fields": { "text": { "type": "longtext" } } }))],
-                "commands": [{ "id": "probe", "label": "probe", "icon": "box" }]
+                "commands": [{ "id": "probe", "label": "probe", "icon": "box" }],
+                "events": ["letter.replied"]
             } }),
         MAIL,
     );
@@ -162,6 +181,7 @@ struct W {
     env: Env,
     c: Client,
     root: String,
+    fp: String,
     mailbox: String,
 }
 
@@ -181,7 +201,7 @@ async fn person(root: &Path, name: &str, f: &Folder) -> W {
     let mailbox = c.ok("page.save", json!({ "target": "new:test.keeper:mailbox", "changes": { "name": "Shared" } })).await["page"]["resourceId"].as_str().unwrap().to_string();
     env.kernel.post_setup(f, &mailbox).await.unwrap();
     c.ok("page.save", json!({ "target": "new:test.mail:box", "changes": { "name": "Inbox" } })).await;
-    W { env, c, root: fp.split_whitespace().collect::<String>().to_lowercase(), mailbox }
+    W { env, c, root: fp.split_whitespace().collect::<String>().to_lowercase(), fp, mailbox }
 }
 
 async fn make(c: &Client, kind: &str, name: &str, body: Value) -> String {
@@ -342,3 +362,119 @@ async fn what_is_not_for_one_is_left_and_a_letter_not_taken_is_told() {
     assert!(f.letters_in(&b.root).iter().any(|n| n.contains(&a.root)));
     let _ = (&a.env, &b.env, &c.env);
 }
+
+/* ------------------------------------------------------------------ a routing (stage 6 §11, D581) */
+
+async fn log_of(a: &W, n: usize) -> Value {
+    for _ in 0..200 {
+        let log = probe(&a.c, "storage.get", json!(["log"])).await["ok"].clone();
+        if log.as_array().is_some_and(|l| l.len() >= n) {
+            return log;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the handler never wrote {n} entries");
+}
+
+async fn reply(w: &W, f: &Folder, letter: &str, response: Value) {
+    let r = probe(&w.c, "letters.write", json!([letter, { "reply": { "pages": [], "response": response }, "route": { "post": w.mailbox } }])).await;
+    assert!(r["ok"].is_object(), "{r}");
+    w.round(f).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routing_goes_from_one_to_the_next_with_the_replies_before_checked() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    let ftmp = tempfile::tempdir().unwrap();
+    let f = Folder::new(&ftmp.path().join("mailbox"));
+    let a = person(&root, "Ann", &f).await;
+    let b = person(&root, "Bo", &f).await;
+    let c = person(&root, "Cy", &f).await;
+    let d = person(&root, "Di", &f).await;
+    // A knows all three; each knows A.
+    for x in [&b, &c, &d] {
+        let name = x.c.ok("identity.get", json!({})).await["person"]["name"].clone();
+        let fp = a.env.kernel.post_cards(&*f).await.unwrap().as_array().unwrap().iter().find(|v| v["name"] == name).unwrap()["fingerprint"].as_str().unwrap().to_string();
+        a.env.kernel.post_add_card(&*f, &fp, true).await.unwrap();
+        let fp = x.env.kernel.post_cards(&*f).await.unwrap().as_array().unwrap().iter().find(|v| v["name"] == "Ann").unwrap()["fingerprint"].as_str().unwrap().to_string();
+        x.env.kernel.post_add_card(&*f, &fp, true).await.unwrap();
+    }
+    let order = json!([b.fp, c.fp, d.fp]);
+    let page = make(&a.c, "page", "Purchase request", json!({ "text": "Twelve chairs" })).await;
+    let sent = make(&a.c, "sent", "Sign-off", json!({})).await;
+    probe(&a.c, "storage.set", json!(["route", { "order": order, "pages": [page], "subject": "Sign-off", "mailbox": a.mailbox }])).await;
+
+    // Not someone of the order, or more than one: refused. The first step goes to B only.
+    let w = probe(&a.c, "letters.write", json!([sent, { "pages": [page], "to": [c.fp, b.fp], "subject": "Sign-off", "rootKind": "letter", "chain": { "order": order }, "route": { "post": a.mailbox } }])).await;
+    assert_eq!(w["error"], "invalidParams", "{w}");
+    // Not before the ones before it have answered.
+    let w = probe(&a.c, "letters.write", json!([sent, { "pages": [page], "to": [c.fp], "subject": "Sign-off", "rootKind": "letter", "chain": { "order": order }, "route": { "post": a.mailbox } }])).await;
+    assert_eq!(w["params"]["reason"], "chainNotAnswered", "{w}");
+    let w = probe(&a.c, "letters.write", json!([sent, { "pages": [page], "to": [b.fp], "subject": "Sign-off", "rootKind": "letter", "chain": { "order": order }, "route": { "post": a.mailbox } }])).await;
+    assert!(w["ok"].is_object(), "{w}");
+    let info = probe(&a.c, "letters.info", json!([sent])).await["ok"].clone();
+    assert_eq!((info["chain"]["order"].clone(), info["chain"]["sent"].clone(), info["to"].as_array().unwrap().len()), (order.clone(), json!([b.fp]), 3), "{info}");
+    a.round(&f).await;
+    assert!(f.letters_in(&c.root).is_empty() && f.letters_in(&d.root).is_empty());
+
+    // B: step 1 of 3, nobody before. B agrees.
+    let lb = b.round(&f).await["received"][0].as_str().unwrap().to_string();
+    let ib = probe(&b.c, "letters.info", json!([lb])).await["ok"].clone();
+    assert_eq!((ib["chain"]["step"].clone(), ib["chain"]["ofTotal"].clone(), ib["chain"]["before"].clone()), (json!(1), json!(3), json!([])), "{ib}");
+    reply(&b, &f, &lb, json!({ "agree": "agree", "comment": "Fine by me" })).await;
+    // Meanwhile a record was written under the request (as a review leaves one): the pages have grown inside, and
+    // that does not stop it (stage 6 §11.3).
+    a.c.ok("page.save", json!({ "target": format!("new:test.mail:page?parent={page}"), "changes": { "name": "Bo: Agree", "body.text": "Agree" } })).await;
+
+    // A takes it; the handler passes it on to C by itself (through the mailbox).
+    a.round(&f).await;
+    let log = log_of(&a, 1).await;
+    assert!(log[0]["path"].is_string(), "{log}");
+    a.round(&f).await;
+    let lc = c.round(&f).await["received"][0].as_str().unwrap().to_string();
+    let ic = probe(&c.c, "letters.info", json!([lc])).await["ok"].clone();
+    let before = &ic["chain"]["before"];
+    assert_eq!((ic["chain"]["step"].clone(), before.as_array().unwrap().len()), (json!(2), 1), "{ic}");
+    assert_eq!((before[0]["name"].as_str(), before[0]["verified"].clone(), before[0]["response"]["comment"].as_str()), (Some("Bo"), json!(true), Some("Fine by me")), "{ic}");
+    assert_eq!(before[0]["from"]["fingerprint"], b.fp, "{ic}");
+
+    // Before C answers, A's copy of B's answer is changed by a word: D sees B's signature not hold; C's does.
+    let db = rusqlite::Connection::open(a.env.kernel.db_path()).unwrap();
+    assert_eq!(db.execute("UPDATE letter_replies SET payload = replace(payload, 'Fine', 'Fiine') WHERE payload LIKE '%Fine by me%'", []).unwrap(), 1);
+    reply(&c, &f, &lc, json!({ "agree": "agree", "comment": "Agreed" })).await;
+    a.round(&f).await;
+    log_of(&a, 2).await;
+    a.round(&f).await;
+    let ld = d.round(&f).await["received"][0].as_str().unwrap().to_string();
+    let id = probe(&d.c, "letters.info", json!([ld])).await["ok"].clone();
+    let before = &id["chain"]["before"];
+    assert_eq!(id["chain"]["step"], 3, "{id}");
+    assert_eq!((before[0]["verified"].clone(), before[1]["verified"].clone()), (json!(false), json!(true)), "{id}");
+    // What B signed is shown, not what the list was changed to.
+    assert_eq!(before[0]["response"]["comment"], "Fine by me", "{id}");
+
+    // D reads; A has all three; nobody is left to send to.
+    reply(&d, &f, &ld, json!({ "read": true })).await;
+    a.round(&f).await;
+    let info = probe(&a.c, "letters.info", json!([sent])).await["ok"].clone();
+    assert_eq!((info["replies"].as_array().unwrap().len(), info["chain"]["sent"].clone()), (3, order.clone()), "{info}");
+
+    // In the handler it goes on only as the user sent it: to someone sent it already, by a file, in another order, or
+    // with something else in it — refused.
+    let other = make(&a.c, "page", "Something else", json!({ "text": "Not this" })).await;
+    for route in [json!({ "order": order, "pages": [page], "subject": "Sign-off", "mailbox": a.mailbox, "force": b.fp }),
+                  json!({ "order": order, "pages": [page], "subject": "Sign-off", "file": "x.odletter", "force": d.fp }),
+                  json!({ "order": [c.fp, b.fp, d.fp], "pages": [page], "subject": "Sign-off", "mailbox": a.mailbox, "force": d.fp }),
+                  // A page from elsewhere put in: refused too.
+                  json!({ "order": order, "pages": [page, other], "subject": "Sign-off", "mailbox": a.mailbox, "force": d.fp })] {
+        let n = probe(&a.c, "storage.get", json!(["log"])).await["ok"].as_array().unwrap().len();
+        probe(&a.c, "storage.set", json!(["route", route])).await;
+        reply(&d, &f, &ld, json!({ "read": true, "comment": "again" })).await;
+        a.round(&f).await;
+        let log = log_of(&a, n + 1).await;
+        assert_eq!(log[n]["error"], "denied", "{log}");
+    }
+    let _ = (&a.env, &b.env, &c.env, &d.env);
+}
+

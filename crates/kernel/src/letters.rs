@@ -97,7 +97,14 @@ pub fn letter_with_extra(c: &Connection, id: &str) -> rusqlite::Result<Option<(L
 
 /// What a received letter says beside its pages and tasks, as kept in `letters.extra_json`.
 fn extra_of(m: &LetterMeta) -> Option<String> {
-    (m.receipt || !m.kept.is_empty() || !m.stamps.is_empty()).then(|| json!({ "kept": m.kept, "receipt": m.receipt, "stamps": m.stamps }).to_string())
+    (m.receipt || !m.kept.is_empty() || !m.stamps.is_empty() || m.chain.is_some()).then(|| {
+        let mut v = json!({ "kept": m.kept, "receipt": m.receipt, "stamps": m.stamps });
+        // Stage 6 §11.3 (D581): a step of a routing, the earlier people's replies as checked when it came.
+        if let Some(c) = &m.chain {
+            v["chain"] = c.clone();
+        }
+        v.to_string()
+    })
 }
 
 pub fn letter_by_id(c: &Connection, id: &str, dir: &str) -> rusqlite::Result<Option<LetterRow>> {
@@ -223,7 +230,7 @@ impl Tx<'_> {
         self.aux_of(&plan.root, "letter", json!({
             "id": m.id, "dir": "in", "resource": plan.root, "peerKey": plan.from_key, "peerName": plan.from_name, "subject": m.subject,
             "comment": m.comment, "due": m.due, "to": m.to, "tasks": m.tasks, "pages": plan.pages, "at": self.at,
-            "kept": m.kept, "receipt": m.receipt, "stamps": m.stamps,
+            "kept": m.kept, "receipt": m.receipt, "stamps": m.stamps, "chain": m.chain,
         }))?;
         self.audit("letter.receive", &plan.root, &json!({ "letter": m.id, "from": crate::identity::fingerprint(&plan.from_key), "pages": rows_out.len() - 1 }))?;
         Ok(Outcome { id: Some(plan.root.clone()), changed: true, rows: rows_out, ..Default::default() })
@@ -295,10 +302,12 @@ impl Inner {
                 let mailbox = route.get("post").and_then(Value::as_str).map(String::from);
                 // Stage 6 §7.8 (D573): in an event handler only a receipt goes — a reply saying it arrived, nothing
                 // else, through a mailbox (no files, no dialogs).
+                // Stage 6 §11.3 (D581): or a routing passed on to its next person, checked below.
+                let chain = self.chain_order(&o)?;
                 if info.event {
                     let r = o.get("reply");
                     let receipt = r.is_some_and(|r| r.get("pages").and_then(Value::as_array).is_none_or(|p| p.is_empty()) && r.get("response") == Some(&json!({ "received": true })));
-                    if !receipt || mailbox.is_none() {
+                    if mailbox.is_none() || !(receipt || chain.is_some()) {
                         return Err(denied("notInRun"));
                     }
                 }
@@ -319,6 +328,9 @@ impl Inner {
                     }
                     None => {
                         let (p, b) = self.letter_package(plugin, &row, &o).await?;
+                        if info.event {
+                            self.may_pass_on(&root, &p, chain.as_deref())?;
+                        }
                         let to = p.letter.as_ref().map(|m| m.to.clone()).unwrap_or_default();
                         let named = to.into_iter().map(|fp| { let n = self.contact_name(&fp).unwrap_or_else(|| fp.clone()); (fp, n) }).collect();
                         (p, b, named)
@@ -342,12 +354,27 @@ impl Inner {
                     // A reply names each page as it is here.
                     let pages: HashMap<String, String> = meta.pages.values().map(|o| (o.clone(), o.clone())).collect();
                     let me = self.me()?.ok_or_else(|| invalid("noIdentity"))?;
+                    // A routing (D581): the letter is to all of its people (their replies are taken whenever they
+                    // come); who has been sent it so far is kept beside it.
+                    let (to, extra) = match &chain {
+                        Some(order) => {
+                            let mut sent: Vec<String> = self.read(|c| letter_with_extra(c, &root))?.and_then(|(_, x)| x.pointer("/chain/sent").cloned()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+                            for t in &meta.to {
+                                if !sent.contains(t) {
+                                    sent.push(t.clone());
+                                }
+                            }
+                            (order.clone(), Some(json!({ "chain": { "order": order, "sent": sent } })))
+                        }
+                        None => (meta.to.clone(), None),
+                    };
                     self.execute(
                         plugin.actor(),
                         Command::Letter {
-                            row: Box::new(LetterRow { id: meta.id.clone(), dir: "out".into(), resource_id: root.clone(), peer_key: Some(me.public_key), peer_name: me.name, subject: meta.subject.clone(), comment: meta.comment.clone(), due: meta.due.clone(), to: meta.to.clone(), tasks: meta.tasks.clone(), pages, at: now_ms() }),
+                            row: Box::new(LetterRow { id: meta.id.clone(), dir: "out".into(), resource_id: root.clone(), peer_key: Some(me.public_key), peer_name: me.name, subject: meta.subject.clone(), comment: meta.comment.clone(), due: meta.due.clone(), to, tasks: meta.tasks.clone(), pages, at: now_ms() }),
                             op: "letter.send".into(),
                             path: path.clone(),
+                            extra,
                         },
                     )
                     .await?;
@@ -451,13 +478,7 @@ impl Inner {
         // Recipients: contacts (by id) or fingerprints.
         let mut to = Vec::new();
         for t in o.get("to").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-            let fp = match self.read(|c| store::get(c, t))?.filter(|r| r.kind == store::KIND_CONTACT) {
-                Some(r) => r.body.get("fingerprint").and_then(Value::as_str).unwrap_or_default().to_string(),
-                None => t.to_string(),
-            };
-            if fp.split(' ').count() != 8 {
-                return Err(invalid_params("to"));
-            }
+            let fp = self.recipient_fp(t)?;
             if !to.contains(&fp) {
                 to.push(fp);
             }
@@ -494,6 +515,11 @@ impl Inner {
             }
         }
         let id = self.read(|c| letter_by_resource(c, &root.id))?.filter(|l| l.dir == "out").map(|l| l.id).unwrap_or_else(new_id);
+        // Stage 6 §11.3 (D581): a step of a routing — to its next person, with the replies of those before.
+        let chain = match self.chain_order(o)? {
+            Some(order) => Some(self.chain_step(&id, &order, &to)?),
+            None => None,
+        };
         // Withheld fields as a student's edition has them, fingerprinted for the ids the letter gives.
         let mut held = PackageFile { format: onedesk_formats::package::WRITE_FORMAT, publisher: String::new(), publisher_name: String::new(), root: root_row.id.clone(), title: String::new(), edition: 1, printing: 1, variant: "letter".into(), published_at: 0, resources, sealed: vec![], publisher_key: None, signature: None, letter: None, requires: vec![], starter: false, changed: None };
         let lid = id.clone();
@@ -544,7 +570,7 @@ impl Inner {
             sealed,
             publisher_key: None,
             signature: None,
-            letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map, kept, receipt, stamps, proposal: None }),
+            letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map, kept, receipt, stamps, proposal: None, chain }),
             requires: vec![],
             starter: false,
             changed: None,
@@ -586,6 +612,140 @@ impl Inner {
             changed: None,
         };
         Ok((pkg, vec![]))
+    }
+
+    /// A recipient as a fingerprint: a contact (by id) or a fingerprint.
+    fn recipient_fp(&self, t: &str) -> KResult<String> {
+        let fp = match self.read(|c| store::get(c, t))?.filter(|r| r.kind == store::KIND_CONTACT) {
+            Some(r) => r.body.get("fingerprint").and_then(Value::as_str).unwrap_or_default().to_string(),
+            None => t.to_string(),
+        };
+        if fp.split(' ').count() != 8 {
+            return Err(invalid_params("to"));
+        }
+        Ok(fp)
+    }
+
+    /// Stage 6 §11.3 (D581): the people of a routing in order (fingerprints), from `chain.order` (contacts or
+    /// fingerprints); `None` without `chain`.
+    fn chain_order(&self, o: &Value) -> KResult<Option<Vec<String>>> {
+        let Some(c) = o.get("chain").filter(|v| !v.is_null()) else { return Ok(None) };
+        let list = c.get("order").and_then(Value::as_array).ok_or_else(|| invalid_params("chain"))?;
+        let mut order = Vec::new();
+        for t in list {
+            let fp = self.recipient_fp(t.as_str().ok_or_else(|| invalid_params("chain"))?)?;
+            if order.contains(&fp) {
+                return Err(invalid_params("chain"));
+            }
+            order.push(fp);
+        }
+        if order.len() < 2 || order.len() > MAX_PAGES {
+            return Err(invalid_params("chain"));
+        }
+        Ok(Some(order))
+    }
+
+    /// The step of a routing a letter is: its one recipient is one of `order`; everyone before has replied, and their
+    /// replies go with it as they signed them.
+    fn chain_step(&self, letter: &str, order: &[String], to: &[String]) -> KResult<Value> {
+        let [next] = to else { return Err(invalid_params("chain")) };
+        let at = order.iter().position(|f| f == next).ok_or_else(|| invalid_params("chain"))?;
+        type Rep = (String, String, i64, String, Option<String>);
+        let reps: Vec<Rep> = self.read(|c| {
+            let mut st = c.prepare("SELECT from_key, from_name, at, payload, signed FROM letter_replies WHERE letter_id = ?1")?;
+            let v = st.query_map([letter], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+            v.collect()
+        })?;
+        let mut before = Vec::new();
+        for fp in &order[..at] {
+            let Some((_, name, when, payload, Some(signed))) = reps.iter().find(|r| crate::identity::fingerprint(&r.0).as_deref() == Some(fp.as_str())).cloned() else {
+                return Err(err_p(ErrorCode::Invalid, &[("reason", "chainNotAnswered")]));
+            };
+            let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+            before.push(json!({ "who": fp, "name": name, "at": when, "response": payload.get("response").cloned().unwrap_or(Value::Null), "reply": signed }));
+        }
+        Ok(json!({ "of": letter, "step": at + 1, "ofTotal": order.len(), "before": before }))
+    }
+
+    /// In the handler of `letter.replied` a routing goes on by itself only as the user sent it (共-17, §2 第 11 条):
+    /// the same people in the same order, to someone not sent it yet, the same pages — which may have grown inside
+    /// (a review record written under a page since), but take in nothing from elsewhere.
+    fn may_pass_on(&self, root: &str, pkg: &PackageFile, order: Option<&[String]>) -> KResult<()> {
+        let refuse = || denied("notInRun");
+        let Some(order) = order else { return Err(refuse()) };
+        let Some((l, extra)) = self.read(|c| letter_with_extra(c, root))?.filter(|(l, _)| l.dir == "out") else { return Err(refuse()) };
+        let was: Vec<String> = extra.pointer("/chain/order").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        let sent: Vec<String> = extra.pointer("/chain/sent").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        let meta = pkg.letter.as_ref().ok_or_else(refuse)?;
+        let pages_then: HashSet<&String> = l.pages.keys().collect();
+        let pages_now: HashSet<&String> = meta.pages.values().collect();
+        if was != order || meta.to.iter().any(|t| sent.contains(t)) || !pages_then.is_subset(&pages_now) {
+            return Err(refuse());
+        }
+        for p in pages_now.difference(&pages_then) {
+            if !self.read(|c| -> rusqlite::Result<bool> {
+                let mut at = store::get(c, p)?.and_then(|r| r.parent_id);
+                // A tree is never this deep; the bound only ends a loop.
+                for _ in 0..256 {
+                    match at {
+                        Some(id) if pages_then.contains(&id) => return Ok(true),
+                        Some(id) => at = store::get(c, &id)?.and_then(|r| r.parent_id),
+                        None => break,
+                    }
+                }
+                Ok(false)
+            })? {
+                return Err(refuse());
+            }
+        }
+        Ok(())
+    }
+
+    /// A received step of a routing: each earlier reply checked — signed by the one it names, a reply to this very
+    /// letter, saying what the list says it said. What it says is shown from the signed reply.
+    async fn chain_view(&self, meta: &LetterMeta, pages: &HashMap<String, String>) -> Value {
+        let ch = meta.chain.clone().unwrap_or(Value::Null);
+        let local: HashMap<&String, &String> = pages.iter().map(|(l, s)| (s, l)).collect();
+        let mut before = Vec::new();
+        for e in ch.get("before").and_then(Value::as_array).into_iter().flatten().take(MAX_PAGES) {
+            let who = e.get("who").and_then(Value::as_str).unwrap_or_default().to_string();
+            let claimed = e.get("response").cloned().unwrap_or(Value::Null);
+            let mut item = json!({ "who": who, "name": e.get("name").and_then(Value::as_str).map(cut), "at": e.get("at").and_then(Value::as_i64), "verified": false, "response": claimed, "pages": [] });
+            let bytes = e.get("reply").and_then(Value::as_str).filter(|s| s.len() <= 4 * MAX_REPLY_BYTES).and_then(onedesk_formats::keys::unhex);
+            let read = match bytes {
+                Some(b) => tokio::task::spawn_blocking(move || crate::packages::read_package(&b)).await.ok().and_then(Result::ok),
+                None => None,
+            };
+            if let Some(r) = read {
+                let signing = self.recheck(&r.signing);
+                let m = r.pkg.letter.clone().unwrap_or_default();
+                let signer = r.pkg.publisher_key.as_deref().and_then(crate::identity::fingerprint);
+                let reply = m.reply.clone().unwrap_or(Value::Null);
+                let response = reply.get("response").cloned().unwrap_or(Value::Null);
+                let ok = matches!(signing, Signing::Valid { .. }) && r.pkg.variant == "reply" && m.in_reply_to.as_deref() == Some(meta.id.as_str()) && signer.as_deref() == Some(who.as_str()) && response == claimed;
+                item["verified"] = json!(ok);
+                item["name"] = json!(r.pkg.publisher_name);
+                item["at"] = json!(r.pkg.published_at);
+                item["response"] = response;
+                if let Some(by) = self.signed_by_signing(&signing, &r.pkg.publisher_name).filter(|_| ok) {
+                    item["from"] = json!(by);
+                }
+                let ps: Vec<Value> = reply
+                    .get("pages")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| {
+                        let sent = p.get("page").and_then(Value::as_str)?.to_string();
+                        let page = local.get(&sent).map(|l| (*l).clone())?;
+                        Some(json!({ "page": page, "task": p.get("task"), "summary": p.get("summary") }))
+                    })
+                    .collect();
+                item["pages"] = json!(ps);
+            }
+            before.push(item);
+        }
+        json!({ "of": ch.get("of"), "step": ch.get("step"), "ofTotal": ch.get("ofTotal"), "before": before })
     }
 
     /// A letter as this workspace knows it, found by its resource or any resource below it.
@@ -645,6 +805,11 @@ impl Inner {
                 }
             }
             out["stamps"] = Value::Array(stamped);
+            // Stage 6 §11.3 (D581): a routing — sent: its people in order and who has been sent it; received: the
+            // step it is and the earlier people's replies, each checked against their signature.
+            if let Some(c) = extra.get("chain") {
+                out["chain"] = c.clone();
+            }
         }
         if l.dir == "out" {
             type Rep = (String, String, i64, String);
@@ -701,6 +866,8 @@ impl Inner {
         } else {
             bytes
         };
+        // As signed (a reply is kept so, for a routing to pass on, D581).
+        let signed = onedesk_formats::keys::hex(&bytes);
         let mut read = tokio::task::spawn_blocking(move || crate::packages::read_package(&bytes)).await.map_err(internal)??;
         read.signing = self.recheck(&read.signing);
         // A signature in a newer way: "update OneDesk first" (stage 1 §3.8).
@@ -728,7 +895,7 @@ impl Inner {
         let key = pkg.publisher_key.clone().unwrap_or_default();
         let meta = pkg.letter.clone().unwrap_or_default();
         if pkg.variant == "reply" {
-            let out = self.take_reply(&pkg, &meta, &key).await?;
+            let out = self.take_reply(&pkg, &meta, &key, signed).await?;
             self.learn_from(&read_signing).await;
             return Ok(out);
         }
@@ -760,6 +927,10 @@ impl Inner {
         }
         let versions = pkg.resources.iter().map(|r| (r.kind.clone(), self.registry.kind(&r.kind).map(|(p, _)| p.version.clone()))).collect();
         let root = pkg.root.clone();
+        let mut meta = meta;
+        if meta.chain.is_some() {
+            meta.chain = Some(self.chain_view(&meta, &pages).await);
+        }
         let plan = LetterPlan { meta: meta.clone(), from_key: key.clone(), from_name: pkg.publisher_name.clone(), parent: parent.clone(), rows, root: root.clone(), versions, blobs: infos, sealed: sealed.clone(), pages };
         self.execute(Actor::User, Command::ReceiveLetter(Box::new(plan))).await?;
         for s in &sealed {
@@ -775,11 +946,11 @@ impl Inner {
         Ok(json!({ "resource": root }))
     }
 
-    async fn take_reply(&self, pkg: &PackageFile, meta: &LetterMeta, key: &str) -> KResult<Value> {
+    async fn take_reply(&self, pkg: &PackageFile, meta: &LetterMeta, key: &str, signed: String) -> KResult<Value> {
         let sent = meta.in_reply_to.clone().unwrap_or_default();
         let letter = self.read(|c| letter_by_id(c, &sent, "out"))?.ok_or_else(|| invalid("noLetter"))?;
         let payload = meta.reply.clone().unwrap_or(Value::Null);
-        self.execute(Actor::User, Command::Reply { letter: letter.id.clone(), from_key: key.to_string(), from_name: pkg.publisher_name.clone(), payload: payload.clone() }).await?;
+        self.execute(Actor::User, Command::Reply { letter: letter.id.clone(), from_key: key.to_string(), from_name: pkg.publisher_name.clone(), payload: payload.clone(), signed: Some(signed) }).await?;
         // Stage 6 §9.6 (D577): the publisher's answer to a proposal this reader sent.
         if self.is_proposal_letter(&letter) {
             self.take_proposal_answer(&letter.resource_id, &payload).await?;
@@ -909,11 +1080,11 @@ pub fn write_letter(c: &Connection, l: &LetterRow) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub fn write_reply(c: &Connection, letter: &str, from_key: &str, from_name: &str, payload: &Value, at: i64) -> rusqlite::Result<()> {
+pub fn write_reply(c: &Connection, letter: &str, from_key: &str, from_name: &str, payload: &Value, at: i64, signed: Option<&str>) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO letter_replies (letter_id, from_key, from_name, at, payload) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(letter_id, from_key) DO UPDATE SET from_name = excluded.from_name, at = excluded.at, payload = excluded.payload",
-        params![letter, from_key, from_name, at, payload.to_string()],
+        "INSERT INTO letter_replies (letter_id, from_key, from_name, at, payload, signed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(letter_id, from_key) DO UPDATE SET from_name = excluded.from_name, at = excluded.at, payload = excluded.payload, signed = excluded.signed",
+        params![letter, from_key, from_name, at, payload.to_string(), signed],
     )?;
     Ok(())
 }

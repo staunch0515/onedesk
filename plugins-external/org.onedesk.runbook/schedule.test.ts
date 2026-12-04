@@ -154,9 +154,15 @@ describe("the schedule's alarm (stage 6 §10.3)", () => {
     const remind = text("remind").fields.find((f: any) => f.name === "sources");
     expect(remind.kind).toBe("multi");
     expect(remind.options).toEqual([{ value: "org.onedesk.inbox", label: "Inbox" }]);
-    expect(text("today").rows).toEqual([["today 18:00", "Go home", "This schedule"]]);
-    expect(text("week").rows[0]).toEqual(["due 2026-12-05", "Reply to the bank", "Inbox"]);
+    // The daily line once, under “Routine”; the week holds only the deadline (a desk calendar says “every day” once).
+    expect(text("routine").rows).toEqual([["Every day 18:00, next today", "Go home", "This schedule"]]);
+    expect(text("todayEmpty")).toBeTruthy();
+    expect(text("week").rows).toEqual([["due 2026-12-05", "Reply to the bank", "Inbox"]]);
     expect(text("week").rowTargets[0]).toBe("resource:l1");
+    // A line that happens once stays one line on its day.
+    const once = await pages.schedule.render(world({ items: [row({ repeat: "once", date: "2026-12-06", time: "09:00", note: "Dentist" })] }, fri10).ctx("sc"));
+    expect(once.view.find((n: any) => n.id === "week").rows).toEqual([["2026-12-06 09:00", "Dentist", "This schedule"]]);
+    expect(once.view.find((n: any) => n.id === "routine")).toBeUndefined();
     // Without an environment it says so.
     w.res.get("sc").defaultEnv = null;
     const bare = await pages.schedule.render(w.ctx("sc"));

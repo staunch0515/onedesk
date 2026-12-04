@@ -104,6 +104,11 @@ pub struct LetterMeta {
     /// copy, edition, printing, items: [{ op: "update", id, changes, was }] }` (ids as the publisher has them).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal: Option<Value>,
+    /// Stage 6 §11.3 (D581): one step of a routing (依次会签): `{ of, step, ofTotal, before: [{ who, name, at,
+    /// response, reply }] }` — `of` is this letter's id, `before` the earlier people's replies as they signed them
+    /// (`reply`: the signed reply package, hex), so later people can check them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<Value>,
 }
 
 /// The known keys of `package.json`.

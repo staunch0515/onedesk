@@ -29,6 +29,8 @@ export async function renderLetter(ctx) {
   else if (info.receipt) head.push(say(ctx, "receipt.asked"));
   // One paragraph each.
   const view = [{ type: "text", id: "head", text: head.join("\n\n"), format: "markdown" }];
+  // Stage 6 §11.3: a step of a routing — which, and what those before said, each checked against their signature.
+  view.push(...chainView(ctx, info));
   // What is asked of each page, and whether it is done.
   const tasks = Array.isArray(info.tasks) ? info.tasks : [];
   // The pages' names (any plugin's: the subtree of the letter lists them).
@@ -125,3 +127,39 @@ async function linksFor(ctx, res, info) {
   }
   return reversals(slips);
 }
+
+/** A routing's step (stage 6 §11.3): “step 2 of 3”; who answered before, what, and whether their signature holds. */
+function chainView(ctx, info) {
+  const ch = info && info.chain;
+  if (!ch || !ch.step) return [];
+  const before = Array.isArray(ch.before) ? ch.before : [];
+  const out = [{ type: "text", id: "chainHead", text: `**${say(ctx, "chain.step", { step: ch.step, of: ch.ofTotal })}**`, format: "markdown" }];
+  if (before.length === 0) {
+    out.push({ type: "text", id: "chainFirst", text: say(ctx, "chain.first"), tone: "muted" });
+    return out;
+  }
+  const answer = (b) => {
+    const r = b.response || {};
+    const parts = [];
+    if (r.agree === "agree") parts.push(say(ctx, "response.agree"));
+    if (r.agree === "disagree") parts.push(say(ctx, "response.disagree"));
+    if (r.read) parts.push(say(ctx, "response.read"));
+    for (const p of Array.isArray(b.pages) ? b.pages : []) if (str(p.summary)) parts.push(str(p.summary));
+    return parts.join(say(ctx, "sent.sep"));
+  };
+  out.push({
+    type: "table",
+    id: "chain",
+    columns: [
+      { key: "who", label: say(ctx, "col.who") },
+      { key: "answer", label: say(ctx, "col.answer") },
+      { key: "comment", label: say(ctx, "col.comment") },
+      { key: "sig", label: say(ctx, "col.signature") },
+    ],
+    rows: before.map((b) => [str(b.name), answer(b), str((b.response || {}).comment), say(ctx, b.verified ? "chain.valid" : "chain.invalid", { at: b.at ? day(b.at) : "" })]),
+  });
+  const bad = before.filter((b) => !b.verified).map((b) => str(b.name));
+  if (bad.length) out.push({ type: "text", id: "chainBad", text: say(ctx, "chain.badWarning", { names: bad.join(say(ctx, "sent.sep")) }), tone: "danger" });
+  return out;
+}
+

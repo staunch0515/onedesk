@@ -1257,6 +1257,7 @@
   "kernel.error.invalid.alreadyReceived": "这份来件已经收下过了。",
   "kernel.error.invalid.noLetter": "这份回件回的不是从这里寄出的发件。",
   "kernel.error.invalid.notRecipient": "回件人不是这份发件的收件人。",
+  "kernel.error.invalid.chainNotAnswered": "还不能寄：传阅单上排在前面的人还没回。",
   "kernel.audit.letter.send": "寄出发件",
   "kernel.audit.letter.receive": "收下来件",
   "kernel.audit.letter.reply": "写回件",

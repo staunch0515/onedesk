@@ -134,5 +134,9 @@
   "schedule.wasMissed": "Missed {n}; noted, not run now.",
   "schedule.nothingDue": "Nothing due.",
   "task.label": "Runbook",
-  "task.waiting": "{log}: waiting for a confirmation at “{step}”"
+  "task.waiting": "{log}: waiting for a confirmation at “{step}”",
+  "schedule.routine": "Routine",
+  "schedule.every": "{repeat} {time}, next {day}",
+  "schedule.dayToday": "today",
+  "schedule.dayTomorrow": "tomorrow"
 }

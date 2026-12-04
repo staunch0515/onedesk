@@ -334,10 +334,10 @@ pub enum Command {
     FileLetter(Box<crate::filing::FilePlan>),
     /// D487 §35 (K19): a letter sent (its row); audited as `op` with the file written.
     #[cfg(feature = "letters")]
-    Letter { row: Box<crate::letters::LetterRow>, op: String, path: String },
+    Letter { row: Box<crate::letters::LetterRow>, op: String, path: String, extra: Option<Value> },
     /// D487 §35 (K19): a reply taken (the last one of each recipient).
     #[cfg(feature = "letters")]
-    Reply { letter: String, from_key: String, from_name: String, payload: Value },
+    Reply { letter: String, from_key: String, from_name: String, payload: Value, signed: Option<String> },
     /// Round 16: resources of one kind by external key, in one transaction; `others_missing`
     /// marks the kind's keyed resources not in `items` as missing (§3.3 `state`).
     Upsert { kind: String, items: Vec<UpsertItem>, others_missing: bool },
@@ -903,16 +903,20 @@ impl Writer {
                 #[cfg(feature = "letters")]
                 Command::FileLetter(plan) => cx.file_letter(*plan)?,
                 #[cfg(feature = "letters")]
-                Command::Letter { row, op, path } => {
+                Command::Letter { row, op, path, extra } => {
                     crate::letters::write_letter(cx.tx, &row).map_err(db_err)?;
+                    // A sent letter's own notes (a routing's people and who has been sent it, D581).
+                    if let Some(x) = &extra {
+                        cx.tx.execute("UPDATE letters SET extra_json = ?3 WHERE id = ?1 AND dir = ?2", params![row.id, row.dir, x.to_string()]).map_err(db_err)?;
+                    }
                     cx.aux_of(&row.resource_id, "letter", crate::letters::letter_json(&row))?;
                     cx.audit(&op, &row.resource_id, &json!({ "letter": row.id, "to": row.to.len(), "pages": row.pages.len(), "path": path }))?;
                     Outcome { changed: true, ..Default::default() }
                 }
                 #[cfg(feature = "letters")]
-                Command::Reply { letter, from_key, from_name, payload } => {
-                    crate::letters::write_reply(cx.tx, &letter, &from_key, &from_name, &payload, cx.at).map_err(db_err)?;
-                    let data = json!({ "letter": letter, "fromKey": from_key, "fromName": from_name, "at": cx.at, "payload": payload });
+                Command::Reply { letter, from_key, from_name, payload, signed } => {
+                    crate::letters::write_reply(cx.tx, &letter, &from_key, &from_name, &payload, cx.at, signed.as_deref()).map_err(db_err)?;
+                    let data = json!({ "letter": letter, "fromKey": from_key, "fromName": from_name, "at": cx.at, "payload": payload, "signed": signed });
                     let of: Option<String> = cx
                         .tx
                         .query_row("SELECT resource_id FROM letters WHERE id = ?1 LIMIT 1", [&letter], |r| r.get(0))

@@ -134,5 +134,9 @@
   "schedule.wasMissed": "{n} 件を逃しました。記録しましたが、今は実行しません。",
   "schedule.nothingDue": "期限のものはありません。",
   "task.label": "手順書",
-  "task.waiting": "{log}：「{step}」で確認待ち"
+  "task.waiting": "{log}：「{step}」で確認待ち",
+  "schedule.routine": "定例",
+  "schedule.every": "{repeat} {time}、次は {day}",
+  "schedule.dayToday": "今日",
+  "schedule.dayTomorrow": "明日"
 }

@@ -308,6 +308,10 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         // 0037 (stage 6 §10.2): an alarm set on another device.
         conn.execute("INSERT INTO wakes (resource, at, device, set_at) VALUES (?1, 1796000600000, 'dev-b', 1796000000000)", [s.item_refund.as_str()]).unwrap();
     }
+    if k >= 38 {
+        // 0038 (stage 6 §11.3): a reply kept as its sender signed it, for a routing to pass on.
+        conn.execute("UPDATE letter_replies SET signed = '504b03040a' WHERE signed IS NULL", []).unwrap();
+    }
     if k >= 35 && !rows_in(&conn, "post_sent") {
         // 0035 (stage 6 §6.7): a letter through a mailbox written and not taken yet; one taken from this person's slot.
         conn.execute(
