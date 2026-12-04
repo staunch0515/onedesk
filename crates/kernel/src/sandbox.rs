@@ -252,40 +252,129 @@ fn watched<F: Future>(f: F) -> Watched<F> {
 
 /// Runs `f` in the engine like `AsyncContext::async_with`, on a task of its own that owns the context.
 ///
-/// Why: `async_with`'s future holds the runtime lock only while it is polled. Dropped before it finished (a
-/// timeout, a cancel, a caller that gives up), it frees the JS values it still holds, and its `Ctx`, without
-/// the lock, while another thread may be inside the engine settling a host call or collecting garbage. Those
-/// unguarded reference counts are what made QuickJS abort the whole process now and then
-/// (`JS_REF_COUNT(p) > 0` in `gc_decref_child`, `list_empty(&rt->gc_obj_list)` in `JS_FreeRuntime`).
-/// Here the future is never dropped half-way: dropping the returned handle tells the task to give up, and the
-/// give-up is seen inside the engine, so the unfinished work is dropped while the lock is held and the
-/// `async_with` future still runs to its end.
+/// Why: `async_with`'s future holds the runtime lock only while it is polled. Dropped before it finished, it
+/// frees the JS values it still holds, and its `Ctx`, without the lock, while another thread may be inside the
+/// engine settling a host call, collecting garbage or freeing the runtime. Those unguarded reference counts
+/// are what made QuickJS abort the whole process now and then (`JS_REF_COUNT(p) > 0` in `gc_decref_child`,
+/// `list_empty(&rt->gc_obj_list)` in `JS_FreeRuntime`). Two ways it got dropped half-way:
+/// - the caller gives up (a timeout, a cancel, a dropped call): dropping the returned handle raises the
+///   give-up, which is seen inside the engine, so the work is dropped while the lock is held;
+/// - the tokio runtime shuts down (a test ends, the worker exits) and drops the unfinished task itself, on
+///   several threads at once: see [`InEngine`]'s drop.
 pub(crate) fn engine_task<F, R>(actx: &AsyncContext, f: F) -> EngineTask<R>
 where
     F: for<'js> AsyncFnOnce(Ctx<'js>) -> R + Send + 'static,
     R: Send + 'static,
 {
     let actx = actx.clone();
-    let (give_up, mut abandoned) = tokio::sync::oneshot::channel::<()>();
+    let give_up = Arc::new(GiveUp::default());
+    let (g1, g2) = (give_up.clone(), give_up.clone());
     let task = tokio::spawn(async move {
-        watched(actx.async_with(async move |ctx| {
-            let work = f(ctx);
-            tokio::select! {
-                biased;
-                _ = &mut abandoned => None,
-                r = work => Some(r),
-            }
-        }))
-        .await
+        let actx = actx;
+        // Declared after `actx`, so dropped before it: the context outlives the engine work.
+        let mut run = InEngine {
+            actx: &actx,
+            give_up: g1,
+            fut: Some(Box::pin(watched(actx.async_with(async move |ctx| {
+                let work = f(ctx);
+                tokio::select! {
+                    biased;
+                    _ = g2.raised() => None,
+                    r = work => Some(r),
+                }
+            })))),
+        };
+        (&mut run).await
     });
-    EngineTask { task, _give_up: give_up }
+    EngineTask { task, give_up }
 }
 
-/// The handle of [`engine_task`]: `None` only if the task could not finish (the tokio runtime is shutting
-/// down). Dropping it abandons the work safely.
+/// Whether the engine work should stop.
+#[derive(Default)]
+struct GiveUp {
+    flag: AtomicBool,
+    notify: Notify,
+}
+
+impl GiveUp {
+    fn raise(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+    async fn raised(&self) {
+        loop {
+            let n = self.notify.notified();
+            if self.flag.load(Ordering::SeqCst) {
+                return;
+            }
+            n.await;
+        }
+    }
+}
+
+type EngineFuture<'a, R> = Pin<Box<dyn Future<Output = Option<R>> + Send + 'a>>;
+
+/// The engine work of one [`engine_task`]; never dropped unfinished (see there).
+struct InEngine<'a, R> {
+    actx: &'a AsyncContext,
+    give_up: Arc<GiveUp>,
+    fut: Option<EngineFuture<'a, R>>,
+}
+
+impl<R> Future for InEngine<'_, R> {
+    type Output = Option<R>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let Some(fut) = self.fut.as_mut() else { return Poll::Ready(None) };
+        let r = fut.as_mut().poll(cx);
+        if r.is_ready() {
+            self.fut = None;
+        }
+        r
+    }
+}
+
+impl<R> Drop for InEngine<'_, R> {
+    /// Only the tokio runtime drops this unfinished (it shuts down, or a panic unwinds): `EngineTask` never
+    /// aborts its task. The work is given up inside the engine, as in a normal give-up, if the lock can be had
+    /// within a moment. No await is possible here, and waiting longer can hang for good: the lock lets nobody
+    /// in after a waiter that has waited long enough, and a task tokio has stopped polling may hold such a wait.
+    /// Then the work is leaked, together with a handle on the context, so the runtime is never freed with
+    /// these values in it: some memory at exit instead of an abort.
+    fn drop(&mut self) {
+        let Some(mut fut) = self.fut.take() else { return };
+        self.give_up.raise();
+        struct Unpark(std::thread::Thread);
+        impl std::task::Wake for Unpark {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = Arc::new(Unpark(std::thread::current())).into();
+        let mut cx = TaskContext::from_waker(&waker);
+        for _ in 0..ENTER_TRIES {
+            if fut.as_mut().poll(&mut cx).is_ready() {
+                return;
+            }
+            std::thread::park_timeout(Duration::from_millis(1));
+        }
+        std::mem::forget(fut);
+        std::mem::forget(self.actx.clone());
+    }
+}
+
+/// How many times (about a millisecond apart) a dropped [`InEngine`] tries to enter the engine.
+const ENTER_TRIES: usize = 20;
+
+/// The handle of [`engine_task`]: `None` if the work was given up. Dropping it gives the work up safely.
 pub(crate) struct EngineTask<R> {
     task: tokio::task::JoinHandle<Option<R>>,
-    _give_up: tokio::sync::oneshot::Sender<()>,
+    give_up: Arc<GiveUp>,
+}
+
+impl<R> Drop for EngineTask<R> {
+    fn drop(&mut self) {
+        self.give_up.raise();
+    }
 }
 
 impl<R> Future for EngineTask<R> {
@@ -1137,5 +1226,30 @@ export default {
                 one_round().await;
             }
         });
+    }
+
+    /// The tokio runtime shuts down (a test ends, the worker exits) while invocations are still in the engine:
+    /// tokio then drops every unfinished task without polling it, several worker threads at once. Before the
+    /// second fix those drops freed JS values outside the engine lock, and QuickJS aborted in `JS_FreeRuntime`
+    /// (`list_empty(&rt->gc_obj_list)`): seen in `tests/round3.rs`.
+    #[test]
+    fn shutting_down_with_invocations_in_the_engine() {
+        let rounds: usize = std::env::var("ONEDESK_SANDBOX_STRESS").ok().and_then(|s| s.parse().ok()).unwrap_or(10) * 3;
+        for _ in 0..rounds {
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+            rt.block_on(async {
+                let cfg = SandboxConfig { memory_limit: 64 * 1024 * 1024, ..Default::default() };
+                let sb = Arc::new(Sandbox::activate(package(), Arc::new(SlowHost), cfg).await.expect("activate"));
+                for _ in 0..12 {
+                    let sb = sb.clone();
+                    tokio::spawn(async move {
+                        let _ = sb.call("pages", "p", "", &json!([{}]), CallInfo::default(), None).await;
+                    });
+                }
+                drop(sb);
+                tokio::time::sleep(Duration::from_micros(500 + rnd(8000) as u64)).await;
+            });
+            drop(rt);
+        }
     }
 }
