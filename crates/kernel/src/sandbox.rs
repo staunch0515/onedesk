@@ -250,6 +250,51 @@ fn watched<F: Future>(f: F) -> Watched<F> {
     Watched { inner: Box::pin(f) }
 }
 
+/// Runs `f` in the engine like `AsyncContext::async_with`, on a task of its own that owns the context.
+///
+/// Why: `async_with`'s future holds the runtime lock only while it is polled. Dropped before it finished (a
+/// timeout, a cancel, a caller that gives up), it frees the JS values it still holds, and its `Ctx`, without
+/// the lock, while another thread may be inside the engine settling a host call or collecting garbage. Those
+/// unguarded reference counts are what made QuickJS abort the whole process now and then
+/// (`JS_REF_COUNT(p) > 0` in `gc_decref_child`, `list_empty(&rt->gc_obj_list)` in `JS_FreeRuntime`).
+/// Here the future is never dropped half-way: dropping the returned handle tells the task to give up, and the
+/// give-up is seen inside the engine, so the unfinished work is dropped while the lock is held and the
+/// `async_with` future still runs to its end.
+pub(crate) fn engine_task<F, R>(actx: &AsyncContext, f: F) -> EngineTask<R>
+where
+    F: for<'js> AsyncFnOnce(Ctx<'js>) -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let actx = actx.clone();
+    let (give_up, mut abandoned) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        watched(actx.async_with(async move |ctx| {
+            let work = f(ctx);
+            tokio::select! {
+                biased;
+                _ = &mut abandoned => None,
+                r = work => Some(r),
+            }
+        }))
+        .await
+    });
+    EngineTask { task, _give_up: give_up }
+}
+
+/// The handle of [`engine_task`]: `None` only if the task could not finish (the tokio runtime is shutting
+/// down). Dropping it abandons the work safely.
+pub(crate) struct EngineTask<R> {
+    task: tokio::task::JoinHandle<Option<R>>,
+    _give_up: tokio::sync::oneshot::Sender<()>,
+}
+
+impl<R> Future for EngineTask<R> {
+    type Output = Option<R>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.task).poll(cx).map(|r| r.ok().flatten())
+    }
+}
+
 struct Dispatch<'js>(Function<'js>);
 unsafe impl<'js> JsLifetime<'js> for Dispatch<'js> {
     type Changed<'to> = Dispatch<'to>;
@@ -727,7 +772,7 @@ impl Sandbox {
         let labels = serde_json::to_string(&pkg.labels).expect("json");
         let hctl = sb.ctl.clone();
         let cancel_ctl = sb.ctl.clone();
-        let fut = sb.ctx.async_with(async move |ctx| -> Result<(), String> {
+        let fut = engine_task(&sb.ctx, async move |ctx| -> Result<(), String> {
             let js = |ctx: &Ctx<'_>, e: rquickjs::Error| Err::<(), _>(e).catch(ctx).unwrap_err().to_string();
             let host_call = Function::new(ctx.clone(), move |call_id: f64, method: String, args: String| -> f64 {
                 let call_id = call_id as u64;
@@ -776,10 +821,11 @@ impl Sandbox {
         });
         let watchdog = sb.ctl.watchdog.notified();
         tokio::select! {
-            r = tokio::time::timeout(sb.cfg.activate_timeout, watched(fut)) => match r {
+            r = tokio::time::timeout(sb.cfg.activate_timeout, fut) => match r {
                 Err(_) => Err(SandboxError::Timeout),
-                Ok(Err(msg)) => Err(classify(&sb.ctl, msg)),
-                Ok(Ok(())) => {
+                Ok(None) => Err(SandboxError::Cancelled),
+                Ok(Some(Err(msg))) => Err(classify(&sb.ctl, msg)),
+                Ok(Some(Ok(()))) => {
                 sb.rearm().await;
                 Ok(sb)
             }
@@ -822,7 +868,7 @@ impl Sandbox {
         let (kind, name, func) = (kind.to_string(), name.to_string(), func.to_string());
         let args_json = args.to_string();
         let ctl = self.ctl.clone();
-        let fut = self.ctx.async_with(async move |ctx| -> Result<String, String> {
+        let fut = engine_task(&self.ctx, async move |ctx| -> Result<String, String> {
             let js = |ctx: &Ctx<'_>, e: rquickjs::Error| Err::<(), _>(e).catch(ctx).unwrap_err().to_string();
             // A stale exception left by an interrupted pending job must not be reported as ours.
             let _ = ctx.catch();
@@ -854,10 +900,11 @@ impl Sandbox {
             }
         };
         let res = tokio::select! {
-            r = watched(fut) => match r {
+            r = fut => match r {
                 _ if token.is_cancelled() => Err(SandboxError::Cancelled),
-                Err(msg) => Err(classify(&self.ctl, msg)),
-                Ok(s) => unwrap_envelope(&s),
+                None => Err(SandboxError::Cancelled),
+                Some(Err(msg)) => Err(classify(&self.ctl, msg)),
+                Some(Ok(s)) => unwrap_envelope(&s),
             },
             _ = budget => { token.cancel_with("timeout"); Err(SandboxError::Timeout) }
             _ = token.cancelled() => Err(SandboxError::Cancelled),
@@ -885,12 +932,12 @@ impl Sandbox {
     /// Test helper: evaluates a script in the plugin's global scope, returning its JSON.
     pub async fn eval_json(&self, code: &str) -> Result<Value, SandboxError> {
         let code = code.to_string();
-        let fut = self.ctx.async_with(async move |ctx| -> Result<String, String> {
+        let fut = engine_task(&self.ctx, async move |ctx| -> Result<String, String> {
             let v: rquickjs::Value = ctx.eval(code).catch(&ctx).map_err(|e| e.to_string())?;
             let s = ctx.json_stringify(v).catch(&ctx).map_err(|e| e.to_string())?;
             Ok(s.map(|s| s.to_string().unwrap_or_default()).unwrap_or_else(|| "null".into()))
         });
-        let s = watched(fut).await.map_err(|m| classify(&self.ctl, m))?;
+        let s = fut.await.ok_or(SandboxError::Cancelled)?.map_err(|m| classify(&self.ctl, m))?;
         serde_json::from_str(&s).map_err(|e| SandboxError::Js(e.to_string()))
     }
 
@@ -977,5 +1024,117 @@ mod stack_tests {
         assert_eq!(without_stack(m), "Error: could not\n  at home on the server\nat the end");
         assert_eq!(without_stack("boom\n    at main.js:1:2"), "boom");
         assert_eq!(without_stack("plain"), "plain");
+    }
+}
+
+/// Invocations abandoned half-way (timeout, cancel, the caller dropping the call) while host-call answers
+/// are being settled on other threads. Before the fix, dropping an unfinished `async_with` future freed its
+/// JS values without the runtime lock, racing the thread that held it: now and then QuickJS aborted the whole
+/// process (`JS_REF_COUNT(p) > 0` in `gc_decref_child`, or `list_empty(&rt->gc_obj_list)` in `JS_FreeRuntime`).
+/// `ONEDESK_SANDBOX_STRESS=<rounds>` runs it longer.
+#[cfg(test)]
+mod abandon_tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+
+    struct SlowHost;
+    static SEED: AtomicU32 = AtomicU32::new(0x9e37_79b9);
+    fn rnd(n: u32) -> u32 {
+        let mut x = SEED.fetch_add(0x6d2b_79f5, Ordering::Relaxed);
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x % n.max(1)
+    }
+
+    impl HostApi for SlowHost {
+        fn call(&self, _info: Arc<CallInfo>, method: String, args: Value) -> HostFuture {
+            Box::pin(async move {
+                if rnd(3) > 0 {
+                    tokio::time::sleep(Duration::from_micros(rnd(400) as u64)).await;
+                } else {
+                    tokio::task::yield_now().await;
+                }
+                Ok(json!({ "method": method, "args": args, "rows": [[1, "a"], [2, "b"], { "x": [3] }] }))
+            })
+        }
+    }
+
+    const MAIN: &str = r#"
+export default {
+  activate(host) {
+    host.pages.handle("p", async (ctx) => {
+      let keep = [];
+      const cyc = () => { const a = { k: [] }; const b = { a }; a.k.push(b, a); return a; };
+      for (let i = 0; i < 400; i++) {
+        keep.push(cyc(), { i, s: "x".repeat(40), f: () => keep });
+        const [r1, r2] = await Promise.all([ctx.host.resources.get(String(i)), ctx.host.resources.list({ i })]);
+        keep.push(r1, r2, cyc());
+        if (keep.length > 60) keep = [];
+      }
+      return keep.length;
+    });
+  },
+};
+"#;
+
+    fn package() -> Package {
+        Package {
+            id: "stress".into(),
+            main: "main.js".into(),
+            files: HashMap::from([("main.js".to_string(), MAIN.to_string())]),
+            declared: Declarations { pages: vec!["p".into()], ..Default::default() },
+            labels: BTreeMap::new(),
+        }
+    }
+
+    async fn one_round() {
+        let cfg = SandboxConfig { memory_limit: 64 * 1024 * 1024, ..Default::default() };
+        let sb = Arc::new(Sandbox::activate(package(), Arc::new(SlowHost), cfg).await.expect("activate"));
+        let mut tasks = Vec::new();
+        for i in 0..12u32 {
+            let sb = sb.clone();
+            tasks.push(tokio::spawn(async move {
+                let ms = Duration::from_micros(200 + rnd(6000) as u64);
+                match i % 3 {
+                    // The sandbox's own time budget runs out.
+                    0 => {
+                        let _ = sb.call_with("pages", "p", "", &json!([{}]), CallInfo::default(), None, ms).await;
+                    }
+                    // Cancelled from outside.
+                    1 => {
+                        let token = CancelToken::default();
+                        let t = token.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(ms).await;
+                            t.cancel();
+                        });
+                        let _ = sb.call("pages", "p", "", &json!([{}]), CallInfo::default(), Some(token)).await;
+                    }
+                    // The caller gives up and drops the call.
+                    _ => {
+                        let _ = tokio::time::timeout(ms, sb.call("pages", "p", "", &json!([{}]), CallInfo::default(), None)).await;
+                    }
+                }
+            }));
+        }
+        for t in tasks {
+            t.await.expect("task");
+        }
+        // The runtime is still sound: a fresh invocation runs to the end.
+        let n = sb.call("pages", "p", "", &json!([{}]), CallInfo::default(), None).await;
+        assert!(n.is_ok(), "{n:?}");
+        drop(sb);
+    }
+
+    #[test]
+    fn abandoned_invocations_free_their_values_under_the_lock() {
+        let rounds: usize = std::env::var("ONEDESK_SANDBOX_STRESS").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+        rt.block_on(async {
+            for _ in 0..rounds {
+                one_round().await;
+            }
+        });
     }
 }

@@ -88,7 +88,8 @@ pub async fn run_files(files: HashMap<String, String>, entry: String, call: Stri
     let Some(src) = files.get(&entry).cloned() else { return fail("noEntry") };
     let fs = files.clone();
     let input = input.to_string();
-    let work = ctx.async_with(async move |ctx| -> Value {
+    // Never dropped half-way outside the engine lock (see `sandbox::engine_task`).
+    let work = crate::sandbox::engine_task(&ctx, async move |ctx| -> Value {
         let run = async {
             let m = Module::declare(ctx.clone(), entry.as_str(), src).catch(&ctx)?;
             let (m, p) = m.eval().catch(&ctx)?;
@@ -106,7 +107,8 @@ pub async fn run_files(files: HashMap<String, String>, entry: String, call: Stri
         }
     });
     let out = match tokio::time::timeout(TIME + Duration::from_secs(1), work).await {
-        Ok(v) => v,
+        Ok(Some(v)) => v,
+        Ok(None) => fail("engine"),
         Err(_) => fail("timeout"),
     };
     drive.abort();
