@@ -510,7 +510,7 @@ impl Store {
             box_key: box_key.to_string(),
             since,
             issued: now(),
-            former_ids: vec![],
+            former_ids: vec![], ..Default::default()
         };
         Ok(Doc::make(&c, notes::DEVICE, root)?)
     }
@@ -549,7 +549,7 @@ impl Store {
         let mut d = self.device_or_new(device_name)?;
         let cert = self.cert_for(&root, &fp, &d.name, &d.sign_key, &d.box_key, now())?;
         self.set_seed(ROOT_ACCOUNT, &seed)?;
-        let body = CardBody { kind: "person".into(), name, org, root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices: vec![cert], revoked: vec![], previous, member_of: vec![] };
+        let body = CardBody { kind: "person".into(), name, org, root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices: vec![cert], revoked: vec![], previous, member_of: vec![], ..Default::default() };
         let p = Person::open(&card2::make(&root, &body)?)?;
         self.save_me(&p)?;
         d.root = Some(fp);
@@ -671,7 +671,7 @@ impl Store {
             (Some(_), _) => return Err(IdError::NotMine),
             _ => {
                 // No card: a fresh one (merged with the old ones when they are seen).
-                let body = CardBody { kind: "person".into(), name: device_name.into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial: 0, updated_at: now(), devices: vec![], revoked: vec![], previous: vec![], member_of: vec![] };
+                let body = CardBody { kind: "person".into(), name: device_name.into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial: 0, updated_at: now(), devices: vec![], revoked: vec![], previous: vec![], member_of: vec![], ..Default::default() };
                 Person::open(&card2::make(&root, &body)?)?
             }
         };
@@ -787,7 +787,7 @@ impl Store {
             }
             devices.push(self.cert_for(&new, &nfp, &c.name, &c.sign_key, &c.box_key, c.since)?);
         }
-        let body = CardBody { kind: p.kind.clone(), name: p.name.clone(), org: p.org.clone(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices, revoked: vec![], previous, member_of: vec![] };
+        let body = CardBody { kind: p.kind.clone(), name: p.name.clone(), org: p.org.clone(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices, revoked: vec![], previous, member_of: vec![], ..Default::default() };
         let fresh = Person::open(&card2::make(&new, &body)?)?;
         self.set_seed(ROOT_ACCOUNT, &new_seed)?;
         self.save_me(&fresh)?;
@@ -806,7 +806,7 @@ impl Store {
         let name = clean_name(name, true)?;
         let seed = random_seed()?;
         let root = SeedSigner::new(seed, name.clone());
-        let body = CardBody { kind: "org".into(), name: name.clone(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices: vec![], revoked: vec![], previous: vec![], member_of: vec![] };
+        let body = CardBody { kind: "org".into(), name: name.clone(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices: vec![], revoked: vec![], previous: vec![], member_of: vec![], ..Default::default() };
         let org = Person::open(&card2::make(&root, &body)?)?;
         self.set_seed(&org_account(&org.root), &seed)?;
         self.write_atomic(&Path::new(ORGS).join(format!("{}.odid", notes::compact(&org.root))), &card2::to_bytes(&org.card))?;
@@ -909,16 +909,19 @@ pub struct Stored {
     pub format: u64,
     pub signed: String,
     pub signature: String,
+    /// D646: the card's signatures by the root's later keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<onedesk_formats::doc::Also>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra: Vec<Doc>,
 }
 
 impl Stored {
     pub fn of(p: &Person) -> Stored {
-        Stored { format: p.card.format, signed: p.card.signed.clone(), signature: p.card.signature.clone(), extra: p.extra() }
+        Stored { format: p.card.format, signed: p.card.signed.clone(), signature: p.card.signature.clone(), also: p.card.also.clone(), extra: p.extra() }
     }
     pub fn card(&self) -> Card2 {
-        Card2 { format: self.format, signed: self.signed.clone(), signature: self.signature.clone() }
+        Card2 { format: self.format, signed: self.signed.clone(), signature: self.signature.clone(), also: self.also.clone() }
     }
 }
 

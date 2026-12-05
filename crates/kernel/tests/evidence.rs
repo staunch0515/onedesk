@@ -270,7 +270,7 @@ impl Sealer for Dev<'_> {
 }
 
 fn body(serial: u64, devices: Vec<Doc>, revoked: Vec<Doc>) -> CardBody {
-    CardBody { kind: "person".into(), name: "Supplier".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1_700_000_000_000 + serial as i64, devices, revoked, previous: vec![], member_of: vec![] }
+    CardBody { kind: "person".into(), name: "Supplier".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1_700_000_000_000 + serial as i64, devices, revoked, previous: vec![], member_of: vec![], ..Default::default() }
 }
 
 fn letter(name: &str) -> PackageFile {
@@ -308,7 +308,7 @@ async fn a_device_revoked_after_the_proof_leaves_no_doubt_and_one_revoked_before
         let a = side(&root, "Clerk").await;
         make(&a.c, "box", None, "Inbox", json!({})).await;
         let (r, d) = (Key::random(), Key::random());
-        let cert = Doc::make(&DeviceCert { root: r.fp(), root_key: r.public_key(), device: d.fp(), name: "Old Mac".into(), sign_key: d.public_key(), box_key: hex(&[7; 32]), since: 1_600_000_000_000, issued: 1_600_000_000_000, former_ids: vec![] }, notes::DEVICE, &r).unwrap();
+        let cert = Doc::make(&DeviceCert { root: r.fp(), root_key: r.public_key(), device: d.fp(), name: "Old Mac".into(), sign_key: d.public_key(), box_key: hex(&[7; 32]), since: 1_600_000_000_000, issued: 1_600_000_000_000, former_ids: vec![], ..Default::default() }, notes::DEVICE, &r).unwrap();
         let card = card2::make(&r, &body(1, vec![cert.clone()], vec![])).unwrap();
         let bytes = package::write(&letter(case), &[], Some(&Dev { key: &d, cert: cert.clone(), card })).unwrap();
         let path = a.out.join(format!("{case}.odletter"));

@@ -104,7 +104,7 @@ impl Sealer for Dev<'_> {
 }
 
 fn body(devices: Vec<Doc>) -> CardBody {
-    CardBody { kind: "person".into(), name: "样本".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: 1_796_500_000_000, devices, revoked: vec![], previous: vec![], member_of: vec![] }
+    CardBody { kind: "person".into(), name: "样本".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: 1_796_500_000_000, devices, revoked: vec![], previous: vec![], member_of: vec![], ..Default::default() }
 }
 
 fn letter_pkg() -> PackageFile {
@@ -138,12 +138,12 @@ fn write_algorithm_samples() {
     // A letter: signed in the ordinary way, then its signature block carries a device of the practice algorithm (as a
     // newer OneDesk's device would be), with a signature of it.
     let ed = Key::random();
-    let ed_cert = Doc::make(&DeviceCert { root: root.fp(), root_key: root.public_key(), device: ed.fp(), name: "Mac".into(), sign_key: ed.public_key(), box_key: hex(&[7; 32]), since: 1_796_000_000_000, issued: 1_796_000_000_000, former_ids: vec![] }, notes::DEVICE, &root).unwrap();
+    let ed_cert = Doc::make(&DeviceCert { root: root.fp(), root_key: root.public_key(), device: ed.fp(), name: "Mac".into(), sign_key: ed.public_key(), box_key: hex(&[7; 32]), since: 1_796_000_000_000, issued: 1_796_000_000_000, former_ids: vec![], ..Default::default() }, notes::DEVICE, &root).unwrap();
     let card = card2::make(&root, &body(vec![ed_cert.clone()])).unwrap();
     let signed = package::write(&letter_pkg(), &[], Some(&Dev { key: &ed, cert: ed_cert.clone(), card })).unwrap();
     let new_key: Vec<u8> = (0..32).map(|i| i as u8 * 3).collect();
     let new_cert = Doc::make(
-        &DeviceCert { root: root.fp(), root_key: root.public_key(), device: later_fp(&new_key), name: "New Mac".into(), sign_key: later(&new_key), box_key: later(&[9; 32]), since: 1_796_000_000_000, issued: 1_796_000_000_000, former_ids: vec![] },
+        &DeviceCert { root: root.fp(), root_key: root.public_key(), device: later_fp(&new_key), name: "New Mac".into(), sign_key: later(&new_key), box_key: later(&[9; 32]), since: 1_796_000_000_000, issued: 1_796_000_000_000, former_ids: vec![], ..Default::default() },
         notes::DEVICE,
         &root,
     )
@@ -163,7 +163,7 @@ fn write_algorithm_samples() {
     let mut b = body(vec![]);
     b.root_key = later(&rk);
     b.fingerprint = later_fp(&rk);
-    let c = Card2 { format: 2, signed: serde_json::to_string(&b).unwrap(), signature: later(&[6; 64]) };
+    let c = Card2 { format: 2, signed: serde_json::to_string(&b).unwrap(), signature: later(&[6; 64]), also: vec![] };
     std::fs::write(dir().join("alg-card.odid"), card2::to_bytes(&c)).unwrap();
 
     // An envelope of a suite not known here.

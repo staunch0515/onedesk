@@ -1,0 +1,11 @@
+{
+  "format": 2,
+  "signed": "{\"kind\":\"person\",\"name\":\"换了新锁的样本\",\"org\":\"\",\"rootKey\":\"db78aa781a8ef633ce40caeb5aa649d44bef28a41b15e9210d270e5df021f6df\",\"fingerprint\":\"ED11 E2F8 79E1 B9A7 6C8D 15D8 5B36 68FA\",\"serial\":2,\"updatedAt\":1796900000000,\"devices\":[{\"signed\":\"{\\\"root\\\":\\\"ED11 E2F8 79E1 B9A7 6C8D 15D8 5B36 68FA\\\",\\\"rootKey\\\":\\\"db78aa781a8ef633ce40caeb5aa649d44bef28a41b15e9210d270e5df021f6df\\\",\\\"device\\\":\\\"AA2B 1B7F FE7B 5C98 C815 003E 9ECC E5C4\\\",\\\"name\\\":\\\"样本的电脑\\\",\\\"signKey\\\":\\\"d24cd2d1198b17f3eb425bacaf1a4444e509be4744e8216a7251bde300637618\\\",\\\"boxKey\\\":\\\"0707070707070707070707070707070707070707070707070707070707070707\\\",\\\"since\\\":1796900000000,\\\"issued\\\":1796900000000,\\\"signKeys\\\":[{\\\"key\\\":\\\"test-dup:F3IVuvIkS4f-l04IJoGOC_VLmQ5Ocjy6iC8AvkL5U5k\\\"}]}\",\"signature\":\"0825cdc505a53c734a448b7ef0471c3596c7545b9a863ed75e73431edeec9134590befc90f101670a50c9f83b09f49d63c1df3d9fe2fba590b878adbc02fc507\",\"also\":[{\"key\":\"test-dup:ziNKYeK-XOY21EHvxQbWTi0fnT0nKIJ8SOD5Ljk-OLs\",\"signature\":\"test-dup:y9hr_pw2P9GvhUuwRpt0TE1eyckxlYN4ieK9ATie_GDse2dQcHi0MgnTeqxTDMn4cXViffXGTPi5UvmklGqDDQ\"}]}],\"revoked\":[],\"previous\":[],\"rootKeys\":[{\"key\":\"test-dup:ziNKYeK-XOY21EHvxQbWTi0fnT0nKIJ8SOD5Ljk-OLs\",\"since\":1796900000000}]}",
+  "signature": "6228842a6989a8ac51c1a154777fc7933631a1f3f9e2e53ce41e620c748732675a57738c48b8b8c4746d2e2e90153823b0f34af6d626f480e543c7139440610d",
+  "also": [
+    {
+      "key": "test-dup:ziNKYeK-XOY21EHvxQbWTi0fnT0nKIJ8SOD5Ljk-OLs",
+      "signature": "test-dup:htGroK6H0t0MsUa4H4N3VLDr7LQDCj8yAZ5Q7A4NXbFvCidYqltq79P3qhE3NFHmUnBKtkySGftJ55GdXEnuCg"
+    }
+  ]
+}

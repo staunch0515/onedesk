@@ -49,7 +49,7 @@ fn name_ok(n: &str) -> bool {
 
 /* ------------------------------------------------------------------ device certificate */
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceCert {
     pub root: String,
@@ -62,16 +62,65 @@ pub struct DeviceCert {
     pub issued: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub former_ids: Vec<String>,
+    /// Every other key, kept as it was (D647) — `signKeys` and `boxKeys` (spec §28.1) among them.
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, serde_json::Value>,
+}
+
+/// One key of a later algorithm a device certificate lists (`signKeys`, `boxKeys`; spec §28.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyItem {
+    pub key: String,
 }
 
 impl DeviceCert {
+    fn listed(&self, name: &str) -> Result<Vec<String>, FormatError> {
+        match self.rest.get(name) {
+            None => Ok(vec![]),
+            Some(v) => {
+                let items: Vec<KeyItem> = serde_json::from_value(v.clone()).map_err(|_| schema("device"))?;
+                // Only later algorithms here: the first generation's keys are `signKey` and `boxKey`.
+                if items.iter().any(|k| keys::named_alg(&k.key).is_none()) {
+                    return Err(schema("device"));
+                }
+                Ok(items.into_iter().map(|k| k.key).collect())
+            }
+        }
+    }
+    /// `signKeys`: the device's signing keys of later algorithms (D646).
+    pub fn sign_keys(&self) -> Result<Vec<String>, FormatError> {
+        self.listed("signKeys")
+    }
+    /// `boxKeys`: read and kept, not used yet (7-5 §3.2).
+    pub fn box_keys(&self) -> Result<Vec<String>, FormatError> {
+        self.listed("boxKeys")
+    }
+    pub fn set_sign_keys(&mut self, keys: &[String]) {
+        let items: Vec<KeyItem> = keys.iter().map(|k| KeyItem { key: k.clone() }).collect();
+        self.rest.insert("signKeys".into(), serde_json::to_value(items).unwrap_or_default());
+    }
+
     fn check(self) -> Result<Self, FormatError> {
+        self.sign_keys()?;
+        self.box_keys()?;
         keys::known_algs(&[&self.root_key, &self.sign_key, &self.box_key])?;
         if !key_matches(&self.root, &self.root_key) || !key_matches(&self.device, &self.sign_key) || !is_box_key(&self.box_key) || !name_ok(&self.name) {
             return Err(schema("device"));
         }
         Ok(self)
     }
+}
+
+/// D646 (spec §28.1): a device certificate that lists keys of later algorithms is signed besides by each of its
+/// root's later keys `root_keys` (from the card); one that lists none needs none and may carry none. Whether some key
+/// was of an algorithm not known here.
+pub fn check_device_also(cert: &DeviceCert, d: &Doc, root_keys: &[String]) -> Result<bool, FormatError> {
+    if cert.sign_keys()?.is_empty() && cert.box_keys()?.is_empty() {
+        return if d.also.is_empty() { Ok(false) } else { Err(Reason::BadSignature.into()) };
+    }
+    let seen = d.check_also(DEVICE, root_keys)?;
+    let unknown_own = cert.sign_keys()?.iter().any(|k| !keys::is_known(keys::alg_of(k)));
+    Ok(seen.unknown || unknown_own)
 }
 
 /// A device certificate, checked against the root key it names.
@@ -231,7 +280,7 @@ mod tests {
             box_key: "11".repeat(32),
             since,
             issued: since,
-            former_ids: vec![],
+            former_ids: vec![], ..Default::default()
         };
         Doc::make(&c, DEVICE, root).unwrap()
     }

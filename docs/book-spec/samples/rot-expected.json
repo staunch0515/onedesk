@@ -1,0 +1,92 @@
+{
+  "card": {
+    "drill": {
+      "algs": [
+        "test-dup"
+      ],
+      "alsoUnknown": false,
+      "status": "valid"
+    },
+    "file": "rot-card.odid",
+    "firstOnly": {
+      "alsoUnknown": true,
+      "status": "valid"
+    }
+  },
+  "derive": {
+    "ed25519": {
+      "fingerprint": "5647 5AA7 5463 474C 0285 DF5D BF2B CAB7",
+      "key": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
+    },
+    "info": "onedesk-root/test-dup",
+    "rootSeed": "781098075ec26b52f83d29709a5f1b7d8d3889da74f13dd430384ad072350c67",
+    "seed": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "test-dup": {
+      "fingerprint": "1389 1DE2 F1F3 4889 30AB C6F8 71E8 99E2",
+      "key": "test-dup:hT2izVbJOfteZgyjK03Scaz4hSOjQnzeirPDdrOR8WQ"
+    }
+  },
+  "letters": [
+    {
+      "drill": {
+        "algs": [
+          "ed25519",
+          "test-dup"
+        ],
+        "alsoUnknown": false,
+        "status": "valid"
+      },
+      "file": "rot-letter-both.odletter",
+      "firstOnly": {
+        "algs": [
+          "ed25519"
+        ],
+        "alsoUnknown": true,
+        "status": "valid"
+      },
+      "step": 1
+    },
+    {
+      "drill": {
+        "algs": [
+          "test-dup"
+        ],
+        "alsoUnknown": false,
+        "status": "valid"
+      },
+      "file": "rot-letter-new.odletter",
+      "firstOnly": {
+        "name": "test-dup",
+        "reason": "tooNew",
+        "status": "invalid",
+        "what": "alg"
+      },
+      "step": 2
+    },
+    {
+      "drill": {
+        "reason": "badSignature",
+        "status": "invalid"
+      },
+      "file": "rot-letter-stripped.odletter",
+      "firstOnly": {
+        "algs": [
+          "ed25519"
+        ],
+        "alsoUnknown": true,
+        "note": "a reader that does not know the new lock cannot see it was stripped: why everyone should update before the second step",
+        "status": "valid"
+      },
+      "note": "the first step's letter with `also` left off",
+      "step": 1
+    }
+  ],
+  "note": "Read as a reader that knows only the first generation (`firstOnly`: today's release builds) and with the drill algorithm test-dup known (`drill`). test-dup is Ed25519's mathematics under another name: keys and signatures written `test-dup:<base64url>`, signing `test-dup` 0x00 <message>. The step-1 samples alg-* use test-dup content that is not a key (they only need to be unknown) and are read with the drill off.",
+  "person": {
+    "device": "AA2B 1B7F FE7B 5C98 C815 003E 9ECC E5C4",
+    "deviceKey2": "test-dup:F3IVuvIkS4f-l04IJoGOC_VLmQ5Ocjy6iC8AvkL5U5k",
+    "root": "ED11 E2F8 79E1 B9A7 6C8D 15D8 5B36 68FA",
+    "rootKey2": "test-dup:ziNKYeK-XOY21EHvxQbWTi0fnT0nKIJ8SOD5Ljk-OLs",
+    "rootKey2Fingerprint": "8211 A4A7 8E9E 6064 1FD7 BEB0 02F8 FA1A"
+  }
+}

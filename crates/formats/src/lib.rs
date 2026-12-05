@@ -33,6 +33,8 @@ pub mod seal;
 pub mod sigfile;
 pub mod zip;
 pub mod releases;
+#[cfg(test)]
+mod rotation_tests;
 
 pub use error::{FormatError, Reason};
 pub use sigfile::Signing;

@@ -6,7 +6,8 @@
     "alg-*": "README.md (D599) and spec §12.12: today's reader must say tooNew (what: alg), never badSignature",
     "envelopes": "spec §12.11: the envelope is not signed; without a receiving key only its outside is checked. `.odenv` is only the samples' extension (D642)",
     "proof-*": "spec §26 (D643): the tree of §26.2 from the leaves (or the leaf and `path`) must give `root`; each layer of `earlier` must be its leaf's digest; the `sig` witness (§26.4) is checked as a format 2 signature block over `onedesk-proof/1\\nroot sha256 <root>` for `attest`; `notAfter` is the earliest witness of the innermost layer (§26.5). `given` is what the reader brings: the originals (each must be a leaf of the innermost layer), proofs, cards it keeps (§12.7 V6). The values agree with proof-expected.json",
-    "proof-witness": "D643 ⑥⑦⑧ / D644: proof-bad-witness adds two witnesses that do not check (an earlier `at` written into a valid seal; a version-1 string seal): each is dropped alone and the record stays valid; proof-revoked-later/-before were signed by a witness whose device proof-witness-revoked.odid revokes between them: with that card given, the earlier one counts (noted revoked later), the later one gives no time. The values agree with proof-witness-expected.json"
+    "proof-witness": "D643 ⑥⑦⑧ / D644: proof-bad-witness adds two witnesses that do not check (an earlier `at` written into a valid seal; a version-1 string seal): each is dropped alone and the record stays valid; proof-revoked-later/-before were signed by a witness whose device proof-witness-revoked.odid revokes between them: with that card given, the earlier one counts (noted revoked later), the later one gives no time. The values agree with proof-witness-expected.json",
+    "rot-*": "spec §28 (D646): a person with a second root key of the drill algorithm test-dup. Read as a reader that knows only the first generation: the card and the first step's letters are valid (rootKeys, signKeys and `also` are keys it does not know, R3), the second step's letter (signed only by the new key) says tooNew (what: alg). The stripped letter is valid to such a reader on purpose (it cannot see what it does not know); rot-expected.json gives the drill reading too"
   },
   "samples": {
     "alg-card.odid": {
@@ -175,6 +176,31 @@
       "devices": 1,
       "revoked": 0,
       "previous": 0
+    },
+    "rot-card.odid": {
+      "status": "valid",
+      "format": 2,
+      "signer": "ED11 E2F8 79E1 B9A7 6C8D 15D8 5B36 68FA",
+      "devices": 1,
+      "revoked": 0,
+      "previous": 0
+    },
+    "rot-letter-both.odletter": {
+      "status": "valid",
+      "format": 2,
+      "signer": "ED11 E2F8 79E1 B9A7 6C8D 15D8 5B36 68FA",
+      "variant": "letter"
+    },
+    "rot-letter-new.odletter": {
+      "status": "tooNew",
+      "what": "alg",
+      "name": "test-dup"
+    },
+    "rot-letter-stripped.odletter": {
+      "status": "valid",
+      "format": 2,
+      "signer": "ED11 E2F8 79E1 B9A7 6C8D 15D8 5B36 68FA",
+      "variant": "letter"
     },
     "signed-plugin.odplugin": {
       "status": "valid",

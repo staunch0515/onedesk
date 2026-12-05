@@ -31,12 +31,12 @@ fn fp(k: &Key) -> String {
 }
 
 fn cert(root: &Key, dev: &Key) -> Doc {
-    let c = DeviceCert { root: fp(root), root_key: root.public_key(), device: fp(dev), name: "Mac".into(), sign_key: dev.public_key(), box_key: "11".repeat(32), since: 1, issued: 1, former_ids: vec![] };
+    let c = DeviceCert { root: fp(root), root_key: root.public_key(), device: fp(dev), name: "Mac".into(), sign_key: dev.public_key(), box_key: "11".repeat(32), since: 1, issued: 1, former_ids: vec![], ..Default::default() };
     Doc::make(&c, notes::DEVICE, root).unwrap()
 }
 
 fn card(root: &Key, serial: u64, devices: Vec<Doc>, revoked: Vec<Doc>) -> String {
-    let b = CardBody { kind: "person".into(), name: "Zhang".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1, devices, revoked, previous: vec![], member_of: vec![] };
+    let b = CardBody { kind: "person".into(), name: "Zhang".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1, devices, revoked, previous: vec![], member_of: vec![], ..Default::default() };
     String::from_utf8(card2::to_bytes(&card2::make(root, &b).unwrap())).unwrap()
 }
 

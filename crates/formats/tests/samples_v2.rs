@@ -75,12 +75,12 @@ impl Sealer for Dev<'_> {
 }
 
 fn cert(root: &Key, dev: &Key, name: &str, box_key: &str) -> Doc {
-    let c = DeviceCert { root: root.fp(), root_key: root.public_key(), device: dev.fp(), name: name.into(), sign_key: dev.public_key(), box_key: box_key.into(), since: 1_795_000_000_000, issued: 1_795_000_000_000, former_ids: vec![] };
+    let c = DeviceCert { root: root.fp(), root_key: root.public_key(), device: dev.fp(), name: name.into(), sign_key: dev.public_key(), box_key: box_key.into(), since: 1_795_000_000_000, issued: 1_795_000_000_000, former_ids: vec![], ..Default::default() };
     Doc::make(&c, notes::DEVICE, root).unwrap()
 }
 
 fn body(kind: &str, name: &str, serial: u64, devices: Vec<Doc>, revoked: Vec<Doc>, previous: Vec<Doc>) -> CardBody {
-    CardBody { kind: kind.into(), name: name.into(), org: "样本单位".into(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1_795_000_000_000, devices, revoked, previous, member_of: vec![] }
+    CardBody { kind: kind.into(), name: name.into(), org: "样本单位".into(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1_795_000_000_000, devices, revoked, previous, member_of: vec![], ..Default::default() }
 }
 
 #[test]
