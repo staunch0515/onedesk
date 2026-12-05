@@ -235,6 +235,10 @@ pub struct Requires {
     /// plugin's page (a reference field of the resource being run), in a run.
     #[serde(default)]
     pub snapshot: bool,
+    /// 7-0 §7.8 (D621): `host.evidence.*` — list the originals kept, make volumes of proofs over them, have this device
+    /// witness a volume (only where the user acted or at the plugin's own alarm), export one item's proof.
+    #[serde(default)]
+    pub evidence: bool,
 }
 
 /// Stage 3: `requires.packages`.
@@ -702,6 +706,8 @@ pub const PERM_CODE: &str = "code";
 pub const PERM_LETTERS: &str = "letters";
 /// Stage 6 §12.4 (D583): the permission id of `requires.snapshot: true`.
 pub const PERM_SNAPSHOT: &str = "snapshot";
+/// 7-0 §7.8 (D621): the permission id of `requires.evidence: true`.
+pub const PERM_EVIDENCE: &str = "evidence";
 
 /// Stage 3: the permission ids of `requires.packages`.
 pub const PERM_PACKAGES_IMPORT: &str = "packages.import";
@@ -762,6 +768,9 @@ pub fn permission_atoms(m: &Manifest) -> BTreeSet<String> {
     }
     if r.snapshot {
         a.insert(PERM_SNAPSHOT.to_string());
+    }
+    if r.evidence {
+        a.insert(PERM_EVIDENCE.to_string());
     }
     // Stage 6 §10.2 (补-28, D578): the kinds that may wake on time and run (said when the plugin is installed).
     for k in m.contributes.kinds.iter().filter(|k| k.wakes) {

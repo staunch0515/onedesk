@@ -861,6 +861,23 @@ async fn migration_0039_adds_an_empty_originals_table() {
     assert_rows_kept(&db, &u.want, &[], "0039");
 }
 
+/// 0040 (7-0 §7, D620): a 1.1.0 workspace gets empty tables of proofs; a volume is found by any original in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0040_adds_empty_proof_tables() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let db = u.db();
+    assert_eq!((count(&db, "proofs"), count(&db, "proof_leaves")), (0, 0));
+    db.execute("INSERT INTO proofs (id, hash, root, made, by, count, leaves, unit, at) VALUES ('v1', 'sha256', 'r', 1, 'b', 1, '[]', 'u', 1)", []).unwrap();
+    assert!(db.execute("INSERT INTO proofs (id, hash, root, made, by, count, leaves, unit, at) VALUES ('v1', 'sha256', 'r', 1, 'b', 1, '[]', 'u', 1)", []).is_err(), "one row per volume");
+    let w: String = db.query_row("SELECT witnesses FROM proofs WHERE id = 'v1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(w, "[]");
+    db.execute("INSERT INTO proof_leaves (digest, proof) VALUES ('d1', 'v1')", []).unwrap();
+    assert!(db.execute("INSERT INTO proof_leaves (digest, proof) VALUES ('d1', 'v1')", []).is_err());
+    let plan: String = db.query_row("EXPLAIN QUERY PLAN SELECT proof FROM proof_leaves WHERE digest = 'd1'", [], |r| r.get(3)).unwrap();
+    assert!(plan.contains("INDEX") || plan.contains("PRIMARY"), "{plan}");
+    assert_rows_kept(&db, &u.want, &[], "0040");
+}
+
 /* ------------------------------------------------------------------ every version, with data */
 
 /// From every published version `k`, a database holding what an app of that version could have written (only the

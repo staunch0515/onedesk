@@ -293,6 +293,7 @@ impl Inner {
                     device_name: by.as_ref().map(|b| b.device_name.clone()),
                     via: by.as_ref().filter(|b| b.org.is_some()).map(|b| b.person_name.clone()),
                     mark: by.as_ref().filter(|b| b.revoked_later).map(|_| "revokedLater".to_string()),
+                    proof: None,
                 }
             }
         }

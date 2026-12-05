@@ -19,18 +19,41 @@ pub const REPLY_IN: &str = "reply-in";
 pub const REPLY_OUT: &str = "reply-out";
 pub const PROPOSAL_IN: &str = "proposal-in";
 pub const PROPOSAL_OUT: &str = "proposal-out";
-const WHATS: [&str; 6] = [LETTER_IN, LETTER_OUT, REPLY_IN, REPLY_OUT, PROPOSAL_IN, PROPOSAL_OUT];
+/// 7-0 §6.2 (D622): a stamp's base — what it was put on, the text signed and its signature block, as JSON.
+pub const STAMP: &str = "stamp";
+/// 7-0 §6.2 (D622): a resource package as printed here (signed), and as imported.
+pub const PACKAGE_OUT: &str = "package-out";
+pub const PACKAGE_IN: &str = "package-in";
+/// 7-0 §7.3 (D622): an account-page summary — how far this device had written a unit's journal, and that entry's hash.
+pub const JOURNAL: &str = "journal";
+pub const WHATS: [&str; 10] = [LETTER_IN, LETTER_OUT, REPLY_IN, REPLY_OUT, PROPOSAL_IN, PROPOSAL_OUT, STAMP, PACKAGE_OUT, PACKAGE_IN, JOURNAL];
 
 /// The type its file is recorded with: a letter file (a zip).
 pub const TYPE: &str = "application/vnd.onedesk.letter+zip";
+/// A resource package file.
+pub const TYPE_PACKAGE: &str = "application/vnd.onedesk.package+zip";
+
+/// The file name ending an original of `what` is written out with (7-0 §7.8 export).
+pub fn extension(what: &str) -> &'static str {
+    match what {
+        STAMP | JOURNAL => "json",
+        PACKAGE_OUT | PACKAGE_IN => "odpack",
+        _ => "odletter",
+    }
+}
 
 impl Inner {
     /// Keeps `bytes` (signed, unchanged) as the original of `what` about resource `rid`.
     pub(crate) async fn keep_original(&self, actor: Actor, what: &'static str, rid: &str, bytes: &[u8]) -> KResult<()> {
+        self.keep_original_as(actor, what, Some(rid), bytes, TYPE).await.map(|_| ())
+    }
+
+    /// Keeps `bytes` as an original of `what` (about `rid`, if any), its file recorded as `ty`. Its digest.
+    pub(crate) async fn keep_original_as(&self, actor: Actor, what: &'static str, rid: Option<&str>, bytes: &[u8], ty: &str) -> KResult<String> {
         let blob = crate::blobs::hash(bytes);
         crate::blobs::write_file(&self.ws.dir, &blob, bytes).map_err(internal)?;
-        self.execute(actor, Command::Original { what: what.into(), rid: rid.to_string(), blob, size: bytes.len() as i64 }).await?;
-        Ok(())
+        self.execute(actor, Command::Original { what: what.into(), rid: rid.map(String::from), blob: blob.clone(), size: bytes.len() as i64, ty: ty.into() }).await?;
+        Ok(blob)
     }
 
     pub(crate) async fn handle_originals(&self, m: &str, params: Value) -> KResult<Value> {
@@ -43,25 +66,38 @@ impl Inner {
             }
             onedesk_protocol::method_s7::ORIGINAL_CHECK => {
                 let p: OriginalCheckParams = parse(params)?;
-                let blob: Option<String> = self.read(|c| c.query_row("SELECT blob FROM originals WHERE digest = ?1 LIMIT 1", [&p.digest], |r| r.get(0)).optional())?;
-                let blob = blob.ok_or_else(|| not_found("original"))?;
+                let row: Option<(String, String)> = self.read(|c| c.query_row("SELECT blob, what FROM originals WHERE digest = ?1 ORDER BY at LIMIT 1", [&p.digest], |r| Ok((r.get(0)?, r.get(1)?))).optional())?;
+                let (blob, what) = row.ok_or_else(|| not_found("original"))?;
                 let path = crate::blobs::path(&self.ws.dir, &blob);
                 let bytes = tokio::task::spawn_blocking(move || std::fs::read(path)).await.map_err(internal)?.map_err(|_| invalid("notHere"))?;
                 // The bytes are what was kept: a changed file is said so, not checked as if it were the original.
                 if crate::blobs::hash(&bytes) != p.digest {
                     return Err(invalid("blobMismatch"));
                 }
-                let signing = match tokio::task::spawn_blocking(move || crate::packages::read_package(&bytes)).await.map_err(internal)? {
+                let kept = bytes.clone();
+                let signing = match what.as_str() {
+                    // 7-0 §6.2 (D622): a stamp's base is checked as the stamp was; an account-page summary is not signed.
+                    STAMP => self.recheck(&crate::stamps::check_base(&bytes, &|root: &str| self.known_person(root))),
+                    JOURNAL => onedesk_formats::Signing::Unsigned,
+                    _ => self.check_package_original(bytes).await?,
+                };
+                // 7-0 §7.6 (D624): with the proof it has here (a device revoked after the proven time is no reason to doubt).
+                let signing = self.signing_with_proof(&signing, &p.digest, Some(&kept))?;
+                to_value(OriginalCheck { digest: p.digest, signing })
+            }
+            _ => Err(err_p(onedesk_protocol::ErrorCode::UnknownMethod, &[("method", m)])),
+        }
+    }
+
+    /// A letter, reply, proposal or package kept as an original, its signature checked again.
+    async fn check_package_original(&self, bytes: Vec<u8>) -> KResult<onedesk_formats::Signing> {
+        Ok(match tokio::task::spawn_blocking(move || crate::packages::read_package(&bytes)).await.map_err(internal)? {
                     Ok(read) => self.recheck(&read.signing),
                     Err(e) => match e.params.get("reason").map(String::as_str) {
                         Some("tooNew") => onedesk_formats::Signing::Invalid { why: onedesk_formats::Reason::TooNewAlg(e.params.get("name").cloned().unwrap_or_default()) },
                         _ => onedesk_formats::Signing::Invalid { why: onedesk_formats::Reason::BadSignature },
                     },
-                };
-                to_value(OriginalCheck { digest: p.digest, signing: self.plugin_signing(&signing) })
-            }
-            _ => Err(err_p(onedesk_protocol::ErrorCode::UnknownMethod, &[("method", m)])),
-        }
+        })
     }
 }
 
@@ -92,17 +128,21 @@ pub(crate) fn record(c: &Connection, what: &str, rid: Option<&str>, at: i64, blo
 }
 
 impl Tx<'_> {
-    pub(crate) fn original(&mut self, what: &str, rid: &str, blob: &str, size: i64) -> KResult<Outcome> {
-        let unit = crate::units::unit_of(self.tx, rid).map_err(db_err)?;
+    pub(crate) fn original(&mut self, what: &str, rid: Option<&str>, blob: &str, size: i64, ty: &str) -> KResult<Outcome> {
+        let unit = match rid {
+            Some(rid) => crate::units::unit_of(self.tx, rid),
+            None => crate::units::workspace_unit(self.tx),
+        }
+        .map_err(db_err)?;
         self.tx
             .execute(
                 "INSERT INTO blobs (hash, type, size, created_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(hash) DO UPDATE SET type = excluded.type, size = excluded.size WHERE blobs.type = ''",
-                params![blob, TYPE, size, self.at],
+                params![blob, ty, size, self.at],
             )
             .map_err(db_err)?;
-        record(self.tx, what, Some(rid), self.at, blob, size, &unit).map_err(db_err)?;
+        record(self.tx, what, rid, self.at, blob, size, &unit).map_err(db_err)?;
         self.journal.borrow_mut().aux(unit, None, "original", json!({ "digest": blob, "what": what, "ref": rid, "at": self.at, "size": size }));
-        self.audit("original.keep", rid, &json!({ "what": what, "digest": blob, "size": size }))?;
+        self.audit("original.keep", rid.unwrap_or(what), &json!({ "what": what, "digest": blob, "size": size }))?;
         Ok(Outcome { changed: true, ..Default::default() })
     }
 }

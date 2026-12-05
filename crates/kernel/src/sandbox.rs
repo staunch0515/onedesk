@@ -666,6 +666,8 @@ const BOOTSTRAP: &str = r#"
       sealed: Object.freeze({ check: c("sealed.check"), open: c("sealed.open") }),
       proposals: Object.freeze({ create: c("proposals.create"), pending: c("proposals.pending") }),
       wake: Object.freeze({ set: c("wake.set"), get: c("wake.get") }),
+      evidence: Object.freeze({ originals: c("evidence.originals"), volume: c("evidence.volume"), attest: c("evidence.attest"),
+        witness: c("evidence.witness"), export: c("evidence.export"), status: c("evidence.status") }),
       letters: Object.freeze({ write: c("letters.write"), info: c("letters.info"), me: c("letters.me"), contacts: c("letters.contacts"), mailboxes: c("letters.mailboxes"), place: c("letters.place"), file: c("letters.file") }),
       network: Object.freeze({ request: (opts) => runNetwork(callId, opts), hasSession: c("network.hasSession"),
         endSession: c("network.endSession"), oauth: c("network.oauth") }),
@@ -1103,6 +1105,7 @@ fn writes(method: &str) -> bool {
         "storage" => matches!(op, "set" | "remove"),
         "proposals" => op == "create",
         "files" => op == "importBlob",
+        "evidence" => matches!(op, "volume" | "attest" | "witness"),
         "packages" | "letters" | "listing" | "sealed" => !matches!(op, "read" | "info" | "list" | "official" | "identities" | "changes" | "contacts" | "mailboxes"),
         _ => false,
     }

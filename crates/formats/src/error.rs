@@ -46,6 +46,9 @@ pub enum Reason {
     /// "tooNew" (`what: alg`): a key, a signature or an envelope of an algorithm this reader does not know (7-0 §4.5,
     /// D599): made by a newer OneDesk, not a bad signature. The algorithm's name as written.
     TooNewAlg(String),
+    /// "proofMismatch": a proof record whose leaves or path do not lead to its root, or that is not of the original
+    /// (or the earlier layer) it is checked against (7-0 §7, D620).
+    ProofMismatch,
 }
 
 impl Reason {
@@ -69,6 +72,7 @@ impl Reason {
             Reason::NotMember => "notMember",
             Reason::MemberExpired => "memberExpired",
             Reason::TooNewAlg(_) => "tooNew",
+            Reason::ProofMismatch => "proofMismatch",
         }
     }
 
