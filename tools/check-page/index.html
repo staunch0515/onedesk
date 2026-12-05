@@ -1,0 +1,89 @@
+<!doctype html>
+<!-- OneDesk check page (public specification §25). Built from tools/check-page. Bundles noble-ed25519 and noble-hashes, MIT License, (c) Paul Miller (paulmillr.com). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src __CONNECT__; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>OneDesk check</title>
+<style>
+:root {
+  --fg: #1b1d21; --muted: #5b6270; --bg: #fbfbfc; --card: #ffffff; --line: #d9dce2; --accent: #2457c5;
+  --good-fg: #0b6b2e; --good-bg: #e6f4ea; --warn-fg: #7a4a00; --warn-bg: #fff4da; --bad-fg: #a3191a; --bad-bg: #fde9e8;
+  --unknown-fg: #33415c; --unknown-bg: #e9eef7;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #e8eaee; --muted: #a6adba; --bg: #16181c; --card: #1f2227; --line: #3a3f48; --accent: #8fb1ff;
+    --good-fg: #8be0a4; --good-bg: #173322; --warn-fg: #f6cf7a; --warn-bg: #3a2e12; --bad-fg: #ffaaa5; --bad-bg: #3d1c1b;
+    --unknown-fg: #c8d3ea; --unknown-bg: #232c3d;
+  }
+}
+* { box-sizing: border-box; }
+html { font-size: 112.5%; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans", "Noto Sans CJK SC", sans-serif; line-height: 1.55; }
+.od-main { max-width: 42rem; margin: 0 auto; padding: 1rem 1rem 3rem; }
+.od-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; border-bottom: 1px solid var(--line); margin-bottom: 1rem; }
+.od-head h1 { font-size: 1.5rem; margin: .5rem 0; }
+.od-lang-label { color: var(--muted); font-size: .9rem; }
+.od-lang { font: inherit; padding: .2rem .4rem; }
+.od-picker { text-align: center; padding: 1rem 0; }
+.od-picker p { text-align: left; }
+.od-local { font-weight: 600; }
+.od-file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.od-pick { display: block; margin: 1.5rem auto .75rem; max-width: 22rem; padding: 1.1rem 1.5rem; border-radius: .75rem; background: var(--accent); color: #fff; font-size: 1.3rem; font-weight: 700; cursor: pointer; }
+@media (prefers-color-scheme: dark) { .od-pick { color: #10131a; } }
+.od-file:focus-visible + .od-pick { outline: 3px solid var(--fg); outline-offset: 3px; }
+.od-drop { text-align: center !important; color: var(--muted); border: 2px dashed var(--line); border-radius: .75rem; padding: 1.25rem; }
+.od-checking { font-size: 1.2rem; text-align: center; padding: 2rem 0; }
+.od-banner { border-radius: .75rem; padding: 1rem 1.1rem; margin: 0 0 1rem; border: 2px solid currentColor; }
+.od-banner h2 { margin: 0 0 .25rem; font-size: 1.45rem; }
+.od-banner ul { margin: .5rem 0 0; padding-left: 1.2rem; }
+.od-banner li { margin: .35rem 0; }
+.od-good { color: var(--good-fg); background: var(--good-bg); }
+.od-warn { color: var(--warn-fg); background: var(--warn-bg); }
+.od-bad { color: var(--bad-fg); background: var(--bad-bg); }
+.od-unknown { color: var(--unknown-fg); background: var(--unknown-bg); }
+.od-strong { color: var(--bad-fg); font-weight: 700; }
+.od-reason { font-size: 1.1rem; }
+.od-details { margin-top: .5rem; color: var(--fg); }
+.od-details summary { cursor: pointer; color: var(--muted); }
+.od-mono { font-family: var(--mono); overflow-wrap: anywhere; }
+.od-fp { font-size: 1.05rem; letter-spacing: .02em; }
+dl { margin: 0; }
+.od-who { background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: .75rem 1rem; margin-bottom: 1rem; }
+.od-row { display: grid; grid-template-columns: 8rem 1fr; gap: .25rem 1rem; padding: .3rem 0; }
+.od-row dt { color: var(--muted); }
+.od-row dd { margin: 0; overflow-wrap: anywhere; }
+.od-name { font-size: 1.3rem; font-weight: 700; }
+.od-hint { color: var(--muted); font-size: .9rem; }
+.od-seen { color: var(--muted); }
+.od-compare { font-weight: 700; font-size: 1.1rem; border-left: 4px solid var(--accent); padding-left: .75rem; }
+.od-page { background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: .75rem 1rem; margin: 1rem 0; }
+.od-page h3 { margin: .25rem 0 .5rem; }
+.od-facts .od-row dd { font-size: 1.35rem; font-weight: 700; }
+.od-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: .95rem; background: var(--bg); border-radius: .5rem; padding: .75rem; margin: .75rem 0 0; }
+.od-small { font-size: .85rem; color: var(--muted); }
+.od-notes { margin-top: 1rem; }
+.od-lookup { font-weight: 600; }
+.od-button { font: inherit; padding: .6rem 1.1rem; border-radius: .6rem; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
+.od-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+@media (prefers-color-scheme: dark) { .od-primary { color: #10131a; } }
+.od-again { text-align: center; margin: 1.5rem 0; }
+.od-link { font: inherit; font-size: .85rem; background: none; border: none; color: var(--accent); text-decoration: underline; cursor: pointer; padding: 0; }
+.od-forget { margin-top: 2rem; border-top: 1px solid var(--line); }
+.od-foot { margin-top: .5rem; }
+@media (max-width: 30rem) {
+  .od-row { grid-template-columns: 1fr; gap: 0; }
+  .od-row dt { font-size: .85rem; }
+}
+</style>
+</head>
+<body>
+<div id="app"><noscript>This page needs JavaScript to check a document. 这个页面要用 JavaScript 核对单据。</noscript></div>
+<script>__SCRIPT__</script>
+</body>
+</html>
