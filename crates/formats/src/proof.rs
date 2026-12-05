@@ -71,7 +71,7 @@ pub struct ProofFile {
 }
 
 fn bad(what: &'static str) -> FormatError {
-    FormatError::new(Reason::Schema(what))
+    FormatError::new(Reason::BadProof(what))
 }
 
 fn h(parts: &[&[u8]]) -> [u8; 32] {
@@ -220,7 +220,7 @@ pub fn read(bytes: &[u8]) -> Result<ProofFile, FormatError> {
         Some(f) if f > PROOF_FORMAT => return Err(Reason::TooNew { what: "proof", format: f, known: PROOF_FORMAT }.into()),
         _ => return Err(bad("format")),
     }
-    let p: ProofFile = serde_json::from_value(v).map_err(|e| FormatError::with(Reason::Schema("proof"), e.to_string()))?;
+    let p: ProofFile = serde_json::from_value(v).map_err(|e| FormatError::with(Reason::BadProof("proof"), e.to_string()))?;
     if !HASHES.contains(&p.hash.as_str()) {
         return Err(Reason::TooNewAlg(p.hash.clone()).into());
     }
@@ -237,8 +237,12 @@ pub fn read(bytes: &[u8]) -> Result<ProofFile, FormatError> {
             tree_root(&ds)
         }
         Some(path) => {
-            if ds.len() != 1 || path.len() > MAX_PATH {
+            if ds.len() != 1 {
                 return Err(bad("path"));
+            }
+            // D643 ③: over a limit is `tooBig`, as §9.1.
+            if path.len() > MAX_PATH {
+                return Err(Reason::TooBig.into());
             }
             let steps: Vec<(char, [u8; 32])> = path
                 .iter()
@@ -254,7 +258,8 @@ pub fn read(bytes: &[u8]) -> Result<ProofFile, FormatError> {
     if got != root {
         return Err(Reason::ProofMismatch.into());
     }
-    if p.earlier.is_some() && (p.path.is_none() || p.leaves[0].what != "proof") {
+    // D643: a renewing layer is a single-item one (with or without `path`) whose one leaf is `what: proof`.
+    if p.earlier.is_some() && (p.leaves.len() != 1 || p.leaves[0].what != "proof") {
         return Err(bad("earlier"));
     }
     Ok(p)
@@ -339,8 +344,10 @@ pub fn check_witnesses(p: &ProofFile, known: Known) -> Vec<WitnessCheck> {
                 return WitnessCheck { kind, signing: None, at: None, key: None, name };
             }
             let signing = match w.get("seal").cloned().map(serde_json::from_value::<SealFile>) {
-                Some(Ok(s)) => seal::verify_block(&s, text.as_bytes(), ATTEST, known),
-                _ => Signing::Invalid { why: Reason::Schema("seal") },
+                // Spec §26: a seal must be format 2; any other (or one that does not read) drops only this witness.
+                Some(Ok(s)) if s.format == seal::SEAL_FORMAT => seal::verify_block(&s, text.as_bytes(), ATTEST, known),
+                Some(Ok(s)) if s.format > seal::SEAL_FORMAT => Signing::Invalid { why: Reason::TooNew { what: "seal", format: s.format, known: seal::SEAL_FORMAT } },
+                _ => Signing::Invalid { why: Reason::BadProof("seal") },
             };
             let at = match &signing {
                 Signing::Valid { by: Some(b), .. } => Some(b.at),
@@ -374,7 +381,7 @@ pub fn check_item(proof: &[u8], original: &[u8], known: Known) -> Result<Checked
     let mut cur = read(proof)?;
     loop {
         if layers.len() >= MAX_LAYERS {
-            return Err(bad("earlier"));
+            return Err(Reason::TooBig.into());
         }
         let under: &[u8] = match &cur.earlier {
             Some(e) => e.as_bytes(),

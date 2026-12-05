@@ -55,6 +55,9 @@ pub enum Reason {
     /// "proofMismatch": a proof record whose leaves or path do not lead to its root, or that is not of the original
     /// (or the earlier layer) it is checked against (7-0 §7, D620).
     ProofMismatch,
+    /// "badProof": a proof record not written as spec §26.3 says (a field missing or of the wrong shape, leaves not in
+    /// order, a step of a path, a seal that is not a version-2 block); what is wrong is named (D643 ⑤).
+    BadProof(&'static str),
 }
 
 impl Reason {
@@ -82,6 +85,7 @@ impl Reason {
             Reason::BadPackage => "badPackage",
             Reason::NotReadable => "notReadable",
             Reason::ProofMismatch => "proofMismatch",
+            Reason::BadProof(_) => "badProof",
         }
     }
 

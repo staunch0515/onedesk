@@ -4,7 +4,8 @@
     "v1-*": "README.md (stage 1): signed by the teacher or the student of keys.json; v1-unsigned is the student printing without publisherKey and signature; the archive is never signed (spec §9.8)",
     "v2-*": "README.md (stage 2) and v2-expected.json: person root C4C8…, organisation root 601D…; the login request is signed by the device it asks for (spec §12.5)",
     "alg-*": "README.md (D599) and spec §12.12: today's reader must say tooNew (what: alg), never badSignature",
-    "envelopes": "spec §12.11: the envelope is not signed; without a receiving key only its outside is checked. `.odenv` is only the samples' extension (D642)"
+    "envelopes": "spec §12.11: the envelope is not signed; without a receiving key only its outside is checked. `.odenv` is only the samples' extension (D642)",
+    "proof-witness": "D643 ⑥⑦⑧ / D644: proof-bad-witness adds two witnesses that do not check (an earlier `at` written into a valid seal; a version-1 string seal): each is dropped alone and the record stays valid; proof-revoked-later/-before were signed by a witness whose device proof-witness-revoked.odid revokes between them: with that card given, the earlier one counts (noted revoked later), the later one gives no time. The values agree with proof-witness-expected.json (the three .odproof lines go in when this program reads §26; until then they are listed in NOT_SAMPLES)"
   },
   "samples": {
     "alg-card.odid": {
@@ -35,6 +36,14 @@
       "format": 2,
       "signer": "C13F 65FB 0FCE B661 E768 55C4 3C82 B975",
       "variant": "letter"
+    },
+    "proof-witness-revoked.odid": {
+      "status": "valid",
+      "format": 2,
+      "signer": "7EF4 0E00 FE98 6E59 2B11 0E3E D428 9B9C",
+      "devices": 1,
+      "revoked": 1,
+      "previous": 0
     },
     "proof-witness.odid": {
       "status": "valid",

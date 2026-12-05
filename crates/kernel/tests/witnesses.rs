@@ -200,7 +200,7 @@ async fn a_time_stamp_token_from_a_listed_service_proves_a_volume_and_checks_alo
     let a = side(&plugins(ptmp.path()), "Clerk", None).await;
     let url = format!("http://127.0.0.1:{port}/tsr");
     let (id, digest, info) = volume(&a).await;
-    assert_eq!(info["statement"], proof::statement(&info["hash"].as_str().unwrap(), info["root"].as_str().unwrap()));
+    assert_eq!(info["statement"], proof::statement(info["hash"].as_str().unwrap(), info["root"].as_str().unwrap()));
     let req = hex(&tsa::request(&digest_of(&info), 42));
     let send = json!([{ "url": url, "method": "POST", "headers": { "Content-Type": "application/timestamp-query" }, "bodyHex": req, "binary": true }]);
     // Not on any register's list yet: not reachable.

@@ -361,6 +361,8 @@ test("a failed automatic upgrade is shown on the plugin page and in the tree", a
     .poll(async () => (await call<{ switchFailure?: { version: string; reason: string } }>(page, "plugin.get", { plugin: "org.onedesk.sample" })).switchFailure?.version, { timeout: 15_000 })
     .toBe("0.3.0");
   await showTree(page, "Plugins");
+  // The plugin list is longer than the window (the tree draws only what shows): find it by name.
+  await page.getByRole("textbox", { name: "Filter by name" }).fill("Sample");
   await treeItem(page, /^Sample \d/).click();
   await expect(page.getByText(/Switching to 0\.3\.0 failed/)).toBeVisible();
   await shot(page, "switch-failure");

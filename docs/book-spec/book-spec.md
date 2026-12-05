@@ -2653,6 +2653,8 @@ root sha256 <树根>
 
 ### 27.6 样本
 
+证明人查不过、证明人的设备后来作废了（D643 ⑥⑦⑧，§26.5 第 3 步）：`proof-bad-witness.odproof`、`proof-revoked-later.odproof`、`proof-revoked-before.odproof`、`proof-witness-revoked.odid` 和它们该查出的 `proof-witness-expected.json`，同样只写一次，抄在 `docs/book-spec/samples/` 下。
+
 `crates/formats/tests/data/tsa/`：一个测试用的根证书和它签的时间戳服务证书（P-256，扩展用途 `timeStamping`），以及服务的私钥。只用于测试；没有任何真东西认这个根。
 
 ---

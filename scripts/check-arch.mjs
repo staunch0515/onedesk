@@ -110,11 +110,14 @@ const formatsToml = join(root, "crates/formats/Cargo.toml");
 if (existsSync(formatsToml)) {
   // Stage 2 (D-9): hpke and the content key's cipher for envelopes; getrandom for that key.
   const ALLOWED = ["serde", "serde_json", "sha2", "ed25519-dalek", "flate2", "crc32fast", "hpke", "chacha20poly1305", "getrandom"];
+  const TSA = ["der", "cms", "x509-cert", "rsa", "p256", "p384"];
   const toml = readFileSync(formatsToml, "utf8");
   const section = toml.match(/^\[dependencies\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m);
   for (const line of (section ? section[1] : "").split("\n")) {
     const m = line.replace(/#.*$/, "").match(/^\s*([A-Za-z0-9_-]+)\s*[=.]/);
-    if (m && !ALLOWED.includes(m[1])) errors.push(`crates/formats/Cargo.toml: 格式库不得依赖 "${m[1]}"（只许 ${ALLOWED.join("、")}）`);
+    // 7-0 §8.3 (D627): reading RFC 3161 time-stamp tokens, only as the optional module `tsa` (原-22).
+    const optional = /optional\s*=\s*true/.test(line);
+    if (m && !ALLOWED.includes(m[1]) && !(optional && TSA.includes(m[1]))) errors.push(`crates/formats/Cargo.toml: 格式库不得依赖 "${m[1]}"（只许 ${ALLOWED.join("、")}；${TSA.join("、")} 只能是可选的）`);
   }
 } else errors.push("crates/formats/Cargo.toml: 格式库不见了");
 const ZIP_SIGNATURES = /0x0403_?4b50|0x0201_?4b50|0x0605_?4b50|\[0x50,\s*0x4b,\s*0x0[135],\s*0x0[246]\]/i;

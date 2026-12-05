@@ -1227,6 +1227,7 @@
   "original.proposal-out": "寄出的修改意见",
   "original.check": "核对",
   "original.notHere": "下次同步时带过来",
+  "kernel.error.invalid.badProof": "这份证明记录没有照格式写（规范 §26.3），查不了。",
   "kernel.error.invalid.proofMismatch": "证明和这个文件对不上：不是给它做的，或者被改过。",
   "kernel.error.invalid.noProof": "这里还没有它的证明。",
   "kernel.error.invalid.empty": "没有新的可以装进一卷。",

@@ -456,19 +456,20 @@ impl Inner {
             .iter()
             .map(|w| {
                 let taken = self.taken(w);
-                let (valid, name, mine, key) = match w.signing.as_ref().map(|s| self.recheck(s)) {
+                // D643 ⑦: a witness whose device was revoked after the time it gave still gives it, said so.
+                let (valid, name, mine, key, later) = match w.signing.as_ref().map(|s| self.recheck(s)) {
                     Some(Signing::Valid { public_key, name, by: Some(b), .. }) => {
                         let mine = self.signed_by(&public_key, &name).known == "self";
-                        (true, if mine { b.device_name.clone() } else { name }, mine, crate::identity::fingerprint(&public_key))
+                        (true, if mine { b.device_name.clone() } else { name }, mine, crate::identity::fingerprint(&public_key), b.revoked_later)
                     }
-                    Some(_) => (false, String::new(), false, None),
+                    Some(_) => (false, String::new(), false, None, false),
                     // A postmark or a token: the name the person knows it by, else the one it gives.
                     None => {
                         let named = taken.as_ref().map(|t| t.name.clone()).or(w.name.clone()).unwrap_or_default();
-                        (w.valid(), named, false, w.key.clone())
+                        (w.valid(), named, false, w.key.clone(), false)
                     }
                 };
-                json!({ "kind": w.kind, "key": key, "name": name, "at": w.at, "valid": valid, "taken": taken.is_some(), "self": mine })
+                json!({ "kind": w.kind, "key": key, "name": name, "at": w.at, "valid": valid, "taken": taken.is_some(), "self": mine, "revokedLater": later })
             })
             .collect();
         // 7-0 §8.2: what a witness is asked to sign or stamp — the statement, and its SHA-256 (what a time-stamp

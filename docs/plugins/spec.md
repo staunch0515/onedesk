@@ -630,7 +630,7 @@ export default {
 - `attestFor({ hash?, root })` → `{ kind: "sig", seal }`（阶段 7 第 4 步，D632）：这台电脑替别人签一个树根（事 `attest`，签 §26.4 的文字），什么都不记下；`root` 不是 64 位小写十六进制 `invalidParams`。只在用户的动作或插件自己的闹钟里。参考实现只在用户打开“替别人见证”时调用它。
 - `trusted()` → `[{ key, kind, name, source: "self" | "contact" | "added", trusted }]`：认的证明人名单（§27.4）；纯计算、AI 也能读。`trust({ key, kind, name? })`、`distrust({ key, kind })`：认、不再认一个；只在用户的动作里（不在闹钟、事件处理函数、AI 里，`denied/notInRun`）。本人永远认。
 - `export(digest, stem)` → `{ original, proofs, tokens, statements }`：把一份原件写成 `<stem>.<扩展名>`、它在每一卷里的单件证明写成 `<stem>.odproof`（多卷时 `-2`、`-3`…），卷里有时间戳服务的小条时另写 `<stem>.tst` 和它盖的声明 `<stem>.statement.txt`，别的工具（如 `openssl ts -verify`）直接能查；`stem` 必须在授权文件夹里；还没进任何一卷 `invalid/noProof`。
-- `status(digest)` → `{ volumes, proof }`（`proof` 同签名结果的 `proof`：`{ notAfter, by, layers }` 或 `null`）；`status({ volume })` → `{ id, hash, root, made, by, count, leaves, statement, statementSha256, witnesses: [{ kind, name, at, valid, taken, self, key }] }`（`statement` 是证明人签的文字，`statementSha256` 是它的摘要，时间戳服务要的就是这个；`key` 是证明人的钥匙，§27）。
+- `status(digest)` → `{ volumes, proof }`（`proof` 同签名结果的 `proof`：`{ notAfter, by, layers }` 或 `null`）；`status({ volume })` → `{ id, hash, root, made, by, count, leaves, statement, statementSha256, witnesses: [{ kind, name, at, valid, taken, self, key, revokedLater }] }`（`statement` 是证明人签的文字，`statementSha256` 是它的摘要，时间戳服务要的就是这个；`key` 是证明人的钥匙，§27；`revokedLater`：签名的设备在它给的时间之后作废了，照样算，D644）。
 - `volume`、`attest`、`witness`、`export` 只能在用户的动作（页面事件、命令）或插件自己的闹钟里，不在纯计算、事件处理函数、AI 的运行里（`denied/notInRun`）；AI 只能读 `originals`、`status`。参考内置插件“存证簿” `org.onedesk.evidence`。
 - 签名结果（`stamps[].signedBy` 以外的 `PluginSigning`，如 `original.check`）多一个可选的 `proof`：这份东西有证明记录时它证明到的时间（§26.5），有它时“后来作废”按 §26.6 处理。
 

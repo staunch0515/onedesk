@@ -467,7 +467,7 @@ export async function renderVolume(ctx) {
         w.self ? say(ctx, "witness.self", { name: w.name }) : w.name || kindLabel(ctx, w.kind),
         say(ctx, w.kind === "rfc3161" ? "wkind.tsa" : w.kind === "postmark" ? "wkind.registry" : "wkind.sig"),
         typeof w.at === "number" ? whenOf(w.at) : "—",
-        say(ctx, w.taken ? "witness.taken" : w.valid ? "witness.notTaken" : w.kind === "sig" || w.kind === "rfc3161" || w.kind === "postmark" ? "witness.bad" : "witness.unknown"),
+        say(ctx, w.taken ? "witness.taken" : w.valid ? "witness.notTaken" : w.kind === "sig" || w.kind === "rfc3161" || w.kind === "postmark" ? "witness.bad" : "witness.unknown") + (w.valid && w.revokedLater ? say(ctx, "witness.revokedLater") : ""),
       ]),
     });
   view.push({ type: "text", id: "leavesTitle", text: `**${say(ctx, "volume.leaves")}**`, format: "markdown" });

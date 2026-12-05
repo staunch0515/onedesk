@@ -145,5 +145,6 @@
   "ask.waiting": "Waiting for their answer.",
   "volume.noRegister": "This volume is not under a register.",
   "volume.ownOnly": "{items}, signed by your own computer on {when}; that proves no time to anyone else until a witness besides you signs.",
-  "sent.privacy": "A witness sees only that this computer (its network address) asked once, at that time: with a volume each day, at most once a day. Make volumes each month if that is too often."
+  "sent.privacy": "A witness sees only that this computer (its network address) asked once, at that time: with a volume each day, at most once a day. Make volumes each month if that is too often.",
+  "witness.revokedLater": "; their device was revoked later"
 }

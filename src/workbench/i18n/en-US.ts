@@ -1448,6 +1448,7 @@ export const enUS = {
   "original.proposal-out": "Proposal as sent",
   "original.check": "Check",
   "original.notHere": "Comes with the next sync",
+  "kernel.error.invalid.badProof": "This proof record is not written as the format says (spec §26.3); it cannot be checked.",
   "kernel.error.invalid.proofMismatch": "The proof does not match this file: either is not the one it was made for, or it was changed.",
   "kernel.error.invalid.noProof": "There is no proof of this here yet.",
   "kernel.error.invalid.empty": "There is nothing new to put in a volume.",

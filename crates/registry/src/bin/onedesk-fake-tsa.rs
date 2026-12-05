@@ -40,9 +40,7 @@ fn main() -> std::process::ExitCode {
         }
     };
     eprintln!("onedesk-fake-tsa: listening on {}", l.local_addr().map(|a| a.to_string()).unwrap_or(listen));
-    let mut serial = 1000u64;
-    for s in l.incoming().flatten() {
-        serial += 1;
+    for (serial, s) in (1001u64..).zip(l.incoming().flatten()) {
         let (key, cert) = (key.clone(), cert.clone());
         std::thread::spawn(move || answer(s, &key, &cert, serial));
     }
