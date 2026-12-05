@@ -32,3 +32,10 @@ device); `alg-card.odid`, an identity card whose root key is `test-dup:…`; `al
 suite not known. Today's reader must answer each with `tooNew` (`what: alg`), never `badSignature` (spec §18.1 R2).
 
 **Never regenerate them** (rule R7).
+
+# What each sample must check as (D642)
+
+`verify-expected.json` says, for every sample here, what a checker written from the spec must answer: `valid` (and who
+signed), `unsigned`, `invalid`, `tooNew` or `sealed`. It was put together from the spec and these notes only, not from
+the code. `tools/odcheck` (the Python checker, D640) runs against it in `pnpm check`; a Rust test is meant to read the same
+file, so both implementations share one source of truth. A new sample needs a line in it.

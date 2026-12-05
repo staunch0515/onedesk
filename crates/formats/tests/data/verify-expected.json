@@ -1,0 +1,107 @@
+{
+  "note": "What each sample in this folder must check as (D642). Taken only from the spec and the samples' own notes (README.md, keys.json, v2-expected.json), not from OneDesk's code. `signer` is the fingerprint of who signed (spec §12.2); for a format-2 signature block it is `as` (§12.7). The package samples are also compared with the contents in the samples' own expected.json.",
+  "sources": {
+    "v1-*": "README.md (stage 1): signed by the teacher or the student of keys.json; v1-unsigned is the student printing without publisherKey and signature; the archive is never signed (spec §9.8)",
+    "v2-*": "README.md (stage 2) and v2-expected.json: person root C4C8…, organisation root 601D…; the login request is signed by the device it asks for (spec §12.5)",
+    "alg-*": "README.md (D599) and spec §12.12: today's reader must say tooNew (what: alg), never badSignature",
+    "envelopes": "spec §12.11: the envelope is not signed; without a receiving key only its outside is checked. `.odenv` is only the samples' extension (D642)"
+  },
+  "samples": {
+    "alg-card.odid": {
+      "status": "tooNew",
+      "what": "alg",
+      "name": "test-dup"
+    },
+    "alg-envelope.odenv": {
+      "status": "tooNew",
+      "what": "alg",
+      "name": "test-dup-kem-hkdf-sha256-chacha20poly1305"
+    },
+    "alg-letter.odletter": {
+      "status": "tooNew",
+      "what": "alg",
+      "name": "test-dup"
+    },
+    "signed-plugin.odplugin": {
+      "status": "valid",
+      "signer": "FC79 473E D564 25AA 6A38 6742 A5FF 05DA",
+      "plugin": "org.example.convert"
+    },
+    "v1-archive.odpack": {
+      "status": "unsigned",
+      "variant": "archive"
+    },
+    "v1-card.odid": {
+      "status": "valid",
+      "format": 1,
+      "signer": "FC79 473E D564 25AA 6A38 6742 A5FF 05DA"
+    },
+    "v1-letter.odletter": {
+      "status": "valid",
+      "format": 1,
+      "signer": "FC79 473E D564 25AA 6A38 6742 A5FF 05DA",
+      "variant": "letter"
+    },
+    "v1-reply.odletter": {
+      "status": "valid",
+      "format": 1,
+      "signer": "7441 D9B2 89AB FE61 4226 C7D7 B4A4 4DC8",
+      "variant": "reply"
+    },
+    "v1-student.odpack": {
+      "status": "valid",
+      "format": 1,
+      "signer": "FC79 473E D564 25AA 6A38 6742 A5FF 05DA",
+      "variant": "student"
+    },
+    "v1-teacher.odpack": {
+      "status": "valid",
+      "format": 1,
+      "signer": "FC79 473E D564 25AA 6A38 6742 A5FF 05DA",
+      "variant": "teacher"
+    },
+    "v1-unsigned.odpack": {
+      "status": "unsigned",
+      "format": 1,
+      "variant": "student"
+    },
+    "v2-card.odid": {
+      "status": "valid",
+      "format": 2,
+      "signer": "C4C8 1AC2 0576 A05E 1105 7822 B0D1 92CC",
+      "devices": 2,
+      "revoked": 1,
+      "previous": 1
+    },
+    "v2-envelope.odenv": {
+      "status": "sealed",
+      "recipients": 1
+    },
+    "v2-org-card.odid": {
+      "status": "valid",
+      "format": 2,
+      "signer": "601D DF3D 5BB1 B916 EB52 9F0C B12E 0BDF",
+      "kind": "org"
+    },
+    "v2-org-signed-plugin.odplugin": {
+      "status": "valid",
+      "signer": "601D DF3D 5BB1 B916 EB52 9F0C B12E 0BDF"
+    },
+    "v2-pair.json": {
+      "status": "valid",
+      "signer": "E051 9844 0012 61AC 2BDC F5E1 5859 BEB7",
+      "receipt": "onedesk-pair/1"
+    },
+    "v2-signed-plugin.odplugin": {
+      "status": "valid",
+      "signer": "C4C8 1AC2 0576 A05E 1105 7822 B0D1 92CC"
+    },
+    "v2-student.odpack": {
+      "status": "valid",
+      "format": 2,
+      "signer": "C4C8 1AC2 0576 A05E 1105 7822 B0D1 92CC",
+      "variant": "student"
+    }
+  },
+  "flipped": "Every sample whose bytes are signed must fail (status invalid) when one byte of a signed part is changed; see test_odcheck.py. Not flipped: the envelopes (not signed: a changed byte shows only when opened with a receiving key), the alg-* samples (tooNew comes before any check), and the unsigned packages except their blobs (§9.4)."
+}
