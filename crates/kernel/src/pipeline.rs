@@ -465,6 +465,15 @@ const CHECKPOINT_EVERY: std::time::Duration = std::time::Duration::from_millis(5
 /// another copy waited for it. A passive checkpoint never holds up the writer; the writer starts the WAL over by
 /// itself once everything in it is in the file. `lock` is held while checkpointing, so the writer's own `TRUNCATE`
 /// after a permanent deletion (D283) is not refused for a checkpoint already running.
+///
+/// 原-35: that alone let the WAL grow without end while the writer committed without a pause (building the baseline,
+/// a big import, sync taking many entries): the WAL starts over only when a write begins with everything in it
+/// already folded in, and a checkpoint every half second never catches up with a writer that keeps appending. So the
+/// writer keeps SQLite's own automatic checkpoint too, at [`crate::workspace::WAL_HIGH_WATER`] instead of 4 MB: in
+/// ordinary use this thread keeps the WAL far below it and the writer never pays; when it cannot keep up, the writer
+/// folds in the rest itself and the next write starts the WAL over. Its file is cut back to the same size when it starts
+/// over, and to nothing when closing (the last connection to close is the read-only reader, which may not checkpoint,
+/// so SQLite's own fold at closing never happened and the next opening read the whole WAL again).
 fn checkpointer(path: std::path::PathBuf, lock: Arc<std::sync::Mutex<()>>) -> Option<(mpsc::Sender<()>, JoinHandle<()>)> {
     let conn = Connection::open(&path).ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
@@ -475,7 +484,10 @@ fn checkpointer(path: std::path::PathBuf, lock: Arc<std::sync::Mutex<()>>) -> Op
             let stop = matches!(rx.recv_timeout(CHECKPOINT_EVERY), Err(mpsc::RecvTimeoutError::Disconnected));
             {
                 let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+                // Closing: the writer is gone, so everything can be folded in and the file cut to nothing (waiting at
+                // most the busy timeout for a reader still reading).
+                let mode = if stop { "TRUNCATE" } else { "PASSIVE" };
+                let _ = conn.query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |_| Ok(()));
             }
             if stop {
                 break;
@@ -491,7 +503,10 @@ impl Pipeline {
         let file = conn.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
         let checkpoints = file.and_then(|f| {
             let wal: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap_or_default();
-            (wal.eq_ignore_ascii_case("wal") && conn.pragma_update(None, "wal_autocheckpoint", 0).is_ok()).then_some(f)
+            let page = conn.query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0)).unwrap_or(4096).max(512) as u64;
+            let high = (crate::workspace::WAL_HIGH_WATER / page) as i64;
+            let _ = conn.pragma_update(None, "journal_size_limit", crate::workspace::WAL_HIGH_WATER as i64);
+            (wal.eq_ignore_ascii_case("wal") && conn.pragma_update(None, "wal_autocheckpoint", high).is_ok()).then_some(f)
         });
         let checkpoints = checkpoints.and_then(|f| checkpointer(f, lock.clone()));
         let (tx, rx) = mpsc::channel::<Job>();

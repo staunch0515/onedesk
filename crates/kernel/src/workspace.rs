@@ -218,6 +218,25 @@ pub fn write_join_state(dir: &Path, id: Option<&str>, joining: bool) {
     }
 }
 
+/// How far the WAL may grow before the writer folds it into the database file itself, and what its file is cut back to
+/// when it starts over (原-35, see `Pipeline::start`). The checkpointer thread keeps it far below this in ordinary use;
+/// this bound counts while writing without pause. Not cut back further: a WAL file cut to a few MB at every start-over
+/// has to grow again, and that made ordinary saves 10–20% slower (`0-baseline.md` §11.1).
+pub const WAL_HIGH_WATER: u64 = 32 * 1024 * 1024;
+
+/// Folds a WAL left behind (a killed worker, an older version that closed without doing it) into the database file
+/// and cuts it to nothing, so it is read once now and not at every opening after (原-35). No waiting: another process
+/// still reading only means the WAL is folded in later, by the checkpointer.
+fn fold_leftover_wal(conn: &Connection, db: &Path) {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    if std::fs::metadata(std::path::PathBuf::from(wal)).map(|m| m.len()).unwrap_or(0) == 0 {
+        return;
+    }
+    let _ = conn.busy_timeout(std::time::Duration::ZERO);
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+}
+
 fn configure(conn: &Connection) -> rusqlite::Result<()> {
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.pragma_update(None, "foreign_keys", true)?;
@@ -268,6 +287,7 @@ impl Workspace {
         }
         let mut conn = Connection::open(dir.join(DB_FILE)).map_err(|e| format!("open db: {e}"))?;
         conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| format!("wal: {e}"))?;
+        fold_leftover_wal(&conn, &db);
         configure(&conn).map_err(|e| e.to_string())?;
         migrate(&mut conn).map_err(|e| format!("migrate: {e}"))?;
 
