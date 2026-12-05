@@ -225,8 +225,11 @@ struct Ctl {
 
 impl Ctl {
     /// Runs every pending promise job, as part of the invocation marked current.
+    ///
+    /// A job that fails (an interrupt, running out of memory) is skipped and the rest still run, as before
+    /// rquickjs 0.15 (D670): its exception stays in the runtime's own bounded list of failed jobs.
     fn drain(ctx: &Ctx<'_>) {
-        while ctx.execute_pending_job() {}
+        while ctx.drain_jobs().is_err() {}
     }
 }
 
@@ -331,6 +334,14 @@ where
     EngineTask { task, give_up }
 }
 
+/// Drives the runtime's spawned futures until it is dropped. Since rquickjs 0.15 the driver stops at a job that
+/// fails (D670); it is polled again so the rest of the queue still runs, as before. Like `rt.drive()` it holds
+/// the runtime only weakly, so it ends when the runtime is dropped.
+pub(crate) fn drive(rt: &AsyncRuntime) -> impl Future<Output = ()> + Send + 'static {
+    let mut d = Box::pin(rt.drive());
+    async move { while d.as_mut().await.is_err() {} }
+}
+
 /// Whether the engine work should stop.
 #[derive(Default)]
 struct GiveUp {
@@ -354,7 +365,7 @@ impl GiveUp {
     }
 }
 
-type EngineFuture<'a, R> = Pin<Box<dyn Future<Output = Option<R>> + Send + 'a>>;
+type EngineFuture<'a, R> = Pin<Box<dyn Future<Output = Result<Option<R>, rquickjs::JobError>> + Send + 'a>>;
 
 /// The engine work of one [`engine_task`]; never dropped unfinished (see there).
 struct InEngine<'a, R> {
@@ -367,11 +378,11 @@ impl<R> Future for InEngine<'_, R> {
     type Output = Option<R>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
         let Some(fut) = self.fut.as_mut() else { return Poll::Ready(None) };
-        let r = fut.as_mut().poll(cx);
-        if r.is_ready() {
-            self.fut = None;
-        }
-        r
+        let Poll::Ready(r) = fut.as_mut().poll(cx) else { return Poll::Pending };
+        self.fut = None;
+        // Since rquickjs 0.15 a job that fails while this work runs the queue cancels the work (inside the
+        // engine, under the lock) and is reported here (D670). The work is then lost, as if given up.
+        Poll::Ready(r.ok().flatten())
     }
 }
 
@@ -883,7 +894,7 @@ impl Sandbox {
 
         let ctx = SharedContext::language_only(&rt).await.map_err(engine)?;
 
-        let drive = tokio::spawn(watched(rt.drive()));
+        let drive = tokio::spawn(watched(drive(&rt)));
         *ctl.actx.lock().unwrap() = Some(ctx.clone());
         let sb = Sandbox { id: pkg.id.clone(), rt, ctx, ctl, cfg, drive };
 
@@ -1023,6 +1034,9 @@ impl Sandbox {
         let res = tokio::select! {
             r = fut => match r {
                 _ if token.is_cancelled() => Err(SandboxError::Cancelled),
+                // A job that failed under the dead-loop interrupt cancelled this work (rquickjs 0.15, D670): the
+                // same outcome as the watchdog's.
+                None if self.ctl.interrupted.load(Ordering::SeqCst) => Err(SandboxError::Timeout),
                 None => Err(SandboxError::Cancelled),
                 Some(Err(msg)) => Err(classify(&self.ctl, msg)),
                 Some(Ok(s)) => unwrap_envelope(&s),
