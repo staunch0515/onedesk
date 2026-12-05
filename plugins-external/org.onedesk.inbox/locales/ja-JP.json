@@ -7,7 +7,7 @@
   "kind.letter.new": "受け取った文書",
   "kind.outbox": "発送簿",
   "kind.outbox.new": "発送簿",
-  "kind.sent": "送る文書",
+  "kind.sent": "発信文書",
   "kind.sent.new": "新しい送付",
   "action.save": "保存",
   "action.send": "送る…",

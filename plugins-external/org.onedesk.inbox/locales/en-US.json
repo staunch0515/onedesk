@@ -7,7 +7,7 @@
   "kind.letter.new": "Letter",
   "kind.outbox": "Letters sent",
   "kind.outbox.new": "Letters sent",
-  "kind.sent": "Letter to send",
+  "kind.sent": "Outgoing letter",
   "kind.sent.new": "New letter",
   "action.save": "Save",
   "action.send": "Send…",
