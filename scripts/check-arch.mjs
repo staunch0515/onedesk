@@ -178,6 +178,16 @@ for (const crate of ["host", "kernel", "worker", "mcp", "protocol"]) {
   }
 }
 
+// ---- 3e: a JS runtime's context exists once and is shared through `sandbox::SharedContext`: two clones of an rquickjs
+// `AsyncContext` dropped at the same moment can leave the QuickJS context unfreed and abort the process (原-35, 2026-12-05).
+for (const crate of ["kernel", "worker", "host"]) {
+  for (const f of walk(join(root, "crates", crate), /\.rs$/)) {
+    if (f === join(root, "crates/kernel/src/sandbox.rs")) continue;
+    const code = readFileSync(f, "utf8").replace(/\/\/.*$/gm, "");
+    if (/\bAsyncContext\b/.test(code)) errors.push(`${rel(f)}: 不要直接用 AsyncContext，用 sandbox::SharedContext（两份同时放掉会让 QuickJS 中止进程）`);
+  }
+}
+
 // ---- 4: plugin packages
 let pluginFiles = 0;
 for (const p of plugins) {
