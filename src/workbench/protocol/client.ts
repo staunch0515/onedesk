@@ -1,4 +1,4 @@
-import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalDraftResult, ProposalRoute, ProposalSendResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams, SyncStatus, SyncJoinResult, PostStatus, PostCard, OriginalInfo, OriginalCheck } from "./generated";
+import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalDraftResult, ProposalRoute, ProposalSendResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams, SyncStatus, SyncJoinResult, PostStatus, PostCard, OriginalInfo, OriginalCheck, ReadableCheck } from "./generated";
 import type {
   AssistProvider,
   EmbedActResult,
@@ -121,7 +121,7 @@ export interface ProtocolClient {
     shell(locale: string): Promise<ShellTexts>;
   };
 
-  readonly platform?: { /** Opens an address in the system browser; the main process checks the protocol again (D380). Absent in a plain browser. */ openExternal?: (url: string) => Promise<void>; pickFolder?: () => Promise<string | null>; /** D456: a plugin package file (.odplugin). */ pickPackageFile?: () => Promise<string | null>; /** D487 §21: a resource package (.odpack). */ pickResourcePackage?: () => Promise<string | null>; /** D487 §33: an identity card (.odid). */ pickIdentityCard?: () => Promise<string | null>; /** D484: an image file. */ pickImageFile?: () => Promise<string | null>; /** Stage 6 (D574): an image or a document (PDF, spreadsheet, JSON, XML, CSV, text). */ pickDocumentFile?: () => Promise<string | null>; pickSaveFile?: (name?: string) => Promise<string | null>; /** Stage 6 (D578): a notification of the system's (desktop). */ notifySystem?: (title: string, body: string) => Promise<void>; /** Stage 6 (D582): the system's print dialog for this window (desktop; a browser uses its own). */ print?: () => Promise<void> };
+  readonly platform?: { /** Opens an address in the system browser; the main process checks the protocol again (D380). Absent in a plain browser. */ openExternal?: (url: string) => Promise<void>; pickFolder?: () => Promise<string | null>; /** D456: a plugin package file (.odplugin). */ pickPackageFile?: () => Promise<string | null>; /** D487 §21: a resource package (.odpack). */ pickResourcePackage?: () => Promise<string | null>; /** D487 §33: an identity card (.odid). */ pickIdentityCard?: () => Promise<string | null>; /** D484: an image file. */ pickImageFile?: () => Promise<string | null>; /** Stage 6 (D574): an image or a document (PDF, spreadsheet, JSON, XML, CSV, text). */ pickDocumentFile?: () => Promise<string | null>; pickSaveFile?: (name?: string) => Promise<string | null>; /** Stage 6 (D578): a notification of the system's (desktop). */ notifySystem?: (title: string, body: string) => Promise<void>; /** Stage 6 (D582): the system's print dialog for this window (desktop; a browser uses its own). */ print?: () => Promise<void>; /** Readable letters (D595): the PDF of an area of this window, in CSS pixels (desktop only). */ pdfOfView?: (rect: { x: number; y: number; width: number; height: number }) => Promise<Uint8Array> };
 
   readonly demo?: { tree(id: string): boolean; target(target: string): boolean };
 
@@ -361,6 +361,10 @@ export interface ProtocolClient {
     inspect(path: string): Promise<LetterInfo>;
     /** A letter goes under `parent` (a resource that takes letters; the only one when absent); a reply to its letter. */
     receive(path: string, parent?: string): Promise<{ resource: string }>;
+    /** Readable letters (D595): the PDF of a `letter.layoutReadable` (base64), or why none was made (`notHere`, `failed`). */
+    readablePdf?(id: string, pdf: string | null, error?: string): Promise<void>;
+    /** A readable letter (`.pdf`) or a letter file checked as the public specification §25.4 says; nothing kept. */
+    checkFile?(path: string): Promise<ReadableCheck>;
   };
 
   /** D487 §33 (K18): the contacts — others' identity cards; absent in the demo. */

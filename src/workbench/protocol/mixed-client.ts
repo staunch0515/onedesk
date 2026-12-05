@@ -263,6 +263,7 @@ export function createMixedClient(kernel: KernelClient, mock: ProtocolClient): P
             pickSaveFile: kernel.transport.pickSaveFile ? (name) => kernel.transport.pickSaveFile!(name) : undefined,
             notifySystem: kernel.transport.notifySystem ? (title, body) => kernel.transport.notifySystem!(title, body) : undefined,
             print: kernel.transport.print ? () => kernel.transport.print!() : undefined,
+            pdfOfView: kernel.transport.pdfOfView ? (rect) => kernel.transport.pdfOfView!(rect) : undefined,
           }
         : undefined,
     ui: kernel.ui,

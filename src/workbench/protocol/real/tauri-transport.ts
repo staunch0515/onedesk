@@ -54,6 +54,10 @@ export async function createTauriTransport(): Promise<Transport> {
     async print() {
       await invoke("print_window");
     },
+    async pdfOfView(rect) {
+      const bytes = await invoke<ArrayBuffer>("pdf_of_view", rect);
+      return new Uint8Array(bytes);
+    },
     async openWindow(workspaceId) {
       try {
         await invoke("open_window", { workspace: workspaceId });

@@ -24,6 +24,8 @@ export interface Transport {
   notifySystem?(title: string, body: string): Promise<void>;
   /** Stage 6 (D582): the system's print dialog for this window. */
   print?(): Promise<void>;
+  /** Readable letters (D595): the PDF of an area of this window, in CSS pixels. */
+  pdfOfView?(rect: { x: number; y: number; width: number; height: number }): Promise<Uint8Array>;
   /** Opens an address with the system's default browser (desktop only; the main process checks the protocol). */
   openExternal?(url: string): Promise<void>;
   /** Opens a window (desktop) or a browser tab for a workspace (D403); the new one belongs to that workspace. */

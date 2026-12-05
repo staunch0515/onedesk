@@ -26,3 +26,11 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 serde_json.workspace = true
 tokio.workspace = true
+
+# Readable letters (D596): WKWebView's `createPDF` makes the PDF of the pages people read. All already in the
+# dependency tree (tauri / wry use them); written here to call them directly.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-web-kit = { version = "0.3.2", features = ["std", "block2", "objc2-core-foundation", "WKWebView", "WKPDFConfiguration"] }
+objc2-foundation = { version = "0.3.2", features = ["std", "NSData", "NSError"] }
+objc2-core-foundation = { version = "0.3.2", features = ["std", "CFCGTypes"] }
+block2 = "0.6.2"

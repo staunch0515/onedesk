@@ -1,0 +1,110 @@
+/* Readable letters (D595): a sheet of paper drawn for a PDF — A4 wide, black on white in every theme. */
+/* While a sheet becomes a PDF, nothing else of the window is drawn: `createPDF` would put the text under the sheet
+   into the PDF too. */
+html[data-od-sheet] body {
+  visibility: hidden;
+}
+
+html[data-od-sheet] .od-sheet-stage {
+  visibility: visible;
+}
+
+.od-sheet-stage {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--z-tooltip);
+  background: var(--sheet-paper);
+}
+
+.od-sheet {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  width: var(--sheet-width);
+  min-height: var(--sheet-min-height);
+  padding: var(--sheet-margin);
+  background: var(--sheet-paper);
+  color: var(--sheet-ink);
+  font-size: var(--print-text);
+  line-height: var(--print-leading);
+}
+
+.od-sheet * {
+  color: inherit;
+  border-color: var(--sheet-rule);
+}
+
+.od-sheet__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-bottom: var(--space-4);
+  border-bottom: var(--border-width) solid var(--sheet-rule);
+}
+
+.od-sheet__title {
+  margin: 0;
+  font-size: var(--text-xl);
+  line-height: var(--leading-lg);
+  font-weight: 600;
+}
+
+.od-sheet__muted {
+  color: var(--sheet-muted);
+}
+
+.od-sheet__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.od-sheet__part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.od-sheet__part-title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.od-sheet__foot {
+  display: flex;
+  gap: var(--space-4);
+  align-items: flex-start;
+  padding-top: var(--space-4);
+  border-top: var(--border-width) solid var(--sheet-rule);
+  font-size: var(--text-xs);
+}
+
+.od-sheet__foot-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.od-qr {
+  flex: none;
+  width: var(--sheet-qr-size);
+  height: var(--sheet-qr-size);
+  fill: var(--sheet-ink);
+  background: var(--sheet-paper);
+}
+
+/* The check page that comes with OneDesk, inside a dialog (D597). */
+.od-page-frame {
+  display: block;
+  width: 100%;
+  height: var(--page-frame-height);
+  border: 0;
+  background: var(--sheet-paper);
+}
