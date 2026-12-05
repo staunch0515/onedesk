@@ -92,6 +92,15 @@ describe("command: the server-side runner in real bash", () => {
     expect(existsSync(file)).toBe(false);
   });
 
+  it("bash's own job notices are not the command's stderr: a command ended by a signal leaves only its own lines", () => {
+    // With job control the runner's bash reports on its jobs on its stderr ("Terminated: 15 bash …"; on a busy macOS
+    // now and then "child setpgid (… to …)" when the job starts); that is not output of the command.
+    const r = runner("echo out; echo err >&2; kill -TERM $$\n");
+    expect(r.stdout).toBe("out\n");
+    expect(r.stderr).toBe("err\n");
+    expect(r.status).toBe(143);
+  });
+
   it("a command that reads stdin cannot eat the lines after it (review #15)", () => {
     const r = runner("cat\nwc -l </dev/null >/dev/null\necho after\n");
     expect(r.stdout).toBe("after\n");
