@@ -14,9 +14,11 @@ fn fixtures() -> PathBuf {
 
 fn spawn(ws: &Path, sock: &Path) -> Child {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_onedesk-worker"));
-    // The fixture packages play the built-in ones the main process names (D313).
-    for id in std::fs::read_dir(fixtures()).unwrap().flatten() {
-        for v in std::fs::read_dir(id.path()).unwrap().flatten() {
+    // The fixture packages play the built-in ones the main process names (D313). Folders only: on the exFAT disk macOS
+    // puts `._*` files next to them.
+    let folders = |p: &Path| std::fs::read_dir(p).unwrap().flatten().filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with("._"));
+    for id in folders(&fixtures()) {
+        for v in folders(&id.path()) {
             cmd.arg("--builtin").arg(format!("{}@{}", id.file_name().to_string_lossy(), v.file_name().to_string_lossy()));
         }
     }
@@ -35,6 +37,9 @@ fn spawn(ws: &Path, sock: &Path) -> Child {
         .unwrap()
 }
 
+/// How long a test waits for a worker before it calls it hung.
+const HANG: Duration = Duration::from_secs(60);
+
 struct Conn {
     write: UnixStream,
     read: BufReader<UnixStream>,
@@ -42,11 +47,13 @@ struct Conn {
 }
 
 impl Conn {
+    /// Waits until the worker listens and answers `hello`. The limits only stop a hung test: on a busy machine a debug
+    /// worker took more than 10 s just to start (many test programs starting at once).
     fn open(sock: &Path, child: &mut Child) -> Conn {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG;
         loop {
             if let Ok(s) = UnixStream::connect(sock) {
-                s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                s.set_read_timeout(Some(HANG)).unwrap();
                 let mut c = Conn { read: BufReader::new(s.try_clone().unwrap()), write: s, next: 1 };
                 c.call("hello", json!({ "protocol": onedesk_protocol::PROTOCOL_VERSION })).unwrap();
                 return c;
@@ -96,7 +103,7 @@ fn second_worker_on_the_same_workspace_exits_with_code_3() {
     let mut first = spawn(&ws, &tmp.path().join("1.sock"));
     let _c = Conn::open(&tmp.path().join("1.sock"), &mut first);
     let mut second = spawn(&ws, &tmp.path().join("2.sock"));
-    let status = wait_exit(&mut second, Duration::from_secs(10));
+    let status = wait_exit(&mut second, HANG);
     assert_eq!(status.code(), Some(3));
     first.kill().unwrap();
     first.wait().unwrap();
@@ -138,7 +145,7 @@ fn worker_exits_with_0_when_the_main_connection_closes() {
     let mut c = Conn::open(&sock, &mut w);
     c.call("tree.createGroup", json!({ "tree": "resources", "name": "G" })).unwrap();
     drop(c);
-    let status = wait_exit(&mut w, Duration::from_secs(10));
+    let status = wait_exit(&mut w, HANG);
     assert_eq!(status.code(), Some(0));
     // The lock is released: a new worker opens the workspace.
     let mut w2 = spawn(&tmp.path().join("ws"), &sock);
@@ -199,7 +206,7 @@ fn alive(pid: i32) -> bool {
 }
 
 fn eventually_dead(pid: i32) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     while Instant::now() < deadline {
         if !alive(pid) {
             return true;
@@ -209,13 +216,16 @@ fn eventually_dead(pid: i32) -> bool {
     false
 }
 
-/// Starts a run whose program leaves `sleep 100` (pid written to `pidfile`); returns its pid.
-fn start_sleeper(c: &mut Conn, pidfile: &Path) -> i32 {
+/// Starts a run whose program leaves `sleep 100` (pid written to `pidfile`); returns its pid once the worker has also
+/// listed the program's group in `groups` (it writes the list right after the program starts, so the program can be
+/// running a moment before it is there).
+fn start_sleeper(c: &mut Conn, pidfile: &Path, groups: &Path) -> i32 {
     let script = format!("sleep 100 & echo $! > {}; wait", pidfile.display());
     c.call("run.start", json!({ "action": "test.prog:go", "target": "core:none", "tabId": "t", "input": { "script": script } })).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     loop {
-        if let Ok(p) = std::fs::read_to_string(pidfile).unwrap_or_default().trim().parse::<i32>() {
+        let listed = !std::fs::read_to_string(groups).unwrap_or_default().trim().is_empty();
+        if let (true, Ok(p)) = (listed, std::fs::read_to_string(pidfile).unwrap_or_default().trim().parse::<i32>()) {
             return p;
         }
         assert!(Instant::now() < deadline, "program did not start");
@@ -234,20 +244,20 @@ fn sigterm_ends_the_programs_and_a_killed_workers_programs_end_at_the_next_start
     // SIGTERM: the worker ends its programs and exits.
     let mut w = spawn_with(&ws, &plugins, &sock);
     let mut c = Conn::open(&sock, &mut w);
-    let pid = start_sleeper(&mut c, &tmp.path().join("p1"));
+    let pid = start_sleeper(&mut c, &tmp.path().join("p1"), &groups);
     let text = std::fs::read_to_string(&groups).unwrap();
     let line: Vec<i64> = text.lines().next().unwrap().split(' ').map(|x| x.parse().unwrap()).collect();
     assert_eq!(line.len(), 3, "<pgid> <start_sec> <start_usec>: {text:?}");
     assert_eq!(Some((line[1], line[2])), onedesk_kernel::process::start_time(line[0] as i32));
     Command::new("/bin/kill").args(["-TERM", &w.id().to_string()]).status().unwrap();
-    assert_eq!(wait_exit(&mut w, Duration::from_secs(10)).code(), Some(0));
+    assert_eq!(wait_exit(&mut w, HANG).code(), Some(0));
     assert!(eventually_dead(pid), "the program ended with the worker");
     assert!(std::fs::read_to_string(&groups).unwrap_or_default().trim().is_empty());
 
     // SIGKILL: nothing can clean up at once; the next worker on this workspace does.
     let mut w = spawn_with(&ws, &plugins, &sock);
     let mut c = Conn::open(&sock, &mut w);
-    let pid = start_sleeper(&mut c, &tmp.path().join("p2"));
+    let pid = start_sleeper(&mut c, &tmp.path().join("p2"), &groups);
     w.kill().unwrap();
     w.wait().unwrap();
     std::thread::sleep(Duration::from_millis(200));
@@ -283,7 +293,7 @@ fn worker_started_for_an_ai_client_takes_every_request_as_the_ais() {
     let e = c.call("mcp.tools", json!({})).unwrap_err();
     assert_eq!(e["params"]["reason"], "aiOff", "{e}");
     drop(c);
-    assert!(wait_exit(&mut child, Duration::from_secs(10)).success(), "exits when the connection closes");
+    assert!(wait_exit(&mut child, HANG).success(), "exits when the connection closes");
     // The audit of its refusals names who asked.
     let conn = rusqlite::Connection::open(ws.join("workspace.db")).unwrap();
     let n: i64 = conn.query_row("SELECT count(*) FROM audit WHERE actor = 'ai:claude desktop' AND op = 'mcp.refused'", [], |r| r.get(0)).unwrap();

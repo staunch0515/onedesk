@@ -115,10 +115,16 @@ async fn run_can_be_cancelled_while_kernel_keeps_answering_and_late_host_calls_a
     let (env, c) = setup().await;
     let j = job(&c, "").await;
     let id = start(&c, Some(&j), "run", json!({ "body.text": "slow" }), None, json!({})).await;
-    // Progress arrives, throttled.
+    // Progress arrives, throttled. The first step says 0; wait until a later one is in (the run takes about 10 s).
     c.event(|e| e.topic == format!("run:{id}")).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let mid = c.ok("run.get", json!({ "id": id })).await;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mid = loop {
+        let mid = c.ok("run.get", json!({ "id": id })).await;
+        if mid["progress"]["fraction"].as_f64().unwrap_or(0.0) > 0.0 || Instant::now() > deadline {
+            break mid;
+        }
+        c.event(|e| e.topic == format!("run:{id}")).await;
+    };
     assert_eq!(mid["status"], "running");
     assert!(mid["cancellable"].as_bool().unwrap());
     assert!(mid["progress"]["fraction"].as_f64().unwrap() > 0.0);
