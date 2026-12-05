@@ -35,12 +35,18 @@ struct Answer {
     body: Value,
 }
 
+/// The registry this computer uses: the setting, else `ONEDESK_REGISTRY`, else the local one (the official address comes in
+/// stage 8). The worker gets it too (D630): plugins that ask (`requires.network.registry`) may reach it.
+pub(crate) fn registry_of(cfg: &crate::HostConfig) -> String {
+    if let Some(r) = &cfg.registry {
+        return r.clone();
+    }
+    std::env::var("ONEDESK_REGISTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| DEFAULT_REGISTRY.to_string())
+}
+
 impl Host {
     pub(crate) fn registry_address(&self) -> String {
-        if let Some(r) = &self.cfg.registry {
-            return r.clone();
-        }
-        std::env::var("ONEDESK_REGISTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| DEFAULT_REGISTRY.to_string())
+        registry_of(&self.cfg)
     }
 
     fn registry_file(&self) -> onedesk_kernel::person::RegistryFile {

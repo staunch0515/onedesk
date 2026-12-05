@@ -118,7 +118,41 @@ pub(crate) fn apply(c: &Connection, d: &Value, unit: &str, at: i64) -> rusqlite:
     Ok(())
 }
 
+/// 7-0 §8.4 (D631): a row of whom the person takes as a witness (`trusted`), or took off the list.
+pub(crate) fn write_trust(c: &Connection, key: &str, kind: &str, name: &str, trusted: bool, at: i64) -> rusqlite::Result<()> {
+    c.prepare_cached(
+        "INSERT INTO witness_trust (key, kind, name, trusted, at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (key) DO UPDATE SET kind = excluded.kind, name = excluded.name, trusted = excluded.trusted, at = excluded.at WHERE excluded.at >= witness_trust.at",
+    )?
+    .execute(params![key, kind, name, trusted as i64, at])?;
+    Ok(())
+}
+
+/// Applies a side record `trust` from another computer (the later change wins).
+pub(crate) fn apply_trust(c: &Connection, d: &Value) -> rusqlite::Result<()> {
+    let s = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let key = s("key");
+    if key.is_empty() {
+        return Ok(());
+    }
+    write_trust(c, &key, &s("kind"), &s("name"), d.get("trusted").and_then(Value::as_bool).unwrap_or(false), d.get("at").and_then(Value::as_i64).unwrap_or(0))
+}
+
+/// Whether the person takes `key` as a witness (`Some(true)`), took it off (`Some(false)`), or has not said; and the name
+/// they know it by.
+pub(crate) fn trust_of(c: &Connection, key: &str) -> rusqlite::Result<Option<(bool, String)>> {
+    c.query_row("SELECT trusted, name FROM witness_trust WHERE key = ?1", [key], |r| Ok((r.get::<_, i64>(0)? != 0, r.get(1)?))).optional()
+}
+
 impl Tx<'_> {
+    pub(crate) fn trust(&mut self, key: &str, kind: &str, name: &str, trusted: bool) -> KResult<Outcome> {
+        let unit = crate::units::workspace_unit(self.tx).map_err(db_err)?;
+        write_trust(self.tx, key, kind, name, trusted, self.at).map_err(db_err)?;
+        self.journal.borrow_mut().aux(unit, None, "trust", json!({ "key": key, "kind": kind, "name": name, "trusted": trusted, "at": self.at }));
+        self.audit(if trusted { "witness.trust" } else { "witness.distrust" }, key, &json!({ "kind": kind }))?;
+        Ok(Outcome { changed: true, ..Default::default() })
+    }
+
     pub(crate) fn volume(&mut self, v: &VolumeRow) -> KResult<Outcome> {
         let unit = crate::units::workspace_unit(self.tx).map_err(db_err)?;
         write_volume(self.tx, v, &unit, self.at).map_err(db_err)?;
@@ -146,16 +180,30 @@ struct Taken {
 }
 
 impl Inner {
-    /// Whether this reader takes a witness's time, and by what name (7-0 §8.4, for now only `sig`): a valid signature
-    /// block — checked again against the cards kept here — of this person (one of their own devices) or of a contact
-    /// they have checked.
+    /// Whether this reader takes a witness's time, and by what name (7-0 §8.4): a valid signature block — checked again
+    /// against the cards kept here — of this person (one of their own devices) or of a contact they have checked and not
+    /// taken off the list; a postmark or a time-stamp token that checks out, of a registry or service on their list.
     fn taken(&self, w: &WitnessCheck) -> Option<Taken> {
-        let s = self.recheck(w.signing.as_ref()?);
+        let Some(signing) = w.signing.as_ref() else {
+            if !w.valid() {
+                return None;
+            }
+            let key = w.key.as_deref()?;
+            let (trusted, name) = self.read(|c| trust_of(c, key)).ok().flatten()?;
+            return trusted.then(|| Taken { name: if name.is_empty() { w.name.clone().unwrap_or_else(|| short(key)) } else { name }, at: w.at.unwrap_or_default() });
+        };
+        let s = self.recheck(signing);
         let Signing::Valid { public_key, name, by: Some(b), .. } = &s else { return None };
         let who = self.signed_by(public_key, name);
         match who.known.as_str() {
             "self" => Some(Taken { name: b.device_name.clone(), at: w.at? }),
-            "checked" => Some(Taken { name: if b.person_name.is_empty() { name.clone() } else { b.person_name.clone() }, at: w.at? }),
+            "checked" => {
+                let fp = crate::identity::fingerprint(public_key).unwrap_or_default();
+                if self.read(|c| trust_of(c, &fp)).ok().flatten().is_some_and(|(t, _)| !t) {
+                    return None;
+                }
+                Some(Taken { name: if b.person_name.is_empty() { name.clone() } else { b.person_name.clone() }, at: w.at? })
+            }
             _ => None,
         }
     }
@@ -215,13 +263,46 @@ impl Inner {
         }
         // Writing: where the user acted (a run, a command, a page event) or the plugin's own alarm (a scheduled run) —
         // never an AI's call, a pure computation, an event handler, nor a call another plugin made.
-        let writing = matches!(op, "volume" | "attest" | "witness" | "export");
+        let writing = matches!(op, "volume" | "attest" | "witness" | "export" | "attestFor" | "trust" | "distrust");
         if writing && (info.ai || info.pure || info.event || !info.callers.is_empty()) {
             return Err(denied(if info.ai { "aiRun" } else { "notInRun" }));
+        }
+        // 7-0 §8.4 (D631): whom the person takes as a witness changes only where they acted, never by an alarm.
+        if matches!(op, "trust" | "distrust") && info.scheduled {
+            return Err(denied("scheduled"));
         }
         match op {
             "originals" => self.ev_originals(args),
             "status" => self.ev_status(args),
+            "trusted" => self.ev_trusted(),
+            "trust" | "distrust" => {
+                let o = args.get(0).cloned().unwrap_or(Value::Null);
+                let s = |k: &str| o.get(k).and_then(Value::as_str).map(|x| x.trim().to_string()).unwrap_or_default();
+                let (key, kind) = (s("key"), s("kind"));
+                if key.is_empty() || key.len() > 200 || !matches!(kind.as_str(), proof::SIG | proof::POSTMARK | proof::RFC3161) {
+                    return Err(invalid_params("key, kind"));
+                }
+                let name: String = s("name").chars().take(200).collect();
+                self.execute(plugin.actor(), Command::Trust { key, kind, name, trusted: op == "trust" }).await?;
+                self.ev_trusted()
+            }
+            // 7-0 §8.4 (D632): this device's signature over someone else's root (a colleague asked; the plugin answers only
+            // when its owner switched witnessing for others on). Only the statement is signed: nothing of theirs is kept.
+            "attestFor" => {
+                let o = args.get(0).cloned().unwrap_or(Value::Null);
+                let hash = o.get("hash").and_then(Value::as_str).unwrap_or("sha256");
+                let root = o.get("root").and_then(Value::as_str).unwrap_or_default();
+                if !proof::HASHES.contains(&hash) {
+                    return Err(format_error(onedesk_formats::Reason::TooNewAlg(hash.into()).into()));
+                }
+                if root.len() != 64 || !root.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                    return Err(invalid_params("root"));
+                }
+                let sealer = self.sealer(None, proof::ATTEST)?;
+                let w = proof::attest(&sealer, hash, root).map_err(format_error)?;
+                self.execute(plugin.actor(), Command::Audit { op: "proof.attestFor".into(), object: root.to_string(), summary: json!({ "hash": hash }) }).await?;
+                Ok(w)
+            }
             "volume" => self.ev_volume(plugin, args).await,
             "attest" => {
                 let id = arg_id(args)?;
@@ -242,11 +323,20 @@ impl Inner {
                 // here, is refused.
                 let mut f = v.file();
                 f.witnesses = vec![w.clone()];
-                let check = proof::check_witnesses(&f, &|root: &str| self.known_person(root)).pop();
-                match check {
-                    Some(WitnessCheck { signing: Some(Signing::Valid { .. }), .. }) => {}
-                    Some(WitnessCheck { signing: None, .. }) => return Err(invalid("unknownWitness")),
-                    _ => return Err(invalid("badWitness")),
+                let check = proof::check_witnesses(&f, &|root: &str| self.known_person(root)).pop().ok_or_else(|| invalid("badWitness"))?;
+                if !check.known_kind() {
+                    return Err(invalid("unknownWitness"));
+                }
+                if !check.valid() {
+                    return Err(invalid("badWitness"));
+                }
+                // 7-0 §8.4 (D631): a registry or a time-stamp service the person's own register asked is on their list
+                // from then on (unless they took it off).
+                if let (None, Some(key)) = (&check.signing, &check.key) {
+                    if self.read(|c| trust_of(c, key))?.is_none() {
+                        let name = w.get("name").and_then(Value::as_str).map(String::from).or(check.name.clone()).unwrap_or_default();
+                        self.execute(plugin.actor(), Command::Trust { key: key.clone(), kind: check.kind.clone(), name: name.chars().take(200).collect(), trusted: true }).await?;
+                    }
                 }
                 self.execute(plugin.actor(), Command::Witness { id: id.clone(), witness: w }).await?;
                 self.ev_volume_info(&id)
@@ -366,17 +456,50 @@ impl Inner {
             .iter()
             .map(|w| {
                 let taken = self.taken(w);
-                let (valid, name, mine) = match w.signing.as_ref().map(|s| self.recheck(s)) {
+                let (valid, name, mine, key) = match w.signing.as_ref().map(|s| self.recheck(s)) {
                     Some(Signing::Valid { public_key, name, by: Some(b), .. }) => {
                         let mine = self.signed_by(&public_key, &name).known == "self";
-                        (true, if mine { b.device_name.clone() } else { name }, mine)
+                        (true, if mine { b.device_name.clone() } else { name }, mine, crate::identity::fingerprint(&public_key))
                     }
-                    _ => (false, String::new(), false),
+                    Some(_) => (false, String::new(), false, None),
+                    // A postmark or a token: the name the person knows it by, else the one it gives.
+                    None => {
+                        let named = taken.as_ref().map(|t| t.name.clone()).or(w.name.clone()).unwrap_or_default();
+                        (w.valid(), named, false, w.key.clone())
+                    }
                 };
-                json!({ "kind": w.kind, "name": name, "at": w.at, "valid": valid, "taken": taken.is_some(), "self": mine })
+                json!({ "kind": w.kind, "key": key, "name": name, "at": w.at, "valid": valid, "taken": taken.is_some(), "self": mine })
             })
             .collect();
-        Ok(json!({ "id": v.id, "hash": v.hash, "root": v.root, "made": v.made, "by": v.by, "count": v.leaves.len(), "leaves": v.leaves, "witnesses": witnesses }))
+        // 7-0 §8.2: what a witness is asked to sign or stamp — the statement, and its SHA-256 (what a time-stamp
+        // service is sent).
+        let statement = proof::statement(&v.hash, &v.root);
+        let statement_sha256 = onedesk_formats::keys::sha256_hex(statement.as_bytes());
+        Ok(json!({ "id": v.id, "hash": v.hash, "root": v.root, "made": v.made, "by": v.by, "count": v.leaves.len(), "leaves": v.leaves, "witnesses": witnesses, "statement": statement, "statementSha256": statement_sha256 }))
+    }
+
+    /// `evidence.trusted()`: whom the person takes as a witness — themself, each contact they checked (unless taken off),
+    /// and the registries and time-stamp services on their list: `[{ key, kind, name, source, trusted }]`.
+    fn ev_trusted(&self) -> KResult<Value> {
+        let rows: Vec<(String, String, String, bool)> = self.read(|c| {
+            c.prepare("SELECT key, kind, name, trusted FROM witness_trust ORDER BY at, key")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)))?.collect()
+        })?;
+        let mut out = vec![];
+        if let Some(me) = self.person() {
+            out.push(json!({ "key": me.root, "kind": proof::SIG, "name": me.name, "source": "self", "trusted": true }));
+        }
+        for r in self.read(|c| crate::store::of_kind(c, crate::store::KIND_CONTACT))? {
+            if r.body.get("checked").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let Some(fp) = r.body.get("fingerprint").and_then(Value::as_str) else { continue };
+            let off = rows.iter().any(|(k, _, _, t)| k == fp && !t);
+            out.push(json!({ "key": fp, "kind": proof::SIG, "name": r.name, "source": "contact", "trusted": !off }));
+        }
+        for (key, kind, name, trusted) in rows.into_iter().filter(|(_, k, _, _)| k != proof::SIG) {
+            out.push(json!({ "key": key, "kind": kind, "name": name, "source": "added", "trusted": trusted }));
+        }
+        Ok(Value::Array(out))
     }
 
     /// `evidence.export(digest, path)`: the original written to `<path>.<odletter|odpack|json>` and its single-item
@@ -396,8 +519,22 @@ impl Inner {
         let mut files: Vec<(String, Vec<u8>)> = vec![(format!("{stem}.{}", crate::originals::extension(&what)), bytes)];
         for (i, v) in vols.iter().enumerate() {
             let Some(one) = proof::single(&v.file(), &digest) else { continue };
-            let name = if i == 0 { format!("{stem}.odproof") } else { format!("{stem}-{}.odproof", i + 1) };
-            files.push((name, proof::to_bytes(&one)));
+            let base = if i == 0 { stem.clone() } else { format!("{stem}-{}", i + 1) };
+            files.push((format!("{base}.odproof"), proof::to_bytes(&one)));
+            // 7-0 §8.2 (D628): each time-stamp token on its own, beside the statement it stamps, for a reader who checks
+            // it with other tools (`openssl ts -verify -data <statement> -in <token> -token_in`).
+            let tokens: Vec<Vec<u8>> = v
+                .witnesses
+                .iter()
+                .filter(|w| w.get("kind").and_then(Value::as_str) == Some(proof::RFC3161))
+                .filter_map(|w| w.get("token").and_then(Value::as_str).and_then(onedesk_formats::keys::unhex))
+                .collect();
+            if !tokens.is_empty() {
+                files.push((format!("{base}.statement.txt"), proof::statement(&v.hash, &v.root).into_bytes()));
+            }
+            for (j, t) in tokens.into_iter().enumerate() {
+                files.push((if j == 0 { format!("{base}.tst") } else { format!("{base}-{}.tst", j + 1) }, t));
+            }
         }
         if files.len() == 1 {
             return Err(invalid("noProof"));
@@ -420,8 +557,16 @@ impl Inner {
             written.push(path);
         }
         self.execute(plugin.actor(), Command::Audit { op: "proof.export".into(), object: digest.clone(), summary: json!({ "files": written.len() }) }).await?;
-        Ok(json!({ "original": written[0], "proofs": written[1..] }))
+        let tokens: Vec<&String> = written.iter().filter(|p| p.ends_with(".tst")).collect();
+        let statements: Vec<&String> = written.iter().filter(|p| p.ends_with(".statement.txt")).collect();
+        let proof_files: Vec<&String> = written.iter().filter(|p| p.ends_with(".odproof")).collect();
+        Ok(json!({ "original": written[0], "proofs": proof_files, "tokens": tokens, "statements": statements }))
     }
+}
+
+/// The first 16 hex digits of a key, for a name when none is known.
+fn short(key: &str) -> String {
+    key.chars().take(16).collect()
 }
 
 fn arg_id(args: &Value) -> KResult<String> {

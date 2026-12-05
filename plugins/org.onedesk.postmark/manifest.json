@@ -1,0 +1,29 @@
+{
+  "id": "org.onedesk.postmark",
+  "version": "0.1.0",
+  "apiVersion": "2",
+  "name": "plugin.name",
+  "description": "plugin.description",
+  "icon": "stamp",
+  "main": "main.js",
+  "author": "OneDesk",
+  "license": "MIT",
+  "requires": {
+    "network": { "registry": true }
+  },
+  "implements": {
+    "onedesk.witness/1": { "actions": ["witness", "check"] }
+  },
+  "exports": { "actions": ["witness", "check"] },
+  "contributes": {
+    "actions": [
+      { "id": "witness", "label": "action.witness", "icon": "stamp", "output": "none" },
+      { "id": "check", "label": "action.check", "icon": "search-check", "output": "none" }
+    ],
+    "locales": {
+      "en-US": "locales/en-US.json",
+      "zh-CN": "locales/zh-CN.json",
+      "ja-JP": "locales/ja-JP.json"
+    }
+  }
+}

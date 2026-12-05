@@ -1,0 +1,7 @@
+{
+  "plugin.name": "Registry postmark",
+  "plugin.description": "Asks the registry this computer uses to postmark a volume's fingerprint (only the fingerprint is sent) and checks later that its public log still holds the postmark.",
+  "action.witness": "Ask for a postmark",
+  "action.check": "Check the registry's log",
+  "registry.name": "Registry postmark ({host})"
+}

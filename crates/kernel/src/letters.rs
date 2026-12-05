@@ -1002,7 +1002,7 @@ impl Inner {
         let mine = self.me()?;
         let from = if signed { self.signed_by_signing(&read.signing, &pkg.publisher_name) } else { None };
         let fp = pkg.publisher_key.as_deref().and_then(crate::identity::fingerprint).unwrap_or_default();
-        let places: Vec<(String, String)> = self.letter_places()?;
+        let places: Vec<(String, String)> = self.letter_places(pkg.resources.first().map(|r| r.kind.as_str()))?;
         let mut sent_subject = None;
         let refused: Option<&str> = if !matches!(pkg.variant.as_str(), "letter" | "reply" | "proposal") || pkg.letter.is_none() || (pkg.variant == "proposal") != meta.proposal.is_some() {
             Some("badPackage")
@@ -1054,20 +1054,30 @@ impl Inner {
         Ok(Checked { info, refused: refused.map(String::from), places: places.into_iter().map(|(id, _)| id).collect() })
     }
 
-    /// The resources a letter may be put under: of a kind that takes letters.
-    fn letter_places(&self) -> KResult<Vec<(String, String)>> {
-        let mut out = Vec::new();
+    /// The resources a letter may be put under: of a kind that takes letters. 7-0 §8.4 (D632): a letter whose root is of a
+    /// plugin with kinds that take its own letters (`letters: "own"`) goes only there; the others never do.
+    fn letter_places(&self, root_kind: Option<&str>) -> KResult<Vec<(String, String)>> {
+        use crate::manifest::LetterPlace;
+        let owner = root_kind.and_then(crate::manifest::Registry::split).map(|(p, _)| p.to_string());
+        let mut own = Vec::new();
+        let mut any = Vec::new();
         for p in self.registry.plugins() {
             if !self.plugin_enabled(&p.id) {
                 continue;
             }
-            for k in p.manifest.contributes.kinds.iter().filter(|k| k.letters) {
+            for k in &p.manifest.contributes.kinds {
+                let into = match k.letters {
+                    LetterPlace::Any => &mut any,
+                    LetterPlace::Own if owner.as_deref() == Some(p.id.as_str()) => &mut own,
+                    _ => continue,
+                };
                 for r in self.read(|c| store::of_kind(c, &p.full(&k.id)))? {
-                    out.push((r.id, r.name));
+                    into.push((r.id, r.name));
                 }
             }
         }
-        Ok(out)
+        let own_kinds = owner.as_deref().and_then(|o| self.registry.plugin(o)).is_some_and(|p| p.manifest.contributes.kinds.iter().any(|k| k.letters == LetterPlace::Own));
+        Ok(if own_kinds { own } else { any })
     }
 }
 

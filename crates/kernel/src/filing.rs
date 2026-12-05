@@ -218,7 +218,7 @@ impl Inner {
             if !self.plugin_enabled(&p.id) {
                 continue;
             }
-            for k in p.manifest.contributes.kinds.iter().filter(|k| k.letters) {
+            for k in p.manifest.contributes.kinds.iter().filter(|k| k.letters == crate::manifest::LetterPlace::Any) {
                 regs.extend(self.read(|c| store::of_kind(c, &p.full(&k.id)))?);
             }
         }

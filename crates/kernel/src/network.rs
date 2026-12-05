@@ -392,6 +392,10 @@ impl Inner {
         if p.manifest.requires.packages_import() {
             out.extend(self.cfg.official_listing.as_deref().and_then(host_port_of));
         }
+        // 7-0 §8.3 (D630): the registry, for the plugins that ask it for a postmark.
+        if n.registry {
+            out.extend(self.cfg.registry.as_deref().and_then(host_port_of));
+        }
         if n.from_resources {
             for k in &p.manifest.contributes.kinds {
                 let fields: Vec<&String> = k.fields.iter().filter(|(_, f)| f.grants.as_deref() == Some("network")).map(|(n, _)| n).collect();
@@ -400,8 +404,8 @@ impl Inner {
                 }
                 for r in self.read(|c| store::of_kind(c, &p.full(&k.id)))? {
                     for f in &fields {
-                        if let Some(h) = r.body.get(f.as_str()).and_then(Value::as_str).and_then(host_port_of) {
-                            out.push(h);
+                        if let Some(v) = r.body.get(f.as_str()) {
+                            out.extend(crate::policy::granted_in(v));
                         }
                     }
                 }
@@ -546,6 +550,11 @@ impl Inner {
             "body": String::from_utf8_lossy(&bytes),
             "truncated": truncated,
         });
+        // D629: `binary: true` — the bytes as they came, written as hex (a timestamp answer).
+        if !stream && o.get("binary").and_then(Value::as_bool) == Some(true) {
+            out["body"] = json!("");
+            out["bodyHex"] = json!(onedesk_formats::keys::hex(&bytes));
+        }
         if stepped {
             out["steppedUp"] = json!(true);
         }
@@ -570,7 +579,8 @@ impl Inner {
     /// secret substitution in the address, headers and text body, hosts and `network.allow` on
     /// every hop, redirects by hand.
     pub(crate) async fn http_open(&self, p: &'static Plugin, info: &CallInfo, o: &Map<String, Value>, r: Request<'_>) -> KResult<Sent> {
-        let has_network = p.manifest.requires.network.as_ref().is_some_and(|n| !n.hosts.is_empty() || n.from_resources);
+        // 7-0 §8.3 (D630): asking for the registry alone is a network permission too (only its host is granted).
+        let has_network = p.manifest.requires.network.as_ref().is_some_and(|n| !n.hosts.is_empty() || n.from_resources || n.registry);
         if !has_network {
             return Err(denied("notRequested"));
         }
@@ -604,11 +614,14 @@ impl Inner {
             headers.retain(|(h, _, _)| !h.eq_ignore_ascii_case(k));
             headers.push((k.clone(), v.clone(), true));
         }
-        let mut body = match o.get("body") {
+        let mut body = match (o.get("body"), o.get("bodyHex")) {
             _ if r.file.is_some() => None,
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) => Some(sub(s, &mut used)?),
-            Some(other) => Some(sub(&other.to_string(), &mut used)?),
+            // D629: bytes, written as hex (a timestamp request); nothing is substituted in them.
+            (None | Some(Value::Null), Some(Value::String(h))) => Some(onedesk_formats::keys::unhex(h).ok_or_else(|| invalid("badBodyHex"))?),
+            (_, Some(v)) if !v.is_null() => return Err(invalid("badBodyHex")),
+            (None | Some(Value::Null), _) => None,
+            (Some(Value::String(s)), _) => Some(sub(s, &mut used)?.into_bytes()),
+            (Some(other), _) => Some(sub(&other.to_string(), &mut used)?.into_bytes()),
         };
         let mut file = r.file;
         let granted = self.granted_hosts(p)?;

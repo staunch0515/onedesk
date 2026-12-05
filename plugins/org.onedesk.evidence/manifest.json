@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.evidence",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -11,7 +11,10 @@
   "requires": {
     "resources": true,
     "files": true,
-    "evidence": true
+    "evidence": true,
+    "network": {
+      "fromResources": true
+    }
   },
   "contributes": {
     "kinds": [
@@ -23,12 +26,52 @@
         "page": "register",
         "newName": "kind.register.new",
         "defaults": {
-          "rules": [{ "what": "all", "every": "day" }],
+          "rules": [
+            {
+              "what": "all",
+              "every": "day",
+              "min": 1
+            }
+          ],
           "time": "09:00",
-          "last": {}
+          "last": {},
+          "witnesses": [
+            {
+              "kind": "tsa",
+              "name": "FreeTSA",
+              "url": "https://freetsa.org/tsr"
+            },
+            {
+              "kind": "tsa",
+              "name": "DigiCert",
+              "url": "http://timestamp.digicert.com"
+            },
+            {
+              "kind": "registry",
+              "name": "",
+              "url": ""
+            }
+          ],
+          "forOthers": false
+        },
+        "fields": {
+          "witnesses": {
+            "type": "rows",
+            "grants": "network",
+            "label": "field.witnesses"
+          },
+          "forOthers": {
+            "type": "boolean",
+            "aiWritable": false,
+            "label": "field.forOthers"
+          }
         },
         "draggable": true,
-        "accepts": ["volume"],
+        "accepts": [
+          "volume",
+          "ask"
+        ],
+        "letters": "own",
         "wakes": true
       },
       {
@@ -38,7 +81,23 @@
         "tree": "resources",
         "page": "volume",
         "newName": "kind.volume.new",
-        "defaults": { "volume": "" },
+        "defaults": {
+          "volume": ""
+        },
+        "draggable": true,
+        "accepts": []
+      },
+      {
+        "id": "ask",
+        "label": "kind.ask",
+        "icon": "mail-question",
+        "tree": "resources",
+        "page": "ask",
+        "newName": "kind.ask.new",
+        "defaults": {
+          "hash": "sha256",
+          "root": ""
+        },
         "draggable": true,
         "accepts": []
       }
@@ -48,25 +107,70 @@
         "id": "register",
         "recompute": true,
         "actions": [
-          { "id": "save", "role": "save", "label": "action.save", "icon": "save", "primary": true, "shortcut": ["Mod", "S"] },
-          { "id": "now", "role": "event", "label": "action.now", "icon": "layers" }
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          },
+          {
+            "id": "now",
+            "role": "event",
+            "label": "action.now",
+            "icon": "layers"
+          }
         ]
       },
       {
         "id": "volume",
         "actions": [
-          { "id": "attest", "role": "event", "label": "action.attest", "icon": "pen-line" }
+          {
+            "id": "attest",
+            "role": "event",
+            "label": "action.attest",
+            "icon": "pen-line"
+          },
+          {
+            "id": "ask",
+            "role": "event",
+            "label": "action.ask",
+            "icon": "send"
+          }
         ]
+      },
+      {
+        "id": "ask",
+        "actions": []
       }
     ],
     "actions": [
-      { "id": "wake", "label": "action.wake", "icon": "alarm-clock", "kinds": ["register"], "output": "text" }
+      {
+        "id": "wake",
+        "label": "action.wake",
+        "icon": "alarm-clock",
+        "kinds": [
+          "register"
+        ],
+        "output": "text"
+      }
     ],
-    "menus": { "new": ["register"] },
+    "menus": {
+      "new": [
+        "register"
+      ]
+    },
     "locales": {
       "en-US": "locales/en-US.json",
       "zh-CN": "locales/zh-CN.json",
       "ja-JP": "locales/ja-JP.json"
     }
-  }
+  },
+  "uses": [
+    "onedesk.witness/1"
+  ]
 }

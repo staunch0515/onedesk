@@ -34,6 +34,8 @@ struct Args {
     official: Option<String>,
     /// Stage 3: the official release place.
     official_listing: Option<String>,
+    /// 7-0 §8.3 (D630): the registry's address.
+    registry: Option<String>,
     /// Stage 4.5 §6: a multi-person host's person folder holding the key file; the vault key comes on stdin.
     secret_file: Option<PathBuf>,
     /// Stage 4.5 §7.2, §7.3: the host's policy.
@@ -51,6 +53,7 @@ fn parse_args() -> Result<Args, String> {
     let mut identity = None;
     let mut official = None;
     let mut official_listing = None;
+    let mut registry = None;
     let mut secret_file = None;
     let mut policy = onedesk_kernel::HostPolicy::default();
     let mut trash_into = None;
@@ -75,6 +78,10 @@ fn parse_args() -> Result<Args, String> {
         }
         if a == "--official-listing" {
             official_listing = Some(it.next().ok_or("--official-listing needs a value")?);
+            continue;
+        }
+        if a == "--registry" {
+            registry = Some(it.next().ok_or("--registry needs a value")?);
             continue;
         }
         if a == "--secret-file" {
@@ -114,8 +121,8 @@ fn parse_args() -> Result<Args, String> {
         *slot = Some(PathBuf::from(it.next().ok_or_else(|| format!("{a} needs a value"))?));
     }
     match (workspace, plugins, socket) {
-        (Some(workspace), Some(plugins), Some(socket)) => Ok(Args { workspace, plugins, socket, builtin, ai_client, identity, official, official_listing, secret_file, policy, trash_into, confine }),
-        _ => Err("usage: onedesk-worker --workspace <dir> --plugins <dir> --socket <path> [--builtin <id>@<version>]… [--ai-client <name>] [--identity <dir>] [--official <fingerprint>] [--official-listing <url>] [--secret-file <dir>] [--no-process] [--files-only <dir>] [--oauth-callback <url>] [--trash-into <dir>] [--confine <dir>]".into()),
+        (Some(workspace), Some(plugins), Some(socket)) => Ok(Args { workspace, plugins, socket, builtin, ai_client, identity, official, official_listing, registry, secret_file, policy, trash_into, confine }),
+        _ => Err("usage: onedesk-worker --workspace <dir> --plugins <dir> --socket <path> [--builtin <id>@<version>]… [--ai-client <name>] [--identity <dir>] [--official <fingerprint>] [--official-listing <url>] [--registry <url>] [--secret-file <dir>] [--no-process] [--files-only <dir>] [--oauth-callback <url>] [--trash-into <dir>] [--confine <dir>]".into()),
     }
 }
 
@@ -167,7 +174,7 @@ fn main() -> ExitCode {
         Err(e) => return fail(format!("runtime: {e}")),
     };
     rt.block_on(async move {
-        let mut cfg = KernelConfig { builtin: args.builtin.clone(), plugin_idle: plugin_idle(), ai_only: args.ai_client.clone(), identity_dir: args.identity.clone(), official: args.official.clone(), official_listing: args.official_listing.clone(), ..KernelConfig::default() };
+        let mut cfg = KernelConfig { builtin: args.builtin.clone(), plugin_idle: plugin_idle(), ai_only: args.ai_client.clone(), identity_dir: args.identity.clone(), official: args.official.clone(), official_listing: args.official_listing.clone(), registry: args.registry.clone(), ..KernelConfig::default() };
         if let Some(s) = secrets {
             cfg.secrets = s;
         }

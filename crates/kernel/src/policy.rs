@@ -107,6 +107,25 @@ pub fn allow_list(value: &str) -> Vec<String> {
     value.split(['\n', ',']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
 
+/// The `host:port`s a `grants: "network"` field's value names: an address, or (D629) a list of addresses or of rows
+/// whose `url` is one.
+pub fn granted_in(v: &serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => host_port_of(s).into_iter().collect(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|x| match x {
+                Value::String(s) => Some(s.as_str()),
+                Value::Object(o) => o.get("url").and_then(Value::as_str),
+                _ => None,
+            })
+            .filter_map(host_port_of)
+            .collect(),
+        _ => vec![],
+    }
+}
+
 /// `host:port` of an address (the default port of its scheme when none is written).
 pub fn host_port_of(url: &str) -> Option<String> {
     let u = url::Url::parse(url.trim()).ok()?;
@@ -123,7 +142,7 @@ impl crate::kernel::Inner {
         k.fields
             .iter()
             .filter(|(_, f)| f.grants.as_deref() == Some("network"))
-            .filter_map(|(n, _)| body.get(n).and_then(serde_json::Value::as_str).and_then(host_port_of))
+            .flat_map(|(n, _)| body.get(n).map(granted_in).unwrap_or_default())
             .collect()
     }
 }

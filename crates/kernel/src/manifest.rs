@@ -325,6 +325,9 @@ pub struct NetworkReq {
     /// Hosts of fields declared `"grants": "network"` in its own resources (I.10h).
     #[serde(default)]
     pub from_resources: bool,
+    /// 7-0 §8.3 (D630): the registry this computer uses (the host's setting; see `host.network.registry()`).
+    #[serde(default)]
+    pub registry: bool,
     /// Stage 4.5 §10.1 (D562): where tokens taken with `captureSession` may be kept — `memory` (the default: gone when
     /// the worker stops, signed out at the other side first) or `keychain` (the person's key file / keychain). A
     /// request can only choose stricter.
@@ -367,6 +370,10 @@ pub struct FieldDecl {
     /// fingerprints, when the kind's `seal` gives some).
     #[serde(default)]
     pub withheld: bool,
+    /// 7-0 §8.4 (D632): `false` — only the person changes it, by hand: an AI's proposal may not (a switch that lets
+    /// this computer sign for others).
+    #[serde(default = "yes")]
+    pub ai_writable: bool,
 }
 
 /// Type of a declared body field: the view field kinds plus `ref` (a single reference stored as
@@ -386,6 +393,8 @@ pub enum DeclType {
     Ref,
     /// D484 §16: a file kept by its content, `{ "blob": … }`.
     Attachment,
+    /// D629: a list of rows (`[{…}]`); with `grants: "network"`, each row's `url` is granted.
+    Rows,
 }
 
 impl FieldDecl {
@@ -565,9 +574,11 @@ pub struct KindDecl {
     /// by the code (`kinds.handle(kind, { place })`).
     #[serde(default)]
     pub place: bool,
-    /// D487 §35 (K19): resources of this kind take letters (a received letter is put under one).
+    /// D487 §35 (K19): resources of this kind take letters (a received letter is put under one). 7-0 §8.4 (D632): `"own"` —
+    /// only letters whose root is of this plugin's kinds (a witness request goes to the register that answers it, never
+    /// into the general inbox, and the inbox does not lose its place).
     #[serde(default)]
-    pub letters: bool,
+    pub letters: LetterPlace,
     /// Stage 6 §8.3 (D574): what `host.letters.file` makes of this kind in a register of this plugin's: `letter` (the
     /// filing itself, the reader's own) or `page` (each thing filed, a read-only copy). At most one of each.
     #[serde(default)]
@@ -583,6 +594,28 @@ pub struct KindDecl {
     /// kernel runs its action `wake`. A permission (`wakes:<kind>`).
     #[serde(default)]
     pub wakes: bool,
+}
+
+/// Which letters a kind takes (`letters`: `false`, `true`, or `"own"`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LetterPlace {
+    #[default]
+    None,
+    /// Any letter (the general inbox).
+    Any,
+    /// Only letters whose root is of this plugin's kinds.
+    Own,
+}
+
+impl<'de> Deserialize<'de> for LetterPlace {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match serde_json::Value::deserialize(d)? {
+            serde_json::Value::Bool(false) => Ok(LetterPlace::None),
+            serde_json::Value::Bool(true) => Ok(LetterPlace::Any),
+            serde_json::Value::String(s) if s == "own" => Ok(LetterPlace::Own),
+            other => Err(serde::de::Error::custom(format!("letters: expected true, false or \"own\", got {other}"))),
+        }
+    }
 }
 
 impl KindDecl {
@@ -1191,7 +1224,7 @@ pub fn parse_package(dir: &Path, bytes: &[u8], check_folder: bool) -> Result<Plu
         // Stage 6 §8.3 (D574): `filed` is `letter` or `page`, each on one kind at most, beside a kind that takes letters.
         if let Some(f) = &k.filed {
             let same = m.contributes.kinds.iter().filter(|o| o.filed.as_deref() == Some(f.as_str())).count();
-            if !matches!(f.as_str(), "letter" | "page") || same > 1 || !m.contributes.kinds.iter().any(|o| o.letters) {
+            if !matches!(f.as_str(), "letter" | "page") || same > 1 || !m.contributes.kinds.iter().any(|o| o.letters == LetterPlace::Any) {
                 return Err(reject(dir, "badFiled", format!("kind {}", k.id)));
             }
         }
@@ -1349,7 +1382,7 @@ pub fn parse_package(dir: &Path, bytes: &[u8], check_folder: bool) -> Result<Plu
             }
             match f.grants.as_deref() {
                 None => {}
-                Some("network") if f.ty == DeclType::Text => {
+                Some("network") if matches!(f.ty, DeclType::Text | DeclType::Rows) => {
                     if !m.requires.network.as_ref().is_some_and(|n| n.from_resources) {
                         return Err(reject(dir, "grantsUndeclared", format!("kind {} field {name}", k.id)));
                     }

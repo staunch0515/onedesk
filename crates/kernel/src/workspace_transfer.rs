@@ -391,6 +391,7 @@ fn valid_body(decl: Option<&KindDecl>, r: &ExportResource) -> bool {
             DeclType::Text | DeclType::Longtext | DeclType::Code | DeclType::Date | DeclType::Datetime | DeclType::Enum => v.is_string(),
             DeclType::Number => v.is_number(),
             DeclType::Boolean => v.is_boolean(),
+            DeclType::Rows => v.is_array(),
             DeclType::Ref => v.get("ref").is_some_and(|x| x.is_string() || x.is_null()),
             DeclType::Secret => v.get("secret").is_some_and(|x| x.is_string() || x.is_null()),
             // One file, or several (stage 6 §8.2).

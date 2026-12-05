@@ -161,6 +161,7 @@
 - `implements.<接口>.kinds`（D487）：可选，更多自己的 kind 短名，这些资源也能把调用带到这个实现者（`interfaces.call(…, { resource })` 按资源的类型找实现者）。不得与 `kind` 重复。
 - `uses`：接口名列表，不得重复；它是一项权限（`uses:<接口>`），允许列出实现者、读取实现者的锚点资源（不含密钥）并调用。
 - 违反：`badImplements`。
+- 已有的接口（阶段 7）：`onedesk.witness/1`——请一个证明人见证一卷。动作 `witness({ hash, root })` → `{ data: { witness } }`（加进卷的证明人，§27 的写法）或 `{ data: { error: { code } } }`（`notSet`：没设登记处；`offline`：没有回答；`refused`：答的不是；`badRoot`）；`check()` → `{ data: { state: "ok" | "changed", size, at, since? } }`：对照它记下的公开日志（`changed` 一旦出现就一直是）。参考实现：登记处的邮戳 `org.onedesk.postmark`，存证簿 `org.onedesk.evidence` 使用它。
 
 ---
 
@@ -209,13 +210,14 @@
 
 | 字段 | 说明 |
 |---|---|
-| `type`（必填） | `text`、`longtext`、`code`、`number`、`boolean`、`date`、`datetime`、`enum`、`secret`、`ref`、`attachment`（D484） |
-| `grants` | 只能是 `"network"`，只用于 `type: "text"`：这个字段里网址的主机会放行给插件。要求 `requires.network.fromResources: true`，否则 `grantsUndeclared`；别的值 `badGrants` |
+| `type`（必填） | `text`、`longtext`、`code`、`number`、`boolean`、`date`、`datetime`、`enum`、`secret`、`ref`、`attachment`（D484）、`rows`（阶段 7，D629：一组对象，页面上是一张可以增删改的表；导入时只查它是数组） |
+| `grants` | 只能是 `"network"`，只用于 `type: "text"` 和 `type: "rows"`（阶段 7，D629：一行一个，取每行的 `url`）：这个字段里网址的主机会放行给插件。要求 `requires.network.fromResources: true`，否则 `grantsUndeclared`；别的值 `badGrants` |
 | `secrets` | 只用于 `text`/`longtext`/`code`，不能与 `grants` 同时用：文字里可以写 `{{secret:名字}}`，保存的文字里出现的名字就是用户允许这个资源使用的密钥。违反 `badSecretsField` |
 | `refs` | 只用于 `text`/`longtext`/`code`，不能与 `grants` 同时用：文字里的 `[[名字]]` 是对其他资源的引用。`type: "ref"` 的字段不能再带 `refs`/`grants`。违反 `badRefsField` |
 | `label` | 字段名（语言键），显示在引用面板等处 |
 | `accept` | 只用于 `type: "attachment"`，必填：`["image"]`（一张图片），或含 `"file"`（阶段 6，D574：任何存得下的文件——图片和文档：PDF、xlsx、docx、zip、JSON、XML、CSV、文本，值是一组附件）。附件字段不能带 `refs`/`secrets`/`grants`。违反 `badAttachmentField` |
 | `withheld` | `true`：保留字段（D487 §21）。资源发布成学生版时不带它，除非这次 `reveal` 了它，或类型的 `seal` 给出了它的写法（那时带指纹和原文，原文导入后只进钥匙串，见 §5.7、§7 `sealed`） |
+| `aiWritable` | 阶段 7（D632）：`false` 时这个字段只有用户自己能改：AI 的修改提案里改它的那一处不成立（像受保护字段一样被拒）。缺省 `true`。用于“替别人见证”这种只该由本人打开的开关 |
 
 - `type: "secret"` 的字段由框架直接写进钥匙串；资源里只存 `{ "secret": "<名字>" }`，插件永远拿不到值，也不能写它。
 - `type: "ref"` 的字段存成 `{ "ref": "<资源编号>" }`（没选时 `{ "ref": null }`），内核据此记成引用：改名、删除目标时会提示，导出导入时跟着换编号。页面表单里绑定它的 `kind: "ref"` 字段拿到和交回的都是编号的文字，由内核换成这个形状（D498）；插件自己 `resources.update` 时要写 `{ "ref": id }`。
@@ -555,7 +557,7 @@ export default {
 | 声明 | 允许 | 权限原子 |
 |---|---|---|
 | `"files": true` | `host.files.*`，且**只在用户为本插件授权的文件夹里**（路径规范化、解析符号链接，`..` 和相似前缀被拒；数据目录内一律拒绝） | `files` |
-| `"network": { "hosts": ["api.example.com"], "fromResources": true, "sessionStorage": "memory" }` | `host.network.request` 和 `transfer.download/upload` 访问这些主机，和/或本插件资源里 `grants: "network"` 字段写的主机。`sessionStorage`（阶段 4.5b）：外部会话的令牌可以存在哪里，`memory`（缺省）或 `keychain`，见 7.2“连外部系统”。主机写法：`host`、`host:port`、`*.domain`、IPv4；只能小写字母数字 `-` `.`（否则 `badHost`）。本机/链路本地地址默认拒绝，除非资源明确写出该主机和端口（D308）。工作区和环境可以用 `network.allow` 再收窄 | `network:<主机>`、`network:@resources` |
+| `"network": { "hosts": ["api.example.com"], "fromResources": true, "registry": true, "sessionStorage": "memory" }` | `host.network.request` 和 `transfer.download/upload` 访问这些主机，和/或本插件资源里 `grants: "network"` 字段写的主机。`registry: true`（阶段 7，D630）：还能访问这台电脑用的登记处（身份用的那个设置或 `ONEDESK_REGISTRY`），`host.network.registry()` → `{ url }`（没写 `denied/notRequested`；没设时 `url` 为 `null`）；只写这一项也算声明了联网，但只放行登记处的主机。`sessionStorage`（阶段 4.5b）：外部会话的令牌可以存在哪里，`memory`（缺省）或 `keychain`，见 7.2“连外部系统”。主机写法：`host`、`host:port`、`*.domain`、IPv4；只能小写字母数字 `-` `.`（否则 `badHost`）。本机/链路本地地址默认拒绝，除非资源明确写出该主机和端口（D308）。工作区和环境可以用 `network.allow` 再收窄 | `network:<主机>`、`network:@resources` |
 | `"secrets": { "names": ["token"], "plaintext": false }` | 可用的密钥**名字**，以 `{{secret:名字}}` 占位符写在网址、请求头、请求体和程序环境变量里，由宿主代入，插件拿不到原值。名字 `[A-Za-z0-9._-]{1,128}`（否则 `badSecretName`）。`plaintext: true` 是另一项更强的权限：可以 `host.secrets.get` 读原值（官方插件不应申请） | `secrets:<名字>`、`secrets.plaintext` |
 | `"programs": [{ "name": "psql", "source": "system", "searchPaths": ["/opt/homebrew/bin"] }]` | `host.process.run` / `transfer.capture` 运行这些程序（按名字）。`name` `[A-Za-z0-9._-]{1,64}` 不重复；`source: "system"` 在固定系统目录（`/usr/bin`、`/bin`、`/usr/sbin`、`/sbin`、`/usr/local/bin`、`/opt/homebrew/bin`）加 `searchPaths`（绝对路径或 `~/…`，≤ 8 个，无 `.`/`..`，最多一个 `*`）里找，不能写 `path`；`source: "plugin"` 必须写 `path`（包内相对路径）。违反 `badPrograms`。`process.allow` 可按工作区/环境收窄 | `programs:<名字>`；每个搜索目录一项 `programs:<名字> in <目录>`（阶段 1） |
 | `"resources": true` | `host.resources.search` 读**所有**资源的基本信息（名字、类型、位置，不含 body）；`host.resources.tree` 读一个资源下面的整棵子树（D487） | `resourcesAll` |
@@ -613,7 +615,7 @@ export default {
 - `mailboxes()` → 这个工作区用上了的信箱：`[{ id, name }]`（阶段 6，D572）。寄的时候给用户选“经由”哪个。
 - `me()` → 这个工作区的身份：`{ name }`，还没领身份时 `null`（阶段 6，D591）。页上“签名人”没填、环境里也没有时，用它当缺省签名人（章和来件本来就是用这个身份签的）。纯计算里也能读。只给名字：不给指纹、设备名、恢复信息或别的身份资料；能读资源（`requires.resources`）的插件就能用，不另要权限。
 - `contacts()` → 通讯录：`[{ id, name, fingerprint, checked, canEncrypt }]`；`canEncrypt`：这里有他的身份卡，能给他寄加密的来件（D571）。
-- 类型的清单字段 `letters: true`：这种资源收信（收下的来件放在它下面）。
+- 类型的清单字段 `letters: true`：这种资源收信（收下的来件放在它下面）。`letters: "own"`（阶段 7，D632）：只收根资源是**本插件的类型**的来件（例如存证簿收同事寄来的见证请求），这种来件只放进它那里，不进收文簿；普通来件和 `letters.file` 的登记照旧只找 `letters: true` 的。
 - 事件：`letter.received` `{ letter, parent }`（给收信那种类型的插件）、`letter.replied` `{ letter, from, response }`（给发件那种类型的插件）、`letter.reply` `{ letter, page, task, data, summary, from }`（给那一页的插件：回件里交回给它的东西）。
 - 接口 `onedesk.letter/1`（`org.onedesk.inbox` 用，各角色实现）：`tasks` → `{ tasks: [{ task, label }] }`、`todo`（输入 `{ task }`）→ `{ state: "todo" | "done", summary }`、`reply`（输入 `{ task }`）→ `{ data, summary }`；阶段 6 起 `tasks` 可以给 `keep`（留存：定稿的单据），可选动作 `keep` → `{ facts: { issuer?, number?, date?, amount?, currency?, reverses? }, text }`（都是文字，`text` 是 Markdown，公开规范 §13.5）。
 - 接口 `onedesk.task-source/1`（D564；阶段 6 D578）：`list` → `{ data: { label, tasks: [{ id, title, system?, at?, due?, target? }] } }`；可选的 `due` 是期限（`YYYY-MM-DD` 或毫秒时间戳），待办树显示期限、过期的标出来，日程按它提醒。收发文（要回的来件、有人没回的发件）、流程（停在“等人确认”的运行，步骤的“几小时内要确认”）实现它。
@@ -623,9 +625,11 @@ export default {
 - `originals({ since?, what?, unproven? })` → `[{ digest, what, ref, at, size, here, volumes }]`：这里留的原件（§26.1），`what` 是要的种类的数组，`unproven: true` 只要还没进任何一卷的，`volumes` 是它在的卷。
 - `volume({ digests, hash?, journal? })` → `{ id, root, count }`：把这些原件装成一卷（排序、去重；`journal: true` 时连同这台设备此刻的账页摘要）。没有身份 `invalid/noIdentity`，空的 `invalid/empty`，不认识的摘要 `notFound/original`，超过 100 000 件 `invalid/tooLarge`。
 - `attest(id)` → 这一卷（同 `status({ volume })`）：由这台电脑签 `sig`（事 `attest`）。
-- `witness(id, w)` → 同上：添一个别处来的证明人；对不上 `invalid/badWitness`，认不出的 `kind` `invalid/unknownWitness`。
-- `export(digest, stem)` → `{ original, proofs }`：把一份原件写成 `<stem>.<扩展名>`、它在每一卷里的单件证明写成 `<stem>.odproof`（多卷时 `-2`、`-3`…）；`stem` 必须在授权文件夹里；还没进任何一卷 `invalid/noProof`。
-- `status(digest)` → `{ volumes, proof }`（`proof` 同签名结果的 `proof`：`{ notAfter, by, layers }` 或 `null`）；`status({ volume })` → `{ id, hash, root, made, by, count, leaves, witnesses: [{ kind, name, at, valid, taken, self }] }`。
+- `witness(id, w)` → 同上：添一个别处来的证明人（阶段 7 第 4 步：`sig`、`postmark`、`rfc3161`，写法见公开规范 §27）；对不上 `invalid/badWitness`，认不出的 `kind` `invalid/unknownWitness`。登记处和时间戳服务第一次加进卷时自动记为“认”（用户去掉过的不会加回）。
+- `attestFor({ hash?, root })` → `{ kind: "sig", seal }`（阶段 7 第 4 步，D632）：这台电脑替别人签一个树根（事 `attest`，签 §26.4 的文字），什么都不记下；`root` 不是 64 位小写十六进制 `invalidParams`。只在用户的动作或插件自己的闹钟里。参考实现只在用户打开“替别人见证”时调用它。
+- `trusted()` → `[{ key, kind, name, source: "self" | "contact" | "added", trusted }]`：认的证明人名单（§27.4）；纯计算、AI 也能读。`trust({ key, kind, name? })`、`distrust({ key, kind })`：认、不再认一个；只在用户的动作里（不在闹钟、事件处理函数、AI 里，`denied/notInRun`）。本人永远认。
+- `export(digest, stem)` → `{ original, proofs, tokens, statements }`：把一份原件写成 `<stem>.<扩展名>`、它在每一卷里的单件证明写成 `<stem>.odproof`（多卷时 `-2`、`-3`…），卷里有时间戳服务的小条时另写 `<stem>.tst` 和它盖的声明 `<stem>.statement.txt`，别的工具（如 `openssl ts -verify`）直接能查；`stem` 必须在授权文件夹里；还没进任何一卷 `invalid/noProof`。
+- `status(digest)` → `{ volumes, proof }`（`proof` 同签名结果的 `proof`：`{ notAfter, by, layers }` 或 `null`）；`status({ volume })` → `{ id, hash, root, made, by, count, leaves, statement, statementSha256, witnesses: [{ kind, name, at, valid, taken, self, key }] }`（`statement` 是证明人签的文字，`statementSha256` 是它的摘要，时间戳服务要的就是这个；`key` 是证明人的钥匙，§27）。
 - `volume`、`attest`、`witness`、`export` 只能在用户的动作（页面事件、命令）或插件自己的闹钟里，不在纯计算、事件处理函数、AI 的运行里（`denied/notInRun`）；AI 只能读 `originals`、`status`。参考内置插件“存证簿” `org.onedesk.evidence`。
 - 签名结果（`stamps[].signedBy` 以外的 `PluginSigning`，如 `original.check`）多一个可选的 `proof`：这份东西有证明记录时它证明到的时间（§26.5），有它时“后来作废”按 §26.6 处理。
 
@@ -650,7 +654,9 @@ export default {
 
 **network**（需 `requires.network`）
 
-`request({ url, method?, headers?, body?, timeoutMs?, stream?, onChunk?, idleTimeoutMs?, maxBytes? })` → `{ status, headers, body, truncated }`。
+`request({ url, method?, headers?, body?, bodyHex?, binary?, timeoutMs?, stream?, onChunk?, idleTimeoutMs?, maxBytes? })` → `{ status, headers, body, truncated }`。
+
+- 二进制（阶段 7，D629）：`bodyHex` 是十六进制写的请求体（不能和 `body` 同时用；写错 `invalid/badBodyHex`）；`binary: true` 时回答多 `bodyHex`（十六进制），`body` 是空串。带 `bodyHex` 的请求不算 AI 能做的只读 GET。
 
 - 方法：`GET`（默认）、`HEAD`、`POST`、`PUT`、`PATCH`、`DELETE`、`OPTIONS`，以及 WebDAV 的 `PROPFIND`、`MKCOL`（阶段 5，D548）；只认 http/https。
 - 不能设置 `host`、`content-length`、`transfer-encoding`、`connection` 请求头（`invalid/forbiddenHeader`）。

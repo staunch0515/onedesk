@@ -878,6 +878,19 @@ async fn migration_0040_adds_empty_proof_tables() {
     assert_rows_kept(&db, &u.want, &[], "0040");
 }
 
+/// 0041 (7-0 §8.4, D631): a 1.1.0 workspace gets an empty list of whom it takes as a witness; one row per key.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0041_adds_an_empty_witness_list() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let db = u.db();
+    assert_eq!(count(&db, "witness_trust"), 0);
+    db.execute("INSERT INTO witness_trust (key, kind, trusted, at) VALUES ('k', 'postmark', 1, 1)", []).unwrap();
+    assert!(db.execute("INSERT INTO witness_trust (key, kind, trusted, at) VALUES ('k', 'rfc3161', 1, 2)", []).is_err(), "one row per key");
+    let name: String = db.query_row("SELECT name FROM witness_trust WHERE key = 'k'", [], |r| r.get(0)).unwrap();
+    assert_eq!(name, "");
+    assert_rows_kept(&db, &u.want, &[], "0041");
+}
+
 /* ------------------------------------------------------------------ every version, with data */
 
 /// From every published version `k`, a database holding what an app of that version could have written (only the

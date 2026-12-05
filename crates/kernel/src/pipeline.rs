@@ -301,6 +301,9 @@ pub enum Command {
     /// 7-0 §7 (D620): a witness added to volume `id` (checked already). Synced (aux `proof`, its witnesses).
     #[cfg(feature = "letters")]
     Witness { id: String, witness: Value },
+    /// 7-0 §8.4 (D631): whom the person takes as a witness (`trusted`), or no longer. Synced (aux `trust`).
+    #[cfg(feature = "letters")]
+    Trust { key: String, kind: String, name: String, trusted: bool },
     /// One network call: one audit row per run and host, the rest counted (D309).
     /// `failed`: counted in `audit_counts.failures` (review #9); `error`: the row is written as failed.
     CountedAudit { run: Option<String>, op: String, object: String, summary: Value, failed: bool, error: Option<onedesk_protocol::ProtocolError> },
@@ -930,6 +933,8 @@ impl Writer {
                 #[cfg(feature = "letters")]
                 Command::Witness { id, witness } => cx.witness(&id, &witness)?,
                 #[cfg(feature = "letters")]
+                Command::Trust { key, kind, name, trusted } => cx.trust(&key, &kind, &name, trusted)?,
+                #[cfg(feature = "letters")]
                 Command::ReceiveLetter(plan) => cx.receive_letter(*plan)?,
                 #[cfg(feature = "letters")]
                 Command::FileLetter(plan) => cx.file_letter(*plan)?,
@@ -1124,6 +1129,8 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::Volume(v) => ("proof.volume".into(), v.id.clone()),
         #[cfg(feature = "letters")]
         Command::Witness { id, .. } => ("proof.witness".into(), id.clone()),
+        #[cfg(feature = "letters")]
+        Command::Trust { key, trusted, .. } => ((if *trusted { "witness.trust" } else { "witness.distrust" }).into(), key.clone()),
         #[cfg(feature = "letters")]
         Command::FileLetter(plan) => ((if plan.refresh { "letter.refresh" } else { "letter.file" }).into(), plan.root.clone()),
         #[cfg(feature = "letters")]
