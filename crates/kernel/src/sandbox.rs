@@ -220,7 +220,7 @@ struct Ctl {
     next_ticket: AtomicU64,
     /// The context host-call answers are delivered through; cleared when the sandbox is dropped
     /// (the runtime holds `Ctl`, so keeping it would be a cycle).
-    actx: Mutex<Option<AsyncContext>>,
+    actx: Mutex<Option<SharedContext>>,
 }
 
 impl Ctl {
@@ -254,6 +254,44 @@ fn watched<F: Future>(f: F) -> Watched<F> {
     Watched { inner: Box::pin(f) }
 }
 
+/// The one `AsyncContext` of a runtime, shared through our own `Arc`; never clone the `AsyncContext` itself.
+///
+/// Why: with rquickjs's `parallel` feature each clone of an `AsyncContext` decides on drop whether it is the
+/// last one by reading `Arc::strong_count(..) == 1`, and only lets go of its count afterwards. Two clones
+/// dropped at the same moment on two threads can both read 2, and then nobody frees the QuickJS context; the
+/// runtime is later freed with that context still in it and QuickJS aborts the process
+/// (`list_empty(&rt->gc_obj_list)` in `JS_FreeRuntime`; seen in `tests/round12.rs` when a call that timed out
+/// in a host call got its runtime thrown away while the abandoned work and the host call's answer each still
+/// held a clone). Our `Arc`'s count is atomic, so exactly one drop of the `AsyncContext` happens.
+/// `scripts/check-arch.mjs` keeps `AsyncContext` out of every other kernel file.
+#[derive(Clone)]
+pub(crate) struct SharedContext(Arc<AsyncContext>);
+
+impl SharedContext {
+    /// A context with the language's built-ins only: no std/os modules, console, timers or fetch.
+    pub(crate) async fn language_only(rt: &AsyncRuntime) -> rquickjs::Result<Self> {
+        let ctx = AsyncContext::custom::<(
+            intrinsic::Date,
+            intrinsic::Eval,
+            intrinsic::RegExpCompiler,
+            intrinsic::RegExp,
+            intrinsic::Json,
+            intrinsic::MapSet,
+            intrinsic::TypedArrays,
+            intrinsic::Promise,
+        )>(rt)
+        .await?;
+        Ok(Self(Arc::new(ctx)))
+    }
+}
+
+impl std::ops::Deref for SharedContext {
+    type Target = AsyncContext;
+    fn deref(&self) -> &AsyncContext {
+        &self.0
+    }
+}
+
 /// Runs `f` in the engine like `AsyncContext::async_with`, on a task of its own that owns the context.
 ///
 /// Why: `async_with`'s future holds the runtime lock only while it is polled. Dropped before it finished, it
@@ -265,7 +303,7 @@ fn watched<F: Future>(f: F) -> Watched<F> {
 ///   give-up, which is seen inside the engine, so the work is dropped while the lock is held;
 /// - the tokio runtime shuts down (a test ends, the worker exits) and drops the unfinished task itself, on
 ///   several threads at once: see [`InEngine`]'s drop.
-pub(crate) fn engine_task<F, R>(actx: &AsyncContext, f: F) -> EngineTask<R>
+pub(crate) fn engine_task<F, R>(actx: &SharedContext, f: F) -> EngineTask<R>
 where
     F: for<'js> AsyncFnOnce(Ctx<'js>) -> R + Send + 'static,
     R: Send + 'static,
@@ -320,7 +358,7 @@ type EngineFuture<'a, R> = Pin<Box<dyn Future<Output = Option<R>> + Send + 'a>>;
 
 /// The engine work of one [`engine_task`]; never dropped unfinished (see there).
 struct InEngine<'a, R> {
-    actx: &'a AsyncContext,
+    actx: &'a SharedContext,
     give_up: Arc<GiveUp>,
     fut: Option<EngineFuture<'a, R>>,
 }
@@ -763,7 +801,7 @@ pub struct Package {
 pub struct Sandbox {
     pub id: String,
     rt: AsyncRuntime,
-    ctx: AsyncContext,
+    ctx: SharedContext,
     ctl: Arc<Ctl>,
     cfg: SandboxConfig,
     drive: tokio::task::JoinHandle<()>,
@@ -841,19 +879,7 @@ impl Sandbox {
         let files = Arc::new(pkg.files);
         rt.set_loader(PackageFiles(files.clone()), PackageFiles(files.clone())).await;
 
-        // Language built-ins only: no std/os modules, console, timers or fetch.
-        let ctx = AsyncContext::custom::<(
-            intrinsic::Date,
-            intrinsic::Eval,
-            intrinsic::RegExpCompiler,
-            intrinsic::RegExp,
-            intrinsic::Json,
-            intrinsic::MapSet,
-            intrinsic::TypedArrays,
-            intrinsic::Promise,
-        )>(&rt)
-        .await
-        .map_err(engine)?;
+        let ctx = SharedContext::language_only(&rt).await.map_err(engine)?;
 
         let drive = tokio::spawn(watched(rt.drive()));
         *ctl.actx.lock().unwrap() = Some(ctx.clone());
@@ -1255,5 +1281,111 @@ export default {
             });
             drop(rt);
         }
+    }
+
+    /// A call times out while it waits on a host call, so the kernel throws the runtime away at once (round12's
+    /// `writeThenHang`: a kind's `drop` that hangs; `call_version` drops the poisoned sandbox). At that moment the
+    /// abandoned engine task and the task answering the refused host call each still hold the context. With
+    /// rquickjs's `parallel` feature, copies of an `AsyncContext` dropped at the same moment can each see the
+    /// other (`Arc::strong_count(..) == 2` read before either lets go) and then none frees the QuickJS
+    /// context; the runtime is freed with the context still in it and QuickJS aborts
+    /// (`list_empty(&rt->gc_obj_list)` in `JS_FreeRuntime`). So a sandbox has exactly one `AsyncContext`.
+    #[test]
+    fn throwing_away_a_runtime_that_timed_out_in_a_host_call() {
+        const HANGS: &str = r#"
+export default {
+  activate(host) {
+    host.pages.handle("p", async (ctx) => { await ctx.host.resources.get("x"); await ctx.host.util.sleep(60000); return 1; });
+  },
+};
+"#;
+        struct HangingHost;
+        impl HostApi for HangingHost {
+            fn call(&self, _info: Arc<CallInfo>, method: String, _args: Value) -> HostFuture {
+                Box::pin(async move {
+                    if method == "util.sleep" {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                    Ok(json!({ "id": "x" }))
+                })
+            }
+        }
+        let rounds: usize = std::env::var("ONEDESK_SANDBOX_STRESS").ok().and_then(|s| s.parse().ok()).unwrap_or(10) * 40;
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut tasks = Vec::new();
+            for _ in 0..8 {
+                tasks.push(tokio::spawn(async move {
+                    for _ in 0..rounds / 8 {
+                        let pkg = Package {
+                            id: "hangs".into(),
+                            main: "main.js".into(),
+                            files: HashMap::from([("main.js".to_string(), HANGS.to_string())]),
+                            declared: Declarations { pages: vec!["p".into()], ..Default::default() },
+                            labels: BTreeMap::new(),
+                        };
+                        let sb = Arc::new(Sandbox::activate(pkg, Arc::new(HangingHost), SandboxConfig::default()).await.expect("activate"));
+                        // Like `call_version`: the call runs on a task of its own, the caller drops the runtime.
+                        let call = {
+                            let sb = sb.clone();
+                            let budget = Duration::from_micros(300 + rnd(3000) as u64);
+                            tokio::spawn(async move { sb.call_with("pages", "p", "", &json!([{}]), CallInfo::default(), None, budget).await })
+                        };
+                        let r = call.await.expect("call");
+                        assert_eq!(r, Err(SandboxError::Timeout));
+                        drop(sb);
+                    }
+                }));
+            }
+            for t in tasks {
+                t.await.expect("round");
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod shared_context_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// The last two shares of a runtime's context dropped at the very same moment on two threads (both spin
+    /// until released): the context must still be freed exactly once. Made with plain `AsyncContext` clones
+    /// this aborts the process almost at once (`list_empty(&rt->gc_obj_list)` in `JS_FreeRuntime`).
+    #[test]
+    fn the_last_two_shares_dropped_together_free_the_context() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<SharedContext>();
+        let ready = Arc::new(AtomicUsize::new(0));
+        let go = Arc::new(AtomicUsize::new(0));
+        let (r2, g2) = (ready.clone(), go.clone());
+        let helper = std::thread::spawn(move || {
+            let mut i = 0;
+            while let Ok(b) = rx.recv() {
+                i += 1;
+                r2.store(i, Ordering::SeqCst);
+                while g2.load(Ordering::SeqCst) != i {
+                    std::hint::spin_loop();
+                }
+                drop(b);
+                r2.store(usize::MAX - i, Ordering::SeqCst);
+            }
+        });
+        for i in 1..=2000 {
+            let r = AsyncRuntime::new().unwrap();
+            let a = rt.block_on(SharedContext::language_only(&r)).unwrap();
+            tx.send(a.clone()).unwrap();
+            while ready.load(Ordering::SeqCst) != i {
+                std::hint::spin_loop();
+            }
+            go.store(i, Ordering::SeqCst);
+            drop(a);
+            while ready.load(Ordering::SeqCst) != usize::MAX - i {
+                std::hint::spin_loop();
+            }
+            drop(r);
+        }
+        drop(tx);
+        helper.join().unwrap();
     }
 }
