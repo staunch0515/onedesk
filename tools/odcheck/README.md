@@ -20,7 +20,7 @@ python3 -I -B tools/odcheck/odcheck.py --samples
 python3 -I -B tools/odcheck/test_odcheck.py
 ```
 
-第一条每个文件给一行结果；第二条拿全部样本对 [expected.json](expected.json)，有一个对不上就以非零退出；第三条是测试（RFC 8032 的测试向量、
+第一条每个文件给一行结果；第二条拿全部样本对 [verify-expected.json](../../crates/formats/tests/data/verify-expected.json)（放在样本旁边，以后 Rust 那边的测试读同一份，D642），有一个对不上就以非零退出；第三条是测试（RFC 8032 的测试向量、
 每个签了名的样本改一个字节都必须“不过”、不认识的格式和算法说 `tooNew`）。`pnpm check` 经 `pnpm check:odcheck`（[check.sh](check.sh)）
 跑后两条；没有 `python3` 时跳过并说一句。
 
@@ -32,11 +32,11 @@ python3 -I -B tools/odcheck/test_odcheck.py
 | `.odplugin` 插件包 | 同样的 zip 检查（允许压缩和数据描述符）；§15.4 的原文；签名块第 1、2 版 |
 | `.odid` 身份卡 | 第 1 版（§12.3）、第 2 版（§12.6：外层签名、每张设备证、作废单、换钥声明连成链） |
 | 单独的单据（`.json`） | §12.5，按 `signed` 的键认是哪一种（如登录请求） |
-| 加密信封（`.odenv`，或装着信封的 `.odletter`） | 只看外面：格式、套件、收件设备。没有收信钥匙打不开，所以里面的来件这里不验（§12.11） |
+| 加密信封（加密的 `.odletter`；`.odenv` 只是样本用的扩展名） | 只看外面：格式、套件、收件设备；`to` 为空说 `notForYou`。没有收信钥匙打不开，所以里面的来件这里不验（§12.11） |
 | `.odproof` 证明记录 | **还没有**：等证据登记那边写出规范 §26 和样本，再补 `check_proof` |
 
 结果只有五种：`valid`（签名有效，给出是谁签的）、`unsigned`（没签名的资源包）、`invalid`（带原因）、`tooNew`（格式或算法太新：请更新，
-**不说签名不对**）、`sealed`（加密信封）。
+**不说签名不对**）、`sealed`（加密信封）、`tooBig`（超过 §9.1 上限表的上限，不算“不对”，D642）。
 
 这个程序不管通讯录，所以 §12.4 的 `known`、§12.7 V6 里“读者自己存着的卡”只用文件里带着的那张卡。
 
@@ -58,8 +58,8 @@ python3 -I -B tools/odcheck/test_odcheck.py
 | 10 | §12.7 V5、V6 | 时间的边界：等于 `since`、等于 `until`、作废时间等于签名时间算不算 | `since` 含、`until` 不含、作废在签名那一刻也算已作废 | 补进规范 |
 | 11 | §12.7 V5 | 修改意见（`proposal`）要成员证的哪一项 | `letters` | 补进规范 |
 | 12 | §15.4 | 原文的排序先说“字典序”、后说“字节顺序” | 字节顺序 | 补进规范 |
-| 13 | §12.7 V2 | 签名块里的设备证要不要也在 `card` 的 `devices` 里？没说 | 不要求（样本里都在） | **留给主会话定**，规范没改 |
-| 14 | §9.1 Z3 | “条目数不超过上限”没给数字 | 用 100 000 | **留给主会话**，规范没改 |
-| 15 | §12.11 | 信封的 `to` 能不能是空的；单独存信封的扩展名（样本用 `.odenv`，规范没提） | `to` 至少一项；认 `.odenv` | **留给主会话**，规范没改 |
-| 16 | §12.2 | 比较指纹时大小写、空格是否原样比 | 原样比 | **留给主会话**，规范没改 |
-| 17 | 样本 | 样本没有写明“每个应该核对成什么”：`expected.json` 只有内容，没有 `signed-plugin.odplugin`、`v1-card.odid`；判定要从 README、`keys.json`、`v2-expected.json` 拼出来 | 拼成了 [expected.json](expected.json) | 建议以后放进样本目录（和 `docs/book-spec/samples/` 一起），核对页也能用 |
+| 13 | §12.7 V2 | 签名块里的设备证要不要也在 `card` 的 `devices` 里？没说 | 不要求（样本里都在） | 主会话定了（D642）：不要求；作废只从卡里来，补进规范 |
+| 14 | §9.1 Z3 | “条目数不超过上限”没给数字 | 用 100 000 | 主会话定了上限表（D642），补进规范；超过说 `tooBig` |
+| 15 | §12.11 | 信封的 `to` 能不能是空的；单独存信封的扩展名（样本用 `.odenv`，规范没提） | `to` 至少一项；认 `.odenv` | 主会话定了（D642）：不得写空的，空的是 `notForYou`；`.odenv` 留给单独存的信封，补进规范 |
+| 16 | §12.2 | 比较指纹时大小写、空格是否原样比 | 原样比 | 主会话定了（D642）：去空白、不分大小写再比，补进规范 |
+| 17 | 样本 | 样本没有写明“每个应该核对成什么”：`expected.json` 只有内容，没有 `signed-plugin.odplugin`、`v1-card.odid`；判定要从 README、`keys.json`、`v2-expected.json` 拼出来 | 拼成了一份判定表 | 主会话定了（D642）：放在样本旁边 `verify-expected.json`，两个实现共用 |

@@ -2,7 +2,7 @@
 # odcheck: checks OneDesk signatures from the public spec alone.
 #
 #   python3 -I tools/odcheck/odcheck.py <file>...        one plain result per file
-#   python3 -I tools/odcheck/odcheck.py --samples        every sample against expected.json; non-zero on a mismatch
+#   python3 -I tools/odcheck/odcheck.py --samples        every sample against verify-expected.json; non-zero on a mismatch
 #
 # Written only from docs/book-spec/book-spec.md and the sample files in crates/formats/tests/data/, without reading any
 # OneDesk source code (stage 7-0 design §10.3, D640). Where the spec was unclear, the spec was fixed, not this program.
@@ -17,6 +17,7 @@
 #   invalid       the signature or the file is wrong (reason: badSignature, badCard, badPackage, blobMismatch, ...)
 #   tooNew        a format or an algorithm this program does not know: "please update", never "invalid"
 #   sealed        an encrypted envelope: only its outside can be checked without a private key
+#   tooBig        over a limit a reader may enforce (spec §9.1 limits table, D642): not "invalid"
 #
 # Proof records (.odproof, spec §26 once published) are not checked yet: see check_proof below.
 
@@ -119,7 +120,7 @@ class Result(Exception):
 
     def __init__(self, status, reason=None, **params):
         super().__init__(status)
-        self.status = status  # valid | unsigned | invalid | tooNew | sealed
+        self.status = status  # valid | unsigned | invalid | tooNew | sealed | tooBig
         self.reason = reason
         self.params = params
         self.notes = []
@@ -142,12 +143,27 @@ def too_new(what, **params):
     return Result("tooNew", None, what=what, **params)
 
 
+def too_big(**params):
+    return Result("tooBig", None, **params)
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Small helpers from spec §1.3, §12.2
 
 
 def sha256_hex(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def fp_eq(a, b):
+    """§12.2 (D642): fingerprints compare without whitespace and without regard to case."""
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    return "".join(a.split()).upper() == "".join(b.split()).upper()
+
+
+def fp_norm(a):
+    return "".join(a.split()).upper() if isinstance(a, str) else a
 
 
 def fingerprint(public):
@@ -291,8 +307,10 @@ def string(s):
 # ---------------------------------------------------------------------------------------------------------------------
 # Zip, spec §9.1 Z1-Z12 (stored entries only for packages and letters; plugins also allow deflate and data descriptors)
 
-MAX_FILE = 512 * 1024 * 1024
-MAX_ENTRIES = 100000  # Z3: the spec gives no number for entries (README gap 14)
+MiB = 1024 * 1024
+# Z3, the limits table of spec §9.1 (D642): (entries, bytes). Over them the answer is tooBig.
+LIMITS = {"package": (50002, 512 * MiB), "plugin": (10000, 200 * MiB), "envelope": (8, 200 * MiB)}
+MAX_RESOURCES = 50000
 
 
 def _skipped(name):
@@ -301,11 +319,12 @@ def _skipped(name):
     return base.startswith("._") or base == ".DS_Store" or name.startswith("__MACOSX/") or name.endswith("/")
 
 
-def read_zip(data, plugin=False):
+def read_zip(data, plugin=False, limits=None):
     """Returns {name: bytes} for the entries that count, in the order of the central directory."""
+    max_entries, max_bytes = limits or LIMITS["plugin" if plugin else "package"]
     n = len(data)
-    if n > MAX_FILE:
-        raise invalid("tooBig")
+    if n > max_bytes:
+        raise too_big(bytes=n, limit=max_bytes)
     # Z1: end of central directory in the last 64 KB + 22 bytes, its comment reaching exactly the end
     eocd = -1
     for i in range(n - 22, max(-1, n - 22 - 65536) - 1, -1):
@@ -318,8 +337,8 @@ def read_zip(data, plugin=False):
     # Z2
     if disk != 0 or cd_disk != 0 or here != total or total == 0xFFFF or cd_size == 0xFFFFFFFF or cd_off == 0xFFFFFFFF:
         raise invalid("unsupported", detail="multi-disk or zip64")
-    if total > MAX_ENTRIES:
-        raise invalid("tooBig")
+    if total > max_entries:
+        raise too_big(entries=total, limit=max_entries)
     # Z4
     if cd_off + cd_size > eocd:
         raise invalid("corrupt", detail="central directory outside the file")
@@ -339,8 +358,8 @@ def read_zip(data, plugin=False):
         if csize == 0xFFFFFFFF or usize == 0xFFFFFFFF or local == 0xFFFFFFFF:
             raise invalid("unsupported", detail="zip64")
         declared += usize
-        if declared > MAX_FILE:
-            raise invalid("tooBig")
+        if declared > max_bytes:
+            raise too_big(bytes=declared, limit=max_bytes)
         # Z5
         if flags & 0x41:
             raise invalid("unsupported", detail="encrypted")
@@ -434,10 +453,10 @@ def device_cert(obj):
     s = receipt(obj, DEVICE, "device certificate")
     need(s, ["root", "rootKey", "device", "name", "signKey", "boxKey", "since", "issued"], "badSignature", "device")
     root = verify(s["rootKey"], obj["signature"], (DEVICE + "\n" + obj["signed"]).encode(), "device certificate")
-    if fingerprint(root) != s["root"]:
+    if not fp_eq(fingerprint(root), s["root"]):
         raise invalid("badSignature", detail="device certificate root is not its rootKey's fingerprint")
     sign = key_bytes(s["signKey"], "device signKey")  # tooNew here when the device's key is a newer algorithm
-    if fingerprint(sign) != s["device"]:
+    if not fp_eq(fingerprint(sign), s["device"]):
         raise invalid("badSignature", detail="device id is not its signKey's fingerprint")
     key_bytes(s["boxKey"], "device boxKey")
     check_name(s["name"], "badSignature", "device")
@@ -448,7 +467,7 @@ def revocation(obj):
     s = receipt(obj, REVOKE, "revocation")
     need(s, ["root", "rootKey", "target", "id", "at", "issued"], "badSignature", "revocation")
     root = verify(s["rootKey"], obj["signature"], (REVOKE + "\n" + obj["signed"]).encode(), "revocation")
-    if fingerprint(root) != s["root"]:
+    if not fp_eq(fingerprint(root), s["root"]):
         raise invalid("badSignature", detail="revocation root is not its rootKey's fingerprint")
     return s
 
@@ -457,10 +476,10 @@ def rotation(obj):
     s = receipt(obj, ROTATE, "key change")
     need(s, ["old", "oldKey", "new", "newKey", "at", "reason"], "badSignature", "key change")
     old = verify(s["oldKey"], obj["signature"], (ROTATE + "\n" + obj["signed"]).encode(), "key change")
-    if fingerprint(old) != s["old"]:
+    if not fp_eq(fingerprint(old), s["old"]):
         raise invalid("badSignature", detail="key change old is not its oldKey's fingerprint")
     new = key_bytes(s["newKey"], "key change newKey")
-    if fingerprint(new) != s["new"]:
+    if not fp_eq(fingerprint(new), s["new"]):
         raise invalid("badSignature", detail="key change new is not its newKey's fingerprint")
     return s
 
@@ -470,9 +489,9 @@ def membership(obj):
     need(s, ["id", "org", "orgKey", "orgName", "member", "memberKey", "memberName", "may", "since", "until", "issued"],
          "badSignature", "membership")
     org = verify(s["orgKey"], obj["signature"], (MEMBER + "\n" + obj["signed"]).encode(), "membership")
-    if fingerprint(org) != s["org"]:
+    if not fp_eq(fingerprint(org), s["org"]):
         raise invalid("badSignature", detail="membership org is not its orgKey's fingerprint")
-    if fingerprint(key_bytes(s["memberKey"], "memberKey")) != s["member"]:
+    if not fp_eq(fingerprint(key_bytes(s["memberKey"], "memberKey")), s["member"]):
         raise invalid("badSignature", detail="membership member is not its memberKey's fingerprint")
     check_name(s["orgName"], "badSignature", "membership org")
     check_name(s["memberName"], "badSignature", "membership member")
@@ -493,7 +512,7 @@ def card_v2(obj, reason="badCard"):
     check_name(s["name"], reason, "card")
     try:
         root = verify(s["rootKey"], obj["signature"], ("onedesk-card/2\n" + obj["signed"]).encode(), "card")
-        if fingerprint(root) != s["fingerprint"]:
+        if not fp_eq(fingerprint(root), s["fingerprint"]):
             raise invalid(reason, detail="card fingerprint is not its rootKey's")
         if not all(isinstance(s[k], list) for k in ("devices", "revoked", "previous")):
             raise invalid(reason, detail="card lists")
@@ -510,20 +529,20 @@ def card_v2(obj, reason="badCard"):
                     skipped.append(r.params.get("name"))
                     continue
                 raise
-            if dev["root"] != s["fingerprint"]:
+            if not fp_eq(dev["root"], s["fingerprint"]):
                 raise invalid(reason, detail="device of another root")
             devices[dev["device"]] = dev
         revoked = []
         for r in s["revoked"]:
             rv = revocation(r)
-            if rv["root"] != s["fingerprint"]:
+            if not fp_eq(rv["root"], s["fingerprint"]):
                 raise invalid(reason, detail="revocation of another root")
             revoked.append(rv)
         olds = []
         rotations = [rotation(p) for p in s["previous"]]
-        olds = {p["old"] for p in rotations}
+        olds = {fp_norm(p["old"]) for p in rotations}
         for p in rotations:
-            if p["new"] != s["fingerprint"] and p["new"] not in olds:
+            if not fp_eq(p["new"], s["fingerprint"]) and fp_norm(p["new"]) not in olds:
                 raise invalid(reason, detail="key change not chained to this card")
     except Result as r:
         if r.status == "invalid" and r.reason == "badSignature":
@@ -536,7 +555,7 @@ def block_v1(sig, message):
     """§9.7.1, §15.4: one key signs directly. Returns the signer."""
     need(sig, ["format", "publicKey", "fingerprint", "signature"], "badSignature", "signature.json")
     key = verify(sig["publicKey"], sig["signature"], message, "signature")
-    if fingerprint(key) != sig["fingerprint"]:
+    if not fp_eq(fingerprint(key), sig["fingerprint"]):
         raise invalid("badSignature", detail="fingerprint is not the publicKey's")
     return {"signer": sig["fingerprint"], "name": None}
 
@@ -553,21 +572,21 @@ def block_v2(sig, inner, action):
     if not isinstance(card, dict) or as_int(card.get("format")) != 2:
         raise invalid("badSignature", detail="card in the block is not format 2")
     cs, _devices, revoked, _skipped = card_v2(card, reason="badSignature")
-    if cs["fingerprint"] != dev["root"]:
+    if not fp_eq(cs["fingerprint"], dev["root"]):
         raise invalid("badSignature", detail="card and device certificate of different roots")
     # V3
     member = None
     if "member" in sig:
         member = membership(sig["member"])
-        if member["org"] != sig["as"] or member["member"] != dev["root"]:
+        if not fp_eq(member["org"], sig["as"]) or not fp_eq(member["member"], dev["root"]):
             raise invalid("notMember")
         if "orgCard" not in sig:
             raise invalid("badSignature", detail="no orgCard")
         os_, _, org_revoked, _ = card_v2(sig["orgCard"], reason="badSignature")
-        if os_["fingerprint"] != sig["as"] or os_["rootKey"] != member["orgKey"]:
+        if not fp_eq(os_["fingerprint"], sig["as"]) or os_["rootKey"] != member["orgKey"]:
             raise invalid("notMember", detail="orgCard is not the org's")
         revoked = revoked + org_revoked
-    elif sig["as"] != dev["root"]:
+    elif not fp_eq(sig["as"], dev["root"]):
         raise invalid("badSignature", detail="as is not the device's root")
     # V4: the text signed (§12.7); the device id is written as it is in the certificate, with its spaces (README gap 1)
     lines = ["onedesk-sig/2", "as " + sig["as"], "at " + str(at), "device " + dev["device"]]
@@ -587,16 +606,17 @@ def block_v2(sig, inner, action):
             raise invalid("memberExpired")
         if not isinstance(member["may"], list) or action not in member["may"]:
             raise invalid("notMember", detail="may does not include " + action)
-    # V6, V7 (only the cards carried in the file: this program keeps no address book)
+    # V6, V7 (D642): revocations come only from cards, checked whole and of the same root; this program keeps no
+    # address book, so only the cards carried in the file. The device need not be listed in the card (V2).
     notes = []
     for rv in revoked:
-        hit = (rv["target"] == "device" and rv["id"] == dev["device"]) or (
+        hit = (rv["target"] == "device" and fp_eq(rv["id"], dev["device"])) or (
             member is not None and rv["target"] == "member" and rv["id"] == member["id"])
         if hit:
             r_at = as_int(rv["at"])
             if r_at is not None and r_at <= at:
                 raise invalid("revokedDevice", device=rv["id"])
-            notes.append("the signing %s was revoked later; the signing time cannot be proven" % rv["target"])
+            notes.append("%s was revoked later; the signing time cannot be proven" % rv["target"])
     out = {"signer": sig["as"], "name": (os_["name"] if member is not None else cs["name"]), "device": dev["device"],
            "notes": notes}
     if member is not None:
@@ -666,7 +686,8 @@ def check_package(data, kind):
     else:
         raise invalid("notZip")
     if "envelope.json" in entries:
-        return check_envelope_entries(entries)
+        # an encrypted letter keeps its .odletter name; its bytes are the envelope (§13.7, D642)
+        return check_envelope_entries(entries, len(data))
     if "package.json" not in entries:
         raise invalid("badPackage", detail="no package.json")
     pkg = parse_json(entries["package.json"], "badPackage")
@@ -735,8 +756,8 @@ def check_resources(pkg):
     res = pkg["resources"]
     if not isinstance(res, list):
         raise invalid("badPackage", detail="resources")
-    if len(res) > 50000:
-        raise invalid("tooBig")
+    if len(res) > MAX_RESOURCES:
+        raise too_big(resources=len(res), limit=MAX_RESOURCES)
     if pkg["variant"] in ("reply", "proposal"):
         return
     if not res:
@@ -819,7 +840,7 @@ def check_card(data):
         if r.status == "invalid":
             raise invalid("badCard", detail=r.params.get("detail"))
         raise
-    if fingerprint(key) != card["fingerprint"]:
+    if not fp_eq(fingerprint(key), card["fingerprint"]):
         raise invalid("badCard", detail="fingerprint is not the publicKey's")
     return Result("valid", None, format=1, signer=card["fingerprint"], name=card["name"])
 
@@ -871,7 +892,10 @@ def check_receipt(obj):
 SUITES = ("x25519-hkdf-sha256-chacha20poly1305",)
 
 
-def check_envelope_entries(entries):
+def check_envelope_entries(entries, size=0):
+    max_entries, max_bytes = LIMITS["envelope"]
+    if len(entries) > max_entries or size > max_bytes:
+        raise too_big(entries=len(entries), bytes=size)
     env = parse_json(entries["envelope.json"], "badPackage")
     if not isinstance(env, dict):
         raise invalid("badPackage", detail="envelope.json")
@@ -882,8 +906,11 @@ def check_envelope_entries(entries):
         raise too_new("envelope", format=fmt, known=1)
     if env.get("suite") not in SUITES:
         raise too_new("alg", name=env.get("suite"))
-    if "data" not in entries or not isinstance(env.get("to"), list) or not env["to"]:
+    if "data" not in entries or not isinstance(env.get("to"), list):
         raise invalid("badPackage", detail="envelope without data or recipients")
+    if not env["to"]:
+        # §12.11 (D642): writers must not; a reader finds no entry for its device, the extreme case of notForYou
+        raise invalid("notForYou", detail="the envelope is addressed to no device")
     for t in env["to"]:
         if not isinstance(t, dict) or not is_hex(t.get("enc"), 64) or not is_hex(t.get("key"), 96):
             raise invalid("badPackage", detail="envelope recipient")
@@ -898,7 +925,7 @@ def check_envelope_entries(entries):
 
 
 def check_envelope(data):
-    return check_envelope_entries(read_zip(data))
+    return check_envelope_entries(read_zip(data, limits=LIMITS["envelope"]), len(data))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -938,7 +965,7 @@ def check_bytes(data, name):
         if data[:2] == b"PK":
             entries = read_zip(data)
             if "envelope.json" in entries:
-                return check_envelope_entries(entries)
+                return check_envelope_entries(entries, len(data))
             return check_package(data, "odpack")
         raise invalid("unknownFile", detail="not a OneDesk file this program checks")
     except Result as r:
@@ -967,8 +994,11 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 SAMPLES = os.path.join(REPO, "crates", "formats", "tests", "data")
 
 
+NOT_SAMPLES = ("README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json")
+
+
 def run_samples(verbose=True):
-    with open(os.path.join(HERE, "expected.json"), "rb") as f:
+    with open(os.path.join(SAMPLES, "verify-expected.json"), "rb") as f:
         expected = json.load(f)
     with open(os.path.join(SAMPLES, "expected.json"), "rb") as f:
         contents = json.load(f)
@@ -976,11 +1006,11 @@ def run_samples(verbose=True):
     names = sorted(n for n in os.listdir(SAMPLES) if not n.startswith("._"))
     for name in names:
         path = os.path.join(SAMPLES, name)
-        if name in ("README.md", "expected.json", "v2-expected.json", "keys.json"):
+        if name in NOT_SAMPLES:
             continue
         want = expected["samples"].get(name)
         if want is None:
-            print("MISMATCH %s: no expected result in tools/odcheck/expected.json" % name)
+            print("MISMATCH %s: no expected result in verify-expected.json" % name)
             bad += 1
             continue
         r = check_file(path)

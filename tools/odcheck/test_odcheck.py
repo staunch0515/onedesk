@@ -2,7 +2,7 @@
 # Tests of odcheck.py, standard library only:  python3 -I -B tools/odcheck/test_odcheck.py
 #
 # 1. Ed25519 against the test vectors of RFC 8032 §7.1.
-# 2. Every sample checks as tools/odcheck/expected.json says.
+# 2. Every sample checks as crates/formats/tests/data/verify-expected.json says.
 # 3. Changing one byte of a signed part of every signed sample makes it fail (status invalid).
 # 4. Formats and algorithms not known say tooNew, never invalid (spec §18.1 R2).
 
@@ -102,10 +102,9 @@ class Samples(unittest.TestCase):
         self.assertEqual(od.run_samples(verbose=False), 0)
 
     def test_expected_covers_every_sample(self):
-        with open(os.path.join(HERE, "expected.json"), "rb") as f:
+        with open(os.path.join(SAMPLES, "verify-expected.json"), "rb") as f:
             want = set(json.load(f)["samples"])
-        have = {n for n in os.listdir(SAMPLES) if not n.startswith("._")} - {
-            "README.md", "expected.json", "v2-expected.json", "keys.json"}
+        have = {n for n in os.listdir(SAMPLES) if not n.startswith("._")} - set(od.NOT_SAMPLES)
         self.assertEqual(want, have)
 
 
@@ -212,6 +211,31 @@ class TooNew(unittest.TestCase):
 
     def test_proof_records_wait_for_section_26(self):
         self.assertEqual(od.check_bytes(b"{}", "x.odproof").status, "tooNew")
+
+
+class Decisions642(unittest.TestCase):
+    def test_fingerprints_compare_without_spaces_or_case(self):
+        self.assertTrue(od.fp_eq("38CD CCC6 92DE 4055 3D82 EC04 13A2 A8EE", "38cdccc692de40553d82ec0413a2a8ee"))
+        self.assertFalse(od.fp_eq("38CD CCC6 92DE 4055 3D82 EC04 13A2 A8EE", "38CD CCC6 92DE 4055 3D82 EC04 13A2 A8EF"))
+
+    def test_card_with_a_lower_case_fingerprint_still_checks(self):
+        card = json.loads(read("v1-card.odid"))
+        card["fingerprint"] = card["fingerprint"].lower().replace(" ", "")
+        self.assertEqual(od.check_bytes(json.dumps(card).encode(), "x.odid").status, "valid")
+
+    def test_envelope_to_nobody_is_not_for_you(self):
+        entries = entries_of("v2-envelope.odenv")
+        env = json.loads(entries["envelope.json"])
+        env["to"] = []
+        r = od.check_bytes(zip_of(dict(entries, **{"envelope.json": json.dumps(env).encode()})), "x.odletter")
+        self.assertEqual((r.status, r.reason), ("invalid", "notForYou"))
+
+    def test_too_many_entries_is_too_big_not_invalid(self):
+        entries = entries_of("v2-envelope.odenv")
+        many = dict(entries, **{"pad/%d" % i: b"" for i in range(8)})
+        self.assertEqual(od.check_bytes(zip_of(many), "x.odenv").status, "tooBig")
+        plugin = dict(entries_of("signed-plugin.odplugin"), **{"pad/%d" % i: b"" for i in range(10001)})
+        self.assertEqual(od.check_bytes(zip_of(plugin), "x.odplugin").status, "tooBig")
 
 
 class Canonical(unittest.TestCase):
