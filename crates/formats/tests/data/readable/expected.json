@@ -1,0 +1,7 @@
+{
+  "code": "KST7-72Z6-2Y9D",
+  "good.pdf": { "result": "ok", "subject": "Issue note CK-003", "amount": "1280.00" },
+  "pages-changed.pdf": { "result": "ok", "subject": "Issue note CK-003", "amount": "1280.00", "note": "the page people read says 0128.00; what is signed says 1280.00" },
+  "compact.pdf": { "result": "ok", "subject": "Issue note CK-003", "amount": "1280.00" },
+  "no-letter.pdf": { "result": "noLetter" }
+}
