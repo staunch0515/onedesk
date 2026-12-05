@@ -132,7 +132,7 @@ describe("the register's alarm", () => {
     expect(page.name).toBe("2026-12-05 (4)");
     expect(w.res.get("rg").body.last).toEqual({ "all/day": nine });
     expect(w.wake.at).toBe(at(2026, 12, 6, 9));
-    expect(out.output.text).toBe("Made 1 volume(s) of 4 item(s).");
+    expect(out.output.text).toBe("Made 1 volume of 4 items.");
     expect(w.notes[0].system).toBe(true);
     // Again the same day: not due, nothing made.
     const again = await actions.wake(w.ctx("rg"), { at: nine, now: nine + 60_000, missed: false });
@@ -162,6 +162,18 @@ describe("the register's alarm", () => {
     expect(checkView(page.view)).toEqual([]);
     expect(page.view[0].tone).toBe("muted");
     expect(page.actions).toEqual(["attest"]);
+  });
+});
+
+describe("counting and fingerprints", () => {
+  it("one and more; a fingerprint in groups of eight", async () => {
+    // @ts-ignore plain JS module
+    const { counted, grouped } = await import("./main.js");
+    const ctx = { t, locale: "en-US" };
+    expect(counted(ctx, "n.items", 1)).toBe("1 item");
+    expect(counted(ctx, "n.items", 0)).toBe("0 items");
+    expect(counted({ t, locale: "zh-CN" }, "n.volumes", 2)).toBe("2 卷");
+    expect(grouped("0123456789abcdef01")).toBe("01234567 89abcdef 01");
   });
 });
 
@@ -198,7 +210,7 @@ describe("the pages", () => {
     const vol = [...w.res.values()].find((r) => r.kind === k("volume"));
     const page = await pages.volume.render(w.ctx(vol.id));
     expect(checkView(page.view)).toEqual([]);
-    expect(page.view[0].text).toBe("4 item(s), each proven to have been there no later than 2026-12-05 09:01.");
+    expect(page.view[0].text).toBe("4 items, each proven to exist no later than 2026-12-05 09:01.");
     expect(page.actions).toEqual([]);
     const leaves = page.view.find((n: any) => n.id === "leaves");
     expect(leaves.rows.map((r: string[]) => r[0])).toEqual(["Letter received", "Stamp", "Book printed", "Account page"]);

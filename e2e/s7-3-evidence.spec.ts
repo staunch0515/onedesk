@@ -96,14 +96,14 @@ test("make a volume now: the letter goes in, this computer signs it, its page sa
   await openKernel(page, a);
   await open(page, "Evidence");
   await page.locator(".od-titlebar__actions").getByRole("button", { name: "Make a volume now", exact: true }).click();
-  await expect(page.getByText(/Made 1 volume\(s\) of \d+ item\(s\)\./).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/Made 1 volume of \d+ items\./).first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("Not in any volume yet: 0.")).toBeVisible({ timeout: 15_000 });
   const row = page.getByRole("row").filter({ hasText: "…" }).first();
   await expect(row).toBeVisible();
   await shot(page, "2-volumes");
 
   await row.dblclick();
-  await expect(page.getByText(/item\(s\), each proven to have been there no later than \d{4}-\d\d-\d\d \d\d:\d\d\./)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/items, each proven to exist no later than \d{4}-\d\d-\d\d \d\d:\d\d\./)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("row", { name: /Letter sent/ })).toBeVisible();
   await expect(page.getByRole("row", { name: /Account page/ }).first()).toBeVisible();
   await expect(page.getByText(/\(this person\)/)).toBeVisible();
@@ -127,9 +127,9 @@ test("the letter's original, checked again: it has a proof", async ({ page }) =>
   await open(page, "Homework 2");
   // The letter as sent and the stamp put on it when sending: both in the volume, both proven.
   await info(page).getByRole("button", { name: "Check" }).first().click();
-  await expect(info(page).getByText(/Has a proof: there no later than .* \(signed by .+\)/)).toHaveCount(1, { timeout: 15_000 });
+  await expect(info(page).getByText(/Proven to exist no later than .* \(witness: .+\)/)).toHaveCount(1, { timeout: 15_000 });
   await info(page).getByRole("button", { name: "Check" }).first().click();
-  await expect(info(page).getByText(/Has a proof: there no later than .* \(signed by .+\)/)).toHaveCount(2, { timeout: 15_000 });
+  await expect(info(page).getByText(/Proven to exist no later than .* \(witness: .+\)/)).toHaveCount(2, { timeout: 15_000 });
   await info(page).getByText(/Letter as sent/).scrollIntoViewIfNeeded();
   await shot(page, "4-original-proven");
 });

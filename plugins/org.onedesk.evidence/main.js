@@ -33,6 +33,15 @@ export function say(ctx, key, vars) {
   return text;
 }
 
+/** “1 item”, “3 items”: the text of `key.one` or `key.other` by `count` (one = exactly 1, as in English; languages
+ * without plural forms give the same text for both). */
+export function counted(ctx, key, count) {
+  return say(ctx, `${key}.${count === 1 ? "one" : "other"}`, { count });
+}
+
+/** A fingerprint in groups of eight, so that a narrow page wraps it between groups, never inside one. */
+export const grouped = (hex) => str(hex).replace(/(.{8})(?=.)/g, "$1 ");
+
 /** The local day of a time, `YYYY-MM-DD`. */
 export function dayOf(ms) {
   const d = new Date(ms);
@@ -121,7 +130,7 @@ export async function roll(ctx, reg, { force, now }) {
 }
 
 const madeText = (ctx, made) =>
-  made.length === 0 ? say(ctx, "roll.nothing") : say(ctx, "roll.made", { volumes: made.length, count: made.reduce((n, m) => n + m.count, 0) });
+  made.length === 0 ? say(ctx, "roll.nothing") : say(ctx, "roll.made", { volumes: counted(ctx, "n.volumes", made.length), items: counted(ctx, "n.items", made.reduce((n, m) => n + m.count, 0)) });
 
 /* ------------------------------------------------------------------ the book's page: rules and volumes */
 
@@ -253,10 +262,10 @@ export async function renderVolume(ctx) {
   const view = [];
   const taken = (info.witnesses || []).filter((w) => w.taken && typeof w.at === "number");
   const head = taken.length
-    ? say(ctx, "volume.proven", { count: info.count, when: whenOf(Math.min(...taken.map((w) => w.at))) })
-    : say(ctx, "volume.waiting", { count: info.count });
+    ? say(ctx, "volume.proven", { items: counted(ctx, "n.items", info.count), when: whenOf(Math.min(...taken.map((w) => w.at))) })
+    : say(ctx, "volume.waiting", { items: counted(ctx, "n.items", info.count) });
   view.push({ type: "text", id: "head", text: head, tone: taken.length ? "default" : "muted" });
-  view.push({ type: "text", id: "root", text: say(ctx, "volume.root", { root: `${info.hash} ${info.root}` }), tone: "muted" });
+  view.push({ type: "text", id: "root", text: say(ctx, "volume.root", { root: `${info.hash} ${grouped(info.root)}` }), tone: "muted" });
   view.push({ type: "text", id: "witnessesTitle", text: `**${say(ctx, "volume.witnesses")}**`, format: "markdown" });
   if (!(info.witnesses || []).length) view.push({ type: "text", id: "witnessesEmpty", text: say(ctx, "volume.unsigned"), tone: "muted" });
   else

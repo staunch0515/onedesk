@@ -38,11 +38,11 @@
   "volume.unsigned": "还没签名",
   "volume.name": "{day}（{count} 件）",
   "roll.nothing": "没有新的要装。",
-  "roll.made": "装了 {volumes} 卷，共 {count} 件。",
+  "roll.made": "装了 {volumes}，共 {items}。",
   "volume.none": "这一页没有对应的卷。",
   "volume.gone": "这台电脑上没有这一卷。",
-  "volume.proven": "{count} 件，每件都证明不晚于 {when} 就在。",
-  "volume.waiting": "{count} 件，还没签名：有签名之前它什么也证明不了。",
+  "volume.proven": "{items}，每件都证明不晚于 {when} 已经存在。",
+  "volume.waiting": "{items}，还没签名：有签名之前它什么也证明不了。",
   "volume.root": "这一卷的指纹：{root}",
   "volume.witnesses": "签名",
   "col.who": "谁",
@@ -70,5 +70,9 @@
   "volume.more": "还有 {count} 件。",
   "volume.signed": "这台电脑已签名。",
   "export.pickFolder": "请先给这本书选一个文件夹，再导出一次。",
-  "export.done": "已写出：{path}"
+  "export.done": "已写出：{path}",
+  "n.items.one": "{count} 件",
+  "n.items.other": "{count} 件",
+  "n.volumes.one": "{count} 卷",
+  "n.volumes.other": "{count} 卷"
 }

@@ -38,11 +38,11 @@
   "volume.unsigned": "Not signed yet",
   "volume.name": "{day} ({count})",
   "roll.nothing": "Nothing new to put in a volume.",
-  "roll.made": "Made {volumes} volume(s) of {count} item(s).",
+  "roll.made": "Made {volumes} of {items}.",
   "volume.none": "This volume page holds no volume.",
   "volume.gone": "This volume is not on this computer.",
-  "volume.proven": "{count} item(s), each proven to have been there no later than {when}.",
-  "volume.waiting": "{count} item(s), not signed yet: until a signature is taken this proves nothing.",
+  "volume.proven": "{items}, each proven to exist no later than {when}.",
+  "volume.waiting": "{items}, not signed yet: until a signature is taken this proves nothing.",
   "volume.root": "Fingerprint of the volume: {root}",
   "volume.witnesses": "Signatures",
   "col.who": "Who",
@@ -70,5 +70,9 @@
   "volume.more": "And {count} more.",
   "volume.signed": "Signed by this computer.",
   "export.pickFolder": "Choose a folder for this book first, then export again.",
-  "export.done": "Written: {path}"
+  "export.done": "Written: {path}",
+  "n.items.one": "{count} item",
+  "n.items.other": "{count} items",
+  "n.volumes.one": "{count} volume",
+  "n.volumes.other": "{count} volumes"
 }

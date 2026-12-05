@@ -38,11 +38,11 @@
   "volume.unsigned": "未署名",
   "volume.name": "{day}（{count} 件）",
   "roll.nothing": "巻に入れる新しいものはありません。",
-  "roll.made": "{volumes} 巻、計 {count} 件を作りました。",
+  "roll.made": "{volumes}、計 {items}を作りました。",
   "volume.none": "このページには巻がありません。",
   "volume.gone": "この巻はこのコンピューターにありません。",
-  "volume.proven": "{count} 件、どれも {when} までには存在したことが証明されています。",
-  "volume.waiting": "{count} 件、未署名：署名があるまで何も証明しません。",
+  "volume.proven": "{items}、どれも {when} までには存在したことが証明されています。",
+  "volume.waiting": "{items}、未署名：署名があるまで何も証明しません。",
   "volume.root": "この巻の指紋：{root}",
   "volume.witnesses": "署名",
   "col.who": "誰",
@@ -70,5 +70,9 @@
   "volume.more": "ほか {count} 件。",
   "volume.signed": "このコンピューターで署名しました。",
   "export.pickFolder": "先にこの本のフォルダーを選んでから、もう一度書き出してください。",
-  "export.done": "書き出しました：{path}"
+  "export.done": "書き出しました：{path}",
+  "n.items.one": "{count} 件",
+  "n.items.other": "{count} 件",
+  "n.volumes.one": "{count} 巻",
+  "n.volumes.other": "{count} 巻"
 }

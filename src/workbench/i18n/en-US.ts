@@ -1433,7 +1433,7 @@ export const enUS = {
   "original.stamp": "Stamp as signed",
   "original.package-out": "Book as printed",
   "original.package-in": "Book as received",
-  "original.proven": "Has a proof: there no later than {when} (signed by {by})",
+  "original.proven": "Proven to exist no later than {when} (witness: {by})",
   "original.sep": ", ",
   "stamp.valid": "Signature valid",
   "stamp.invalid": "Signature invalid",
