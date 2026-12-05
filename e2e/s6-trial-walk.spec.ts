@@ -445,3 +445,44 @@ test("第六步：读者给作者寄修改意见，被采纳", async ({ page }) 
   await expect(page.getByText(/企鹅和鸵鸟不会/).first()).toBeVisible({ timeout: 15_000 });
   await shot(page, "new-edition");
 });
+
+test("第七步：给没装 OneDesk 的人开一张单据（可读件），再核对它", async ({ page }) => {
+  // 张老师: a 发件 with nobody in 收件人, the issue note of step 4 attached.
+  await openZh(page, a);
+  const field = (label: string) => page.getByLabel(label, { exact: true });
+  await create(page, "我的发文簿", "发件", "出库单给买家", async () => {
+    await field("事由").fill("出库单 出库给李明");
+    await page.getByRole("button", { name: "加一行" }).nth(1).click();
+    await page.getByRole("combobox", { name: "页" }).last().click();
+    await page.getByRole("option", { name: /^出库给李明/ }).first().click();
+  });
+  await expect(page.getByRole("combobox", { name: "页" }).last()).toContainText("出库给李明", { timeout: 15_000 });
+  await shot(page, "readable-letter");
+  // The first time the system asks for a folder (as 发布新版 does); here that answer is given ahead.
+  const pdfs = path.join(base, "可读件");
+  mkdirSync(pdfs, { recursive: true });
+  await rpc(page, a, "plugin.grantFolder", { plugin: I, path: pdfs });
+  await press(page, "发给没装 OneDesk 的人…");
+  await expect(page.getByText(/它不加密/).first()).toBeVisible();
+  await page.waitForTimeout(300); // the dialog's fade-in, for the picture
+  await shot(page, "readable-confirm");
+  await page.getByRole("button", { name: "确定", exact: true }).click();
+  // In a browser (the web version) there is no PDF maker: it says to use the desktop version; nothing is sent.
+  await expect(page.getByText("可读件在桌面版里做（网页版做不了 PDF）。").first()).toBeVisible({ timeout: 30_000 });
+
+  // The workspace page: the check page address, empty by default (nothing printed on the PDF).
+  await workspaceSettings(page);
+  const address = page.getByRole("textbox", { name: "核对页地址" });
+  await address.scrollIntoViewIfNeeded();
+  await expect(address).toHaveValue("");
+  await shot(page, "readable-setting");
+
+  // 李明 (or anyone with OneDesk): ⌘⇧P → 核对一份单据… → put the PDF in. A sample readable letter stands in for the
+  // one the desktop version makes.
+  await openZh(page, b);
+  await palette(page, "核对一份单据");
+  const frame = page.frameLocator("iframe.od-page-frame");
+  await frame.locator("#od-file").setInputFiles(path.join(process.cwd(), "crates/formats/tests/data/readable/good.pdf"));
+  await expect(frame.getByText("KST7-72Z6-2Y9D").first()).toBeVisible({ timeout: 15_000 });
+  await shot(page, "readable-check");
+});

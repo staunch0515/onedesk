@@ -4,6 +4,13 @@
 #   python3 -I tools/odcheck/odcheck.py <file>...        one plain result per file
 #   python3 -I tools/odcheck/odcheck.py --samples        every sample against verify-expected.json; non-zero on a mismatch
 #
+# Options that go with the files (spec §26, §12.7 V6, V7):
+#   --original <file>   an original for the .odproof files given: it must be one of the proof's leaves (§26.5)
+#   --proof <file>      a proof record for the signed files given: lifts the V7 "revoked later" note (§26.6)
+#   --card <file>       a card the reader keeps (.odid): its revocations count in V6, V7 (D642)
+#   --trust <fp>        accept only these witnesses (root fingerprints); without it every witness that checks is
+#                       accepted and named in the result, so the reader decides (§26.5 step 4)
+#
 # Written only from docs/book-spec/book-spec.md and the sample files in crates/formats/tests/data/, without reading any
 # OneDesk source code (stage 7-0 design §10.3, D640). Where the spec was unclear, the spec was fixed, not this program.
 #
@@ -17,10 +24,12 @@
 #   invalid       the signature or the file is wrong (reason: badSignature, badCard, badPackage, blobMismatch, ...)
 #   tooNew        a format or an algorithm this program does not know: "please update", never "invalid"
 #   sealed        an encrypted envelope: only its outside can be checked without a private key
-#   tooBig        over a limit a reader may enforce (spec §9.1 limits table, D642): not "invalid"
+#   tooBig        over a limit a reader may enforce (spec §9.1 limits table, §26.3, D642): not "invalid"
 #
-# Proof records (.odproof, spec §26 once published) are not checked yet: see check_proof below.
+# Proof records (.odproof, spec §26): the fingerprint tree (RFC 6962), `earlier` layers and `sig` witnesses; witnesses of
+# kinds not known (`postmark`, `rfc3161`, ...) are listed as "this version cannot check it", not counted (§26.4).
 
+import datetime
 import hashlib
 import json
 import os
@@ -145,6 +154,11 @@ def too_new(what, **params):
 
 def too_big(**params):
     return Result("tooBig", None, **params)
+
+
+# What the reader brings besides the file (command line options): cards it keeps, proofs, originals, trusted witnesses.
+# `proven` is set per file being checked: the proof time (§26.5) of that file, used by the V7 exception (§26.6).
+CONTEXT = {"cards": [], "proofs": [], "originals": [], "trust": None, "proven": None}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -574,6 +588,7 @@ def block_v2(sig, inner, action):
     cs, _devices, revoked, _skipped = card_v2(card, reason="badSignature")
     if not fp_eq(cs["fingerprint"], dev["root"]):
         raise invalid("badSignature", detail="card and device certificate of different roots")
+    revoked = revoked + reader_revocations(dev["root"])
     # V3
     member = None
     if "member" in sig:
@@ -585,7 +600,7 @@ def block_v2(sig, inner, action):
         os_, _, org_revoked, _ = card_v2(sig["orgCard"], reason="badSignature")
         if not fp_eq(os_["fingerprint"], sig["as"]) or os_["rootKey"] != member["orgKey"]:
             raise invalid("notMember", detail="orgCard is not the org's")
-        revoked = revoked + org_revoked
+        revoked = revoked + org_revoked + reader_revocations(sig["as"])
     elif not fp_eq(sig["as"], dev["root"]):
         raise invalid("badSignature", detail="as is not the device's root")
     # V4: the text signed (§12.7); the device id is written as it is in the certificate, with its spaces (README gap 1)
@@ -608,24 +623,49 @@ def block_v2(sig, inner, action):
             raise invalid("notMember", detail="may does not include " + action)
     # V6, V7 (D642): revocations come only from cards, checked whole and of the same root; this program keeps no
     # address book, so only the cards carried in the file. The device need not be listed in the card (V2).
-    notes = []
+    notes, later = [], {}
     for rv in revoked:
         hit = (rv["target"] == "device" and fp_eq(rv["id"], dev["device"])) or (
             member is not None and rv["target"] == "member" and rv["id"] == member["id"])
         if hit:
             r_at = as_int(rv["at"])
-            if r_at is not None and r_at <= at:
+            if r_at is None or r_at <= at:
                 raise invalid("revokedDevice", device=rv["id"])
-            notes.append("%s was revoked later; the signing time cannot be proven" % rv["target"])
+            later.setdefault(rv["target"], []).append(r_at)
+    revoked_later = None
+    for target in sorted(later):
+        # §26.6: a proof time earlier than every revocation of the device lifts the note. A member's revocation is
+        # treated the same way (D643: V7 covers members since D642).
+        proven = CONTEXT["proven"]
+        if proven is not None and proven < min(later[target]):
+            notes.append("%s was revoked later, but a proof shows the signed thing existed no later than %s, before "
+                         "the revocation (§26.6)" % (target, when(proven)))
+            revoked_later = bool(revoked_later)
+        else:
+            notes.append("%s was revoked later; the signing time cannot be proven" % target)
+            revoked_later = True
     out = {"signer": sig["as"], "name": (os_["name"] if member is not None else cs["name"]), "device": dev["device"],
-           "notes": notes}
+           "notes": notes, "revokedLater": revoked_later, "at": at}
     if member is not None:
         out["member"] = member["memberName"]
     return out
 
 
+def reader_revocations(root):
+    """V6 (D642): revocations from the cards the reader keeps (--card), checked whole, of the same root only."""
+    out = []
+    for cs, revoked in CONTEXT["cards"]:
+        if fp_eq(cs["fingerprint"], root):
+            out.extend(revoked)
+    return out
+
+
 def signature_block(sig_bytes_, inner, action):
     sig = parse_json(sig_bytes_, "badSignature")
+    return seal_block(sig, inner, action)
+
+
+def seal_block(sig, inner, action):
     if not isinstance(sig, dict):
         raise invalid("badSignature")
     fmt = as_int(sig.get("format"))
@@ -747,6 +787,7 @@ def check_package(data, kind):
     who = signature_block(entries["signature.json"], "\n".join(lines),
                           "letters" if is_letter else "publish")
     r = Result("valid", None, format=2, signer=who["signer"], signerName=who.get("name"), **info)
+    r.params["revokedLater"] = who.get("revokedLater")
     r.notes.extend(who.get("notes", []))
     return r
 
@@ -797,6 +838,7 @@ def check_plugin(data):
         lines.append("%s %s" % (name, sha256_hex(entries[name])))
     who = signature_block(entries["signature.json"], "\n".join(lines), "publish")
     r = Result("valid", None, signer=who["signer"], signerName=who.get("name"), **info)
+    r.params["revokedLater"] = who.get("revokedLater")
     r.notes.extend(who.get("notes", []))
     return r
 
@@ -929,14 +971,216 @@ def check_envelope(data):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Proof records (.odproof): spec §26, not yet published.
+# Proof records (.odproof): spec §26. A tree of digests (§26.2, RFC 6962), witnesses signing its root (§26.4), checked
+# layer by layer from the outside in (§26.5). Gaps found while writing this: README, D643.
+
+PROOF_MAX = 64 * MiB  # §26.3 "64 MB", read as MiB like the §9.1 table (D643)
+PROOF_NESTING = 16  # §26.3: `earlier` nested at most 16 deep
+PATH_MAX = 64  # §26.3: `path` at most 64 steps
+PROOF_TEXT = "onedesk-proof/1"
+
+
+def when(ms):
+    return datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def is_digest(s):
+    """§26.1, §26.3: 64 lower-case hex digits."""
+    return isinstance(s, str) and len(s) == 64 and all(c in "0123456789abcdef" for c in s)
+
+
+def leaf_hash(digest):
+    return hashlib.sha256(b"\x00" + bytes.fromhex(digest)).digest()
+
+
+def node_hash(left, right):
+    return hashlib.sha256(b"\x01" + left + right).digest()
+
+
+def tree_root(hashes):
+    """§26.2, RFC 6962 §2.1: split at the largest power of two smaller than n."""
+    if len(hashes) == 1:
+        return hashes[0]
+    k = 1
+    while k * 2 < len(hashes):
+        k *= 2
+    return node_hash(tree_root(hashes[:k]), tree_root(hashes[k:]))
+
+
+def proof_witness(i, w, root):
+    """§26.4, §26.5 step 3. Returns (fingerprint, time) for a witness that checks, or None with a note.
+
+    Witnesses are added one by one after the root is fixed, so a witness that does not check is only that witness's
+    problem (D643): it is named, its time does not count, the record and the other witnesses stand. A witness whose
+    device was revoked after the time it gave counts, with a note; revoked at or before it, it does not (V6, V7)."""
+    if not isinstance(w, dict) or not isinstance(w.get("kind"), str):
+        return None, "witness %d has no kind: not counted" % i
+    if w["kind"] != "sig":
+        return None, "witness %d is of kind %s: this version cannot check it (§26.4)" % (i, w["kind"])
+    seal = w.get("seal")
+    name = seal.get("as") if isinstance(seal, dict) and isinstance(seal.get("as"), str) else "?"
+    bad = "witness %d (%s): this witness's signature is not valid (%%s); not counted" % (i, name)
+    if not isinstance(seal, dict):
+        return None, bad % "no seal"
+    fmt = as_int(seal.get("format"))
+    if fmt is not None and fmt > 2:
+        return None, "witness %d (%s): signature block format %d, this version cannot check it" % (i, name, fmt)
+    if fmt != 2:
+        return None, bad % "the seal must be a format 2 signature block"
+    saved, CONTEXT["proven"] = CONTEXT["proven"], None  # the file's own proof does not lift a witness's V7 note
+    try:
+        who = seal_block(seal, "%s\nroot sha256 %s" % (PROOF_TEXT, root), "attest")
+    except Result as r:
+        if r.status == "tooNew":
+            return None, "witness %d (%s): %s, this version cannot check it" % (i, name, r.line())
+        return None, bad % r.line()
+    except (TypeError, ValueError, AttributeError, KeyError, RecursionError) as e:
+        # anything wrong inside one entry is only that witness's problem (D643)
+        return None, bad % ("malformed: %s" % e)
+    finally:
+        CONTEXT["proven"] = saved
+    note = None
+    if who.get("revokedLater"):
+        note = "witness %d (%s): this witness's device was revoked later" % (i, who["signer"])
+    return (who["signer"], who["at"]), note
+
+
+def proof_layers(data, depth=0):
+    """Reads one record and the ones inside it. Returns the layers, outermost first: dicts with root, leaves (the
+    digests), what, time (earliest accepted witness or None), by (that witness), notes."""
+    obj = parse_json(data, "badProof")
+    if not isinstance(obj, dict):
+        raise invalid("badProof")
+    fmt = as_int(obj.get("format"))
+    if fmt is not None and fmt > 1:
+        raise too_new("proof", format=fmt, known=1)
+    if fmt != 1:
+        raise invalid("badProof", detail="format")
+    if obj.get("hash") != "sha256":
+        if isinstance(obj.get("hash"), str):
+            raise too_new("alg", name=obj["hash"])
+        raise invalid("badProof", detail="hash")
+    need(obj, ["made", "by", "leaves", "root", "witnesses"], "badProof", "proof record")
+    if as_int(obj["made"]) is None or not isinstance(obj["by"], str):
+        raise invalid("badProof", detail="made/by")
+    leaves = obj["leaves"]
+    if not isinstance(leaves, list) or not leaves:
+        raise invalid("badProof", detail="leaves")
+    for leaf in leaves:
+        # `ref` may be left out like null (the journal leaf of the samples has none, D643)
+        if (not isinstance(leaf, dict) or not is_digest(leaf.get("digest")) or not isinstance(leaf.get("what"), str)
+                or not isinstance(leaf.get("ref"), (str, type(None)))):
+            raise invalid("badProof", detail="a leaf is not {digest, what, ref}")
+    digests = [leaf["digest"] for leaf in leaves]
+    root = obj["root"]
+    if not is_digest(root):
+        raise invalid("badProof", detail="root")
+    # §26.5 step 1
+    if "path" in obj:
+        path = obj["path"]
+        if len(leaves) != 1 or not isinstance(path, list):
+            raise invalid("badProof", detail="a single-item proof has one leaf and a path")
+        if len(path) > PATH_MAX:
+            raise too_big(path=len(path), limit=PATH_MAX)
+        h = leaf_hash(digests[0])
+        for step in path:
+            if (not isinstance(step, list) or len(step) != 2 or step[0] not in ("L", "R")
+                    or not is_digest(step[1])):
+                raise invalid("badProof", detail="path step")
+            sib = bytes.fromhex(step[1])
+            h = node_hash(sib, h) if step[0] == "L" else node_hash(h, sib)
+    else:
+        if any(a >= b for a, b in zip(digests, digests[1:])):
+            raise invalid("badProof", detail="leaves not in order or repeated (§26.2)")
+        h = tree_root([leaf_hash(d) for d in digests])
+    if h.hex() != root:
+        raise invalid("proofMismatch", layer=depth, detail="the leaves do not make the root")
+    layer = {"root": root, "leaves": digests, "what": [leaf["what"] for leaf in leaves], "notes": []}
+    # §26.5 steps 3-4
+    if not isinstance(obj["witnesses"], list):
+        raise invalid("badProof", detail="witnesses")
+    trust = CONTEXT["trust"]
+    accepted = []
+    for i, w in enumerate(obj["witnesses"]):
+        got, note = proof_witness(i, w, root)
+        if note:
+            layer["notes"].append(note)
+        if got is None:
+            continue
+        if trust is not None and fp_norm(got[0]) not in trust:
+            layer["notes"].append("witness %d (%s) checks but is not one the reader accepts (--trust)" % (i, got[0]))
+            continue
+        accepted.append((got[1], got[0]))
+    accepted.sort()
+    layer["time"], layer["by"] = accepted[0] if accepted else (None, None)
+    layers = [layer]
+    # §26.5 step 2
+    if "earlier" in obj:
+        earlier = obj["earlier"]
+        if depth + 1 > PROOF_NESTING:
+            raise too_big(earlier=depth + 1, limit=PROOF_NESTING)
+        if not isinstance(earlier, str):
+            raise invalid("badProof", detail="earlier is not a string")
+        if len(leaves) != 1 or leaves[0]["what"] != "proof":
+            raise invalid("badProof", detail="a renewal has one leaf of what proof")
+        if sha256_hex(earlier.encode("utf-8")) != digests[0]:
+            raise invalid("proofMismatch", layer=depth, detail="earlier is not the leaf's digest")
+        inner = proof_layers(earlier, depth + 1)
+        if len(inner[0]["leaves"]) != 1:
+            raise invalid("badProof", detail="earlier is not a single-item proof")
+        layers.extend(inner)
+    return layers
+
+
+def proof_time(layers):
+    """§26.5 step 5: the time of the innermost layer."""
+    return layers[-1]["time"], layers[-1]["by"]
 
 
 def check_proof(data):
-    """Place for §26 (stage 7-0 design §7.6): one proof record, its hash tree, `sig`, `postmark`, `rfc3161`.
+    if len(data) > PROOF_MAX:
+        raise too_big(size=len(data), limit=PROOF_MAX)
+    layers = proof_layers(data)
+    inner = layers[-1]
+    # §26.5 step 2: the innermost leaf is the original (for a whole volume, one of its leaves)
+    matched = 0
+    for name, digest in CONTEXT["originals"]:
+        if digest not in inner["leaves"]:
+            raise invalid("proofMismatch", original=os.path.basename(name), detail="not a leaf of this proof")
+        matched += 1
+    t, by = proof_time(layers)
+    r = Result("valid", None, root=layers[0]["root"], layers=len(layers), leaves=len(layers[0]["leaves"]),
+               notAfter=t, witness=by, originals=matched or None)
+    for n, layer in enumerate(layers):
+        r.notes.extend(layer["notes"])
+        if len(layers) > 1:
+            r.notes.append("layer %d: root %s, witnessed %s" % (
+                n, layer["root"], when(layer["time"]) if layer["time"] is not None else "by no one accepted"))
+    if t is None:
+        r.notes.append("no witness this reader accepts: the proof gives no time (§26.5 step 4)")
+    else:
+        r.notes.append("proven to exist no later than %s (witness: %s)" % (when(t), by))
+    if not matched:
+        r.notes.append("no original given (--original): only the record itself was checked")
+    return r
 
-    Until §26 and its samples are published this says tooNew, which is the honest answer (§18.1 R2)."""
-    return Result("tooNew", None, what="proof", detail="proof records (spec §26) are not checked yet")
+
+def proven_for(digest):
+    """The proof time of a signed file from the proofs the reader gave (--proof), for the V7 exception (§26.6)."""
+    best, notes = None, []
+    for name, data in CONTEXT["proofs"]:
+        try:
+            layers = proof_layers(data)
+        except Result as r:
+            notes.append("proof %s: %s" % (os.path.basename(name), r.line()))
+            continue
+        if digest not in layers[-1]["leaves"]:
+            notes.append("proof %s is not a proof of this file" % os.path.basename(name))
+            continue
+        t, _by = proof_time(layers)
+        if t is not None and (best is None or t < best):
+            best = t
+    return best, notes
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -944,7 +1188,20 @@ def check_proof(data):
 
 
 def check_bytes(data, name):
+    """One file. With --proof, the proof time of this file is worked out first, for the V7 exception (§26.6)."""
     ext = os.path.splitext(name)[1].lower()
+    CONTEXT["proven"], notes = None, []
+    if ext != ".odproof" and CONTEXT["proofs"]:
+        CONTEXT["proven"], notes = proven_for(sha256_hex(data))
+    try:
+        r = _check_bytes(data, ext)
+    finally:
+        CONTEXT["proven"] = None
+    r.notes.extend(notes)
+    return r
+
+
+def _check_bytes(data, ext):
     try:
         if ext == ".odproof":
             return check_proof(data)
@@ -994,13 +1251,47 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 SAMPLES = os.path.join(REPO, "crates", "formats", "tests", "data")
 
 
-# proof-expected.json and proof-journal.json: data of the proof samples (spec §26.8), not files this program checks.
-# The proof records themselves (*.odproof) are left out until this program reads §26 (todo.md).
+# proof-expected.json and proof-journal.json: data of the proof samples (spec §26.8), not files this program checks
+# (the journal summary is an original, checked through the proof of the volume).
 NOT_SAMPLES = ("README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json",
-               "proof-expected.json", "proof-journal.json", "proof-letter.odproof", "proof-renewed.odproof",
-               "proof-v7-after.odproof", "proof-v7-before.odproof", "proof-volume.odproof",
-               "proof-witness-expected.json", "proof-bad-witness.odproof", "proof-revoked-later.odproof",
-               "proof-revoked-before.odproof")
+               "proof-expected.json", "proof-journal.json", "proof-witness-expected.json")
+
+
+def give(given, base=""):
+    """Puts what the reader brings into CONTEXT: {"originals": [...], "proofs": [...], "cards": [...], "trust": [...]}.
+    Returns a list of problems (a card that does not check is not used)."""
+    problems = []
+    CONTEXT.update(cards=[], proofs=[], originals=[], trust=None, proven=None)
+    for name in given.get("originals", []):
+        with open(os.path.join(base, name), "rb") as f:
+            CONTEXT["originals"].append((name, sha256_hex(f.read())))
+    for name in given.get("proofs", []):
+        with open(os.path.join(base, name), "rb") as f:
+            CONTEXT["proofs"].append((name, f.read()))
+    for name in given.get("cards", []):
+        with open(os.path.join(base, name), "rb") as f:
+            data = f.read()
+        try:
+            card = parse_json(data, "badCard")
+            if not isinstance(card, dict) or as_int(card.get("format")) != 2:
+                raise invalid("badCard", detail="only format 2 cards carry revocations")
+            cs, _devices, revoked, _skipped = card_v2(card)
+            CONTEXT["cards"].append((cs, revoked))
+        except Result as r:
+            problems.append("card %s not used: %s" % (name, r.line()))
+    if given.get("trust"):
+        CONTEXT["trust"] = {fp_norm(t) for t in given["trust"]}
+    return problems
+
+
+def compare(r, want):
+    got = {"status": r.status}
+    if r.reason:
+        got["reason"] = r.reason
+    for k in want:
+        if k not in ("status", "reason"):
+            got[k] = r.params.get(k)
+    return got == want
 
 
 def run_samples(verbose=True):
@@ -1023,14 +1314,10 @@ def run_samples(verbose=True):
             print("MISMATCH %s: no expected result in verify-expected.json" % name)
             bad += 1
             continue
+        want = dict(want)
+        give(want.pop("given", {}), SAMPLES)
         r = check_file(path)
-        got = {"status": r.status}
-        if r.reason:
-            got["reason"] = r.reason
-        for k in want:
-            if k not in ("status", "reason"):
-                got[k] = r.params.get(k)
-        ok = got == want
+        ok = compare(r, want)
         if ok and name in contents:
             ok = contents_match(path, contents[name])
         if verbose or not ok:
@@ -1042,6 +1329,20 @@ def run_samples(verbose=True):
         if name not in names:
             print("MISSING  %s" % name)
             bad += 1
+    # Checks of a sample together with what a reader brings (V7 with a kept card and a proof, §26.6)
+    for case in expected.get("with", []):
+        problems = give(case["given"], SAMPLES)
+        r = check_file(os.path.join(SAMPLES, case["file"]))
+        ok = compare(r, case["expect"]) and not problems
+        if verbose or not ok:
+            print("%s %s with %s: %s" % ("ok      " if ok else "MISMATCH", case["file"],
+                                         json.dumps(case["given"], sort_keys=True), r.line()))
+            for p in problems:
+                print("         " + p)
+            if not ok:
+                print("         expected %s" % json.dumps(case["expect"], ensure_ascii=False, sort_keys=True))
+        bad += 0 if ok else 1
+    give({})
     return bad
 
 
@@ -1064,14 +1365,33 @@ def contents_match(path, want):
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__ if __doc__ else "usage: odcheck.py <file>... | --samples")
-        print("usage: python3 -I odcheck.py <file>...   |   python3 -I odcheck.py --samples")
+        print("usage: python3 -I odcheck.py [--original F] [--proof F] [--card F] [--trust FP] <file>...")
+        print("       python3 -I odcheck.py --samples")
         return 2
     if argv[0] == "--samples":
         bad = run_samples(verbose="-q" not in argv)
         print("odcheck: %s" % ("all samples as expected" if bad == 0 else "%d mismatch(es)" % bad))
         return 1 if bad else 0
+    given, files, i = {}, [], 0
+    options = {"--original": "originals", "--proof": "proofs", "--card": "cards", "--trust": "trust"}
+    while i < len(argv):
+        if argv[i] in options:
+            if i + 1 >= len(argv):
+                print("%s needs a value" % argv[i])
+                return 2
+            given.setdefault(options[argv[i]], []).append(argv[i + 1])
+            i += 2
+        else:
+            files.append(argv[i])
+            i += 1
+    try:
+        for p in give(given):
+            print(p)
+    except OSError as e:
+        print("cannot read %s (%s)" % (e.filename, e.strerror))
+        return 2
     worst = 0
-    for path in argv:
+    for path in files:
         try:
             r = check_file(path)
         except OSError as e:

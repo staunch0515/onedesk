@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-ignore plain JS module, no types
 import plugin, { isDue, nextWake, rulesOf } from "./main.js";
 import { checkView, registry } from "../_testing/view-check";
@@ -295,6 +295,7 @@ describe("the pages", () => {
 });
 
 describe("the witnesses (7-0 §8)", () => {
+  afterEach(() => vi.useRealTimers());
   const { pages, actions } = registry(plugin);
   const TSA = { kind: "tsa", name: "Test TSA", url: "http://127.0.0.1:9/tsr" };
   const REG = { kind: "registry", name: "" };
@@ -332,6 +333,9 @@ describe("the witnesses (7-0 §8)", () => {
   it("offline: the volume waits and says why; a quarter of an hour later it is asked again and fills in", async () => {
     const w = world({ rules: [{ what: "all", every: "day", min: 2 }], witnesses: [TSA, REG] }, { tsa: "offline" });
     const nine = at(2026, 12, 5, 9);
+    // The pages write a time of the same day without the date: the page's clock is that morning, not the real one.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(nine + 60_000);
     await actions.wake(w.ctx("rg"), { at: nine, now: nine, missed: false });
     // The registry answered; the service did not: the alarm comes back in 15 minutes.
     expect(w.volumes.get("v1").witnesses.map((x: any) => x.kind)).toEqual(["sig", "postmark"]);

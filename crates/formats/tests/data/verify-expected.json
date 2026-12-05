@@ -5,7 +5,8 @@
     "v2-*": "README.md (stage 2) and v2-expected.json: person root C4C8…, organisation root 601D…; the login request is signed by the device it asks for (spec §12.5)",
     "alg-*": "README.md (D599) and spec §12.12: today's reader must say tooNew (what: alg), never badSignature",
     "envelopes": "spec §12.11: the envelope is not signed; without a receiving key only its outside is checked. `.odenv` is only the samples' extension (D642)",
-    "proof-witness": "D643 ⑥⑦⑧ / D644: proof-bad-witness adds two witnesses that do not check (an earlier `at` written into a valid seal; a version-1 string seal): each is dropped alone and the record stays valid; proof-revoked-later/-before were signed by a witness whose device proof-witness-revoked.odid revokes between them: with that card given, the earlier one counts (noted revoked later), the later one gives no time. The values agree with proof-witness-expected.json (the three .odproof lines go in when this program reads §26; until then they are listed in NOT_SAMPLES)"
+    "proof-*": "spec §26 (D643): the tree of §26.2 from the leaves (or the leaf and `path`) must give `root`; each layer of `earlier` must be its leaf's digest; the `sig` witness (§26.4) is checked as a format 2 signature block over `onedesk-proof/1\\nroot sha256 <root>` for `attest`; `notAfter` is the earliest witness of the innermost layer (§26.5). `given` is what the reader brings: the originals (each must be a leaf of the innermost layer), proofs, cards it keeps (§12.7 V6). The values agree with proof-expected.json",
+    "proof-witness": "D643 ⑥⑦⑧ / D644: proof-bad-witness adds two witnesses that do not check (an earlier `at` written into a valid seal; a version-1 string seal): each is dropped alone and the record stays valid; proof-revoked-later/-before were signed by a witness whose device proof-witness-revoked.odid revokes between them: with that card given, the earlier one counts (noted revoked later), the later one gives no time. The values agree with proof-witness-expected.json"
   },
   "samples": {
     "alg-card.odid": {
@@ -23,6 +24,110 @@
       "what": "alg",
       "name": "test-dup"
     },
+    "proof-bad-witness.odproof": {
+      "status": "valid",
+      "root": "dc200c7e1ba2cde92f9261e2a2742ca3ce7d7193708711d95cedae6b1f0af21e",
+      "layers": 1,
+      "leaves": 1,
+      "notAfter": 1796600100000,
+      "witness": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+      "originals": 1,
+      "given": {
+        "originals": [
+          "v1-letter.odletter"
+        ]
+      }
+    },
+    "proof-letter.odproof": {
+      "status": "valid",
+      "root": "dc200c7e1ba2cde92f9261e2a2742ca3ce7d7193708711d95cedae6b1f0af21e",
+      "layers": 1,
+      "leaves": 1,
+      "notAfter": 1796600100000,
+      "witness": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+      "originals": 1,
+      "given": {
+        "originals": [
+          "v1-letter.odletter"
+        ]
+      }
+    },
+    "proof-renewed.odproof": {
+      "status": "valid",
+      "root": "aa68d43ef9036c201fdb0b3358749efe5da683efa0c7ea160231e2448faa4752",
+      "layers": 2,
+      "leaves": 1,
+      "notAfter": 1796600100000,
+      "witness": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+      "originals": 1,
+      "given": {
+        "originals": [
+          "v1-letter.odletter"
+        ]
+      }
+    },
+    "proof-revoked-before.odproof": {
+      "status": "valid",
+      "root": "a3fb905fdb51f246e183a07d4a03fbdf978ba8517ea73f804f880ce0d32822b8",
+      "layers": 1,
+      "leaves": 1,
+      "notAfter": null,
+      "witness": null,
+      "originals": 1,
+      "given": {
+        "originals": [
+          "v1-letter.odletter"
+        ],
+        "cards": [
+          "proof-witness-revoked.odid"
+        ]
+      }
+    },
+    "proof-revoked-later.odproof": {
+      "status": "valid",
+      "root": "a3fb905fdb51f246e183a07d4a03fbdf978ba8517ea73f804f880ce0d32822b8",
+      "layers": 1,
+      "leaves": 1,
+      "notAfter": 1797000100000,
+      "witness": "7EF4 0E00 FE98 6E59 2B11 0E3E D428 9B9C",
+      "originals": 1,
+      "given": {
+        "originals": [
+          "v1-letter.odletter"
+        ],
+        "cards": [
+          "proof-witness-revoked.odid"
+        ]
+      }
+    },
+    "proof-v7-after.odproof": {
+      "status": "valid",
+      "root": "1cc7d72011c653750982f962684e977b65a06327878a8dcc15f845888866fd9b",
+      "layers": 1,
+      "leaves": 1,
+      "notAfter": 1796800100000,
+      "witness": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+      "originals": 1,
+      "given": {
+        "originals": [
+          "proof-v7-letter.odletter"
+        ]
+      }
+    },
+    "proof-v7-before.odproof": {
+      "status": "valid",
+      "root": "dc200c7e1ba2cde92f9261e2a2742ca3ce7d7193708711d95cedae6b1f0af21e",
+      "layers": 1,
+      "leaves": 1,
+      "notAfter": 1796600100000,
+      "witness": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+      "originals": 1,
+      "given": {
+        "originals": [
+          "proof-v7-letter.odletter"
+        ]
+      }
+    },
     "proof-v7-card.odid": {
       "status": "valid",
       "format": 2,
@@ -36,6 +141,24 @@
       "format": 2,
       "signer": "C13F 65FB 0FCE B661 E768 55C4 3C82 B975",
       "variant": "letter"
+    },
+    "proof-volume.odproof": {
+      "status": "valid",
+      "root": "dc200c7e1ba2cde92f9261e2a2742ca3ce7d7193708711d95cedae6b1f0af21e",
+      "layers": 1,
+      "leaves": 5,
+      "notAfter": 1796600100000,
+      "witness": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+      "originals": 5,
+      "given": {
+        "originals": [
+          "v1-letter.odletter",
+          "v1-reply.odletter",
+          "v2-student.odpack",
+          "proof-v7-letter.odletter",
+          "proof-journal.json"
+        ]
+      }
     },
     "proof-witness-revoked.odid": {
       "status": "valid",
@@ -134,5 +257,52 @@
       "variant": "student"
     }
   },
+  "with": [
+    {
+      "file": "proof-v7-letter.odletter",
+      "given": {
+        "cards": [
+          "proof-v7-card.odid"
+        ]
+      },
+      "expect": {
+        "status": "valid",
+        "revokedLater": true
+      },
+      "why": "§12.7 V7: the reader's card revokes the device after `at` (1796700000000 > 1796100000000)"
+    },
+    {
+      "file": "proof-v7-letter.odletter",
+      "given": {
+        "cards": [
+          "proof-v7-card.odid"
+        ],
+        "proofs": [
+          "proof-v7-before.odproof"
+        ]
+      },
+      "expect": {
+        "status": "valid",
+        "revokedLater": false
+      },
+      "why": "§26.6: proven no later than 1796600100000, before the revocation"
+    },
+    {
+      "file": "proof-v7-letter.odletter",
+      "given": {
+        "cards": [
+          "proof-v7-card.odid"
+        ],
+        "proofs": [
+          "proof-v7-after.odproof"
+        ]
+      },
+      "expect": {
+        "status": "valid",
+        "revokedLater": true
+      },
+      "why": "§26.6: proven only no later than 1796800100000, after the revocation"
+    }
+  ],
   "flipped": "Every sample whose bytes are signed must fail (status invalid) when one byte of a signed part is changed; see test_odcheck.py. Not flipped: the envelopes (not signed: a changed byte shows only when opened with a receiving key), the alg-* samples (tooNew comes before any check), and the unsigned packages except their blobs (§9.4)."
 }
