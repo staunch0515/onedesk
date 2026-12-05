@@ -134,6 +134,8 @@ impl Inner {
         Ok(SyncStatus {
             box_id: self.box_in_use()?,
             joining: self.joining()?,
+            join_kind: self.join_kind()?,
+            join_waiting: if self.joining()? { self.sync_state.join_waiting.lock().unwrap().clone() } else { None },
             last_at: last.as_ref().and_then(|l| l["at"].as_f64()),
             last_ok: last.as_ref().and_then(|l| l["ok"].as_bool()),
             last_error: last.as_ref().and_then(|l| l["error"]["params"]["reason"].as_str().or(l["error"]["code"].as_str()).map(String::from)),

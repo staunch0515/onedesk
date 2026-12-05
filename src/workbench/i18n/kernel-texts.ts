@@ -298,6 +298,10 @@ export const KERNEL_ERRORS: Table = {
   "invalid.recoveryNotConfirmed": "kernel.error.invalid.recoveryNotConfirmed",
   "invalid.revokedDevice": "kernel.error.invalid.revokedDevice",
   "invalid.notMember": "kernel.error.invalid.notMember",
+  // Stage 5 §25.14 (D650)
+  "invalid.alreadyHere": "kernel.error.invalid.alreadyHere",
+  "invalid.unreadableEntries": "kernel.error.invalid.unreadableEntries",
+  "reason.boxUnreadable": "kernel.error.reason.boxUnreadable",
   "invalid.memberExpired": "kernel.error.invalid.memberExpired",
   "invalid.registryUnreachable": "kernel.error.invalid.registryUnreachable",
   "invalid.unknownNumber": "kernel.error.invalid.unknownNumber",

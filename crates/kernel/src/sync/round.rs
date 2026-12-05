@@ -67,6 +67,7 @@ impl Inner {
         let Ok(epoch) = boxfile::epoch_of(bytes) else { return Ok(Err(bad())) };
         let known = |root: &str| self.known_person(root);
         let mut too_new = None;
+        let mut revoked = false;
         // The keys of that epoch kept here; when none opens it (another copy issued that epoch too), the box's.
         for fetch in [false, true] {
             if fetch && self.fetch_keys(store, unit).await? == 0 {
@@ -82,12 +83,14 @@ impl Inner {
                         return Ok(Ok((b.device.clone(), payload)));
                     }
                     Err(e) if e.reason.is_too_new() => too_new = Some(alg_name(&e.reason)),
-                    Err(_) => {}
+                    Err(e) => revoked = revoked || e.reason == onedesk_formats::Reason::RevokedDevice,
                 }
             }
         }
         Ok(Err(match too_new {
             Some(name) => ("tooNew", json!({ "file": path, "name": name })),
+            // Signed by a revoked device (`revoked`: the round need not wait for it).
+            None if revoked => ("badBoxFile", json!({ "file": path, "revoked": true })),
             None => bad(),
         }))
     }
@@ -98,18 +101,24 @@ impl Inner {
         boxfile::seal_file(&sealer, key, path, payload).map_err(|e| internal(format!("{e:?}")))
     }
 
-    /// The other copies' tips (by writer), and the device each was signed by.
-    async fn read_tips(&self, store: &dyn BoxStore, ws: &str, me: &str, r: &mut Round) -> KResult<BTreeMap<String, (String, Tips)>> {
+    /// The other copies' tips (by writer), and the device each was signed by; and how many tips did not open here
+    /// (of writers not cut off: a copy this one cannot see yet, which may still need what is in the box).
+    async fn read_tips(&self, store: &dyn BoxStore, ws: &str, me: &str, r: &mut Round) -> KResult<(BTreeMap<String, (String, Tips)>, usize)> {
         let mut out = BTreeMap::new();
+        let mut unread = 0;
         for name in store.list("tips/").await? {
             let Some(w) = name.strip_prefix("tips/").filter(|w| boxfile::is_ours(&name) && !w.contains('/')) else { continue };
-            if w == me {
+            if w == me || self.old_writers()?.iter().any(|(o, _)| o == w) {
                 continue;
             }
             let Some(bytes) = store.read(&name).await? else { continue };
             let (device, payload) = match self.open_box_file_why(store, ws, &name, &bytes).await? {
                 Ok(x) => x,
                 Err((code, params)) => {
+                    let cut: bool = self.read(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM peers WHERE writer = ?1 AND cutoff IS NOT NULL)", [w], |x| x.get(0)))?;
+                    if !cut && params["revoked"] != true {
+                        unread += 1;
+                    }
                     r.notice(code, params);
                     continue;
                 }
@@ -121,7 +130,7 @@ impl Inner {
             }
             out.insert(w.to_string(), (device, t));
         }
-        Ok(out)
+        Ok((out, unread))
     }
 
     /// A writer's files must always be signed by the same device (the first one seen for it).
@@ -157,25 +166,36 @@ impl Inner {
             r.notice("waitingForKey", json!({ "unit": ws }));
             return Ok(r);
         }
-        self.handle_revocations(store, &me).await?;
-        // Stage 5 §27: devices logging in through the box (their cards first, so their keys follow at once).
-        self.pair_round(store, &mut r).await?;
-        self.issue_to_new_devices(store, &me).await?;
         // Whether the other copies may have counted this one as gone (its last tips older than the "away" days):
         // only then can what it lacks have been cleaned away. Otherwise a missing segment is one the box shows late.
         let last_tips: Option<i64> =
             self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.tipsAt'", [], |x| x.get::<_, String>(0)).optional())?.and_then(|v| v.parse().ok());
         let away_days: i64 = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.awayDays'", [], |x| x.get::<_, String>(0)).optional())?.and_then(|v| v.parse().ok()).unwrap_or(super::clean::DEFAULT_AWAY_DAYS);
         let may_restart = last_tips.is_none_or(|t| now_ms() - t >= away_days * 24 * 3600 * 1000);
-        let tips = self.read_tips(store, &ws, &me, &mut r).await?;
+        let (tips, unread) = self.read_tips(store, &ws, &me, &mut r).await?;
+        let mut moved: BTreeSet<String> = BTreeSet::new();
+        // A revocation this copy has no cutoff of yet: what the box has is taken first — another copy may have written
+        // that cutoff already (a joining copy built from snapshots made before it, §25.14 item 2). Nothing of the
+        // revoked device is taken meanwhile (no cutoff: none of it), and nothing goes out before the keys turn over.
+        if self.revocation_unrecorded()? {
+            self.pull(store, &tips, may_restart, &mut r, &mut moved).await?;
+        }
+        self.handle_revocations(store, &me, &mut r).await?;
+        // Stage 5 §27: devices logging in through the box (their cards first, so their keys follow at once).
+        self.pair_round(store, &mut r).await?;
+        self.issue_to_new_devices(store, &me).await?;
         let acks_seen: Vec<(String, Vec<String>)> = tips.iter().map(|(w, (_, t))| (w.clone(), t.acks.clone())).collect();
         let acks = self.handle_inbox(store, &me, &acks_seen, &mut r).await?;
-        let mut moved: BTreeSet<String> = BTreeSet::new();
         self.push(store, &me, &ws, &acks, &mut r, &mut moved).await?;
+        self.push_old_writers(store, &me, &ws, &mut r, &mut moved).await?;
         self.pull(store, &tips, may_restart, &mut r, &mut moved).await?;
         // The other copies seen this round.
         let now = now_ms();
-        let mut st = Vec::new();
+        // Copies whose tips did not open here: cleaning waits until they do (§25.14 item 4, `maintain`).
+        let mut st = vec![(
+            "INSERT INTO meta (key, value) VALUES ('sync.unreadTips', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value".to_string(),
+            vec![V::Text(unread.to_string())],
+        )];
         for (w, (device, _)) in &tips {
             st.push((
                 "INSERT INTO peers (writer, device, last_tips, away) VALUES (?1, ?2, ?3, 0) ON CONFLICT(writer) DO UPDATE SET device = excluded.device, last_tips = excluded.last_tips, away = 0".into(),
@@ -273,6 +293,81 @@ impl Inner {
         self.write_tips(store, me, ws, acks).await
     }
 
+    /// This copy's earlier writers (its database put back from a backup, §25.14 item 1) and, by unit, how far each
+    /// had gone out to the box when the writer changed: `meta` `sync.old.<writer>`.
+    pub(crate) fn old_writers(&self) -> KResult<Vec<(String, BTreeMap<String, i64>)>> {
+        let rows: Vec<(String, String)> = self.read(|c| c.prepare("SELECT key, value FROM meta WHERE key LIKE 'sync.old.%'")?.query_map([], |x| Ok((x.get(0)?, x.get(1)?)))?.collect())?;
+        Ok(rows.into_iter().filter_map(|(k, v)| Some((k.strip_prefix("sync.old.")?.to_string(), serde_json::from_str(&v).ok()?))).collect())
+    }
+
+    /// What this copy's earlier writers wrote and had not sent when the writer changed goes out now, as theirs (their
+    /// chains, signed by this device as before), with their tips (§25.14 item 1).
+    async fn push_old_writers(&self, store: &dyn BoxStore, me: &str, ws: &str, r: &mut Round, moved: &mut BTreeSet<String>) -> KResult<()> {
+        for (w, mut sent) in self.old_writers()? {
+            let ends: BTreeMap<String, i64> = self.read(|c| c.prepare("SELECT unit, upto FROM journal_seen WHERE writer = ?1")?.query_map([&w], |x| Ok((x.get(0)?, x.get(1)?)))?.collect())?;
+            let behind: Vec<(String, i64, i64)> = sent.iter().filter_map(|(u, n)| ends.get(u).filter(|e| **e > *n).map(|e| (u.clone(), *n, *e))).collect();
+            if behind.is_empty() {
+                continue;
+            }
+            for (unit, from, _) in behind {
+                let Some(key) = self.key_for_writing(store, &unit, me).await? else {
+                    r.notice("waitingForKey", json!({ "unit": unit }));
+                    continue;
+                };
+                let rows: Vec<(i64, Value)> = self.read(|c| {
+                    c.prepare("SELECT seq, ts, op, rid, f, data, packed, prev, hash FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq")?
+                        .query_map(rusqlite::params![unit, w, from], |x| {
+                            let data: Vec<u8> = x.get(5)?;
+                            Ok((x.get::<_, i64>(0)?, crate::apply::wire_row(unit.clone(), w.clone(), x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?, x.get(4)?, &data, x.get(6)?, x.get(7)?, x.get(8)?)))
+                        })?
+                        .collect()
+                })?;
+                if rows.first().is_none_or(|x| x.0 != from + 1) {
+                    r.notice("unsent", json!({ "unit": unit, "from": from + 1 }));
+                    continue;
+                }
+                for chunk in rows.chunks(SEGMENT_ENTRIES) {
+                    let mut entries: Vec<Map<String, Value>> = chunk.iter().map(|(_, v)| v.as_object().cloned().unwrap_or_default()).collect();
+                    fmt::thin(&mut entries);
+                    let (a, b) = (chunk[0].0, chunk[chunk.len() - 1].0);
+                    let seg = Segment { f: fmt::FORMAT, unit: unit.clone(), w: w.clone(), from: a, to: b, entries: entries.into_iter().map(Value::Object).collect() };
+                    let path = boxfile::segment_path(&unit, &w, a, b);
+                    let bytes = self.seal_box_file(&key, &path, &serde_json::to_vec(&seg).map_err(internal)?)?;
+                    store.write(&path, bytes).await?;
+                    sent.insert(unit.clone(), b);
+                    r.sent += chunk.len();
+                }
+                moved.insert(unit);
+            }
+            // Its tips: what the box's said, raised by what went now.
+            let mut wrote: BTreeMap<String, i64> = BTreeMap::new();
+            let path = tips_path(&w);
+            if let Some(bytes) = store.read(&path).await? {
+                if let Some((_, payload)) = self.open_box_file(store, ws, &path, &bytes).await? {
+                    if let Ok(t) = serde_json::from_slice::<Tips>(&payload) {
+                        wrote = t.wrote;
+                    }
+                }
+            }
+            for (u, n) in &sent {
+                let e = wrote.entry(u.clone()).or_insert(0);
+                *e = (*e).max(*n);
+            }
+            let sealer = self.sealer(None, "sync")?;
+            let t = Tips { f: 1, w: w.clone(), device: sealer.device_id.clone(), at: now_ms().to_string(), wrote, acks: vec![], moved: None };
+            if let Some((_, key)) = self.current_key(ws)? {
+                let bytes = self.seal_box_file(&key, &path, &serde_json::to_vec(&t).map_err(internal)?)?;
+                store.replace(&path, bytes).await?;
+            }
+            self.sync_local(vec![(
+                "UPDATE meta SET value = ?2 WHERE key = 'sync.old.' || ?1".into(),
+                vec![V::Text(w.clone()), V::Text(serde_json::to_string(&sent).map_err(internal)?)],
+            )])
+            .await?;
+        }
+        Ok(())
+    }
+
     /// This copy's tips: how far it has written each unit.
     pub(crate) async fn write_tips(&self, store: &dyn BoxStore, me: &str, ws: &str, acks: &[String]) -> KResult<()> {
         let wrote: BTreeMap<String, i64> =
@@ -353,11 +448,20 @@ impl Inner {
                 if may_restart && (segs.first().is_some_and(|(a, _, _)| *a > from + 1) || (segs.is_empty() && *upto > from)) {
                     if let Some(s) = self.read_snapshot(store, unit).await?.filter(|s| s.vector.get(w).copied().unwrap_or(0) > from) {
                         // Taken so far this round, of this unit: taken again after the snapshot.
-                        incoming.retain(|e| e["unit"].as_str() != Some(unit.as_str()));
-                        self.restart_unit(s).await?;
-                        r.notice("restartedFromSnapshot", json!({ "unit": unit }));
-                        from = self.vector_of(unit)?.get(w).copied().unwrap_or(0);
-                        segs.retain(|(_, b, _)| *b > from);
+                        match self.restart_unit(s).await {
+                            Ok(()) => {
+                                incoming.retain(|e| e["unit"].as_str() != Some(unit.as_str()));
+                                r.notice("restartedFromSnapshot", json!({ "unit": unit }));
+                                from = self.vector_of(unit)?.get(w).copied().unwrap_or(0);
+                                segs.retain(|(_, b, _)| *b > from);
+                            }
+                            // This copy's own entries after the snapshot would not all go on it again: not started
+                            // over (nothing of them is dropped), and said so (§25.14 item 4).
+                            Err(e) if e.params.get("reason").map(String::as_str) == Some("unreadableEntries") => {
+                                r.notice("unreadableEntries", json!({ "unit": unit }));
+                            }
+                            Err(e) => return Err(e),
+                        }
                     }
                 }
                 let mut next = from + 1;

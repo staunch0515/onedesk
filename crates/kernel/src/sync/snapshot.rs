@@ -298,18 +298,24 @@ impl Inner {
         self.restart_unit_as(snap, false).await
     }
 
-    /// [`Self::restart_unit`]; `joining`: every unit is being loaded (the newer snapshot wins).
+    /// [`Self::restart_unit`]; `joining`: every unit is being loaded (the newer snapshot wins). When one of this
+    /// copy's own entries to put on again does not read, nothing is done: `invalid("unreadableEntries")` — started
+    /// over without it, the copy would lose it, and every own entry after it would wait for it (§25.14 item 4).
     pub(crate) async fn restart_unit_as(&self, snap: Snapshot, joining: bool) -> KResult<()> {
         let me = self.my_writer()?;
         let from = snap.vector.get(&me).copied().unwrap_or(0);
         let unit = snap.unit.clone();
-        let own: Vec<Value> = self.read(|c| {
-            let rows: Vec<(Vec<u8>, bool)> = c
-                .prepare("SELECT data, packed FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq")?
+        let rows: Vec<(Vec<u8>, bool)> = self.read(|c| {
+            c.prepare("SELECT data, packed FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq")?
                 .query_map(rusqlite::params![unit, me, from], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            Ok(rows.into_iter().filter_map(|(d, p)| onedesk_formats::journal::unpack(&d, p).ok()).filter_map(|t| serde_json::from_str(&t).ok()).collect())
+                .collect()
         })?;
+        let read: Vec<Option<Value>> =
+            rows.into_iter().map(|(d, p)| onedesk_formats::journal::unpack(&d, p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object)).collect();
+        if read.iter().any(Option::is_none) {
+            return Err(invalid("unreadableEntries"));
+        }
+        let own: Vec<Value> = read.into_iter().flatten().collect();
         self.load_snapshot_as(snap, joining).await?;
         if !own.is_empty() {
             self.apply_entries(own).await?;
