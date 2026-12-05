@@ -292,9 +292,15 @@ pub enum Command {
     /// `wake`); `audit`: the op written (`wake.set`, `wake.clear`), none when the kernel took it off to ring it.
     Wake { resource: String, at: Option<i64>, device: String, audit: Option<String> },
     /// 7-0 §6 (D600): the signed bytes of what was received or sent about `rid`, kept as the file `blob` (written
-    /// already). Synced (aux `original`).
+    /// already), recorded with type `ty`. Synced (aux `original`); without `rid` with the workspace unit (D622).
     #[cfg(feature = "letters")]
-    Original { what: String, rid: String, blob: String, size: i64 },
+    Original { what: String, rid: Option<String>, blob: String, size: i64, ty: String },
+    /// 7-0 §7 (D620): a volume of proofs, made here. Synced (aux `proof`).
+    #[cfg(feature = "letters")]
+    Volume(Box<crate::evidence::VolumeRow>),
+    /// 7-0 §7 (D620): a witness added to volume `id` (checked already). Synced (aux `proof`, its witnesses).
+    #[cfg(feature = "letters")]
+    Witness { id: String, witness: Value },
     /// One network call: one audit row per run and host, the rest counted (D309).
     /// `failed`: counted in `audit_counts.failures` (review #9); `error`: the row is written as failed.
     CountedAudit { run: Option<String>, op: String, object: String, summary: Value, failed: bool, error: Option<onedesk_protocol::ProtocolError> },
@@ -918,7 +924,11 @@ impl Writer {
                     o
                 }
                 #[cfg(feature = "letters")]
-                Command::Original { what, rid, blob, size } => cx.original(&what, &rid, &blob, size)?,
+                Command::Original { what, rid, blob, size, ty } => cx.original(&what, rid.as_deref(), &blob, size, &ty)?,
+                #[cfg(feature = "letters")]
+                Command::Volume(v) => cx.volume(&v)?,
+                #[cfg(feature = "letters")]
+                Command::Witness { id, witness } => cx.witness(&id, &witness)?,
                 #[cfg(feature = "letters")]
                 Command::ReceiveLetter(plan) => cx.receive_letter(*plan)?,
                 #[cfg(feature = "letters")]
@@ -1109,7 +1119,11 @@ fn describe(cmd: &Command) -> (String, String) {
         #[cfg(feature = "letters")]
         Command::ReceiveLetter(plan) => ("letter.receive".into(), plan.root.clone()),
         #[cfg(feature = "letters")]
-        Command::Original { rid, .. } => ("original.keep".into(), rid.clone()),
+        Command::Original { rid, what, .. } => ("original.keep".into(), rid.clone().unwrap_or_else(|| what.clone())),
+        #[cfg(feature = "letters")]
+        Command::Volume(v) => ("proof.volume".into(), v.id.clone()),
+        #[cfg(feature = "letters")]
+        Command::Witness { id, .. } => ("proof.witness".into(), id.clone()),
         #[cfg(feature = "letters")]
         Command::FileLetter(plan) => ((if plan.refresh { "letter.refresh" } else { "letter.file" }).into(), plan.root.clone()),
         #[cfg(feature = "letters")]

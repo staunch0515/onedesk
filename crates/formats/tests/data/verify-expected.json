@@ -22,6 +22,28 @@
       "what": "alg",
       "name": "test-dup"
     },
+    "proof-v7-card.odid": {
+      "status": "valid",
+      "format": 2,
+      "signer": "C13F 65FB 0FCE B661 E768 55C4 3C82 B975",
+      "devices": 1,
+      "revoked": 1,
+      "previous": 0
+    },
+    "proof-v7-letter.odletter": {
+      "status": "valid",
+      "format": 2,
+      "signer": "C13F 65FB 0FCE B661 E768 55C4 3C82 B975",
+      "variant": "letter"
+    },
+    "proof-witness.odid": {
+      "status": "valid",
+      "format": 2,
+      "signer": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+      "devices": 1,
+      "revoked": 0,
+      "previous": 0
+    },
     "signed-plugin.odplugin": {
       "status": "valid",
       "signer": "FC79 473E D564 25AA 6A38 6742 A5FF 05DA",

@@ -564,6 +564,7 @@ export default {
 | `"code": true` | `host.code.run` 在一个空沙箱里运行一组文件（D487 §37，K21）：纯计算，那里没有任何宿主接口 | `code` |
 | `"plugins": { "install": true }` | `host.plugins.list`、请用户安装其他插件。只允许 `install` 一个键（否则 `badPlugins`） | `plugins` |
 | `"snapshot": true`（阶段 6，D583） | `host.resources.snapshot` 读出用户在本插件页面上选定的那一棵子树（一本书）的全部原始内容；装插件时告诉用户“能读出你在它页面上选定的一本书的全部原始内容”（不含保留的答案、“不留”的值、别人发来的副本） | `snapshot` |
+| `"evidence": true`（阶段 7，D621） | `host.evidence`：列出这里留的原件、把它们装成一卷、由这台电脑签名、导出单件的证明；装插件时告诉用户“给这里签过名的原件做证明：装卷、由这台电脑签名、导出证明” | `evidence` |
 | `"letters": true`（阶段 6，D574） | `host.letters.file` 把从别的系统取来的东西（或用户手里的文件）登记进收文簿；装插件时告诉用户“可以把外来单据登记进收文簿” | `letters` |
 | 类型的 `wakes: true`（阶段 6，D578） | 这种资源用 `host.wake.*` 定闹钟，到点运行 | `wakes:<插件>:<类型>` |
 | `"packages": { "import": true, "publishAny": true, "listing": true }`（阶段 3） | `import`：`host.packages.requestImport` 请用户导入资源包；`publishAny`：发布任何资源（不只是自己的类型），只在用户点了的地方；`listing`：`host.listing.write` 用用户的身份签发行清单，只在用户点了的地方。只认这三个键 | `packages.import`、`packages.publishAny`、`packages.listing` |
@@ -618,6 +619,16 @@ export default {
 - 接口 `onedesk.letter/1`（`org.onedesk.inbox` 用，各角色实现）：`tasks` → `{ tasks: [{ task, label }] }`、`todo`（输入 `{ task }`）→ `{ state: "todo" | "done", summary }`、`reply`（输入 `{ task }`）→ `{ data, summary }`；阶段 6 起 `tasks` 可以给 `keep`（留存：定稿的单据），可选动作 `keep` → `{ facts: { issuer?, number?, date?, amount?, currency?, reverses? }, text }`（都是文字，`text` 是 Markdown，公开规范 §13.5）。
 - 接口 `onedesk.task-source/1`（D564；阶段 6 D578）：`list` → `{ data: { label, tasks: [{ id, title, system?, at?, due?, target? }] } }`；可选的 `due` 是期限（`YYYY-MM-DD` 或毫秒时间戳），待办树显示期限、过期的标出来，日程按它提醒。收发文（要回的来件、有人没回的发件）、流程（停在“等人确认”的运行，步骤的“几小时内要确认”）实现它。
 - 接口 `onedesk.compose/1`（收发文插件实现，阶段 6 §7.6）：`compose`（输入 `{ page, name?, task?: "keep", to?: 联系人编号 }`；`name` 是这一页的名字，由调用的插件给，因为别的插件的页收发文插件读不到）→ `{ data: { sent } }`，用这一页新建一份发件。账簿、文书的“发给对方”经 `interfaces.call` 调它，结果给一个打开发件的链接；没装收发文插件时说一句。参考 `org.onedesk.exercise` 的 `letters.js`、`org.onedesk.document` 的 `signoff.js`。
+
+**`host.evidence`**（阶段 7 第 3 步，D621；要 `requires.evidence`，否则 `denied/notRequested`；格式见公开规范 §26）：
+- `originals({ since?, what?, unproven? })` → `[{ digest, what, ref, at, size, here, volumes }]`：这里留的原件（§26.1），`what` 是要的种类的数组，`unproven: true` 只要还没进任何一卷的，`volumes` 是它在的卷。
+- `volume({ digests, hash?, journal? })` → `{ id, root, count }`：把这些原件装成一卷（排序、去重；`journal: true` 时连同这台设备此刻的账页摘要）。没有身份 `invalid/noIdentity`，空的 `invalid/empty`，不认识的摘要 `notFound/original`，超过 100 000 件 `invalid/tooLarge`。
+- `attest(id)` → 这一卷（同 `status({ volume })`）：由这台电脑签 `sig`（事 `attest`）。
+- `witness(id, w)` → 同上：添一个别处来的证明人；对不上 `invalid/badWitness`，认不出的 `kind` `invalid/unknownWitness`。
+- `export(digest, stem)` → `{ original, proofs }`：把一份原件写成 `<stem>.<扩展名>`、它在每一卷里的单件证明写成 `<stem>.odproof`（多卷时 `-2`、`-3`…）；`stem` 必须在授权文件夹里；还没进任何一卷 `invalid/noProof`。
+- `status(digest)` → `{ volumes, proof }`（`proof` 同签名结果的 `proof`：`{ notAfter, by, layers }` 或 `null`）；`status({ volume })` → `{ id, hash, root, made, by, count, leaves, witnesses: [{ kind, name, at, valid, taken, self }] }`。
+- `volume`、`attest`、`witness`、`export` 只能在用户的动作（页面事件、命令）或插件自己的闹钟里，不在纯计算、事件处理函数、AI 的运行里（`denied/notInRun`）；AI 只能读 `originals`、`status`。参考内置插件“存证簿” `org.onedesk.evidence`。
+- 签名结果（`stamps[].signedBy` 以外的 `PluginSigning`，如 `original.check`）多一个可选的 `proof`：这份东西有证明记录时它证明到的时间（§26.5），有它时“后来作废”按 §26.6 处理。
 
 **`host.proposals.pending()`** → `[{ id, title, at, proposer, items }]`（D565）：等着用户审的修改，新的在前（最多 50 份）；`items` 是还没处理的几处。只给这些，不给改了什么。需 `requires.resources`；纯计算里也能用。打开一份用 `resource:<id>`。
 

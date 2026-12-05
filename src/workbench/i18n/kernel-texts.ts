@@ -353,6 +353,12 @@ export const KERNEL_ERRORS: Table = {
   // 7-0 §4.5 (D599): signed or sealed with an algorithm this OneDesk does not know.
   "invalid.tooNew.alg": "kernel.error.invalid.tooNew.alg",
   "reason.blobMismatch": "kernel.error.reason.blobMismatch",
+  // 7-0 §7 (D620, D621): proof records and the evidence register.
+  "invalid.proofMismatch": "kernel.error.invalid.proofMismatch",
+  "invalid.noProof": "kernel.error.invalid.noProof",
+  "invalid.empty": "kernel.error.invalid.empty",
+  "invalid.badWitness": "kernel.error.invalid.badWitness",
+  "invalid.unknownWitness": "kernel.error.invalid.unknownWitness",
   "reason.duplicateEntry": "kernel.error.reason.duplicateEntry",
   "reason.notZip": "kernel.error.reason.notZip",
   "reason.nameMismatch": "kernel.error.reason.nameMismatch",
@@ -520,6 +526,7 @@ export const PERMISSIONS: Table = {
   "network": "kernel.permission.network",
   "letters": "kernel.permission.letters",
   "snapshot": "kernel.permission.snapshot",
+  "evidence": "kernel.permission.evidence",
   "wakes": "kernel.permission.wakes",
   "secrets": "kernel.permission.secrets",
   "secrets.plaintext": "kernel.permission.secrets.plaintext",

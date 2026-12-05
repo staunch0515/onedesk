@@ -382,6 +382,9 @@ impl Inner {
         let who = self.sealer(None, "publish")?;
         pkg.publisher_name = onedesk_formats::seal::Sealer::name(&who);
         let data = write_package(&pkg, &blobs, Some(&who))?;
+        // 7-0 §6.2 (D622): the printing as signed is an original.
+        #[cfg(feature = "letters")]
+        let printed = data.clone();
         let (grants, raw) = self.files_scope_pub(plugin, &raw_path)?;
         let me = self
             .me
@@ -408,6 +411,8 @@ impl Inner {
         }
         me.execute(actor, Command::Audit { op: "package.publish".into(), object: path.clone(), summary: json!({ "root": root.id, "edition": edition, "printing": printing, "variant": variant, "bytes": len }) })
             .await?;
+        #[cfg(feature = "letters")]
+        self.keep_original_as(plugin.actor(), crate::originals::PACKAGE_OUT, Some(&root.id), &printed, crate::originals::TYPE_PACKAGE).await?;
         Ok(json!({ "path": path, "resources": count, "requires": requires }))
     }
 
@@ -760,6 +765,18 @@ impl Inner {
         }
         // Stage 2 (身-14): what the signature carries of its signer (new devices, revocations) is kept.
         self.learn_from(&read.signing).await;
+        // 7-0 §6.2 (D622): a signed package taken in is kept as it came (read again: it was read as a stream), when it
+        // is still the same file. Not one that carried withheld originals: those go only to the keychain (rule 7), and the
+        // file holds them as they came.
+        #[cfg(feature = "letters")]
+        if sealed.is_empty() && matches!(read.signing, onedesk_formats::Signing::Valid { .. }) {
+            let path = p.path.clone();
+            if let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(path)).await {
+                if crate::packages::read_package(&bytes).is_ok_and(|again| again.pkg.root == root) {
+                    self.keep_original_as(Actor::User, crate::originals::PACKAGE_IN, Some(&root), &bytes, crate::originals::TYPE_PACKAGE).await?;
+                }
+            }
+        }
         let r = &out.report;
         serde_json::to_value(PackageImportResult {
             root,

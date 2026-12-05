@@ -24,6 +24,7 @@ pub mod keys;
 pub mod package;
 pub mod readable;
 pub mod plugin;
+pub mod proof;
 pub mod recovery;
 pub mod seal;
 pub mod sigfile;

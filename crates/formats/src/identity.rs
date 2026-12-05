@@ -22,7 +22,8 @@ pub const PAIR: &str = "onedesk-pair/1";
 pub const MAX_NAME: usize = 100;
 
 /// What a member may do in an organisation's name.
-pub const MAY: &[&str] = &["publish", "stamp", "letters"];
+/// 7-0 §7.8 (D621): `attest` — witnessing a volume of proofs in the organisation's name.
+pub const MAY: &[&str] = &["publish", "stamp", "letters", "attest"];
 
 fn schema(what: &'static str) -> FormatError {
     Reason::Schema(what).into()

@@ -108,6 +108,8 @@ fn ai_allows(method: &str, args: &Value) -> bool {
         "resources.get" | "resources.list" | "resources.search" | "resources.kinds" | "resources.tree" | "resources.embed" | "resources.refs" => true,
         "files.roots" | "files.list" | "files.stat" | "files.readText" | "files.find" => true,
         "settings.get" | "runs.partial" | "runs.progress" | "code.run" | "plugins.check" => true,
+        // 7-0 §7.8 (D621): when something is proven to have been there is a read (原-34: AI may answer it).
+        "evidence.originals" | "evidence.status" => true,
         "network.output" | "network.stop" => true,
         // D451: capturing the output of a program the plugin may run (what its `process.run` wrapper
         // does for a query) into a file of its own data folder: a relative path, never a granted
@@ -147,6 +149,8 @@ impl Inner {
             // Stage 6 §10.2 (D578): a resource's own alarm, read; a letter's information, read (a to-do source lists the
             // letters waiting for an answer when a schedule or the to-do list asks it).
             "wake.get", "letters.info", "letters.me",
+            // 7-0 §7.8 (D621): the originals and proofs, read (a page lists them while it is drawn).
+            "evidence.originals", "evidence.status",
         ];
         // Review #7: `process.*` answers `notInRun` itself (and audits `run`), in `migrate` too;
         // so does `transfer.*` (round 8).
@@ -207,6 +211,9 @@ impl Inner {
             // D487 §35 (K19): letters sent and replied.
             #[cfg(feature = "letters")]
             "letters" => self.host_letters(plugin, info, op, &args).await,
+            // 7-0 §7.8 (D621): originals, volumes of proofs, this device's witness.
+            #[cfg(feature = "letters")]
+            "evidence" => self.host_evidence(plugin, info, op, &args).await,
             // D487 §29 (K16): a proposal of changes, in the user's act — a run, a command, a page event; never an
             // event handler or a pure call (the user looks at it before anything is written).
             "proposals" if op == "create" => {
@@ -310,7 +317,7 @@ impl Inner {
             }
             // Stage 4 §16.2 (核-7): a module this kind of device does not have.
             #[allow(unreachable_patterns)]
-            "packages" | "sealed" | "listing" | "letters" | "files" | "network" | "process" | "transfer" | "code" | "tools" | "plugins" => {
+            "packages" | "sealed" | "listing" | "letters" | "evidence" | "files" | "network" | "process" | "transfer" | "code" | "tools" | "plugins" => {
                 Err(err_p(ErrorCode::Unsupported, &[("method", method)]))
             }
             _ => Err(err_p(ErrorCode::UnknownMethod, &[("method", method)])),

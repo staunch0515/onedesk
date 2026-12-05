@@ -320,6 +320,17 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         )
         .unwrap();
     }
+    if k >= 40 && !rows_in(&conn, "proofs") {
+        // 0040 (7-0 §7): a volume over that original, witnessed by nobody yet.
+        let d = "a3f1c2d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9";
+        let leaves = format!(r#"[{{"digest":"{d}","what":"letter-in"}}]"#);
+        conn.execute(
+            "INSERT INTO proofs (id, hash, root, made, by, count, leaves, witnesses, unit, at) VALUES ('0f1e2d3c4b5a69788796a5b4c3d2e1f0', 'sha256', '7c1b0d4ae6a8b49f0d1c2e3f405162738495a6b7c8d9eaf0b1c2d3e4f5061728', 1796000004000, 'AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111', 1, ?1, '[]', ?2, 1796000004000)",
+            params![leaves, WORKSPACE_ID],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO proof_leaves (digest, proof) VALUES (?1, '0f1e2d3c4b5a69788796a5b4c3d2e1f0')", [d]).unwrap();
+    }
     if k >= 35 && !rows_in(&conn, "post_sent") {
         // 0035 (stage 6 §6.7): a letter through a mailbox written and not taken yet; one taken from this person's slot.
         conn.execute(

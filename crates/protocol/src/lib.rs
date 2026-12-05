@@ -2015,6 +2015,22 @@ pub struct PluginSigning {
     pub device_name: Option<String>,
     pub via: Option<String>,
     pub mark: Option<String>,
+    /// 7-0 §7.6 (D624): what signed is proven to have been there by a time (a proof record whose witnesses the reader
+    /// takes). With it, a device revoked after that time no longer marks the signature `revokedLater`.
+    pub proof: Option<SigningProof>,
+}
+
+/// 7-0 §7.6 (D624): the proof a signed original has: “there no later than `notAfter`”.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SigningProof {
+    /// Milliseconds: the earliest time a witness the reader takes gives.
+    pub not_after: i64,
+    /// Who gave that time and any other taken (names; this person's own devices by the device's name).
+    pub by: Vec<String>,
+    /// How many volumes it is in.
+    pub layers: u32,
 }
 
 #[skip_serializing_none]

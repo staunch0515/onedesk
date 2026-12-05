@@ -39,3 +39,14 @@ suite not known. Today's reader must answer each with `tooNew` (`what: alg`), ne
 signed), `unsigned`, `invalid`, `tooNew` or `sealed`. It was put together from the spec and these notes only, not from
 the code. `tools/odcheck` (the Python checker, D640) runs against it in `pnpm check`; a Rust test is meant to read the same
 file, so both implementations share one source of truth. A new sample needs a line in it.
+# Samples of proof records (stage 7 step 3, D620)
+
+Written once, on 2026-12-05, by `tests/samples_proof.rs` (run by hand): a volume of five originals
+(`v1-letter.odletter`, `v1-reply.odletter`, `v2-student.odpack`, `proof-v7-letter.odletter` signed by a device revoked
+later, `proof-journal.json` an account-page summary), witnessed (`sig`) by the person of `proof-witness.odid`;
+`proof-letter.odproof`, the single-item proof of the first letter; `proof-renewed.odproof`, that proof renewed (one
+layer more, `earlier`); `proof-v7-before.odproof` and `proof-v7-after.odproof`, proofs of the revoked device's letter
+witnessed before and after its revocation (`proof-v7-card.odid`). `proof-expected.json` holds the roots, times and V7
+results a reader must find (spec §26).
+
+**Never regenerate them** (rule R7). A copy is in `docs/book-spec/samples/` for readers of the spec.

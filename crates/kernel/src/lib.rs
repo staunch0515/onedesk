@@ -82,6 +82,8 @@ pub mod originals;
 #[cfg(feature = "letters")]
 mod readable_letters;
 #[cfg(feature = "letters")]
+pub mod evidence;
+#[cfg(feature = "letters")]
 mod snapshot_read;
 #[cfg(feature = "letters")]
 mod proposal_mail;

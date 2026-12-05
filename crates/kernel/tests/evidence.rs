@@ -1,0 +1,334 @@
+#![cfg(feature = "letters")]
+//! 7-0 §7 (D620–D625): proof records. Letters taken, stamps put on and a book printed are kept as originals; a volume
+//! over them is made and this device witnesses it (`host.evidence.*`); one item's proof, written out, checks against
+//! its original with the format library alone; a device revoked after the proven time is no reason to doubt what it
+//! signed (V7). Temporary folders and an in-memory keychain only; a generic test plugin.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::*;
+use ed25519_dalek::{Signer as _, SigningKey};
+use onedesk_formats::card2::{self, Card2, CardBody};
+use onedesk_formats::doc::Doc;
+use onedesk_formats::identity::{self as notes, DeviceCert, Revocation};
+use onedesk_formats::keys::{self, hex, Signer};
+use onedesk_formats::package::{self, JsonMap, LetterMeta, PackRow, PackageFile};
+use onedesk_formats::seal::Sealer;
+use onedesk_formats::{proof, FormatError};
+use serde_json::{json, Value};
+
+const MAIN: &str = r#"
+async function probe(ctx, context) {
+  const a = (context && context.args) || {};
+  const [cap, op] = String(a.method).split(".");
+  try {
+    const r = await ctx.host[cap][op](...(a.args || []));
+    return [{ type: "copy", text: JSON.stringify({ ok: r === undefined ? null : r }) }];
+  } catch (e) {
+    return [{ type: "copy", text: JSON.stringify({ error: e.code || String(e), params: e.params || {} }) }];
+  }
+}
+export default {
+  activate(host) {
+    host.commands.handle("probe", probe);
+    host.events.on("letter.received", async (ctx) => {
+      try { await ctx.host.evidence.attest("x"); } catch (e) {
+        await ctx.host.storage.set("fromEvent", (e.params && e.params.reason) || String(e));
+      }
+    });
+  },
+};
+"#;
+
+fn plugins(dir: &Path, evidence: bool) -> PathBuf {
+    let root = plugins_with(dir, &[]);
+    let pkg = root.join("test.mail").join("0.1.0");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let k = |id: &str, extra: Value| {
+        let mut v = json!({ "id": id, "label": id, "icon": "box", "tree": "resources", "draggable": true, "accepts": ["*"] });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    let m = json!({ "id": "test.mail", "version": "0.1.0", "apiVersion": "2", "name": "n", "icon": "box", "main": "main.js",
+        "requires": { "resources": true, "files": true, "evidence": evidence },
+        "contributes": {
+            "kinds": [k("box", json!({ "letters": true })), k("sent", json!({})), k("page", json!({ "fields": { "text": { "type": "longtext" } } }))],
+            "events": ["letter.received"],
+            "commands": [{ "id": "probe", "label": "probe", "icon": "box" }]
+        } });
+    std::fs::write(pkg.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    std::fs::write(pkg.join("main.js"), MAIN).unwrap();
+    root
+}
+
+struct W {
+    env: Env,
+    c: Client,
+    out: PathBuf,
+}
+
+async fn side(root: &Path, name: &str) -> W {
+    let env = open_with(tempfile::tempdir().unwrap(), root, config_for(root));
+    let c = Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    let out = env.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    c.ok("plugin.grantFolder", json!({ "plugin": "test.mail", "path": out.display().to_string() })).await;
+    c.ok("app.identityCreate", json!({ "name": name })).await;
+    W { env, c, out }
+}
+
+async fn make(c: &Client, kind: &str, parent: Option<&str>, name: &str, body: Value) -> String {
+    let target = match parent {
+        Some(p) => format!("new:test.mail:{kind}?parent={p}"),
+        None => format!("new:test.mail:{kind}"),
+    };
+    let mut changes = json!({ "name": name });
+    for (k, v) in body.as_object().unwrap() {
+        changes[format!("body.{k}")] = v.clone();
+    }
+    c.ok("page.save", json!({ "target": target, "changes": changes })).await["page"]["resourceId"].as_str().unwrap().to_string()
+}
+
+async fn know(a: &W, b: &W) -> String {
+    let card = b.out.join("card.odid");
+    b.c.ok("app.identityExportCard", json!({ "path": card.display().to_string() })).await;
+    a.c.ok("contact.importCard", json!({ "path": card.display().to_string() })).await["id"].as_str().unwrap().to_string()
+}
+
+fn ok(v: Value) -> Value {
+    assert!(v.get("error").is_none(), "{v}");
+    v["ok"].clone()
+}
+
+fn reason(v: &Value) -> String {
+    format!("{}/{}", v["error"].as_str().unwrap_or_default(), v["params"]["reason"].as_str().unwrap_or_default())
+}
+
+fn whats(v: &Value) -> Vec<String> {
+    let mut w: Vec<String> = v.as_array().unwrap().iter().map(|o| o["what"].as_str().unwrap().to_string()).collect();
+    w.sort();
+    w
+}
+
+/// §7.10 item 1 (the kernel's part): three letters taken, two stamps put on, a book printed — six originals; a volume
+/// over them and the account-page summary; this device witnesses it; one item's proof, written out, checks with the
+/// format library alone, and not once a byte of the original is changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_volume_over_letters_stamps_and_a_printing_is_witnessed_and_one_item_checks_alone() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path(), true);
+    let a = side(&root, "Clerk").await;
+    let b = side(&root, "Supplier").await;
+    let to_a = know(&b, &a).await;
+    make(&a.c, "box", None, "Inbox", json!({})).await;
+    for i in 0..3 {
+        let page = make(&b.c, "page", None, &format!("Invoice {i}"), json!({ "text": format!("amount {i}") })).await;
+        let sent = make(&b.c, "sent", None, &format!("Sent {i}"), json!({})).await;
+        let path = b.out.join(format!("l{i}.odletter")).display().to_string();
+        ok(b.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "to": [to_a], "subject": format!("Invoice {i}"), "path": path }])).await);
+        a.c.ok("letter.receive", json!({ "path": path })).await;
+    }
+    for i in 0..2 {
+        let p = make(&a.c, "page", None, &format!("Receipt {i}"), json!({ "text": "paid" })).await;
+        ok(a.c.probe("test.mail", "resources.stamp", json!([p, { "label": "Checked", "signer": "Clerk" }])).await);
+    }
+    let book = make(&a.c, "page", None, "Handbook", json!({ "text": "rules" })).await;
+    let printed = a.out.join("book.odpack").display().to_string();
+    ok(a.c.probe("test.mail", "packages.publish", json!([book, { "edition": 1, "printing": 1, "variant": "teacher", "path": printed }])).await);
+
+    let list = ok(a.c.probe("test.mail", "evidence.originals", json!([{ "unproven": true }])).await);
+    assert_eq!(whats(&list), ["letter-in", "letter-in", "letter-in", "package-out", "stamp", "stamp"], "{list}");
+    let digests: Vec<Value> = list.as_array().unwrap().iter().map(|o| o["digest"].clone()).collect();
+    let vol = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": digests, "journal": true }])).await);
+    let id = vol["id"].as_str().unwrap().to_string();
+    assert!(vol["count"].as_u64().unwrap() >= 7, "six originals and at least one account page: {vol}");
+    // No witness yet; then this device's.
+    let v0 = ok(a.c.probe("test.mail", "evidence.status", json!([{ "volume": id }])).await);
+    assert_eq!(v0["witnesses"], json!([]));
+    let v1 = ok(a.c.probe("test.mail", "evidence.attest", json!([id])).await);
+    let w = &v1["witnesses"][0];
+    assert_eq!((w["kind"].as_str(), w["valid"].as_bool(), w["taken"].as_bool(), w["self"].as_bool()), (Some("sig"), Some(true), Some(true), Some(true)), "{v1}");
+    assert_eq!(whats(&v1["leaves"]).iter().filter(|w| *w == "journal").count() as u64, vol["count"].as_u64().unwrap() - 6);
+    // Nothing is left to prove; the originals say they are in a volume.
+    assert_eq!(ok(a.c.probe("test.mail", "evidence.originals", json!([{ "unproven": true }])).await), json!([]));
+    // The status of one original: its proof, by this device.
+    let one = digests[0].as_str().unwrap();
+    let st = ok(a.c.probe("test.mail", "evidence.status", json!([one])).await);
+    assert_eq!(st["volumes"].as_array().unwrap().len(), 1);
+    assert!(st["proof"]["notAfter"].as_i64().unwrap() > 0, "{st}");
+    // Shown with the signature: “there no later than …”.
+    let check = a.c.ok("original.check", json!({ "digest": one })).await;
+    assert_eq!(check["signing"]["status"], "valid");
+    assert_eq!(check["signing"]["proof"]["notAfter"], st["proof"]["notAfter"]);
+    // Written out: the original and its proof; checked with the format library alone.
+    let stem = a.out.join("invoice").display().to_string();
+    let ex = ok(a.c.probe("test.mail", "evidence.export", json!([one, stem])).await);
+    let original = std::fs::read(ex["original"].as_str().unwrap()).unwrap();
+    let proof_bytes = std::fs::read(ex["proofs"][0].as_str().unwrap()).unwrap();
+    assert!(ex["original"].as_str().unwrap().ends_with("invoice.odletter"), "{ex}");
+    let c = proof::check_item(&proof_bytes, &original, &|_: &str| None).unwrap();
+    assert!(matches!(c.layers[0].witnesses[0].signing, Some(onedesk_formats::Signing::Valid { .. })));
+    let mut changed = original.clone();
+    let n = changed.len() / 2;
+    changed[n] ^= 1;
+    assert_eq!(proof::check_item(&proof_bytes, &changed, &|_: &str| None).unwrap_err().reason, onedesk_formats::Reason::ProofMismatch);
+    // The stamp's base checks as the stamp did.
+    let stamp = list.as_array().unwrap().iter().find(|o| o["what"] == "stamp").unwrap()["digest"].as_str().unwrap().to_string();
+    let sc = a.c.ok("original.check", json!({ "digest": stamp })).await;
+    assert_eq!((sc["signing"]["status"].as_str(), sc["signing"]["name"].as_str()), (Some("valid"), Some("Clerk")), "{sc}");
+    let pk = list.as_array().unwrap().iter().find(|o| o["what"] == "package-out").unwrap()["digest"].as_str().unwrap().to_string();
+    assert_eq!(a.c.ok("original.check", json!({ "digest": pk })).await["signing"]["status"], "valid");
+    // An event handler (a letter came in) may not have this device witness anything.
+    let mut said = Value::Null;
+    for _ in 0..100 {
+        said = ok(a.c.probe("test.mail", "storage.get", json!(["fromEvent"])).await);
+        if !said.is_null() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(said, "notInRun");
+    let _ = &b.env;
+}
+
+/// A witness that does not check out, or of a kind not known here, is refused; nothing without `requires.evidence`.
+/// (Not from an event handler: the first test; an AI's run never gets past `ai_allows`, which lets only reads through.)
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_witnesses_are_refused_and_nothing_goes_without_the_permission() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let a = side(&plugins(ptmp.path(), true), "Clerk").await;
+    let p = make(&a.c, "page", None, "Receipt", json!({ "text": "paid" })).await;
+    ok(a.c.probe("test.mail", "resources.stamp", json!([p, { "label": "Checked", "signer": "Clerk" }])).await);
+    let list = ok(a.c.probe("test.mail", "evidence.originals", json!([{}])).await);
+    let vol = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [list[0]["digest"]] }])).await);
+    let id = vol["id"].as_str().unwrap();
+    // A witness over another root, and one of a kind not known here.
+    let e = a.c.probe("test.mail", "evidence.witness", json!([id, { "kind": "sig", "seal": {} }])).await;
+    assert_eq!(reason(&e), "invalid/badWitness");
+    let e = a.c.probe("test.mail", "evidence.witness", json!([id, { "kind": "rfc3161", "token": "AA" }])).await;
+    assert_eq!(reason(&e), "invalid/unknownWitness");
+    // Reading is fine for anyone with the permission; nothing without it.
+    let ptmp2 = tempfile::tempdir().unwrap();
+    let z = side(&plugins(ptmp2.path(), false), "Other").await;
+    assert_eq!(reason(&z.c.probe("test.mail", "evidence.originals", json!([{}])).await), "denied/notRequested");
+}
+
+/* ------------------------------------------------------------------ V7 */
+
+struct Key(SigningKey);
+impl Key {
+    fn random() -> Key {
+        let mut s = [0u8; 32];
+        getrandom::fill(&mut s).unwrap();
+        Key(SigningKey::from_bytes(&s))
+    }
+    fn fp(&self) -> String {
+        keys::fingerprint(&self.public_key()).unwrap()
+    }
+}
+impl Signer for Key {
+    fn public_key(&self) -> String {
+        hex(self.0.verifying_key().as_bytes())
+    }
+    fn name(&self) -> String {
+        "Other".into()
+    }
+    fn sign(&self, m: &[u8]) -> Result<String, FormatError> {
+        Ok(hex(&self.0.sign(m).to_bytes()))
+    }
+}
+struct Dev<'a> {
+    key: &'a Key,
+    cert: Doc,
+    card: Card2,
+}
+impl Sealer for Dev<'_> {
+    fn device(&self) -> &Doc {
+        &self.cert
+    }
+    fn card(&self) -> &Card2 {
+        &self.card
+    }
+    fn member(&self) -> Option<(&Doc, &Card2)> {
+        None
+    }
+    fn name(&self) -> String {
+        "Supplier".into()
+    }
+    fn now(&self) -> i64 {
+        1_700_000_000_000
+    }
+    fn sign(&self, m: &[u8]) -> Result<String, FormatError> {
+        self.key.sign(m)
+    }
+}
+
+fn body(serial: u64, devices: Vec<Doc>, revoked: Vec<Doc>) -> CardBody {
+    CardBody { kind: "person".into(), name: "Supplier".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1_700_000_000_000 + serial as i64, devices, revoked, previous: vec![], member_of: vec![] }
+}
+
+fn letter(name: &str) -> PackageFile {
+    let mut b = JsonMap::new();
+    b.insert("text".into(), json!("amount 10"));
+    PackageFile {
+        format: 2,
+        publisher: String::new(),
+        publisher_name: "Supplier".into(),
+        root: format!("r-{name}"),
+        title: name.into(),
+        edition: 1,
+        printing: 1,
+        variant: "letter".into(),
+        published_at: 1_700_000_000_000,
+        resources: vec![PackRow { id: format!("r-{name}"), kind: "test.mail:page".into(), parent: None, pos: 0, name: name.into(), description: String::new(), tags: vec![], body: b, links: Default::default() }],
+        sealed: vec![],
+        publisher_key: None,
+        signature: None,
+        letter: Some(LetterMeta { id: format!("letter-{name}"), subject: name.into(), ..Default::default() }),
+        requires: vec![],
+        starter: false,
+        changed: None,
+    }
+}
+
+/// §7.10 item 3: a letter signed long ago by a device its owner revokes later. Proven to have been here before the
+/// revocation: no “when it signed cannot be proven”. Proven only after it: the note stays. Not proven: the note stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_revoked_after_the_proof_leaves_no_doubt_and_one_revoked_before_it_does() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path(), true);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    for (case, revoked_at, proven, mark) in [("before", now + 86_400_000, true, None), ("after", now - 3_600_000, true, Some("revokedLater")), ("none", now + 86_400_000, false, Some("revokedLater"))] {
+        let a = side(&root, "Clerk").await;
+        make(&a.c, "box", None, "Inbox", json!({})).await;
+        let (r, d) = (Key::random(), Key::random());
+        let cert = Doc::make(&DeviceCert { root: r.fp(), root_key: r.public_key(), device: d.fp(), name: "Old Mac".into(), sign_key: d.public_key(), box_key: hex(&[7; 32]), since: 1_600_000_000_000, issued: 1_600_000_000_000, former_ids: vec![] }, notes::DEVICE, &r).unwrap();
+        let card = card2::make(&r, &body(1, vec![cert.clone()], vec![])).unwrap();
+        let bytes = package::write(&letter(case), &[], Some(&Dev { key: &d, cert: cert.clone(), card })).unwrap();
+        let path = a.out.join(format!("{case}.odletter"));
+        std::fs::write(&path, &bytes).unwrap();
+        a.c.ok("letter.receive", json!({ "path": path.display().to_string() })).await;
+        let digest = onedesk_formats::keys::sha256_hex(&bytes);
+        if proven && case == "before" {
+            let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [digest] }])).await);
+            ok(a.c.probe("test.mail", "evidence.attest", json!([v["id"]])).await);
+        }
+        // The owner revokes the device (its card with the revocation reaches the clerk).
+        let rev = Doc::make(&Revocation { root: r.fp(), root_key: r.public_key(), target: "device".into(), id: d.fp(), at: revoked_at, reason: "lost".into(), issued: now }, notes::REVOKE, &r).unwrap();
+        let later = card2::make(&r, &body(2, vec![cert], vec![rev])).unwrap();
+        let cp = a.out.join(format!("{case}.odid"));
+        std::fs::write(&cp, card2::to_bytes(&later)).unwrap();
+        a.c.ok("contact.importCard", json!({ "path": cp.display().to_string() })).await;
+        if proven && case == "after" {
+            let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [digest] }])).await);
+            ok(a.c.probe("test.mail", "evidence.attest", json!([v["id"]])).await);
+        }
+        let s = a.c.ok("original.check", json!({ "digest": digest })).await["signing"].clone();
+        assert_eq!(s["status"], "valid", "{case}: {s}");
+        assert_eq!(s["mark"].as_str(), mark, "{case}: {s}");
+        assert_eq!(s["proof"].is_object(), proven, "{case}: {s}");
+    }
+}

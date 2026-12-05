@@ -994,7 +994,11 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 SAMPLES = os.path.join(REPO, "crates", "formats", "tests", "data")
 
 
-NOT_SAMPLES = ("README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json")
+# proof-expected.json and proof-journal.json: data of the proof samples (spec §26.8), not files this program checks.
+# The proof records themselves (*.odproof) are left out until this program reads §26 (todo.md).
+NOT_SAMPLES = ("README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json",
+               "proof-expected.json", "proof-journal.json", "proof-letter.odproof", "proof-renewed.odproof",
+               "proof-v7-after.odproof", "proof-v7-before.odproof", "proof-volume.odproof")
 
 
 def run_samples(verbose=True):

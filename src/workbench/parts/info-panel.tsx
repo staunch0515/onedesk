@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useActorLabel } from "./actor-label";
 import { Badge, Button, Dialog, DiffView, IconButton, InfoField, InfoPanel, Input, LoadingState, Pane, Popover, Select, Switch, Text, Textarea, Tooltip, useToast } from "../../design";
 import type { HistoryEntry, InheritedEnv, PageDescriptor, RefInfo } from "../protocol";
-import type { ResourceAt, StampLogEntry } from "../protocol/generated";
+import type { ResourceAt, SigningProof, StampLogEntry } from "../protocol/generated";
 import { proposerText } from "../pages/proposal-page";
 import { sizeText, useTidyHistory } from "./tidy-history";
 import { signedByText } from "../pages/identity-page";
@@ -81,6 +81,9 @@ const ORIGINAL_WHAT: Record<string, MessageKey> = {
   "reply-out": "original.reply-out",
   "proposal-in": "original.proposal-in",
   "proposal-out": "original.proposal-out",
+  stamp: "original.stamp",
+  "package-out": "original.package-out",
+  "package-in": "original.package-in",
 };
 
 /** 7-0 §6 (D600): the signed originals of what this resource received or sent, each checked again on request. */
@@ -89,11 +92,15 @@ function OriginalsField({ resourceId }: { resourceId: string }) {
   const { t, dateTime } = useI18n();
   const q = useQuery((c) => (c.originals ? c.originals.list(resourceId) : Promise.resolve([])), [resourceId], [`resource:${resourceId}`]);
   const [checked, setChecked] = useState<Record<string, string>>({});
+  // 7-0 §7 (D620): the time a proof record shows it was there by, when it has one here.
+  const [proven, setProven] = useState<Record<string, SigningProof>>({});
   if (!q.data || q.data.length === 0 || !client.originals) return null;
   const check = async (digest: string) => {
     try {
       const r = await client.originals!.check(digest);
       setChecked((c) => ({ ...c, [digest]: r.signing.status === "valid" ? "valid" : r.signing.problem === "tooNew" ? "tooNew" : "invalid" }));
+      const proof = r.signing.proof;
+      if (proof) setProven((p) => ({ ...p, [digest]: proof }));
     } catch {
       setChecked((c) => ({ ...c, [digest]: "notHere" }));
     }
@@ -117,6 +124,12 @@ function OriginalsField({ resourceId }: { resourceId: string }) {
                 {t("original.check")}
               </Button>
             )}
+            {((p) =>
+              p ? (
+                <Text size="xs" tone="muted">
+                  {t("original.proven", { when: dateTime(Number(p.notAfter)), by: p.by.join(t("original.sep")) })}
+                </Text>
+              ) : null)(proven[o.digest])}
           </Pane>
         ))}
         <Text size="xs" tone="muted">{t("info.originalsNote")}</Text>

@@ -47,10 +47,36 @@ pub struct StampSig {
 /// What a stamp's signature covers of the resource: its kind, name, description, tags and content (body keys in order;
 /// a secret field only by its name), and what its references showed when the first stamp went on. Not where it is.
 pub fn content_hash(r: &store::Row, frozen: &[(String, String)]) -> String {
+    crate::identity::sha256_hex(content_value(r, frozen).to_string().as_bytes())
+}
+
+/// The object [`content_hash`] is the SHA-256 of (spec §11.2; its keys in order).
+pub fn content_value(r: &store::Row, frozen: &[(String, String)]) -> serde_json::Value {
     let mut f: Vec<&(String, String)> = frozen.iter().collect();
     f.sort();
-    let v = json!({ "kind": r.kind, "name": r.name, "description": r.description, "tags": r.tags, "body": r.body, "frozen": f });
-    crate::identity::sha256_hex(v.to_string().as_bytes())
+    json!({ "kind": r.kind, "name": r.name, "description": r.description, "tags": r.tags, "body": r.body, "frozen": f })
+}
+
+/// 7-0 §6.2 (D622, spec §26.1): a stamp's base — what it was put on, the text signed, the signature block — as kept.
+pub fn base(id: &str, content: &serde_json::Value, message: &str, seal: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({ "format": 1, "resource": id, "content": content, "message": message, "seal": seal })).unwrap_or_default()
+}
+
+/// A stamp's base checked: the content's SHA-256 is the one the text names, the text is the base's resource, and the
+/// signature block is good over the text for `stamp`.
+pub fn check_base(bytes: &[u8], known: onedesk_formats::seal::Known) -> onedesk_formats::Signing {
+    use onedesk_formats::{Reason, Signing};
+    let bad = |what| Signing::Invalid { why: Reason::Schema(what) };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else { return bad("base") };
+    let (Some(id), Some(content), Some(message), Some(seal)) = (v["resource"].as_str(), v.get("content"), v["message"].as_str(), v["seal"].as_str()) else { return bad("base") };
+    let lines: Vec<&str> = message.split('\n').collect();
+    if lines.len() != 6 || lines[0] != "onedesk-stamp/1" || lines[1] != id || lines[2] != crate::identity::sha256_hex(content.to_string().as_bytes()) {
+        return Signing::Invalid { why: Reason::BadSignature };
+    }
+    match serde_json::from_str::<onedesk_formats::seal::SealFile>(seal) {
+        Ok(s) => onedesk_formats::seal::verify_block(&s, message.as_bytes(), "stamp", known),
+        Err(_) => bad("seal"),
+    }
 }
 
 /// The text a stamp's signature is of.
@@ -316,7 +342,15 @@ impl Inner {
                     }
                     Err(_) => None,
                 };
+                // 7-0 §6.2 (D622): a signed stamp keeps its base, an original that outlives taking the stamp off.
+                let kept_base = sig.as_ref().and_then(|s| Some(base(id, &content_value(&row, &kept), &stamp_message(id, &s.hash, &label, &signer, s.at), s.seal.as_deref()?)));
                 me.execute(actor, Command::Stamp { id: id.to_string(), label, signer, frozen, sig }).await?;
+                #[cfg(feature = "letters")]
+                if let Some(b) = kept_base {
+                    self.keep_original_as(plugin.actor(), crate::originals::STAMP, Some(id), &b, crate::blobs::TYPE_JSON).await?;
+                }
+                #[cfg(not(feature = "letters"))]
+                let _ = kept_base;
             }
             "unstamp" => {
                 let reason = text("reason")?;

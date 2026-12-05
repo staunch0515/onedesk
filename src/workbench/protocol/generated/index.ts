@@ -238,6 +238,7 @@ export type * from "./SetAiVisibleResult";
 export type * from "./SetFavoriteParams";
 export type * from "./SettingsSnapshotNode";
 export type * from "./SignedBy";
+export type * from "./SigningProof";
 export type * from "./SnapshotParam";
 export type * from "./StampInfo";
 export type * from "./StampLogEntry";

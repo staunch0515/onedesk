@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "hash": "sha256",
+  "made": 1796900000000,
+  "by": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+  "leaves": [
+    {
+      "digest": "cae4d64bc6c9e0f116983f1891e28206dc402b22aad74800ded3b380e1e5d5d2",
+      "what": "proof",
+      "ref": "a8fc16f65136a5c92bfd27208376fefa8a3887b99bacd8105a8c8bdf3c87a32e"
+    }
+  ],
+  "root": "aa68d43ef9036c201fdb0b3358749efe5da683efa0c7ea160231e2448faa4752",
+  "path": [
+    [
+      "L",
+      "f022b30a5bf6ba22832d95829c7ae19e84dd7752659ef37544351bba1e92a092"
+    ]
+  ],
+  "earlier": "{\n  \"format\": 1,\n  \"hash\": \"sha256\",\n  \"made\": 1796600000000,\n  \"by\": \"5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675\",\n  \"leaves\": [\n    {\n      \"digest\": \"a8fc16f65136a5c92bfd27208376fefa8a3887b99bacd8105a8c8bdf3c87a32e\",\n      \"what\": \"letter-in\",\n      \"ref\": \"letter-1\"\n    }\n  ],\n  \"root\": \"dc200c7e1ba2cde92f9261e2a2742ca3ce7d7193708711d95cedae6b1f0af21e\",\n  \"path\": [\n    [\n      \"L\",\n      \"7463fe7fb97b98fe1ce496b1071c7bfc34fabcfd280cf237d55fcdb31feccf34\"\n    ],\n    [\n      \"L\",\n      \"cac8551b5ca9ee84010457bf7a3ab65187b8264adf4582f9cd4e1ad4cebc0e53\"\n    ],\n    [\n      \"R\",\n      \"63f5c2000c46525ed9c77e6a0296db1f6ec31c2f7ed8cf508ec89de7266c97cc\"\n    ]\n  ],\n  \"witnesses\": [\n    {\n      \"kind\": \"sig\",\n      \"seal\": {\n        \"as\": \"5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675\",\n        \"at\": 1796600100000,\n        \"card\": {\n          \"format\": 2,\n          \"signature\": \"2e290d30f9256d566d078086262e7c9fed64c56beabc1782069e9ccea21584186f6f5c359849c325857ce454e442661b4dc422b9c80eb874c47f46ce5729150a\",\n          \"signed\": \"{\\\"kind\\\":\\\"person\\\",\\\"name\\\":\\\"证明人\\\",\\\"org\\\":\\\"\\\",\\\"rootKey\\\":\\\"a31b0d9606f07cbfd1658749fbc97e0deb108fdba132d0b3b2ce0244bbbd1720\\\",\\\"fingerprint\\\":\\\"5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675\\\",\\\"serial\\\":1,\\\"updatedAt\\\":1796000000001,\\\"devices\\\":[{\\\"signed\\\":\\\"{\\\\\\\"root\\\\\\\":\\\\\\\"5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675\\\\\\\",\\\\\\\"rootKey\\\\\\\":\\\\\\\"a31b0d9606f07cbfd1658749fbc97e0deb108fdba132d0b3b2ce0244bbbd1720\\\\\\\",\\\\\\\"device\\\\\\\":\\\\\\\"9141 843D DA37 89F2 5135 E7CF 3080 34D8\\\\\\\",\\\\\\\"name\\\\\\\":\\\\\\\"存证的电脑\\\\\\\",\\\\\\\"signKey\\\\\\\":\\\\\\\"d60051b866dbb25b5e9f79775ba5e7b3f28a8672cbd333a142654f60c5e9e534\\\\\\\",\\\\\\\"boxKey\\\\\\\":\\\\\\\"0707070707070707070707070707070707070707070707070707070707070707\\\\\\\",\\\\\\\"since\\\\\\\":1796000000000,\\\\\\\"issued\\\\\\\":1796000000000}\\\",\\\"signature\\\":\\\"c81a4aed300d4a77b6a25de53ee8c294f1239d49adf34b121b38d6b2fd45f98af5efbc5862807d8d8ff2e3dbe325d1af1ae5fa939782f58d9fd1e412e034260e\\\"}],\\\"revoked\\\":[],\\\"previous\\\":[]}\"\n        },\n        \"device\": {\n          \"signature\": \"c81a4aed300d4a77b6a25de53ee8c294f1239d49adf34b121b38d6b2fd45f98af5efbc5862807d8d8ff2e3dbe325d1af1ae5fa939782f58d9fd1e412e034260e\",\n          \"signed\": \"{\\\"root\\\":\\\"5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675\\\",\\\"rootKey\\\":\\\"a31b0d9606f07cbfd1658749fbc97e0deb108fdba132d0b3b2ce0244bbbd1720\\\",\\\"device\\\":\\\"9141 843D DA37 89F2 5135 E7CF 3080 34D8\\\",\\\"name\\\":\\\"存证的电脑\\\",\\\"signKey\\\":\\\"d60051b866dbb25b5e9f79775ba5e7b3f28a8672cbd333a142654f60c5e9e534\\\",\\\"boxKey\\\":\\\"0707070707070707070707070707070707070707070707070707070707070707\\\",\\\"since\\\":1796000000000,\\\"issued\\\":1796000000000}\"\n        },\n        \"format\": 2,\n        \"publisher\": \"样本\",\n        \"signature\": \"75e7965b29181f8e04404fa1181885c982192f7fd38796f85801354fa70075d7bfdc94a3b8c5443e244fba7b70d9c8321f25d952773e17d52d7256d9762f710e\"\n      }\n    }\n  ]\n}",
+  "witnesses": [
+    {
+      "kind": "sig",
+      "seal": {
+        "as": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+        "at": 1796900100000,
+        "card": {
+          "format": 2,
+          "signature": "2e290d30f9256d566d078086262e7c9fed64c56beabc1782069e9ccea21584186f6f5c359849c325857ce454e442661b4dc422b9c80eb874c47f46ce5729150a",
+          "signed": "{\"kind\":\"person\",\"name\":\"证明人\",\"org\":\"\",\"rootKey\":\"a31b0d9606f07cbfd1658749fbc97e0deb108fdba132d0b3b2ce0244bbbd1720\",\"fingerprint\":\"5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675\",\"serial\":1,\"updatedAt\":1796000000001,\"devices\":[{\"signed\":\"{\\\"root\\\":\\\"5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675\\\",\\\"rootKey\\\":\\\"a31b0d9606f07cbfd1658749fbc97e0deb108fdba132d0b3b2ce0244bbbd1720\\\",\\\"device\\\":\\\"9141 843D DA37 89F2 5135 E7CF 3080 34D8\\\",\\\"name\\\":\\\"存证的电脑\\\",\\\"signKey\\\":\\\"d60051b866dbb25b5e9f79775ba5e7b3f28a8672cbd333a142654f60c5e9e534\\\",\\\"boxKey\\\":\\\"0707070707070707070707070707070707070707070707070707070707070707\\\",\\\"since\\\":1796000000000,\\\"issued\\\":1796000000000}\",\"signature\":\"c81a4aed300d4a77b6a25de53ee8c294f1239d49adf34b121b38d6b2fd45f98af5efbc5862807d8d8ff2e3dbe325d1af1ae5fa939782f58d9fd1e412e034260e\"}],\"revoked\":[],\"previous\":[]}"
+        },
+        "device": {
+          "signature": "c81a4aed300d4a77b6a25de53ee8c294f1239d49adf34b121b38d6b2fd45f98af5efbc5862807d8d8ff2e3dbe325d1af1ae5fa939782f58d9fd1e412e034260e",
+          "signed": "{\"root\":\"5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675\",\"rootKey\":\"a31b0d9606f07cbfd1658749fbc97e0deb108fdba132d0b3b2ce0244bbbd1720\",\"device\":\"9141 843D DA37 89F2 5135 E7CF 3080 34D8\",\"name\":\"存证的电脑\",\"signKey\":\"d60051b866dbb25b5e9f79775ba5e7b3f28a8672cbd333a142654f60c5e9e534\",\"boxKey\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"since\":1796000000000,\"issued\":1796000000000}"
+        },
+        "format": 2,
+        "publisher": "样本",
+        "signature": "df868f79b52c182b3c308adb5ea70e80aa34e56e1eb8adbf4af0a863881d8dc84a07258fd2da3568c5c42aaf40224e628b69b6799db5f1d03936f7179723260a"
+      }
+    }
+  ]
+}

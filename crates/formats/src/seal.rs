@@ -254,6 +254,29 @@ pub fn recheck(signing: &Signing, known: Known) -> Signing {
     out
 }
 
+/// 7-0 §7.6 (D-SA10, D624; spec §12.7 V7): a signing whose device (or membership) was revoked after it signed, with a
+/// proof that what it signed was there by `not_after`. When that is before every such revocation's `at` (the time the
+/// revoker says it was not to be trusted from), it was signed while the device was still trusted: the mark goes. The
+/// revocations counted are those the reader keeps (`known`) and those the block carried.
+pub fn proven_before(signing: &Signing, not_after: i64, known: Known) -> Signing {
+    let Signing::Valid { by: Some(b), .. } = signing else { return signing.clone() };
+    if !b.revoked_later {
+        return signing.clone();
+    }
+    let view = |root: &str, carried: Option<&Card2>| person_of(root, carried, known).ok().flatten();
+    let mut revs: Vec<i64> = view(&b.person, b.card.as_ref()).and_then(|p| p.revoked_at("device", &b.device)).into_iter().collect();
+    if let (Some(org), Some(id)) = (&b.org, &b.member_id) {
+        revs.extend(view(org, b.org_card.as_ref()).and_then(|p| p.revoked_at("member", id)));
+    }
+    let mut out = signing.clone();
+    if revs.iter().all(|at| not_after < *at) {
+        if let Signing::Valid { by: Some(bb), .. } = &mut out {
+            bb.revoked_later = false;
+        }
+    }
+    out
+}
+
 /// The device certificate and membership of a block, opened (for whoever needs to show them).
 pub fn parts(s: &SealFile) -> Result<(DeviceCert, Option<Membership>), FormatError> {
     Ok((identity::open_device(&s.device)?, s.member.as_ref().map(identity::open_membership).transpose()?))
