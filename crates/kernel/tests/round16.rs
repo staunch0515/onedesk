@@ -749,7 +749,11 @@ async fn e2e_upsert_of_a_named_batch_is_linear() {
         }
     }), r#"export default { activate(host) { host.commands.handle("probe", probe);
       host.pages.handle("p", { async render() { return { view: [] }; } }); } };"#);
-    let env = open_exact(tmp, &root, config_for(&root));
+    // The test's own limits below (15 s, linear) are what it checks; the plugin call itself may take longer than the
+    // usual test limit of 5 s on a busy machine (the full check builds and runs other tests at the same time).
+    let mut cfg = config_for(&root);
+    cfg.sandbox.call_timeout = Duration::from_secs(30);
+    let env = open_exact(tmp, &root, cfg);
     let c = Client::in_proc(env.kernel.clone());
     c.hello().await;
     // Like a query folder: the same text in every file, a name from its header.

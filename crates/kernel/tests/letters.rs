@@ -24,6 +24,14 @@ async function probe(ctx, context) {
 export default {
   activate(host) {
     host.commands.handle("probe", probe);
+    // The same as an action, started from a window (a run: what makes a readable letter, D595).
+    host.actions.handle("call", async (ctx, input) => {
+      const [cap, op] = String(input.method).split(".");
+      let out;
+      try { const r = await ctx.host[cap][op](...(input.args || [])); out = { ok: r === undefined ? null : r }; }
+      catch (e) { out = { error: e.code || String(e), params: e.params || {} }; }
+      return { output: { type: "text", text: JSON.stringify(out) } };
+    });
     for (const name of ["letter.received", "letter.replied", "letter.reply"]) {
       host.events.on(name, async (ctx, e) => {
         const seen = JSON.parse((await ctx.host.storage.get("events")) || "[]");
@@ -50,7 +58,8 @@ fn plugins(dir: &Path) -> PathBuf {
             "kinds": [k("box", json!({ "letters": true })), k("sent", json!({})), k("letter", json!({})),
                       k("page", json!({ "fields": { "text": { "type": "longtext" } } }))],
             "events": ["letter.received", "letter.replied", "letter.reply"],
-            "commands": [{ "id": "probe", "label": "probe", "icon": "box" }]
+            "commands": [{ "id": "probe", "label": "probe", "icon": "box" }],
+            "actions": [{ "id": "call", "label": "call", "output": "text" }]
         } });
     std::fs::write(pkg.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
     std::fs::write(pkg.join("main.js"), MAIN).unwrap();
@@ -490,4 +499,142 @@ async fn the_originals_of_a_letter_and_its_reply_stay_after_the_trash_is_emptied
     let e = b.c.call("original.check", json!({ "digest": "f".repeat(64) })).await.unwrap_err();
     assert_eq!(e.code, onedesk_protocol::ErrorCode::NotFound);
     let _ = &a.env;
+}
+
+/* ------------------------------------------------------------------ readable letters (D594, D595) */
+
+/// A request from a window (`w`), as the main process passes it on.
+async fn from_window(c: &Client, w: &str, method: &str, params: Value) -> Result<Value, onedesk_protocol::ProtocolError> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2_000_000);
+    let id = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let req = onedesk_protocol::Request { id, method: method.into(), params, client: Some(w.into()), actor: None, address: None };
+    let r = c.raw(serde_json::to_string(&req).unwrap(), id).await;
+    match r.error {
+        Some(e) => Err(e),
+        None => Ok(r.result.unwrap_or(Value::Null)),
+    }
+}
+
+/// `ctx.host.<method>(...args)` in a run started from window `w1`: the run's id.
+async fn start_call(c: &Client, method: &str, args: Value) -> String {
+    let id = from_window(c, "w1", "run.start", json!({ "action": "test.mail:call", "target": "core:none", "tabId": "t", "input": { "method": method, "args": args } })).await.unwrap();
+    id.as_str().unwrap().to_string()
+}
+
+async fn finish(c: &Client, id: &str) -> Value {
+    for _ in 0..1500 {
+        let r = c.ok("run.get", json!({ "id": id })).await;
+        if r["status"] != "running" {
+            assert_eq!(r["status"], "success", "{r}");
+            return serde_json::from_str(r["output"]["text"].as_str().unwrap()).unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("run did not end");
+}
+
+/// One page, as a window's `createPDF` would give (a cross-reference table).
+fn a_pdf(text: &str) -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>".to_string(),
+        {
+            let c = format!("BT /F1 12 Tf 50 760 Td ({text}) Tj ET");
+            format!("<< /Length {} >>\nstream\n{c}\nendstream", c.len())
+        },
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut at = vec![];
+    for (i, o) in objects.iter().enumerate() {
+        at.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objects.len() + 1).as_bytes());
+    for a in at {
+        out.extend_from_slice(format!("{a:010} 00000 n\r\n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objects.len() + 1).as_bytes());
+    out
+}
+
+fn b64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_readable_letter_is_laid_out_by_the_window_embedded_checked_and_taken_by_anyone() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    let a = side(&root, "Shop").await;
+    let b = side(&root, "Buyer").await;
+    let page = make(&a.c, "page", None, "CK-1", json!({ "text": "Steel pipe 8" })).await;
+    let sent = make(&a.c, "sent", None, "Issue note", json!({})).await;
+    let path = a.out.join("CK-1.pdf").display().to_string();
+    let kept = json!([{ "page": page, "facts": { "number": "CK-1", "amount": "12.50", "currency": "CNY" }, "text": "Total 12.50" }]);
+    let args = json!([sent, { "pages": [page], "subject": "Issue note CK-1", "tasks": [{ "page": page, "task": "keep", "label": "Keep" }], "kept": kept, "route": { "readable": true, "file": path } }]);
+    let run = start_call(&a.c, "letters.write", args.clone()).await;
+    // The window that started it is asked to lay out what the letter says: all of it from the signed letter.
+    let e = a.c.event(|e| e.topic == "letter.layoutReadable").await;
+    assert_eq!(e.client.as_deref(), Some("w1"));
+    let layout = e.payload.unwrap();
+    assert_eq!(layout["subject"], "Issue note CK-1");
+    assert_eq!(layout["signer"]["name"], "Shop");
+    assert_eq!(layout["pages"][0]["name"], "CK-1");
+    assert_eq!(layout["pages"][0]["facts"]["amount"], "12.50");
+    assert_eq!(layout["pages"][0]["text"], "Total 12.50");
+    let code = layout["code"].as_str().unwrap().to_string();
+    assert_eq!(code.len(), 14);
+    // Another window may not answer for it.
+    let id = layout["id"].as_str().unwrap();
+    let pdf = a_pdf("Issue note CK-1 Total 12.50");
+    let e = from_window(&a.c, "w2", "letter.readablePdf", json!({ "id": id, "pdf": b64(&pdf) })).await.unwrap_err();
+    assert_eq!(e.params.get("reason").map(String::as_str), Some("notYourAsk"));
+    from_window(&a.c, "w1", "letter.readablePdf", json!({ "id": id, "pdf": b64(&pdf) })).await.unwrap();
+    let out = finish(&a.c, &run).await;
+    assert_eq!(out["ok"]["path"], path, "{out}");
+    assert_eq!(out["ok"]["code"], code.as_str());
+    // The PDF people read is there unchanged, the letter after it.
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(&bytes[..pdf.len()], &pdf[..]);
+    // Anyone checks it (nothing kept), looks into it and takes it as a letter.
+    let c = b.c.ok("letter.checkFile", json!({ "path": path })).await;
+    assert_eq!(c["ok"], true, "{c}");
+    assert_eq!(c["layout"]["code"], code.as_str());
+    assert_eq!(c["layout"]["pages"][0]["facts"]["amount"], "12.50");
+    assert_eq!(c["checked"], false);
+    make(&b.c, "box", None, "Inbox", json!({})).await;
+    let i = b.c.ok("letter.inspect", json!({ "path": path })).await;
+    assert_eq!(i["readable"], true, "{i}");
+    assert_eq!(i["refused"], Value::Null, "{i}");
+    b.c.ok("letter.receive", json!({ "path": path })).await;
+    // A PDF without a letter, and the same letter as a letter file: what checking says.
+    let plain = b.out.join("plain.pdf");
+    std::fs::write(&plain, a_pdf("Total 12.50")).unwrap();
+    let c = b.c.ok("letter.checkFile", json!({ "path": plain.display().to_string() })).await;
+    assert_eq!((c["ok"].clone(), c["reason"].clone()), (json!(false), json!("noLetter")));
+    // The web version cannot lay out a PDF: the run is told so.
+    let run = start_call(&a.c, "letters.write", args.clone()).await;
+    let id = a.c.event(|e| e.topic == "letter.layoutReadable").await.payload.unwrap()["id"].as_str().unwrap().to_string();
+    from_window(&a.c, "w1", "letter.readablePdf", json!({ "id": id, "error": "notHere" })).await.unwrap();
+    let out = finish(&a.c, &run).await;
+    assert_eq!(out["params"]["reason"], "notHere", "{out}");
+    // A letter to someone is not a readable letter; and a command has no window to lay it out.
+    let contact = know(&a, &b).await;
+    let fp = a.c.ok("resource.get", json!({ "id": contact })).await["body"]["fingerprint"].clone();
+    let mut to = args.clone();
+    to[1]["to"] = json!([fp]);
+    let out = finish(&a.c, &start_call(&a.c, "letters.write", to).await).await;
+    assert_eq!(out["params"]["reason"], "notReadable", "{out}");
+    let e = a.c.probe("test.mail", "letters.write", args).await;
+    assert_eq!(reason(&e), "notInRun", "{e}");
 }

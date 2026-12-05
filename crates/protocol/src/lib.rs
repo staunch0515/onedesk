@@ -4339,6 +4339,93 @@ pub mod method_s7 {
     /// revocations known here count).
     pub const ORIGINAL_CHECK: &str = "original.check";
     pub const ALL: &[&str] = &[ORIGINAL_LIST, ORIGINAL_CHECK];
+    /// Readable letters (stage 6 readable-letter §9, D595): the window's answer to `letter.layoutReadable`.
+    /// `ReadablePdfParams` → null.
+    pub const LETTER_READABLE_PDF: &str = "letter.readablePdf";
+    /// `LetterCheckFileParams` → `ReadableCheck`: a readable letter (`.pdf`) or a letter file checked (public
+    /// specification §25.4), nothing kept. "Check a document…" and a PDF dropped on a register.
+    pub const LETTER_CHECK_FILE: &str = "letter.checkFile";
+    pub const READABLE: &[&str] = &[LETTER_READABLE_PDF, LETTER_CHECK_FILE];
+}
+
+pub mod topic_s7 {
+    /// A run makes a readable letter (`letters.write`, `route: { readable: true }`): the window that started it lays
+    /// out `ReadableLayout` as a PDF and answers with `letter.readablePdf`. Sent to that window only.
+    pub const LETTER_LAYOUT_READABLE: &str = "letter.layoutReadable";
+}
+
+/// What the readable pages of a letter show: all of it from the signed letter (§25.2), nothing else.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ReadableLayout {
+    pub id: String,
+    pub subject: String,
+    pub signer: ReadableSigner,
+    /// The check number (§25.3).
+    pub code: String,
+    pub pages: Vec<ReadablePage>,
+}
+
+/// Who signed: the name they wrote themselves, the root fingerprint; in an organisation's name, the member too.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ReadableSigner {
+    pub name: String,
+    pub fingerprint: String,
+    /// The member who signed in the organisation's name.
+    pub by: Option<String>,
+    /// When it was signed (milliseconds).
+    pub at: i64,
+}
+
+/// One page as kept (`letter.kept`, §13.2): its facts and how it reads. A page with nothing kept has only its name.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ReadablePage {
+    pub name: String,
+    /// `issuer`, `number`, `date`, `amount`, `currency`, `reverses` (all text; any may be missing).
+    pub facts: BTreeMap<String, String>,
+    /// Markdown; empty when the page has nothing kept.
+    pub text: String,
+}
+
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ReadablePdfParams {
+    pub id: String,
+    /// The PDF, base64. Absent: not made (`error` says why: `notHere` on the web, `failed`).
+    pub pdf: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct LetterCheckFileParams {
+    pub path: String,
+}
+
+/// A readable letter checked (§25.4). `ok` false: `reason` is the first check that failed (`noLetter`, `badPackage`,
+/// `tooNew`, `badSignature`, `revokedDevice`, `notMember`, `memberExpired`, `notReadable`).
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ReadableCheck {
+    pub ok: bool,
+    pub reason: Option<String>,
+    pub layout: Option<ReadableLayout>,
+    /// The device was revoked after it signed (V7): it holds, but say so.
+    pub revoked_later: Option<bool>,
+    /// The signer is in this workspace's contacts and was checked there.
+    pub checked: Option<bool>,
 }
 
 #[skip_serializing_none]
