@@ -13,7 +13,7 @@
 | `proof-v7-before.odproof`、`proof-v7-after.odproof` | `proof-v7-letter.odletter` 的证明：证明时间在签名设备作废之前、之后（作废单在 `proof-v7-card.odid` 里） |
 | `proof-journal.json` | 一页账页摘要（原件，`what: journal`） |
 | `v1-letter.odletter`、`v1-reply.odletter`、`v2-student.odpack` | 卷里的另外三份原件（阶段 1、2 的样本） |
-| `proof-bad-witness.odproof` | `proof-letter.odproof` 多了两个查不过的证明人：一个把 `at` 改早了（签名对不上）、一个第 1 版的签名块（字符串）。只丢这两个，证明照样成立（D643 ⑦⑥） |
+| `proof-bad-witness.odproof` | `proof-letter.odproof` 多了两个查不过的证明人：一个把 `at` 改早了（签名对不上）、一个第 1 版的签名块（字符串，当作签名查不过）。只丢这两个，证明照样成立（D643 ⑦⑥） |
 | `proof-revoked-later.odproof`、`proof-revoked-before.odproof` | 同一个证明人在它的设备作废之前、之后签的两份单件证明（没有 `path`）；作废单在 `proof-witness-revoked.odid` 里，按读者存着这张卡来查：之前签的照算并标“后来作废了”，之后签的不算（D643 ⑧） |
 | `proof-witness-expected.json` | 上面三份该查出的树根、证明时间、每个证明人算不算和原因 |
 | `proof-expected.json` | 每份证明该查出的树根、证明时间（毫秒）、V7 是否该标“后来作废” |

@@ -344,10 +344,11 @@ pub fn check_witnesses(p: &ProofFile, known: Known) -> Vec<WitnessCheck> {
                 return WitnessCheck { kind, signing: None, at: None, key: None, name };
             }
             let signing = match w.get("seal").cloned().map(serde_json::from_value::<SealFile>) {
-                // Spec §26: a seal must be format 2; any other (or one that does not read) drops only this witness.
+                // Spec §26 (D643): a seal must be format 2; any other, or one that does not read (a version-1 string), drops
+                // only this witness, as a signature that does not check: `badProof` is for the record itself.
                 Some(Ok(s)) if s.format == seal::SEAL_FORMAT => seal::verify_block(&s, text.as_bytes(), ATTEST, known),
                 Some(Ok(s)) if s.format > seal::SEAL_FORMAT => Signing::Invalid { why: Reason::TooNew { what: "seal", format: s.format, known: seal::SEAL_FORMAT } },
-                _ => Signing::Invalid { why: Reason::BadProof("seal") },
+                _ => Signing::Invalid { why: Reason::BadSignature },
             };
             let at = match &signing {
                 Signing::Valid { by: Some(b), .. } => Some(b.at),

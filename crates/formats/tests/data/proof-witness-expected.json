@@ -16,8 +16,8 @@
       },
       {
         "counts": false,
-        "note": "a version-1 seal (a string): only this witness is dropped",
-        "why": "badProof"
+        "note": "a version-1 seal (a string): only this witness is dropped (a witness's own problem is never badProof, which is for the record)",
+        "why": "badSignature"
       }
     ]
   },

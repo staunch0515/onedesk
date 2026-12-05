@@ -237,7 +237,7 @@ fn write_witness_samples() {
             "witnesses": [
                 { "counts": true, "at": 1_796_600_100_000i64 },
                 { "counts": false, "why": "badSignature", "note": "seal.at changed to an earlier time: the signature does not match; the record still checks" },
-                { "counts": false, "why": "badProof", "note": "a version-1 seal (a string): only this witness is dropped" } ] },
+                { "counts": false, "why": "badSignature", "note": "a version-1 seal (a string): only this witness is dropped (a witness's own problem is never badProof, which is for the record)" } ] },
         "revoked": {
             "card": "proof-witness-revoked.odid", "root": w_root.fp(), "revokedAt": revoked_at, "original": "v1-letter.odletter",
             "note": "read with this card as the reader's (it carries the revocation; the seals carry the card from before it)",
