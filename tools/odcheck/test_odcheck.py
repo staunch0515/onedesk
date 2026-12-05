@@ -357,6 +357,22 @@ class Proofs(unittest.TestCase):
             p["earlier"] = json.dumps(e, ensure_ascii=False)
         self.assertFails(proof_with("proof-renewed.odproof", inner), "earlier changed", "proofMismatch")
 
+    def test_anything_wrong_in_one_entry_is_only_that_witness(self):
+        # D643: malformed, unknown kind, version-1 string seal, too-new block, unknown algorithm, wrong types
+        good = json.loads(read("proof-letter.odproof"))["witnesses"][0]
+        seal = good["seal"]
+        bad = ["x", {}, {"kind": 3}, {"kind": "sig"}, {"kind": "sig", "seal": "a version 1 seal"},
+               {"kind": "sig", "seal": dict(seal, format=3)}, {"kind": "sig", "seal": dict(seal, format=1)},
+               {"kind": "sig", "seal": dict(seal, signature="mldsa65:AAAA")},
+               {"kind": "sig", "seal": dict(seal, device="nonsense", card=[1, 2])},
+               {"kind": "sig", "seal": dict(seal, at="soon")}, {"kind": "notary"}]
+        for w in bad:
+            r = self.check(proof_with("proof-letter.odproof", lambda p, w=w: p.update(witnesses=[w, good])))
+            self.assertEqual((r.status, r.params["notAfter"]), ("valid", 1796600100000), "%s: %s" % (w, r.line()))
+            self.assertTrue(any(n.startswith("witness 0") for n in r.notes), w)
+        r = self.check(proof_with("proof-letter.odproof", lambda p: p.update(witnesses="none")))
+        self.assertEqual((r.status, r.reason), ("invalid", "badProof"))
+
     def test_a_bad_witness_does_not_spoil_the_good_one(self):
         # D643 (decision 7): a forged extra witness gains nothing and takes nothing away
         def forged(p):

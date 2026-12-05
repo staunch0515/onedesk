@@ -1034,6 +1034,9 @@ def proof_witness(i, w, root):
         if r.status == "tooNew":
             return None, "witness %d (%s): %s, this version cannot check it" % (i, name, r.line())
         return None, bad % r.line()
+    except (TypeError, ValueError, AttributeError, KeyError, RecursionError) as e:
+        # anything wrong inside one entry is only that witness's problem (D643)
+        return None, bad % ("malformed: %s" % e)
     finally:
         CONTEXT["proven"] = saved
     note = None
