@@ -68,6 +68,9 @@ pub struct KernelConfig {
     /// Stage 3 (§8.6): the official release place (a URL of the folder holding `releases.json`). Plugins that may ask to
     /// import (`packages.import`) may reach its host; `host.listing.official()` gives it.
     pub official_listing: Option<String>,
+    /// 7-0 §8.3 (D630): the registry this computer uses. Plugins that declare `requires.network.registry` may reach its
+    /// host; `host.network.registry()` gives it.
+    pub registry: Option<String>,
     /// Stage 4.5 §7.3 (网-4): what a multi-person host takes away. The desktop leaves it empty.
     pub policy: HostPolicy,
     /// Stage 6 §10.2 (D578): the time the alarms go by — the system clock; tests set their own.
@@ -140,6 +143,7 @@ impl Default for KernelConfig {
             identity_dir: None,
             official: None,
             official_listing: None,
+            registry: None,
             policy: HostPolicy::default(),
             clock: crate::wakes::Clock::default(),
         }

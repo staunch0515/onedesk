@@ -1227,6 +1227,7 @@
   "original.proposal-out": "送った修正案",
   "original.check": "確認",
   "original.notHere": "次の同期で届きます",
+  "kernel.error.invalid.badProof": "この証明記録は形式どおりに書かれていないため（仕様 §26.3）、確認できません。",
   "kernel.error.invalid.proofMismatch": "証明がこのファイルと一致しません。別のファイルのものか、変更されています。",
   "kernel.error.invalid.noProof": "ここにはまだこの証明がありません。",
   "kernel.error.invalid.empty": "巻に入れる新しいものがありません。",

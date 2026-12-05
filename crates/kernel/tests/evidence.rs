@@ -208,8 +208,11 @@ async fn bad_witnesses_are_refused_and_nothing_goes_without_the_permission() {
     // A witness over another root, and one of a kind not known here.
     let e = a.c.probe("test.mail", "evidence.witness", json!([id, { "kind": "sig", "seal": {} }])).await;
     assert_eq!(reason(&e), "invalid/badWitness");
-    let e = a.c.probe("test.mail", "evidence.witness", json!([id, { "kind": "rfc3161", "token": "AA" }])).await;
+    let e = a.c.probe("test.mail", "evidence.witness", json!([id, { "kind": "notary", "seal": {} }])).await;
     assert_eq!(reason(&e), "invalid/unknownWitness");
+    // A time-stamp token that is not one (step 4 knows the kind).
+    let e = a.c.probe("test.mail", "evidence.witness", json!([id, { "kind": "rfc3161", "token": "AA" }])).await;
+    assert_eq!(reason(&e), "invalid/badWitness");
     // Reading is fine for anyone with the permission; nothing without it.
     let ptmp2 = tempfile::tempdir().unwrap();
     let z = side(&plugins(ptmp2.path(), false), "Other").await;

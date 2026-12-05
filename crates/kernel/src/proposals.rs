@@ -140,7 +140,7 @@ impl Inner {
     fn untouchable(&self, kind: &str, version: Option<&str>) -> BTreeSet<String> {
         let mut out: BTreeSet<String> = self.secret_fields(kind, version).into_iter().collect();
         if let Some((_, k)) = self.registry.kind_at(kind, version) {
-            out.extend(k.fields.iter().filter(|(_, f)| f.withheld).map(|(n, _)| format!("body.{n}")));
+            out.extend(k.fields.iter().filter(|(_, f)| f.withheld || !f.ai_writable).map(|(n, _)| format!("body.{n}")));
         }
         out
     }

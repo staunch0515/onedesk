@@ -1254,7 +1254,7 @@ SAMPLES = os.path.join(REPO, "crates", "formats", "tests", "data")
 # proof-expected.json and proof-journal.json: data of the proof samples (spec §26.8), not files this program checks
 # (the journal summary is an original, checked through the proof of the volume).
 NOT_SAMPLES = ("README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json",
-               "proof-expected.json", "proof-journal.json")
+               "proof-expected.json", "proof-journal.json", "proof-witness-expected.json")
 
 
 def give(given, base=""):

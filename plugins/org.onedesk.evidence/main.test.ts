@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-ignore plain JS module, no types
 import plugin, { isDue, nextWake, rulesOf } from "./main.js";
 import { checkView, registry } from "../_testing/view-check";
@@ -13,17 +13,31 @@ const k = (s: string) => `${P}:${s}`;
 const at = (y: number, mo: number, d: number, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime();
 const hex = (c: string) => c.repeat(64);
 
-/** A register, three originals not yet in a volume, and what the host was asked. */
-function world(body: Record<string, any> = {}, opts: { identity?: boolean; roots?: string[] } = {}) {
+/** A time-stamp service's answer: granted (status 0) with a token, or refused (status 2). */
+const TOKEN = "3003020105";
+const tsaAnswer = (status: number) => (status === 0 ? `300a3003020100${TOKEN}` : "30053003020102");
+
+type Opts = { identity?: boolean; roots?: string[]; tsa?: "ok" | "offline" | "no"; registry?: "ok" | "offline" | "none"; mailbox?: boolean };
+
+/** A register, three originals not yet in a volume, the witnesses' sides, and what the host was asked. */
+function world(body: Record<string, any> = {}, opts: Opts = {}) {
   const res = new Map<string, any>([
-    ["rg", { id: "rg", kind: k("register"), name: "Register", parentId: null, body: { rules: [{ what: "all", every: "day" }], time: "09:00", last: {}, ...body }, defaultEnv: "env1" }],
+    ["rg", { id: "rg", kind: k("register"), name: "Register", parentId: null, body: { rules: [{ what: "all", every: "day" }], time: "09:00", last: {}, witnesses: [], ...body }, defaultEnv: "env1" }],
   ]);
+  const store = new Map<string, any>();
+  const letters = new Map<string, any>();
+  const sides = { tsa: opts.tsa ?? "ok", registry: opts.registry ?? "ok", log: "ok" };
+  const people = [
+    { key: "me", kind: "sig", name: "Ann", source: "self", trusted: true },
+    { key: "fp-bo", kind: "sig", name: "Bo", source: "contact", trusted: true },
+  ];
   const originals = [
     { digest: hex("a"), what: "letter-in", ref: "l1", at: 1, size: 10, here: true, volumes: [] as string[] },
     { digest: hex("b"), what: "stamp", ref: "p1", at: 2, size: 10, here: true, volumes: [] as string[] },
     { digest: hex("c"), what: "package-out", ref: "b1", at: 3, size: 10, here: true, volumes: [] as string[] },
   ];
   const volumes = new Map<string, any>();
+  let journalTaken = false;
   const wake: { at: number | null } = { at: null };
   const notes: any[] = [];
   const calls: any[] = [];
@@ -47,7 +61,10 @@ function world(body: Record<string, any> = {}, opts: { identity?: boolean; roots
         calls.push(["volume", q]);
         const id = `v${volumes.size + 1}`;
         const leaves = q.digests.map((d) => ({ digest: d, what: originals.find((o) => o.digest === d)!.what, ref: originals.find((o) => o.digest === d)!.ref }));
-        if (q.journal) leaves.push({ digest: hex("d"), what: "journal", ref: "unit u1" });
+        // The account page is new once (until something changes again); nothing new at all is refused, as the kernel does.
+        if (q.journal && !journalTaken) leaves.push({ digest: hex("d"), what: "journal", ref: "unit u1" });
+        if (q.journal) journalTaken = true;
+        if (!leaves.length) throw Object.assign(new Error("empty"), { code: "invalid", params: { reason: "empty" } });
         for (const o of originals) if (q.digests.includes(o.digest)) o.volumes.push(id);
         volumes.set(id, { id, hash: "sha256", root: hex("e"), made: at(2026, 12, 5, 9), by: "me", count: leaves.length, leaves, witnesses: [] as any[] });
         return { id, root: hex("e"), count: leaves.length };
@@ -58,13 +75,57 @@ function world(body: Record<string, any> = {}, opts: { identity?: boolean; roots
         volumes.get(id).witnesses.push({ kind: "sig", name: "Mac mini", at: at(2026, 12, 5, 9, 1), valid: true, taken: true, self: true });
         return volumes.get(id);
       },
-      async status(q: any) { return structuredClone(volumes.get(q.volume)); },
+      async status(q: any) {
+        const v = volumes.get(q.volume);
+        return v && { ...structuredClone(v), statementSha256: "0f".repeat(32) };
+      },
+      async trusted() { return structuredClone(people); },
+      async trust(o: any) { calls.push(["trust", o.key]); people.find((p) => p.key === o.key)!.trusted = true; return people; },
+      async distrust(o: any) { calls.push(["distrust", o.key]); people.find((p) => p.key === o.key)!.trusted = false; return people; },
+      async witness(id: string, w: any) {
+        calls.push(["witness", id, w.kind]);
+        const name = w.kind === "rfc3161" ? w.name : w.kind === "postmark" ? w.name : "Bo";
+        volumes.get(id).witnesses.push({ kind: w.kind, name, at: at(2026, 12, 5, 9, 2), valid: true, taken: true, self: false });
+        return volumes.get(id);
+      },
+      async attestFor(o: any) { calls.push(["attestFor", o.root]); return { kind: "sig", seal: { root: o.root } }; },
       async export(digest: string, stem: string) {
         calls.push(["export", digest, stem]);
         return { original: `${stem}.odletter`, proofs: [`${stem}.odproof`] };
       },
     },
+    storage: {
+      async get(key: string) { return structuredClone(store.get(key) ?? null); },
+      async set(key: string, v: any) { store.set(key, structuredClone(v)); },
+    },
+    network: {
+      async request(o: any) {
+        calls.push(["network", o.url, o.bodyHex ? o.bodyHex.slice(0, 10) : null]);
+        if (sides.tsa === "offline") throw Object.assign(new Error("connect"), { code: "invalid", params: { reason: "connect" } });
+        return { status: 200, body: "", bodyHex: tsaAnswer(sides.tsa === "ok" ? 0 : 2) };
+      },
+    },
+    interfaces: {
+      async list() { return sides.registry === "none" ? [] : [{ plugin: "org.onedesk.postmark" }]; },
+      async call(_i: string, action: string, input: any) {
+        calls.push(["registry", action]);
+        if (action === "check") return { data: sides.log === "ok" ? { state: "ok", size: 3 } : { state: "changed", since: at(2026, 12, 4, 9) } };
+        if (sides.registry === "offline") return { data: { error: { code: "offline" } } };
+        return { data: { witness: { kind: "postmark", slip: { root: input.root }, name: "Registry postmark (127.0.0.1)" } } };
+      },
+    },
+    letters: {
+      async mailboxes() { return opts.mailbox === false ? [] : [{ id: "mb", name: "Office" }]; },
+      async info(id: string) { return structuredClone(letters.get(id) ?? null); },
+      async write(id: string, o: any) {
+        calls.push(["letter", id, o.reply ? o.reply.response : o.to]);
+        if (!o.reply) letters.set(id, { dir: "out", replies: [] });
+        return { path: "post:mb" };
+      },
+    },
     resources: {
+      async get(id: string) { return structuredClone(res.get(id) ?? null); },
+      async delete(id: string) { res.delete(id); },
       async list(o: { kind: string; parent?: string }) {
         return [...res.values()].filter((r) => r.kind === k(o.kind) && (o.parent === undefined || r.parentId === o.parent)).map((r) => structuredClone(r));
       },
@@ -80,15 +141,16 @@ function world(body: Record<string, any> = {}, opts: { identity?: boolean; roots
     },
   };
   const ctx = (id: string, extra: Record<string, any> = {}) => ({ t, locale: "en-US", host, params: {}, resource: structuredClone(res.get(id)), ...extra });
-  return { res, ctx, wake, notes, calls, volumes, originals };
+  return { res, ctx, wake, notes, calls, volumes, originals, store, letters, sides, people };
 }
 
 describe("the rules (7-0 §7.8)", () => {
   it("a half filled row counts as everything every day", () => {
     expect(rulesOf({ rules: [{ what: "stamps", every: "week" }, { what: "?" }, null] })).toEqual([
-      { what: "stamps", every: "week" },
-      { what: "all", every: "day" },
+      { what: "stamps", every: "week", min: 1 },
+      { what: "all", every: "day", min: 1 },
     ]);
+    expect(rulesOf({ rules: [{ what: "all", every: "day", min: "0" }, { min: 3 }, { min: -1 }, { min: "x" }] }).map((r: any) => r.min)).toEqual([0, 3, 1, 1]);
     expect(rulesOf({})).toEqual([]);
   });
 
@@ -128,7 +190,7 @@ describe("the register's alarm", () => {
     expect(w.calls.some((c) => c[0] === "attest" && c[1] === "v1")).toBe(true);
     const page = [...w.res.values()].find((r) => r.kind === k("volume"));
     expect(page.parentId).toBe("rg");
-    expect(page.body).toEqual({ volume: "v1" });
+    expect(page.body).toEqual({ volume: "v1", min: 1 });
     expect(page.name).toBe("2026-12-05 (4)");
     expect(w.res.get("rg").body.last).toEqual({ "all/day": nine });
     expect(w.wake.at).toBe(at(2026, 12, 6, 9));
@@ -210,7 +272,8 @@ describe("the pages", () => {
     const vol = [...w.res.values()].find((r) => r.kind === k("volume"));
     const page = await pages.volume.render(w.ctx(vol.id));
     expect(checkView(page.view)).toEqual([]);
-    expect(page.view[0].text).toBe("4 items, each proven to exist no later than 2026-12-05 09:01.");
+    // This computer's own signature proves no time to anyone else (7-0 §8.3).
+    expect(page.view[0].text).toBe("4 items, signed by your own computer on 2026-12-05 09:01; that proves no time to anyone else until a witness besides you signs.");
     expect(page.actions).toEqual([]);
     const leaves = page.view.find((n: any) => n.id === "leaves");
     expect(leaves.rows.map((r: string[]) => r[0])).toEqual(["Letter received", "Stamp", "Book printed", "Account page"]);
@@ -228,5 +291,176 @@ describe("the pages", () => {
     expect(w.calls.some((c) => c[0] === "addRoot")).toBe(true);
     expect(w.calls.some((c) => c[0] === "export")).toBe(false);
     expect(out.message).toBe(EN["export.pickFolder"]);
+  });
+});
+
+describe("the witnesses (7-0 §8)", () => {
+  afterEach(() => vi.useRealTimers());
+  const { pages, actions } = registry(plugin);
+  const TSA = { kind: "tsa", name: "Test TSA", url: "http://127.0.0.1:9/tsr" };
+  const REG = { kind: "registry", name: "" };
+  const BO = { kind: "colleague", name: "", who: "fp-bo" };
+
+  it("a request to a time-stamp service is the format library's bytes; the token comes out of a granted answer only", async () => {
+    // @ts-ignore plain JS module
+    const { tsaRequest, tokenOfResponse } = await import("./tsa.js");
+    const want = `303c020101` + `3031300d06096086480165030402010500` + `0420${"07".repeat(32)}` + `02012a` + `0101ff`;
+    expect(tsaRequest("07".repeat(32), "000000000000002a")).toBe(want);
+    expect(tsaRequest("07".repeat(31), "2a")).toBeNull();
+    expect(tsaRequest("07".repeat(32), "80")).toContain("0202" + "0080");
+    expect(tokenOfResponse(tsaAnswer(0))).toEqual({ token: TOKEN });
+    expect(tokenOfResponse(tsaAnswer(2))).toEqual({ error: "refused" });
+    expect(tokenOfResponse("zz")).toEqual({ error: "bad" });
+  });
+
+  it("the list, and what is sent to whom, said plainly", async () => {
+    // @ts-ignore plain JS module
+    const { witnessesOf } = await import("./witnesses.js");
+    // @ts-ignore plain JS module
+    const { sentText } = await import("./main.js");
+    const list = witnessesOf({ witnesses: [TSA, { kind: "tsa", url: "ftp://x" }, REG, REG, BO, { kind: "colleague" }, { kind: "fax" }] });
+    expect(list.map((w: any) => w.id)).toEqual(["tsa:http://127.0.0.1:9/tsr", "registry", "colleague:fp-bo"]);
+    const ctx = { t, locale: "en-US" };
+    const people = [{ key: "fp-bo", name: "Bo", source: "contact" }];
+    expect(sentText(ctx, list, people)).toEqual([
+      "Test TSA (127.0.0.1:9): the SHA-256 of each volume's statement, nothing else, once per volume.",
+      "The registry (the registry this computer uses): each volume's fingerprint, nothing else, once per volume.",
+      "Bo: each volume's fingerprint, in a letter through the mailbox; their computer signs it back if they witness for others.",
+    ]);
+    expect(sentText(ctx, [], people)).toEqual(["Nobody is asked: only this computer signs."]);
+  });
+
+  it("offline: the volume waits and says why; a quarter of an hour later it is asked again and fills in", async () => {
+    const w = world({ rules: [{ what: "all", every: "day", min: 2 }], witnesses: [TSA, REG] }, { tsa: "offline" });
+    const nine = at(2026, 12, 5, 9);
+    // The pages write a time of the same day without the date: the page's clock is that morning, not the real one.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(nine + 60_000);
+    await actions.wake(w.ctx("rg"), { at: nine, now: nine, missed: false });
+    // The registry answered; the service did not: the alarm comes back in 15 minutes.
+    expect(w.volumes.get("v1").witnesses.map((x: any) => x.kind)).toEqual(["sig", "postmark"]);
+    expect(w.wake.at).toBe(nine + 15 * 60_000);
+    const vol = [...w.res.values()].find((r) => r.kind === k("volume"));
+    const page = await pages.volume.render(w.ctx(vol.id));
+    expect(checkView(page.view)).toEqual([]);
+    expect(page.view.find((n: any) => n.id === "state").text).toBe("Waiting (1 of 2): Test TSA: no answer (no network?); tries again at 09:15");
+    expect(page.actions).toEqual(["ask"]);
+    let reg = await pages.register.render(w.ctx("rg"));
+    expect(checkView(reg.view)).toEqual([]);
+    expect(reg.view.find((n: any) => n.id === "volumesWaiting").text).toBe("1 volume waiting for witnesses; each says what for.");
+    // Back online: at the retry the service answers; nothing is asked twice.
+    w.sides.tsa = "ok";
+    await actions.wake(w.ctx("rg"), { at: nine + 15 * 60_000, now: nine + 15 * 60_000, missed: false });
+    expect(w.volumes.get("v1").witnesses.map((x: any) => x.kind)).toEqual(["sig", "postmark", "rfc3161"]);
+    expect(w.calls.filter((c) => c[0] === "registry" && c[1] === "witness").length).toBe(1);
+    expect(w.wake.at).toBe(at(2026, 12, 6, 9));
+    reg = await pages.register.render(w.ctx("rg"));
+    expect(reg.view.find((n: any) => n.id === "volumes").rows[0][3]).toBe("Done (2 besides you).");
+    // The time proven is the witnesses' (when it was filled in), not this computer's.
+    expect((await pages.volume.render(w.ctx(vol.id))).view[0].text).toBe("4 items, each proven to exist no later than 2026-12-05 09:02.");
+    expect(reg.view.find((n: any) => n.id === "volumesWaiting")).toBeUndefined();
+  });
+
+  it("a service that says no is asked again the next day, not before; “Ask the witnesses now” asks at once", async () => {
+    const w = world({ witnesses: [TSA] }, { tsa: "no" });
+    const nine = at(2026, 12, 5, 9);
+    await pages.register.onEvent(w.ctx("rg"), "now");
+    const rec = [...w.store.entries()].find(([key]) => key.startsWith("w:"))![1];
+    expect(rec["tsa:http://127.0.0.1:9/tsr"]).toMatchObject({ state: "waiting", why: "refused" });
+    const vol = [...w.res.values()].find((r) => r.kind === k("volume"));
+    const before = w.calls.filter((c) => c[0] === "network").length;
+    await actions.wake(w.ctx("rg"), { at: nine, now: Date.now() + 60_000, missed: false });
+    expect(w.calls.filter((c) => c[0] === "network").length).toBe(before);
+    w.sides.tsa = "ok";
+    const out = await pages.volume.onEvent(w.ctx(vol.id), "ask");
+    expect(out.message).toBe("Witnesses: 1 of 1 asked answered.");
+  });
+
+  it("a colleague is asked by a letter through the mailbox; their signature, when it comes back, counts", async () => {
+    const w = world({ witnesses: [BO] });
+    await pages.register.onEvent(w.ctx("rg"), "now");
+    const ask = [...w.res.values()].find((r) => r.kind === k("ask"));
+    expect(ask.parentId).toBe("rg");
+    expect(ask.body).toEqual({ hash: "sha256", root: hex("e"), volume: "v1" });
+    expect(w.calls.find((c) => c[0] === "letter")).toEqual(["letter", ask.id, ["fp-bo"]]);
+    const vol = [...w.res.values()].find((r) => r.kind === k("volume"));
+    let page = await pages.volume.render(w.ctx(vol.id));
+    expect(page.view.find((n: any) => n.id === "state").text).toMatch(/^Waiting \(0 of 1\): Bo: asked by letter, no answer yet; sent /);
+    w.letters.get(ask.id).replies.push({ from: { name: "Bo" }, response: { witness: { kind: "sig", seal: {} } } });
+    await pages.volume.onEvent(w.ctx(vol.id), "ask");
+    page = await pages.volume.render(w.ctx(vol.id));
+    expect(page.view.find((n: any) => n.id === "state").text).toBe("Done (1 besides you).");
+    // Without a mailbox the request waits and says so.
+    const w2 = world({ witnesses: [BO] }, { mailbox: false });
+    await pages.register.onEvent(w2.ctx("rg"), "now");
+    const v2 = [...w2.res.values()].find((r) => r.kind === k("volume"));
+    expect((await pages.volume.render(w2.ctx(v2.id))).view.find((n: any) => n.id === "state").text).toContain("no mailbox set up");
+  });
+
+  it("a volume with as many witnesses as its rule wants is not asked about again, not even by witnesses added later", async () => {
+    const w = world({ witnesses: [BO] });
+    await pages.register.onEvent(w.ctx("rg"), "now");
+    const ask = [...w.res.values()].find((r) => r.kind === k("ask"));
+    w.letters.get(ask.id).replies.push({ from: { name: "Bo" }, response: { witness: { kind: "sig", seal: {} } } });
+    const vol = [...w.res.values()].find((r) => r.kind === k("volume"));
+    await pages.volume.onEvent(w.ctx(vol.id), "ask");
+    expect((await pages.volume.render(w.ctx(vol.id))).view.find((n: any) => n.id === "state").text).toBe("Done (1 besides you).");
+    // A time-stamp service put on the list afterwards is for the volumes to come.
+    w.res.get("rg").body.witnesses = [BO, TSA];
+    await pages.register.onEvent(w.ctx("rg"), "now");
+    expect(w.calls.filter((c) => c[0] === "network").length).toBe(0);
+    expect(w.calls.filter((c) => c[0] === "letter").length).toBe(1);
+  });
+
+  it("requests from colleagues: “no” while witnessing for others is off; signed when it is on", async () => {
+    for (const on of [false, true]) {
+      const w = world({ forOthers: on });
+      w.res.set("q1", { id: "q1", kind: k("ask"), name: "From Bo", parentId: "rg", body: { hash: "sha256", root: hex("9") } });
+      w.letters.set("q1", { dir: "in" });
+      let page = await pages.register.render(w.ctx("rg"));
+      expect(page.view.find((n: any) => n.id === "asks").text).toBe(on ? "1 request from colleagues, to be signed at the next wake or with “Make a volume now”." : "1 request from colleagues, to be answered “no” at the next wake (witnessing for others is off).");
+      const out = await pages.register.onEvent(w.ctx("rg"), "now");
+      expect(out.message).toContain("Answered 1 request.");
+      const reply = w.calls.find((c) => c[0] === "letter" && c[1] === "q1")[2];
+      expect(reply).toEqual(on ? { witness: { kind: "sig", seal: { root: hex("9") } } } : { declined: true });
+      expect(w.calls.some((c) => c[0] === "attestFor")).toBe(on);
+      page = await pages.register.render(w.ctx("rg"));
+      expect(page.view.find((n: any) => n.id === "asks")).toBeUndefined();
+      // Answered once only.
+      await pages.register.onEvent(w.ctx("rg"), "now");
+      expect(w.calls.filter((c) => c[0] === "letter" && c[1] === "q1").length).toBe(1);
+      const askPage = await pages.ask.render(w.ctx("q1"));
+      expect(checkView(askPage.view)).toEqual([]);
+      expect(askPage.view[1].text).toBe(on ? "Signed and sent back." : "Answered “no” (witnessing for others is off).");
+    }
+  });
+
+  it("whom the person takes as a witness: listed; a contact taken off and put back; their own computers always count", async () => {
+    const w = world();
+    const page = await pages.register.render(w.ctx("rg"));
+    const tbl = page.view.find((n: any) => n.id === "trusted");
+    expect(tbl.rows).toEqual([["Ann (this person)", "You", "Counted"], ["Bo", "Checked contact", "Counted"]]);
+    expect(tbl.rowKeys).toEqual(["me", "fp-bo"]);
+    expect((await pages.register.onEvent(w.ctx("rg", { row: "me" }), "toggle")).message).toBe("Your own computers always count.");
+    expect((await pages.register.onEvent(w.ctx("rg", { row: "fp-bo" }), "toggle")).message).toBe("Bo no longer counts as a witness.");
+    expect((await pages.register.onEvent(w.ctx("rg", { row: "fp-bo" }), "toggle")).message).toBe("Bo counts as a witness again.");
+    expect(w.calls.filter((c) => c[0] === "distrust" || c[0] === "trust").map((c) => c[0])).toEqual(["distrust", "trust"]);
+    expect((await pages.register.onEvent(w.ctx("rg", { row: "me" }), "toggle")).message).toBe("Your own computers always count.");
+    // The switch is a form field of its own, bound to the register.
+    const others = page.view.find((n: any) => n.id === "others");
+    expect(others.fields[0]).toMatchObject({ kind: "boolean", bind: "body.forOthers" });
+    const wit = page.view.find((n: any) => n.id === "rules").fields.find((f: any) => f.name === "witnesses");
+    expect(wit.columns.find((c: any) => c.name === "who").options).toEqual([{ value: "fp-bo", label: "Bo" }]);
+  });
+
+  it("a registry whose public log changed is said loudly, once notified", async () => {
+    const w = world({ witnesses: [REG] });
+    w.sides.log = "changed";
+    const nine = at(2026, 12, 5, 9);
+    await actions.wake(w.ctx("rg"), { at: nine, now: nine, missed: false });
+    await actions.wake(w.ctx("rg"), { at: nine, now: nine + 60_000, missed: false });
+    expect(w.notes.filter((n) => n.tone === "danger").length).toBe(1);
+    const page = await pages.register.render(w.ctx("rg"));
+    expect(page.view.find((n: any) => n.id === "logChanged")).toMatchObject({ tone: "danger" });
   });
 });

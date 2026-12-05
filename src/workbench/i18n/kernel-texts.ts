@@ -355,6 +355,7 @@ export const KERNEL_ERRORS: Table = {
   "reason.blobMismatch": "kernel.error.reason.blobMismatch",
   // 7-0 §7 (D620, D621): proof records and the evidence register.
   "invalid.proofMismatch": "kernel.error.invalid.proofMismatch",
+  "invalid.badProof": "kernel.error.invalid.badProof",
   "invalid.noProof": "kernel.error.invalid.noProof",
   "invalid.empty": "kernel.error.invalid.empty",
   "invalid.badWitness": "kernel.error.invalid.badWitness",

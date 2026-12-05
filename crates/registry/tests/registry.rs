@@ -141,3 +141,43 @@ async fn register_look_up_log_in_and_revoke() {
     assert_eq!(raw(sig).await, "403");
     let _ = json!({});
 }
+
+/// 7-0 §8.3, §8.7 (D630): postmarks are signed and logged; the head covers the log; an entry changed afterwards (a
+/// back-dated postmark) no longer adds up to a head a reader kept.
+#[tokio::test]
+async fn postmarks_go_into_a_log_whose_head_a_reader_can_hold_it_to() {
+    use onedesk_formats::postmark::{self, Head, Slip};
+    let (dir, base) = start().await;
+    let root = "ab".repeat(32);
+    let (st, v) = http(&base, "POST", "/v1/postmark", &json!({ "hash": "sha256", "root": root }).to_string(), None).await;
+    assert_eq!(st, 200, "{v}");
+    let first: Slip = serde_json::from_value(v).unwrap();
+    postmark::check(&first, "sha256", &root).unwrap();
+    assert_eq!(first.index, 0);
+    let (_, v) = http(&base, "POST", "/v1/postmark", &json!({ "hash": "sha256", "root": "cd".repeat(32) }).to_string(), None).await;
+    let second: Slip = serde_json::from_value(v).unwrap();
+    assert_eq!(second.index, 1);
+    assert_eq!(second.registry, first.registry);
+    // Not a fingerprint: refused.
+    assert_eq!(http(&base, "POST", "/v1/postmark", r#"{"hash":"sha256","root":"x"}"#, None).await.0, 400);
+
+    // The head: signed, covering both entries; the entries add up to it.
+    let (_, v) = http(&base, "GET", "/v1/log/head", "", None).await;
+    let head: Head = serde_json::from_value(v).unwrap();
+    postmark::check_head(&head).unwrap();
+    assert_eq!(head.size, 2);
+    let (_, v) = http(&base, "GET", "/v1/log/entries?from=0&count=10", "", None).await;
+    let slips: Vec<Slip> = serde_json::from_value(v["entries"].clone()).unwrap();
+    assert_eq!(slips, vec![first.clone(), second.clone()]);
+    assert_eq!(postmark::log_root(&slips.iter().map(postmark::entry).collect::<Vec<_>>()), head.root);
+
+    // The registry back-dates the first entry: its signature it can make again, but the log no longer adds up to the
+    // head the reader kept.
+    let mut back = first.clone();
+    back.at -= 86_400_000;
+    let db = rusqlite::Connection::open(dir.path().join("registry.db")).unwrap();
+    db.execute("UPDATE log SET slip = ?1 WHERE idx = 0", [serde_json::to_string(&back).unwrap()]).unwrap();
+    let (_, v) = http(&base, "GET", "/v1/log/entries?from=0&count=10", "", None).await;
+    let now: Vec<Slip> = serde_json::from_value(v["entries"].clone()).unwrap();
+    assert_ne!(postmark::log_root(&now.iter().map(postmark::entry).collect::<Vec<_>>()), head.root);
+}

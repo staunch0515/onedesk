@@ -109,8 +109,8 @@ fn ai_allows(method: &str, args: &Value) -> bool {
         "files.roots" | "files.list" | "files.stat" | "files.readText" | "files.find" => true,
         "settings.get" | "runs.partial" | "runs.progress" | "code.run" | "plugins.check" => true,
         // 7-0 §7.8 (D621): when something is proven to have been there is a read (原-34: AI may answer it).
-        "evidence.originals" | "evidence.status" => true,
-        "network.output" | "network.stop" => true,
+        "evidence.originals" | "evidence.status" | "evidence.trusted" => true,
+        "network.output" | "network.stop" | "network.registry" => true,
         // D451: capturing the output of a program the plugin may run (what its `process.run` wrapper
         // does for a query) into a file of its own data folder: a relative path, never a granted
         // folder or an address. Everything else of `transfer.*` writes somewhere or sends something.
@@ -122,7 +122,7 @@ fn ai_allows(method: &str, args: &Value) -> bool {
         "network.request" => {
             let o = args.get(0);
             let method = o.and_then(|o| o.get("method")).and_then(Value::as_str).unwrap_or("GET");
-            method.eq_ignore_ascii_case("GET") && o.is_none_or(|o| o.get("body").is_none_or(Value::is_null) && o.get("file").is_none_or(Value::is_null))
+            method.eq_ignore_ascii_case("GET") && o.is_none_or(|o| o.get("body").is_none_or(Value::is_null) && o.get("bodyHex").is_none_or(Value::is_null) && o.get("file").is_none_or(Value::is_null))
         }
         m => ["storage.", "process.", "interfaces.", "actions.", "params.", "util."].iter().any(|p| m.starts_with(p)),
     }
@@ -150,7 +150,9 @@ impl Inner {
             // letters waiting for an answer when a schedule or the to-do list asks it).
             "wake.get", "letters.info", "letters.me",
             // 7-0 §7.8 (D621): the originals and proofs, read (a page lists them while it is drawn).
-            "evidence.originals", "evidence.status",
+            "evidence.originals", "evidence.status", "evidence.trusted",
+            // 7-0 §8.3 (D630): where the registry is.
+            "network.registry",
         ];
         // Review #7: `process.*` answers `notInRun` itself (and audits `run`), in `migrate` too;
         // so does `transfer.*` (round 8).
@@ -257,6 +259,13 @@ impl Inner {
             "ui" => self.host_ui(info, op, &args),
             // D336: an event handler does what a page handler does, but no network and no programs.
             "network" if op == "request" && info.event => Err(denied("notInRun")),
+            // 7-0 §8.3 (D630): the registry this computer uses, for a plugin that declared it may reach it.
+            "network" if op == "registry" => {
+                if !plugin.manifest.requires.network.as_ref().is_some_and(|n| n.registry) {
+                    return Err(denied("notRequested"));
+                }
+                Ok(json!({ "url": self.cfg.registry }))
+            }
             // Stage 4.5b (D562): external sessions and signing in through the other system's page.
             #[cfg(feature = "network")]
             "network" if op == "hasSession" => self.host_has_session(plugin, &args),

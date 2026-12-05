@@ -331,6 +331,11 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         .unwrap();
         conn.execute("INSERT INTO proof_leaves (digest, proof) VALUES (?1, '0f1e2d3c4b5a69788796a5b4c3d2e1f0')", [d]).unwrap();
     }
+    if k >= 41 && !rows_in(&conn, "witness_trust") {
+        // 0041 (7-0 §8.4): a time-stamp service the person's register asked, and a checked contact taken off the list.
+        conn.execute("INSERT INTO witness_trust (key, kind, name, trusted, at) VALUES ('5d41402abc4b2a76b9719d911017c592ae2c7f1e3b8d0f6a4c5e7b9d1f3a5c7e', 'rfc3161', 'FreeTSA', 1, 1796000005000)", []).unwrap();
+        conn.execute("INSERT INTO witness_trust (key, kind, name, trusted, at) VALUES ('AAAA BBBB CCCC DDDD EEEE FFFF 0000 2222', 'sig', 'Li Ming', 0, 1796000006000)", []).unwrap();
+    }
     if k >= 35 && !rows_in(&conn, "post_sent") {
         // 0035 (stage 6 §6.7): a letter through a mailbox written and not taken yet; one taken from this person's slot.
         conn.execute(

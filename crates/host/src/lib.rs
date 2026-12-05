@@ -259,6 +259,8 @@ async fn spawn_worker_once(cfg: &HostConfig, shared: &Shared) -> Result<Started,
     if let Some(l) = official::listing(cfg.official.as_deref()) {
         command.arg("--official-listing").arg(l);
     }
+    // 7-0 §8.3 (D630): the registry, for the plugins that ask it for a postmark.
+    command.arg("--registry").arg(identity::registry_of(cfg));
     let extras = shared.extras.clone();
     if let Some((folder, _)) = &extras.vault {
         command.arg("--secret-file").arg(folder);

@@ -3,7 +3,8 @@
 //! summary), the single-item proof of one of them, a renewed layer over that proof, and a letter whose device was
 //! revoked later with a proof from before the revocation and one from after it. Written once by
 //! `write_proof_samples` (run by hand, `cargo test -p onedesk-formats --test samples_proof -- --ignored`), then never
-//! again (rule R7). `proof-expected.json` says what each must check out as.
+//! again (rule R7). `proof-expected.json` says what each must check out as. `write_witness_samples` (D643/D644) added,
+//! once, witnesses that do not check and a witness device revoked later, with `proof-witness-expected.json`.
 
 use std::path::PathBuf;
 
@@ -193,6 +194,59 @@ fn write_proof_samples() {
     write("proof-expected.json", &serde_json::to_vec_pretty(&exp).unwrap());
 }
 
+/// D643 ⑦ ⑥ ⑧ (spec §26.5 step 3): one witness that does not check drops only itself; a witness device revoked after the
+/// time it gave still counts ("revoked later"), revoked at or before it does not. Written once, beside the samples
+/// above (which stay as they were), with their own `proof-witness-expected.json`.
+#[test]
+#[ignore = "writes tests/data once; never run again (rule R7)"]
+fn write_witness_samples() {
+    // Case 7: the single-item proof of the letter, with two more witnesses that do not check: the same signature with
+    // an earlier time written in (the signature no longer matches), and a version-1 seal (a string).
+    let mut p = proof::read(&data("proof-letter.odproof")).unwrap();
+    let mut forged = p.witnesses[0].clone();
+    forged["seal"]["at"] = json!(1_796_500_000_000i64);
+    p.witnesses.push(forged);
+    p.witnesses.push(json!({ "kind": "sig", "seal": "onedesk-seal/1 not a version-2 block" }));
+    write("proof-bad-witness.odproof", &proof::to_bytes(&p));
+
+    // Case 8: a witness whose device is revoked between two volumes it signed (each over the letter alone, so each is a
+    // single-item proof without `path`).
+    let w_root = Key::random();
+    let w_dev = Key::random();
+    let w_cert = cert(&w_root, &w_dev, "后来作废的电脑");
+    let w_card = card2::make(&w_root, &body("作废了设备的证明人", 1, vec![w_cert.clone()], vec![])).unwrap();
+    let witness = |at: i64| Dev { key: &w_dev, cert: w_cert.clone(), card: w_card.clone(), at };
+    let revoked_at = 1_797_100_000_000;
+    let rev = Doc::make(&Revocation { root: w_root.fp(), root_key: w_root.public_key(), target: "device".into(), id: w_dev.fp(), at: revoked_at, reason: "lost".into(), issued: revoked_at }, notes::REVOKE, &w_root).unwrap();
+    let w_card2 = card2::make(&w_root, &body("作废了设备的证明人", 2, vec![w_cert.clone()], vec![rev])).unwrap();
+    write("proof-witness-revoked.odid", &card2::to_bytes(&w_card2));
+    let one = |made: i64, at: i64| {
+        let mut v = proof::volume("sha256", made, &w_root.fp(), vec![leaf(&data("v1-letter.odletter"), "letter-in", Some("letter-1"))]).unwrap();
+        v.witnesses.push(proof::attest(&witness(at), &v.hash, &v.root).unwrap());
+        v
+    };
+    let later = one(1_797_000_000_000, 1_797_000_100_000);
+    write("proof-revoked-later.odproof", &proof::to_bytes(&later));
+    let before = one(1_797_200_000_000, 1_797_200_100_000);
+    write("proof-revoked-before.odproof", &proof::to_bytes(&before));
+
+    let exp = json!({
+        "badWitness": {
+            "file": "proof-bad-witness.odproof", "original": "v1-letter.odletter", "root": p.root,
+            "notAfter": 1_796_600_100_000i64,
+            "witnesses": [
+                { "counts": true, "at": 1_796_600_100_000i64 },
+                { "counts": false, "why": "badSignature", "note": "seal.at changed to an earlier time: the signature does not match; the record still checks" },
+                { "counts": false, "why": "badSignature", "note": "a version-1 seal (a string): only this witness is dropped (a witness's own problem is never badProof, which is for the record)" } ] },
+        "revoked": {
+            "card": "proof-witness-revoked.odid", "root": w_root.fp(), "revokedAt": revoked_at, "original": "v1-letter.odletter",
+            "note": "read with this card as the reader's (it carries the revocation; the seals carry the card from before it)",
+            "later": { "file": "proof-revoked-later.odproof", "root": later.root, "witnessAt": 1_797_000_100_000i64, "notAfter": 1_797_000_100_000i64, "revokedLater": true },
+            "before": { "file": "proof-revoked-before.odproof", "root": before.root, "witnessAt": 1_797_200_100_000i64, "notAfter": null, "why": "revokedDevice" } },
+    });
+    write("proof-witness-expected.json", &serde_json::to_vec_pretty(&exp).unwrap());
+}
+
 /* ------------------------------------------------------------------ reading, always */
 
 fn witness_card() -> Person {
@@ -283,4 +337,64 @@ fn the_witness_card_beside_the_samples_is_the_one_the_proofs_carry() {
     // A reader who keeps the witness's card with a revocation of its device from before it signed: not valid.
     let c = proof::check_item(&data("proof-letter.odproof"), &data("v1-letter.odletter"), &|r: &str| (r == p.root).then(|| p.clone())).unwrap();
     assert!(matches!(c.layers[0].witnesses[0].signing, Some(Signing::Valid { .. })));
+}
+
+fn witness_expected() -> Value {
+    serde_json::from_slice(&data("proof-witness-expected.json")).unwrap()
+}
+
+#[test]
+fn a_witness_that_does_not_check_drops_only_itself() {
+    let e = &witness_expected()["badWitness"];
+    let c = proof::check_item(&data(e["file"].as_str().unwrap()), &data(e["original"].as_str().unwrap()), &nobody).unwrap();
+    assert_eq!(c.layers[0].root, e["root"].as_str().unwrap());
+    assert_eq!(c.not_after(&|_| true), e["notAfter"].as_i64());
+    let ws = e["witnesses"].as_array().unwrap();
+    assert_eq!(c.layers[0].witnesses.len(), ws.len());
+    for (w, x) in c.layers[0].witnesses.iter().zip(ws) {
+        match &w.signing {
+            Some(Signing::Valid { .. }) => {
+                assert!(x["counts"].as_bool().unwrap());
+                assert_eq!(w.at, x["at"].as_i64());
+            }
+            Some(Signing::Invalid { why }) => {
+                assert!(!x["counts"].as_bool().unwrap());
+                assert_eq!(why.code(), x["why"].as_str().unwrap());
+                assert_eq!(w.at, None);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_witness_device_revoked_later_still_counts_and_one_revoked_before_does_not() {
+    let e = &witness_expected()["revoked"];
+    let card: Card2 = serde_json::from_slice(&data(e["card"].as_str().unwrap())).unwrap();
+    let p = Person::open(&card).unwrap();
+    assert_eq!(p.root, e["root"].as_str().unwrap());
+    let known = |r: &str| (r == p.root).then(|| p.clone());
+    let original = data(e["original"].as_str().unwrap());
+
+    let later = &e["later"];
+    let c = proof::check_item(&data(later["file"].as_str().unwrap()), &original, &known).unwrap();
+    assert_eq!(c.layers[0].root, later["root"].as_str().unwrap());
+    assert!(proof::read(&data(later["file"].as_str().unwrap())).unwrap().path.is_none(), "a single item without `path`");
+    match &c.layers[0].witnesses[0].signing {
+        Some(Signing::Valid { by: Some(b), .. }) => assert_eq!(b.revoked_later, later["revokedLater"].as_bool().unwrap()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(c.not_after(&|_| true), later["notAfter"].as_i64());
+
+    let before = &e["before"];
+    let c = proof::check_item(&data(before["file"].as_str().unwrap()), &original, &known).unwrap();
+    assert_eq!(c.layers[0].root, before["root"].as_str().unwrap());
+    match &c.layers[0].witnesses[0].signing {
+        Some(Signing::Invalid { why }) => assert_eq!(why.code(), before["why"].as_str().unwrap()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(c.not_after(&|_| true), None);
+    // A reader without that card sees only the one the seal carries (from before the revocation): it counts.
+    let c = proof::check_item(&data(before["file"].as_str().unwrap()), &original, &nobody).unwrap();
+    assert_eq!(c.not_after(&|_| true), before["witnessAt"].as_i64());
 }

@@ -24,7 +24,10 @@ pub mod keys;
 pub mod package;
 pub mod readable;
 pub mod plugin;
+pub mod postmark;
 pub mod proof;
+#[cfg(feature = "tsa")]
+pub mod tsa;
 pub mod recovery;
 pub mod seal;
 pub mod sigfile;

@@ -71,7 +71,7 @@ pub struct ProofFile {
 }
 
 fn bad(what: &'static str) -> FormatError {
-    FormatError::new(Reason::Schema(what))
+    FormatError::new(Reason::BadProof(what))
 }
 
 fn h(parts: &[&[u8]]) -> [u8; 32] {
@@ -220,7 +220,7 @@ pub fn read(bytes: &[u8]) -> Result<ProofFile, FormatError> {
         Some(f) if f > PROOF_FORMAT => return Err(Reason::TooNew { what: "proof", format: f, known: PROOF_FORMAT }.into()),
         _ => return Err(bad("format")),
     }
-    let p: ProofFile = serde_json::from_value(v).map_err(|e| FormatError::with(Reason::Schema("proof"), e.to_string()))?;
+    let p: ProofFile = serde_json::from_value(v).map_err(|e| FormatError::with(Reason::BadProof("proof"), e.to_string()))?;
     if !HASHES.contains(&p.hash.as_str()) {
         return Err(Reason::TooNewAlg(p.hash.clone()).into());
     }
@@ -237,8 +237,12 @@ pub fn read(bytes: &[u8]) -> Result<ProofFile, FormatError> {
             tree_root(&ds)
         }
         Some(path) => {
-            if ds.len() != 1 || path.len() > MAX_PATH {
+            if ds.len() != 1 {
                 return Err(bad("path"));
+            }
+            // D643 ③: over a limit is `tooBig`, as §9.1.
+            if path.len() > MAX_PATH {
+                return Err(Reason::TooBig.into());
             }
             let steps: Vec<(char, [u8; 32])> = path
                 .iter()
@@ -254,7 +258,8 @@ pub fn read(bytes: &[u8]) -> Result<ProofFile, FormatError> {
     if got != root {
         return Err(Reason::ProofMismatch.into());
     }
-    if p.earlier.is_some() && (p.path.is_none() || p.leaves[0].what != "proof") {
+    // D643: a renewing layer is a single-item one (with or without `path`) whose one leaf is `what: proof`.
+    if p.earlier.is_some() && (p.leaves.len() != 1 || p.leaves[0].what != "proof") {
         return Err(bad("earlier"));
     }
     Ok(p)
@@ -267,9 +272,37 @@ pub struct WitnessCheck {
     pub kind: String,
     /// A `sig`: its signature block, checked for `attest` over the statement (`None` for a kind not known here).
     pub signing: Option<Signing>,
-    /// The time it gives, when it checks out: a `sig`'s `at` (the signer's own clock).
+    /// The time it gives, when it checks out: a `sig`'s `at` (the signer's own clock), a postmark's or a time-stamp
+    /// token's time.
     pub at: Option<i64>,
+    /// Who it is, for the reader's list of witnesses (7-0 §8.4): a postmark's registry key, a token's certificate's
+    /// SHA-256 (a `sig` names its person in `signing`). `None` when it does not check out.
+    pub key: Option<String>,
+    /// Its name as it says (a token's certificate, the label a postmark was written down with): shown, not trusted.
+    pub name: Option<String>,
 }
+
+impl WitnessCheck {
+    /// Whether it checks out (whoever it is).
+    pub fn valid(&self) -> bool {
+        match &self.signing {
+            Some(s) => matches!(s, Signing::Valid { .. }),
+            None => self.key.is_some() && self.at.is_some(),
+        }
+    }
+
+    /// Whether this version knows how to check its kind.
+    pub fn known_kind(&self) -> bool {
+        KINDS.contains(&self.kind.as_str())
+    }
+}
+
+/// A registry's postmark (D630).
+pub const POSTMARK: &str = "postmark";
+/// A public time-stamp service's token (RFC 3161, D627).
+pub const RFC3161: &str = "rfc3161";
+/// The kinds of witness this version checks.
+pub const KINDS: [&str; 3] = [SIG, POSTMARK, RFC3161];
 
 /// One layer, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,20 +329,49 @@ pub fn check_witnesses(p: &ProofFile, known: Known) -> Vec<WitnessCheck> {
         .iter()
         .map(|w| {
             let kind = w.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
+            let name = w.get("name").and_then(Value::as_str).map(String::from);
+            if kind == POSTMARK {
+                let slip = w.get("slip").cloned().map(serde_json::from_value::<crate::postmark::Slip>);
+                return match slip {
+                    Some(Ok(s)) if crate::postmark::check(&s, &p.hash, &p.root).is_ok() => WitnessCheck { kind, signing: None, at: Some(s.at), key: Some(s.registry), name },
+                    _ => WitnessCheck { kind, signing: None, at: None, key: None, name },
+                };
+            }
+            if kind == RFC3161 {
+                return check_token(w, &text).map(|(at, key, n)| WitnessCheck { kind: kind.clone(), signing: None, at: Some(at), key: Some(key), name: name.clone().or(Some(n)) }).unwrap_or(WitnessCheck { kind, signing: None, at: None, key: None, name });
+            }
             if kind != SIG {
-                return WitnessCheck { kind, signing: None, at: None };
+                return WitnessCheck { kind, signing: None, at: None, key: None, name };
             }
             let signing = match w.get("seal").cloned().map(serde_json::from_value::<SealFile>) {
-                Some(Ok(s)) => seal::verify_block(&s, text.as_bytes(), ATTEST, known),
-                _ => Signing::Invalid { why: Reason::Schema("seal") },
+                // Spec §26 (D643): a seal must be format 2; any other, or one that does not read (a version-1 string), drops
+                // only this witness, as a signature that does not check: `badProof` is for the record itself.
+                Some(Ok(s)) if s.format == seal::SEAL_FORMAT => seal::verify_block(&s, text.as_bytes(), ATTEST, known),
+                Some(Ok(s)) if s.format > seal::SEAL_FORMAT => Signing::Invalid { why: Reason::TooNew { what: "seal", format: s.format, known: seal::SEAL_FORMAT } },
+                _ => Signing::Invalid { why: Reason::BadSignature },
             };
             let at = match &signing {
                 Signing::Valid { by: Some(b), .. } => Some(b.at),
                 _ => None,
             };
-            WitnessCheck { kind, signing: Some(signing), at }
+            WitnessCheck { kind, signing: Some(signing), at, key: None, name }
         })
         .collect()
+}
+
+/// A time-stamp token witness (`{ kind: "rfc3161", token: <hex DER> }`) over the SHA-256 of `text`: its time, its
+/// certificate's SHA-256 and name. `None` when it does not check out, or this build has no `tsa` module.
+#[cfg(feature = "tsa")]
+fn check_token(w: &Value, text: &str) -> Option<(i64, String, String)> {
+    use sha2::Digest;
+    let token = crate::keys::unhex(w.get("token")?.as_str()?)?;
+    let digest: [u8; 32] = sha2::Sha256::digest(text.as_bytes()).into();
+    crate::tsa::check(&token, &digest).ok().map(|c| (c.at, c.cert, c.name))
+}
+
+#[cfg(not(feature = "tsa"))]
+fn check_token(_: &Value, _: &str) -> Option<(i64, String, String)> {
+    None
 }
 
 /// Checks a proof (single-item, or a whole volume) of `original`: the original's digest leads to the root through the
@@ -320,7 +382,7 @@ pub fn check_item(proof: &[u8], original: &[u8], known: Known) -> Result<Checked
     let mut cur = read(proof)?;
     loop {
         if layers.len() >= MAX_LAYERS {
-            return Err(bad("earlier"));
+            return Err(Reason::TooBig.into());
         }
         let under: &[u8] = match &cur.earlier {
             Some(e) => e.as_bytes(),

@@ -90,6 +90,10 @@ test("the evidence register: rules, environment, when the next volume is made", 
   await expect(page.getByText(/Next volume: \d{4}-\d\d-\d\d 09:00, on this computer\./)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/Not in any volume yet: [1-9]/)).toBeVisible();
   await shot(page, "1-register");
+  // No witnesses besides this computer here: the test never reaches the real time-stamp services or the registry (s7-4
+  // has the witnesses, with local stand-ins).
+  const reg = (await rpc<{ nodes: { key: string; label: string }[] }>(page, a, "tree.children", { tree: "resources" })).nodes.find((n) => n.label === "Evidence")!.key;
+  await rpc(page, a, "page.save", { target: `resource:${reg}`, changes: { "body.witnesses": [] } });
 });
 
 test("make a volume now: the letter goes in, this computer signs it, its page says by when", async ({ page }) => {
@@ -98,12 +102,12 @@ test("make a volume now: the letter goes in, this computer signs it, its page sa
   await page.locator(".od-titlebar__actions").getByRole("button", { name: "Make a volume now", exact: true }).click();
   await expect(page.getByText(/Made 1 volume of \d+ items\./).first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("Not in any volume yet: 0.")).toBeVisible({ timeout: 15_000 });
-  const row = page.getByRole("row").filter({ hasText: "…" }).first();
+  const row = page.getByRole("table", { name: "volumes" }).getByRole("row").nth(1);
   await expect(row).toBeVisible();
   await shot(page, "2-volumes");
 
   await row.dblclick();
-  await expect(page.getByText(/items, each proven to exist no later than \d{4}-\d\d-\d\d \d\d:\d\d\./)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/items, signed by your own computer on \d{4}-\d\d-\d\d \d\d:\d\d;/)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("row", { name: /Letter sent/ })).toBeVisible();
   await expect(page.getByRole("row", { name: /Account page/ }).first()).toBeVisible();
   await expect(page.getByText(/\(this person\)/)).toBeVisible();

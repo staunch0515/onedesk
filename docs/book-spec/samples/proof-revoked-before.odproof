@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "hash": "sha256",
+  "made": 1797200000000,
+  "by": "7EF4 0E00 FE98 6E59 2B11 0E3E D428 9B9C",
+  "leaves": [
+    {
+      "digest": "a8fc16f65136a5c92bfd27208376fefa8a3887b99bacd8105a8c8bdf3c87a32e",
+      "what": "letter-in",
+      "ref": "letter-1"
+    }
+  ],
+  "root": "a3fb905fdb51f246e183a07d4a03fbdf978ba8517ea73f804f880ce0d32822b8",
+  "witnesses": [
+    {
+      "kind": "sig",
+      "seal": {
+        "as": "7EF4 0E00 FE98 6E59 2B11 0E3E D428 9B9C",
+        "at": 1797200100000,
+        "card": {
+          "format": 2,
+          "signature": "f92b63dbb7c2d8ebd83b072c23c06258bb31f8bafe48c6a4c27dcb9c21d71f7e0edc19c0ae0f9d436bc7b9e8a83f1276d6327b9936e51e5fce505d8ae2501d09",
+          "signed": "{\"kind\":\"person\",\"name\":\"作废了设备的证明人\",\"org\":\"\",\"rootKey\":\"2ac60407ab7061656b02d83fcc2a5d6a52c6904146a760d1b199c67be188c32a\",\"fingerprint\":\"7EF4 0E00 FE98 6E59 2B11 0E3E D428 9B9C\",\"serial\":1,\"updatedAt\":1796000000001,\"devices\":[{\"signed\":\"{\\\"root\\\":\\\"7EF4 0E00 FE98 6E59 2B11 0E3E D428 9B9C\\\",\\\"rootKey\\\":\\\"2ac60407ab7061656b02d83fcc2a5d6a52c6904146a760d1b199c67be188c32a\\\",\\\"device\\\":\\\"A6D2 1055 B784 9B0B 8269 9667 E22D 9909\\\",\\\"name\\\":\\\"后来作废的电脑\\\",\\\"signKey\\\":\\\"224c6d585e0ca877da3cf0ba10553bf96879ad8c080c4aa798e785b971e77725\\\",\\\"boxKey\\\":\\\"0707070707070707070707070707070707070707070707070707070707070707\\\",\\\"since\\\":1796000000000,\\\"issued\\\":1796000000000}\",\"signature\":\"26e0ec94c73b7e515cf248a018b0e2221e9b26bb4d42f1fa6c42351a9c9a5b6c88c9efb32bec692ef095479763fd251235027dfcbcfd1441f7e358c41b80eb0c\"}],\"revoked\":[],\"previous\":[]}"
+        },
+        "device": {
+          "signature": "26e0ec94c73b7e515cf248a018b0e2221e9b26bb4d42f1fa6c42351a9c9a5b6c88c9efb32bec692ef095479763fd251235027dfcbcfd1441f7e358c41b80eb0c",
+          "signed": "{\"root\":\"7EF4 0E00 FE98 6E59 2B11 0E3E D428 9B9C\",\"rootKey\":\"2ac60407ab7061656b02d83fcc2a5d6a52c6904146a760d1b199c67be188c32a\",\"device\":\"A6D2 1055 B784 9B0B 8269 9667 E22D 9909\",\"name\":\"后来作废的电脑\",\"signKey\":\"224c6d585e0ca877da3cf0ba10553bf96879ad8c080c4aa798e785b971e77725\",\"boxKey\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"since\":1796000000000,\"issued\":1796000000000}"
+        },
+        "format": 2,
+        "publisher": "样本",
+        "signature": "e642b3f05e645000300e0d8295e1a092e03220a73d483b4783d60e4979e00150cfdf7e90d2d8fb56e02c4e7588326c3a177bebfd3cabba78ca95a1e774326304"
+      }
+    }
+  ]
+}

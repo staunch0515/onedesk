@@ -12,6 +12,11 @@
 //! signature taken once. A login request is signed by the new device itself (the request is a note it signed).
 //!
 //! Knows no plugin (rule 1), only the format library's cards and notes.
+//!
+//! 7-0 §8.3 (D630): the one thing it signs itself, with its own key (`postmark.key`, made on first start, read by it
+//! alone): postmarks. `POST /v1/postmark` takes a fingerprint (`{ hash, root }`), appends a slip to its public log that
+//! only grows and answers it; `GET /v1/log/head` gives the log's head, signed once a day (the first time it is asked
+//! that day, UTC); `GET /v1/log/entries?from&count` gives entries. It sees only a fingerprint: no name, no content.
 
 // A refusal is the answer itself (a small HTTP response), returned up the handlers as `Err`; boxing it buys nothing here.
 #![allow(clippy::result_large_err)]
@@ -28,6 +33,7 @@ use onedesk_formats::card2::{self, AnyCard, Person};
 use onedesk_formats::doc::Doc;
 use onedesk_formats::identity::{self as notes, compact};
 use onedesk_formats::keys;
+use onedesk_formats::postmark as postmarks;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
@@ -41,6 +47,12 @@ pub const MAX_BODY: usize = card2::MAX_CARD2_BYTES as usize + 4096;
 /// Per network address and hour.
 pub const MAX_REGISTER_PER_HOUR: u32 = 10;
 pub const MAX_PAIR_PER_HOUR: u32 = 30;
+/// Postmarks per network address and hour (a register asks once a day per volume).
+pub const MAX_POSTMARK_PER_HOUR: u32 = 120;
+/// Most log entries one answer gives.
+pub const MAX_ENTRIES: u64 = 1000;
+/// The file of the registry's own key (32 bytes, hex).
+pub const KEY_FILE: &str = "postmark.key";
 
 /// The bytes a request signature covers.
 pub fn signed_message(method: &str, path: &str, at: i64, body: &[u8]) -> String {
@@ -65,6 +77,7 @@ pub fn canonical_number(n: &str) -> Option<String> {
 
 struct State {
     db: Mutex<Connection>,
+    key: ed25519_dalek::SigningKey,
     seen: Mutex<HashMap<String, i64>>,
     counts: Mutex<HashMap<(String, &'static str, i64), u32>>,
 }
@@ -92,9 +105,17 @@ impl Registry {
             "PRAGMA journal_mode = WAL;
              CREATE TABLE IF NOT EXISTS cards (number TEXT PRIMARY KEY, root TEXT NOT NULL, card TEXT NOT NULL, updated_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS roots (root TEXT PRIMARY KEY, number TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS pairs (number TEXT NOT NULL, device TEXT NOT NULL, request TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (number, device));",
+             CREATE TABLE IF NOT EXISTS pairs (number TEXT NOT NULL, device TEXT NOT NULL, request TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (number, device));
+             CREATE TABLE IF NOT EXISTS log (idx INTEGER PRIMARY KEY, slip TEXT NOT NULL, entry TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS heads (at INTEGER PRIMARY KEY, head TEXT NOT NULL);",
         )?;
-        Ok(Registry { state: Arc::new(State { db: Mutex::new(db), seen: Mutex::new(HashMap::new()), counts: Mutex::new(HashMap::new()) }) })
+        let key = own_key(dir).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        Ok(Registry { state: Arc::new(State { db: Mutex::new(db), key, seen: Mutex::new(HashMap::new()), counts: Mutex::new(HashMap::new()) }) })
+    }
+
+    /// The registry's public key (hex): what readers believe its postmarks by.
+    pub fn public_key(&self) -> String {
+        keys::hex(self.state.key.verifying_key().as_bytes())
     }
 
     /// Serves on `addr` until the process ends; the bound address is sent once listening.
@@ -116,6 +137,89 @@ impl Registry {
             });
         }
     }
+}
+
+/// The registry's own key: read from `dir`, or made there the first time (readable by the owner only).
+fn own_key(dir: &Path) -> std::io::Result<ed25519_dalek::SigningKey> {
+    let path = dir.join(KEY_FILE);
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let b: [u8; 32] = keys::unhex(text.trim()).and_then(|b| b.try_into().ok()).ok_or_else(|| std::io::Error::other("postmark.key is not a key"))?;
+        return Ok(ed25519_dalek::SigningKey::from_bytes(&b));
+    }
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    std::io::Write::write_all(&mut opts.open(&path)?, keys::hex(&seed).as_bytes())?;
+    Ok(ed25519_dalek::SigningKey::from_bytes(&seed))
+}
+
+fn sign(state: &State, text: &str) -> String {
+    use ed25519_dalek::Signer;
+    keys::hex(&state.key.sign(text.as_bytes()).to_bytes())
+}
+
+/// `POST /v1/postmark` `{ hash, root }`: the next entry of the log, signed.
+fn postmark(state: &State, ip: &str, body: &[u8]) -> R {
+    limit(state, ip, "postmark", MAX_POSTMARK_PER_HOUR)?;
+    let v: Value = serde_json::from_slice(body).map_err(|_| refuse(StatusCode::BAD_REQUEST, "badJson"))?;
+    let hash = v.get("hash").and_then(Value::as_str).unwrap_or("");
+    let root = v.get("root").and_then(Value::as_str).unwrap_or("");
+    if hash != "sha256" || root.len() != 64 || !root.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err(refuse(StatusCode::BAD_REQUEST, "badRoot"));
+    }
+    let registry = keys::hex(state.key.verifying_key().as_bytes());
+    let db = state.db.lock().unwrap();
+    let index = db.query_row("SELECT COUNT(*) FROM log", [], |r| r.get::<_, i64>(0)).map_err(db_err)? as u64;
+    let at = now_ms();
+    let signature = sign(state, &postmarks::slip_text(&registry, hash, root, at, index));
+    let slip = postmarks::Slip { format: postmarks::FORMAT, registry, hash: hash.into(), root: root.into(), at, index, signature };
+    let text = serde_json::to_string(&slip).map_err(|_| refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal"))?;
+    db.execute("INSERT INTO log (idx, slip, entry) VALUES (?1, ?2, ?3)", params![index as i64, text, keys::hex(&postmarks::entry(&slip))]).map_err(db_err)?;
+    Ok(reply(StatusCode::OK, serde_json::to_value(&slip).unwrap_or(Value::Null)))
+}
+
+/// `GET /v1/log/head`: the head signed today (UTC), signed now if there is none yet.
+fn log_head(state: &State) -> R {
+    let db = state.db.lock().unwrap();
+    let day = now_ms() / 86_400_000;
+    let last: Option<(i64, String)> = db.query_row("SELECT at, head FROM heads ORDER BY at DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db_err)?;
+    if let Some((at, head)) = last.filter(|(at, _)| at / 86_400_000 == day) {
+        let _ = at;
+        return Ok(reply(StatusCode::OK, serde_json::from_str(&head).unwrap_or(Value::Null)));
+    }
+    let entries: Vec<String> = db.prepare("SELECT entry FROM log ORDER BY idx").and_then(|mut st| st.query_map([], |r| r.get(0))?.collect()).map_err(db_err)?;
+    let leaves: Vec<[u8; 32]> = entries.iter().filter_map(|e| keys::unhex(e).and_then(|b| b.try_into().ok())).collect();
+    let registry = keys::hex(state.key.verifying_key().as_bytes());
+    let (size, root, at) = (leaves.len() as u64, postmarks::log_root(&leaves), now_ms());
+    let signature = sign(state, &postmarks::head_text(&registry, size, &root, at));
+    let head = postmarks::Head { format: postmarks::FORMAT, registry, size, root, at, signature };
+    let text = serde_json::to_string(&head).map_err(|_| refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal"))?;
+    db.execute("INSERT OR REPLACE INTO heads (at, head) VALUES (?1, ?2)", params![at, text]).map_err(db_err)?;
+    Ok(reply(StatusCode::OK, serde_json::to_value(&head).unwrap_or(Value::Null)))
+}
+
+/// `GET /v1/log/entries?from=<n>&count=<n>`: the slips, in order.
+fn log_entries(state: &State, query: &str) -> R {
+    let mut from = 0u64;
+    let mut count = 100u64;
+    for (k, v) in query.split('&').filter_map(|p| p.split_once('=')) {
+        match k {
+            "from" => from = v.parse().map_err(|_| refuse(StatusCode::BAD_REQUEST, "from"))?,
+            "count" => count = v.parse().map_err(|_| refuse(StatusCode::BAD_REQUEST, "count"))?,
+            _ => {}
+        }
+    }
+    let count = count.min(MAX_ENTRIES);
+    let db = state.db.lock().unwrap();
+    let slips: Vec<String> = db
+        .prepare("SELECT slip FROM log WHERE idx >= ?1 ORDER BY idx LIMIT ?2")
+        .and_then(|mut st| st.query_map(params![from as i64, count as i64], |r| r.get(0))?.collect())
+        .map_err(db_err)?;
+    let entries: Vec<Value> = slips.iter().filter_map(|t| serde_json::from_str(t).ok()).collect();
+    Ok(reply(StatusCode::OK, json!({ "from": from, "entries": entries })))
 }
 
 async fn handle(state: &State, peer: SocketAddr, req: Request<Incoming>) -> Resp {
@@ -140,6 +244,9 @@ async fn handle(state: &State, peer: SocketAddr, req: Request<Incoming>) -> Resp
         (Method::POST, ["v1", "pair", n]) => post_pair(state, &ip, n, &body),
         (Method::GET, ["v1", "pair", n]) => list_pairs(state, n, &path, sig.as_deref()),
         (Method::DELETE, ["v1", "pair", n, d]) => delete_pair(state, n, d, &path, sig.as_deref()),
+        (Method::POST, ["v1", "postmark"]) => postmark(state, &ip, &body),
+        (Method::GET, ["v1", "log", "head"]) => log_head(state),
+        (Method::GET, ["v1", "log", "entries"]) => log_entries(state, &query),
         _ => Err(refuse(StatusCode::NOT_FOUND, "notFound")),
     };
     r.unwrap_or_else(|e| e)

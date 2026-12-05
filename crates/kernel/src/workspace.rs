@@ -57,6 +57,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     // Before stage 7 (docs/blueprint/stages/7-0-signature-agility.md §6).
     ("0039_originals", include_str!("../migrations/0039_originals.sql")),
     ("0040_proofs", include_str!("../migrations/0040_proofs.sql")),
+    ("0041_witness_trust", include_str!("../migrations/0041_witness_trust.sql")),
 ];
 
 /// `workspace.json`: what can be known about a workspace without opening its database. The kernel writes it

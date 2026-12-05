@@ -1,0 +1,45 @@
+{
+  "badWitness": {
+    "file": "proof-bad-witness.odproof",
+    "notAfter": 1796600100000,
+    "original": "v1-letter.odletter",
+    "root": "dc200c7e1ba2cde92f9261e2a2742ca3ce7d7193708711d95cedae6b1f0af21e",
+    "witnesses": [
+      {
+        "at": 1796600100000,
+        "counts": true
+      },
+      {
+        "counts": false,
+        "note": "seal.at changed to an earlier time: the signature does not match; the record still checks",
+        "why": "badSignature"
+      },
+      {
+        "counts": false,
+        "note": "a version-1 seal (a string): only this witness is dropped (a witness's own problem is never badProof, which is for the record)",
+        "why": "badSignature"
+      }
+    ]
+  },
+  "revoked": {
+    "before": {
+      "file": "proof-revoked-before.odproof",
+      "notAfter": null,
+      "root": "a3fb905fdb51f246e183a07d4a03fbdf978ba8517ea73f804f880ce0d32822b8",
+      "why": "revokedDevice",
+      "witnessAt": 1797200100000
+    },
+    "card": "proof-witness-revoked.odid",
+    "later": {
+      "file": "proof-revoked-later.odproof",
+      "notAfter": 1797000100000,
+      "revokedLater": true,
+      "root": "a3fb905fdb51f246e183a07d4a03fbdf978ba8517ea73f804f880ce0d32822b8",
+      "witnessAt": 1797000100000
+    },
+    "note": "read with this card as the reader's (it carries the revocation; the seals carry the card from before it)",
+    "original": "v1-letter.odletter",
+    "revokedAt": 1797100000000,
+    "root": "7EF4 0E00 FE98 6E59 2B11 0E3E D428 9B9C"
+  }
+}

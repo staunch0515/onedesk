@@ -1,0 +1,7 @@
+{
+  "plugin.name": "登记处邮戳",
+  "plugin.description": "请这台电脑用的登记处给一卷的指纹盖邮戳（只送指纹），以后再查它的公开记录里邮戳还在、没被改过。",
+  "action.witness": "请登记处盖邮戳",
+  "action.check": "查登记处的公开记录",
+  "registry.name": "登记处邮戳（{host}）"
+}

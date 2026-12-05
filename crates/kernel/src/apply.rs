@@ -871,6 +871,9 @@ fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
         // 7-0 §7 (D620): a volume of proofs made on another computer, or witnesses added to one.
         #[cfg(feature = "letters")]
         "proof" => crate::evidence::apply(c, &d, &e.unit, cx.at).map_err(db_err)?,
+        // 7-0 §8.4 (D631): whom the person takes as a witness, changed on another computer.
+        #[cfg(feature = "letters")]
+        "trust" => crate::evidence::apply_trust(c, &d).map_err(db_err)?,
         // Copies, sealed fields, letters, replies and files in use are kept as they came; their tables are filled
         // from them in stage 5 (which brings the files and packages they refer to).
         _ => {}
