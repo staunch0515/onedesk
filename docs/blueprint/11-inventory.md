@@ -113,6 +113,8 @@
 | `org.onedesk.lang.ja-jp` | 日语 | 留 | 同插-21 |
 | （没有）`org.onedesk.knowledge` | 知识条目 | **废** | 用户 2026-11-27 废弃。设计稿 `docs/redesign/knowledge.md` 删除 |
 | （没有）`org.onedesk.distribution` | 发行和订阅 | **做** | 第五章 §5 |
+| （没有）`org.onedesk.evidence` | 存证簿：卷、策略（内置） | **做** | 书-31；阶段 7-0 设计（用户 2026-12-05 确认） |
+| （没有）证明人插件两个：登记处的邮戳、公开的时间戳服务（内置） | 实现 `onedesk.witness/1` | **做** | 服-41；阶段 7-0 设计 |
 
 ## 4. 外壳的功能
 
