@@ -260,6 +260,54 @@ def next_hex(h, i=0):
     return h[:i] + "0123456789abcdef"[("0123456789abcdef".index(h[i]) + 1) % 16] + h[i + 1:]
 
 
+def ed25519_sign(seed, message):
+    """RFC 8032 §5.1.6, only to build test records here. Returns (public key, signature)."""
+    import hashlib
+    h = hashlib.sha512(seed).digest()
+    a = int.from_bytes(h[:32], "little") & ((1 << 254) - 8) | (1 << 254)
+
+    def enc(pt):
+        zi = pow(pt[2], od.P - 2, od.P)
+        x, y = pt[0] * zi % od.P, pt[1] * zi % od.P
+        return (y | ((x & 1) << 255)).to_bytes(32, "little")
+    pub = enc(od._mul(a, od._G))
+    r = int.from_bytes(hashlib.sha512(h[32:] + message).digest(), "little") % od.L
+    big_r = enc(od._mul(r, od._G))
+    k = int.from_bytes(hashlib.sha512(big_r + pub + message).digest(), "little") % od.L
+    return pub, big_r + ((r + k * a) % od.L).to_bytes(32, "little")
+
+
+def signed(domain, seed, obj):
+    text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    _pub, sig = ed25519_sign(seed, (domain + "\n" + text).encode())
+    return {"signed": text, "signature": sig.hex()}
+
+
+def witnessed_by_revoked_device(t, revoked_at):
+    """A one-leaf record of v1-letter.odletter witnessed at t by a device its own card revokes at revoked_at."""
+    root_seed, dev_seed = bytes([1]) * 32, bytes([2]) * 32
+    root_key = ed25519_sign(root_seed, b"")[0].hex()
+    dev_key = ed25519_sign(dev_seed, b"")[0].hex()
+    root_fp, dev_fp = od.fingerprint(bytes.fromhex(root_key)), od.fingerprint(bytes.fromhex(dev_key))
+    device = signed("onedesk-device/1", root_seed, {
+        "root": root_fp, "rootKey": root_key, "device": dev_fp, "name": "test", "signKey": dev_key,
+        "boxKey": "07" * 32, "since": 1, "issued": 1})
+    revoke = signed("onedesk-revoke/1", root_seed, {
+        "root": root_fp, "rootKey": root_key, "target": "device", "id": dev_fp, "at": revoked_at, "reason": "lost",
+        "issued": revoked_at})
+    card = dict(format=2, **signed("onedesk-card/2", root_seed, {
+        "kind": "person", "name": "test", "org": "", "rootKey": root_key, "fingerprint": root_fp, "serial": 2,
+        "updatedAt": revoked_at, "devices": [device], "revoked": [revoke], "previous": []}))
+    digest = od.sha256_hex(read("v1-letter.odletter"))
+    root = od.leaf_hash(digest).hex()
+    text = "onedesk-sig/2\nas %s\nat %d\ndevice %s\nonedesk-proof/1\nroot sha256 %s" % (root_fp, t, dev_fp, root)
+    seal = {"format": 2, "as": root_fp, "at": t, "device": device, "card": card,
+            "signature": ed25519_sign(dev_seed, text.encode())[1].hex()}
+    return json.dumps({"format": 1, "hash": "sha256", "made": t, "by": root_fp, "root": root,
+                       "leaves": [{"digest": digest, "what": "letter-in", "ref": None}],
+                       "witnesses": [{"kind": "sig", "seal": seal}]}, ensure_ascii=False).encode()
+
+
 class Proofs(unittest.TestCase):
     """Spec §26 (D643)."""
 
@@ -289,13 +337,18 @@ class Proofs(unittest.TestCase):
                     p["path"][i][1] = next_hex(p["path"][i][1], 5)
                 self.assertFails(proof_with(name, step), "%s path %d" % (name, i), "proofMismatch")
 
+            # D643: a witness that does not check is only that witness's problem: named, its time not counted
             def seal(p):
                 p["witnesses"][0]["seal"]["signature"] = next_hex(p["witnesses"][0]["seal"]["signature"], 7)
-            self.assertFails(proof_with(name, seal), name + " witness signature", "badSignature")
 
             def at(p):
                 p["witnesses"][0]["seal"]["at"] += 1
-            self.assertFails(proof_with(name, at), name + " witness time", "badSignature")
+            for change, label in ((seal, "signature"), (at, "time")):
+                r = self.check(proof_with(name, change))
+                # the time is the innermost layer's (§26.5 step 5): a renewal's bad outer witness leaves it
+                want = 1796600100000 if "earlier" in p else None
+                self.assertEqual((r.status, r.params["notAfter"]), ("valid", want), name + " witness " + label)
+                self.assertTrue(any("signature is not valid" in n for n in r.notes), name + " witness " + label)
 
     def test_inner_layer_of_a_renewal(self):
         def inner(p):
@@ -303,6 +356,30 @@ class Proofs(unittest.TestCase):
             e["witnesses"][0]["seal"]["at"] += 1
             p["earlier"] = json.dumps(e, ensure_ascii=False)
         self.assertFails(proof_with("proof-renewed.odproof", inner), "earlier changed", "proofMismatch")
+
+    def test_a_bad_witness_does_not_spoil_the_good_one(self):
+        # D643 (decision 7): a forged extra witness gains nothing and takes nothing away
+        def forged(p):
+            fake = json.loads(json.dumps(p["witnesses"][0]))
+            fake["seal"]["at"] -= 10 ** 9
+            p["witnesses"].append(fake)
+        r = self.check(proof_with("proof-letter.odproof", forged))
+        self.assertEqual((r.status, r.params["notAfter"]), ("valid", 1796600100000))
+        self.assertTrue(any("witness 1 (5FE3" in n and "not valid" in n for n in r.notes))
+
+    def test_witness_whose_device_was_revoked(self):
+        # D643 (decision 8): revoked after the time it gave, the time counts with a note; at or before, not counted.
+        # Built from the spec alone: own keys, card (§12.6), device certificate and revocation (§12.5), seal (§12.7).
+        t = 1796600100000
+        for revoked_at, counts in ((t + 1, True), (t, False), (t - 1, False)):
+            r = self.check(witnessed_by_revoked_device(t, revoked_at))
+            self.assertEqual(r.status, "valid", r.line())
+            if counts:
+                self.assertEqual(r.params["notAfter"], t)
+                self.assertTrue(any("device was revoked later" in n for n in r.notes), r.notes)
+            else:
+                self.assertEqual(r.params["notAfter"], None)
+                self.assertTrue(any("revokedDevice" in n and "not valid" in n for n in r.notes), r.notes)
 
     def test_original_changed_one_byte(self):
         # proof-expected.json "tampered"

@@ -1008,32 +1008,37 @@ def tree_root(hashes):
 
 
 def proof_witness(i, w, root):
-    """§26.4. Returns (fingerprint, time) for a witness that checks, or None with a note for one this version cannot
-    check. A witness whose signature does not check makes the whole record invalid (D643)."""
+    """§26.4, §26.5 step 3. Returns (fingerprint, time) for a witness that checks, or None with a note.
+
+    Witnesses are added one by one after the root is fixed, so a witness that does not check is only that witness's
+    problem (D643): it is named, its time does not count, the record and the other witnesses stand. A witness whose
+    device was revoked after the time it gave counts, with a note; revoked at or before it, it does not (V6, V7)."""
     if not isinstance(w, dict) or not isinstance(w.get("kind"), str):
-        raise invalid("badProof", detail="witness %d has no kind" % i)
+        return None, "witness %d has no kind: not counted" % i
     if w["kind"] != "sig":
         return None, "witness %d is of kind %s: this version cannot check it (§26.4)" % (i, w["kind"])
     seal = w.get("seal")
+    name = seal.get("as") if isinstance(seal, dict) and isinstance(seal.get("as"), str) else "?"
+    bad = "witness %d (%s): this witness's signature is not valid (%%s); not counted" % (i, name)
     if not isinstance(seal, dict):
-        raise invalid("badProof", detail="witness %d has no seal" % i)
+        return None, bad % "no seal"
     fmt = as_int(seal.get("format"))
     if fmt is not None and fmt > 2:
-        return None, "witness %d: signature block format %d, this version cannot check it" % (i, fmt)
+        return None, "witness %d (%s): signature block format %d, this version cannot check it" % (i, name, fmt)
     if fmt != 2:
-        raise invalid("badProof", detail="witness %d: the seal must be a format 2 signature block" % i)
+        return None, bad % "the seal must be a format 2 signature block"
     saved, CONTEXT["proven"] = CONTEXT["proven"], None  # the file's own proof does not lift a witness's V7 note
     try:
         who = seal_block(seal, "%s\nroot sha256 %s" % (PROOF_TEXT, root), "attest")
     except Result as r:
         if r.status == "tooNew":
-            return None, "witness %d: %s, this version cannot check it" % (i, r.line())
-        raise Result(r.status, r.reason, witness=i, **r.params)
+            return None, "witness %d (%s): %s, this version cannot check it" % (i, name, r.line())
+        return None, bad % r.line()
     finally:
         CONTEXT["proven"] = saved
     note = None
     if who.get("revokedLater"):
-        note = "witness %d (%s): its device was revoked later" % (i, who["signer"])
+        note = "witness %d (%s): this witness's device was revoked later" % (i, who["signer"])
     return (who["signer"], who["at"]), note
 
 
