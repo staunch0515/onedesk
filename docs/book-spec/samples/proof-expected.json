@@ -1,0 +1,59 @@
+{
+  "letter": {
+    "file": "proof-letter.odproof",
+    "notAfter": 1796600100000,
+    "original": "v1-letter.odletter",
+    "root": "dc200c7e1ba2cde92f9261e2a2742ca3ce7d7193708711d95cedae6b1f0af21e"
+  },
+  "renewed": {
+    "file": "proof-renewed.odproof",
+    "layers": [
+      {
+        "root": "aa68d43ef9036c201fdb0b3358749efe5da683efa0c7ea160231e2448faa4752",
+        "what": "proof",
+        "witnessAt": 1796900100000
+      },
+      {
+        "root": "dc200c7e1ba2cde92f9261e2a2742ca3ce7d7193708711d95cedae6b1f0af21e",
+        "what": "letter-in",
+        "witnessAt": 1796600100000
+      }
+    ],
+    "notAfter": 1796600100000,
+    "original": "v1-letter.odletter"
+  },
+  "tampered": "any one byte of an original changed: the proof does not check (proofMismatch)",
+  "v7": {
+    "after": {
+      "file": "proof-v7-after.odproof",
+      "notAfter": 1796800100000,
+      "revokedLater": true
+    },
+    "before": {
+      "file": "proof-v7-before.odproof",
+      "notAfter": 1796600100000,
+      "revokedLater": false
+    },
+    "card": "proof-v7-card.odid",
+    "letter": "proof-v7-letter.odletter",
+    "revokedAt": 1796700000000,
+    "signedAt": 1796100000000
+  },
+  "volume": {
+    "count": 5,
+    "file": "proof-volume.odproof",
+    "originals": [
+      "v1-letter.odletter",
+      "v1-reply.odletter",
+      "v2-student.odpack",
+      "proof-v7-letter.odletter",
+      "proof-journal.json"
+    ],
+    "root": "dc200c7e1ba2cde92f9261e2a2742ca3ce7d7193708711d95cedae6b1f0af21e",
+    "witnessAt": 1796600100000
+  },
+  "witness": {
+    "card": "proof-witness.odid",
+    "root": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675"
+  }
+}

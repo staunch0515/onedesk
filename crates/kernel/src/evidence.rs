@@ -290,7 +290,7 @@ impl Inner {
         let o = args.get(0).cloned().unwrap_or(Value::Null);
         let hash = o.get("hash").and_then(Value::as_str).unwrap_or("sha256").to_string();
         if !proof::HASHES.contains(&hash.as_str()) {
-            return Err(err_p(onedesk_protocol::ErrorCode::Invalid, &[("reason", "tooNew"), ("what", "alg"), ("name", &hash)]));
+            return Err(format_error(onedesk_formats::Reason::TooNewAlg(hash).into()));
         }
         let mut digests: Vec<String> = o.get("digests").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
         if digests.len() > MAX_LEAVES {

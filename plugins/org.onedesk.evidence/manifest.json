@@ -1,0 +1,72 @@
+{
+  "id": "org.onedesk.evidence",
+  "version": "0.1.0",
+  "apiVersion": "2",
+  "name": "plugin.name",
+  "description": "plugin.description",
+  "icon": "shield-check",
+  "main": "main.js",
+  "author": "OneDesk",
+  "license": "MIT",
+  "requires": {
+    "resources": true,
+    "files": true,
+    "evidence": true
+  },
+  "contributes": {
+    "kinds": [
+      {
+        "id": "register",
+        "label": "kind.register",
+        "icon": "shield-check",
+        "tree": "resources",
+        "page": "register",
+        "newName": "kind.register.new",
+        "defaults": {
+          "rules": [{ "what": "all", "every": "day" }],
+          "time": "09:00",
+          "last": {}
+        },
+        "draggable": true,
+        "accepts": ["volume"],
+        "wakes": true
+      },
+      {
+        "id": "volume",
+        "label": "kind.volume",
+        "icon": "layers",
+        "tree": "resources",
+        "page": "volume",
+        "newName": "kind.volume.new",
+        "defaults": { "volume": "" },
+        "draggable": true,
+        "accepts": []
+      }
+    ],
+    "pages": [
+      {
+        "id": "register",
+        "recompute": true,
+        "actions": [
+          { "id": "save", "role": "save", "label": "action.save", "icon": "save", "primary": true, "shortcut": ["Mod", "S"] },
+          { "id": "now", "role": "event", "label": "action.now", "icon": "layers" }
+        ]
+      },
+      {
+        "id": "volume",
+        "actions": [
+          { "id": "attest", "role": "event", "label": "action.attest", "icon": "pen-line" }
+        ]
+      }
+    ],
+    "actions": [
+      { "id": "wake", "label": "action.wake", "icon": "alarm-clock", "kinds": ["register"], "output": "text" }
+    ],
+    "menus": { "new": ["register"] },
+    "locales": {
+      "en-US": "locales/en-US.json",
+      "zh-CN": "locales/zh-CN.json",
+      "ja-JP": "locales/ja-JP.json"
+    }
+  }
+}

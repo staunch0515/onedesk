@@ -766,9 +766,10 @@ impl Inner {
         // Stage 2 (身-14): what the signature carries of its signer (new devices, revocations) is kept.
         self.learn_from(&read.signing).await;
         // 7-0 §6.2 (D622): a signed package taken in is kept as it came (read again: it was read as a stream), when it
-        // is still the same file.
+        // is still the same file. Not one that carried withheld originals: those go only to the keychain (rule 7), and the
+        // file holds them as they came.
         #[cfg(feature = "letters")]
-        if matches!(read.signing, onedesk_formats::Signing::Valid { .. }) {
+        if sealed.is_empty() && matches!(read.signing, onedesk_formats::Signing::Valid { .. }) {
             let path = p.path.clone();
             if let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(path)).await {
                 if crate::packages::read_package(&bytes).is_ok_and(|again| again.pkg.root == root) {

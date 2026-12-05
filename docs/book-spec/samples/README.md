@@ -1,0 +1,18 @@
+# 规范的样本
+
+这里是公开规范（`../book-spec.md`）里提到的样本文件的副本，给不用 OneDesk 的程序核对用。原本在
+`crates/formats/tests/data/`，由测试写一次，以后不再重新生成（规则 R7）；两处内容相同。
+
+## 证明记录（§26，阶段 7）
+
+| 文件 | 是什么 |
+|---|---|
+| `proof-volume.odproof` | 一卷五件的整卷证明，证明人是 `proof-witness.odid` 的人（`sig`） |
+| `proof-letter.odproof` | 其中 `v1-letter.odletter` 的单件证明 |
+| `proof-renewed.odproof` | 上面那份的续证（多一层 `earlier`） |
+| `proof-v7-before.odproof`、`proof-v7-after.odproof` | `proof-v7-letter.odletter` 的证明：证明时间在签名设备作废之前、之后（作废单在 `proof-v7-card.odid` 里） |
+| `proof-journal.json` | 一页账页摘要（原件，`what: journal`） |
+| `v1-letter.odletter`、`v1-reply.odletter`、`v2-student.odpack` | 卷里的另外三份原件（阶段 1、2 的样本） |
+| `proof-expected.json` | 每份证明该查出的树根、证明时间（毫秒）、V7 是否该标“后来作废” |
+
+把任何一份原件改一个字节，它的证明就应该查不过（`proofMismatch`）。

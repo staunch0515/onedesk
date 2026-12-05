@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "hash": "sha256",
+  "made": 1796800000000,
+  "by": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+  "leaves": [
+    {
+      "digest": "836a3963f6d3e64d14e7147432c54f2501e58e4f8a99ecd020cb8e1f9cc6296f",
+      "what": "letter-in",
+      "ref": "letter-2"
+    }
+  ],
+  "root": "1cc7d72011c653750982f962684e977b65a06327878a8dcc15f845888866fd9b",
+  "witnesses": [
+    {
+      "kind": "sig",
+      "seal": {
+        "as": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+        "at": 1796800100000,
+        "card": {
+          "format": 2,
+          "signature": "2e290d30f9256d566d078086262e7c9fed64c56beabc1782069e9ccea21584186f6f5c359849c325857ce454e442661b4dc422b9c80eb874c47f46ce5729150a",
+          "signed": "{\"kind\":\"person\",\"name\":\"证明人\",\"org\":\"\",\"rootKey\":\"a31b0d9606f07cbfd1658749fbc97e0deb108fdba132d0b3b2ce0244bbbd1720\",\"fingerprint\":\"5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675\",\"serial\":1,\"updatedAt\":1796000000001,\"devices\":[{\"signed\":\"{\\\"root\\\":\\\"5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675\\\",\\\"rootKey\\\":\\\"a31b0d9606f07cbfd1658749fbc97e0deb108fdba132d0b3b2ce0244bbbd1720\\\",\\\"device\\\":\\\"9141 843D DA37 89F2 5135 E7CF 3080 34D8\\\",\\\"name\\\":\\\"存证的电脑\\\",\\\"signKey\\\":\\\"d60051b866dbb25b5e9f79775ba5e7b3f28a8672cbd333a142654f60c5e9e534\\\",\\\"boxKey\\\":\\\"0707070707070707070707070707070707070707070707070707070707070707\\\",\\\"since\\\":1796000000000,\\\"issued\\\":1796000000000}\",\"signature\":\"c81a4aed300d4a77b6a25de53ee8c294f1239d49adf34b121b38d6b2fd45f98af5efbc5862807d8d8ff2e3dbe325d1af1ae5fa939782f58d9fd1e412e034260e\"}],\"revoked\":[],\"previous\":[]}"
+        },
+        "device": {
+          "signature": "c81a4aed300d4a77b6a25de53ee8c294f1239d49adf34b121b38d6b2fd45f98af5efbc5862807d8d8ff2e3dbe325d1af1ae5fa939782f58d9fd1e412e034260e",
+          "signed": "{\"root\":\"5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675\",\"rootKey\":\"a31b0d9606f07cbfd1658749fbc97e0deb108fdba132d0b3b2ce0244bbbd1720\",\"device\":\"9141 843D DA37 89F2 5135 E7CF 3080 34D8\",\"name\":\"存证的电脑\",\"signKey\":\"d60051b866dbb25b5e9f79775ba5e7b3f28a8672cbd333a142654f60c5e9e534\",\"boxKey\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"since\":1796000000000,\"issued\":1796000000000}"
+        },
+        "format": 2,
+        "publisher": "样本",
+        "signature": "ab8c14e64364d5a2c09f8fc3f3c27d10cf77049fdc56e4348d8b472d7925c7ef6550610ab0aeda8e5e2e9af5d45414c25f410411a1a33fd4cf62baa0710e2200"
+      }
+    }
+  ]
+}
