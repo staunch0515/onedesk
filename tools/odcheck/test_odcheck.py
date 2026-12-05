@@ -5,6 +5,7 @@
 # 2. Every sample checks as crates/formats/tests/data/verify-expected.json says.
 # 3. Changing one byte of a signed part of every signed sample makes it fail (status invalid).
 # 4. Formats and algorithms not known say tooNew, never invalid (spec §18.1 R2).
+# 5. Proof records (spec §26): a changed byte of what the tree or a witness covers, or of the original, fails.
 
 import importlib.util
 import json
@@ -211,8 +212,13 @@ class TooNew(unittest.TestCase):
         r = od.check_bytes(zip_of(dict(entries, **{"signature.json": json.dumps(sig).encode()})), "x.odplugin")
         self.assertEqual((r.status, r.params.get("what"), r.params.get("name")), ("tooNew", "alg", "mldsa65"))
 
-    def test_proof_records_wait_for_section_26(self):
-        self.assertEqual(od.check_bytes(b"{}", "x.odproof").status, "tooNew")
+    def test_proof_format_and_hash(self):
+        p = json.loads(read("proof-letter.odproof"))
+        r = od.check_bytes(json.dumps(dict(p, format=2)).encode(), "x.odproof")
+        self.assertEqual((r.status, r.params.get("what")), ("tooNew", "proof"))
+        r = od.check_bytes(json.dumps(dict(p, hash="sha3-256")).encode(), "x.odproof")
+        self.assertEqual((r.status, r.params.get("what"), r.params.get("name")), ("tooNew", "alg", "sha3-256"))
+        self.assertEqual(od.check_bytes(b"{}", "x.odproof").reason, "badProof")
 
 
 class Decisions642(unittest.TestCase):
@@ -238,6 +244,127 @@ class Decisions642(unittest.TestCase):
         self.assertEqual(od.check_bytes(zip_of(many), "x.odenv").status, "tooBig")
         plugin = dict(entries_of("signed-plugin.odplugin"), **{"pad/%d" % i: b"" for i in range(10001)})
         self.assertEqual(od.check_bytes(zip_of(plugin), "x.odplugin").status, "tooBig")
+
+
+PROOFS = ["proof-letter.odproof", "proof-renewed.odproof", "proof-v7-after.odproof", "proof-v7-before.odproof",
+          "proof-volume.odproof"]
+
+
+def proof_with(name, change):
+    p = json.loads(read(name))
+    change(p)
+    return json.dumps(p, ensure_ascii=False).encode()
+
+
+def next_hex(h, i=0):
+    return h[:i] + "0123456789abcdef"[("0123456789abcdef".index(h[i]) + 1) % 16] + h[i + 1:]
+
+
+class Proofs(unittest.TestCase):
+    """Spec §26 (D643)."""
+
+    def tearDown(self):
+        od.give({})
+
+    def check(self, data, given=None):
+        od.give(given or {}, SAMPLES)
+        return od.check_bytes(data, "x.odproof")
+
+    def assertFails(self, data, label, reason=None):
+        r = self.check(data)
+        self.assertEqual(r.status, "invalid", "%s: %s" % (label, r.line()))
+        if reason:
+            self.assertEqual(r.reason, reason, label)
+
+    def test_one_hex_digit_of_root_leaf_path_or_witness(self):
+        for name in PROOFS:
+            p = json.loads(read(name))
+            self.assertFails(proof_with(name, lambda p: p.update(root=next_hex(p["root"]))), name + " root")
+            for i in range(len(p["leaves"])):
+                def leaf(p, i=i):
+                    p["leaves"][i]["digest"] = next_hex(p["leaves"][i]["digest"], 10)
+                self.assertFails(proof_with(name, leaf), "%s leaf %d" % (name, i))
+            for i in range(len(p.get("path", []))):
+                def step(p, i=i):
+                    p["path"][i][1] = next_hex(p["path"][i][1], 5)
+                self.assertFails(proof_with(name, step), "%s path %d" % (name, i), "proofMismatch")
+
+            def seal(p):
+                p["witnesses"][0]["seal"]["signature"] = next_hex(p["witnesses"][0]["seal"]["signature"], 7)
+            self.assertFails(proof_with(name, seal), name + " witness signature", "badSignature")
+
+            def at(p):
+                p["witnesses"][0]["seal"]["at"] += 1
+            self.assertFails(proof_with(name, at), name + " witness time", "badSignature")
+
+    def test_inner_layer_of_a_renewal(self):
+        def inner(p):
+            e = json.loads(p["earlier"])
+            e["witnesses"][0]["seal"]["at"] += 1
+            p["earlier"] = json.dumps(e, ensure_ascii=False)
+        self.assertFails(proof_with("proof-renewed.odproof", inner), "earlier changed", "proofMismatch")
+
+    def test_original_changed_one_byte(self):
+        # proof-expected.json "tampered"
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.odletter")
+            with open(path, "wb") as f:
+                f.write(flip_binary(read("v1-letter.odletter")))
+            r = self.check(read("proof-letter.odproof"), {"originals": [path]})
+        self.assertEqual((r.status, r.reason), ("invalid", "proofMismatch"))
+        r = self.check(read("proof-letter.odproof"), {"originals": ["v1-reply.odletter"]})
+        self.assertEqual((r.status, r.reason), ("invalid", "proofMismatch"))
+
+    def test_volume_leaves_in_order_without_repeats(self):
+        def swap(p):
+            p["leaves"][0], p["leaves"][1] = p["leaves"][1], p["leaves"][0]
+        self.assertEqual(self.check(proof_with("proof-volume.odproof", swap)).reason, "badProof")
+
+    def test_unknown_witness_kind_is_listed_not_failed(self):
+        def postmark(p):
+            p["witnesses"].insert(0, {"kind": "postmark", "anything": 1})
+        r = self.check(proof_with("proof-letter.odproof", postmark))
+        self.assertEqual((r.status, r.params["notAfter"]), ("valid", 1796600100000))
+        self.assertTrue(any("postmark" in n and "cannot check" in n for n in r.notes))
+
+        def only_postmark(p):
+            p["witnesses"] = [{"kind": "rfc3161", "token": "AA"}]
+        r = self.check(proof_with("proof-letter.odproof", only_postmark))
+        self.assertEqual((r.status, r.params["notAfter"]), ("valid", None))
+
+    def test_the_reader_decides_which_witnesses(self):
+        r = self.check(read("proof-letter.odproof"), {"trust": ["C13F 65FB 0FCE B661 E768 55C4 3C82 B975"]})
+        self.assertEqual((r.status, r.params["notAfter"]), ("valid", None))
+        r = self.check(read("proof-letter.odproof"), {"trust": ["5fe3be41a8c28d7862dba0d13dbd2675"]})
+        self.assertEqual(r.params["notAfter"], 1796600100000)
+
+    def test_fields_outside_the_root_are_not_protected(self):
+        # §26.3 (D643): `made`, `by`, `what`, `ref` are records only; a reader must not rely on them
+        def records(p):
+            p["made"] += 1
+            p["leaves"][0]["what"] = "stamp"
+            p["leaves"][0]["ref"] = None
+        self.assertEqual(self.check(proof_with("proof-letter.odproof", records)).status, "valid")
+
+    def test_limits_are_too_big(self):
+        def long_path(p):
+            p["path"] = p["path"] + [["L", "00" * 32]] * 62
+        self.assertEqual(self.check(proof_with("proof-letter.odproof", long_path)).status, "tooBig")
+        text = read("proof-letter.odproof").decode("utf-8")
+        for _ in range(17):
+            digest = od.sha256_hex(text.encode("utf-8"))
+            text = json.dumps({"format": 1, "hash": "sha256", "made": 1, "by": "x", "witnesses": [],
+                               "leaves": [{"digest": digest, "what": "proof", "ref": None}],
+                               "root": od.leaf_hash(digest).hex(), "earlier": text})
+        self.assertEqual(self.check(text.encode()).status, "tooBig")
+
+    def test_tree_of_rfc_6962(self):
+        # RFC 6962 §2.1 split: 5 leaves are (4)(1); 3 leaves are (2)(1)
+        h = [od.leaf_hash("%064x" % i) for i in range(5)]
+        n = od.node_hash
+        self.assertEqual(od.tree_root(h), n(n(n(h[0], h[1]), n(h[2], h[3])), h[4]))
+        self.assertEqual(od.tree_root(h[:3]), n(n(h[0], h[1]), h[2]))
 
 
 class Canonical(unittest.TestCase):
