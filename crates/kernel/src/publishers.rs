@@ -136,6 +136,9 @@ pub struct StoredSigning {
     pub format: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known: Option<u64>,
+    /// 7-0 §4.5 (D599): `tooNew` because of an algorithm this OneDesk does not know: its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alg: Option<String>,
     /// Stage 2: a signature block's device, person and organisation (none: signed by a key directly, format 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<StoredBy>,
@@ -188,7 +191,11 @@ impl From<&Signing> for StoredSigning {
                     Reason::TooNew { format, known, .. } => (Some(*format), Some(*known)),
                     _ => (None, None),
                 };
-                StoredSigning { status: "invalid".into(), problem: Some(why.code().into()), format, known, ..Default::default() }
+                let alg = match why {
+                    Reason::TooNewAlg(n) => Some(n.clone()),
+                    _ => None,
+                };
+                StoredSigning { status: "invalid".into(), problem: Some(why.code().into()), format, known, alg, ..Default::default() }
             }
         }
     }
@@ -218,6 +225,7 @@ impl StoredSigning {
                     })
                 }),
             },
+            _ if self.problem.as_deref() == Some("tooNew") && self.alg.is_some() => Signing::Invalid { why: Reason::TooNewAlg(self.alg.clone().unwrap_or_default()) },
             _ if self.problem.as_deref() == Some("tooNew") => {
                 Signing::Invalid { why: Reason::TooNew { what: "signature", format: self.format.unwrap_or(0), known: self.known.unwrap_or(0) } }
             }
@@ -272,6 +280,7 @@ fn invalid_signature(why: &Reason) -> Refusal {
             reason: "tooNew",
             params: vec![("what", what.to_string()), ("format", format.to_string()), ("known", known.to_string())],
         },
+        Reason::TooNewAlg(name) => Refusal { reason: "tooNew", params: vec![("what", "alg".into()), ("name", name.clone())] },
         _ => Refusal::of("badSignature"),
     }
 }

@@ -58,7 +58,11 @@ impl Inner {
             }
             let Some(bytes) = store.read(&file).await? else { continue };
             let Some((name, value, from)) = self.open_handoff(&bytes, &opener) else {
-                r.notice("badBoxFile", json!({ "file": file }));
+                // Signed or sealed in a way this OneDesk does not know yet: "update", not "could not be read" (D599).
+                match self.handoff_too_new(&bytes, &opener) {
+                    Some(alg) => r.notice("tooNew", json!({ "file": file, "name": alg })),
+                    None => r.notice("badBoxFile", json!({ "file": file })),
+                }
                 continue;
             };
             let here = self.secret_value(&name)?;
@@ -133,6 +137,25 @@ impl Inner {
             return None;
         }
         Some((d["name"].as_str()?.to_string(), d["value"].as_str()?.to_string(), d["from"].as_str()?.to_string()))
+    }
+}
+
+impl Inner {
+    /// The algorithm's name when a hand-over file does not open because it is signed or sealed in a way this OneDesk
+    /// does not know yet (7-0 §4.5, D599).
+    fn handoff_too_new(&self, bytes: &[u8], opener: &dyn BoxOpener) -> Option<String> {
+        let plain = match envelope::open(bytes, opener) {
+            Ok(p) => p,
+            Err(e) if e.reason.is_too_new() => return Some(super::round::alg_name(&e.reason)),
+            Err(_) => return None,
+        };
+        let v: Value = serde_json::from_slice(&plain).ok()?;
+        let block: seal::SealFile = serde_json::from_value(v["seal"].clone()).ok()?;
+        let known = |root: &str| self.known_person(root);
+        match seal::verify_block(&block, &message(v["doc"].as_str()?.as_bytes()), onedesk_formats::boxfile::ACTION, &known) {
+            onedesk_formats::Signing::Invalid { why } if why.is_too_new() => Some(super::round::alg_name(&why)),
+            _ => None,
+        }
     }
 }
 

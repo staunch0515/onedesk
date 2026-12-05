@@ -44,6 +44,8 @@ impl Doc {
 
     /// What it says, when `public_key` signed it as `domain`.
     pub fn open<T: DeserializeOwned>(&self, domain: &str, public_key: &str) -> Result<T, FormatError> {
+        // D599: signed with an algorithm not known here: made by a newer OneDesk.
+        keys::known_algs(&[public_key, &self.signature])?;
         if !self.verify(domain, public_key) {
             return Err(Reason::BadSignature.into());
         }

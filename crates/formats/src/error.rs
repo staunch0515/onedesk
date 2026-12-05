@@ -43,6 +43,9 @@ pub enum Reason {
     NotMember,
     /// "memberExpired": the membership was not valid when it was signed (V5).
     MemberExpired,
+    /// "tooNew" (`what: alg`): a key, a signature or an envelope of an algorithm this reader does not know (7-0 §4.5,
+    /// D599): made by a newer OneDesk, not a bad signature. The algorithm's name as written.
+    TooNewAlg(String),
 }
 
 impl Reason {
@@ -65,7 +68,14 @@ impl Reason {
             Reason::RevokedDevice => "revokedDevice",
             Reason::NotMember => "notMember",
             Reason::MemberExpired => "memberExpired",
+            Reason::TooNewAlg(_) => "tooNew",
         }
+    }
+
+    /// Made by a newer OneDesk: a newer format, or an algorithm not known here (the reader is to be updated, the file
+    /// is not to be called bad).
+    pub fn is_too_new(&self) -> bool {
+        matches!(self, Reason::TooNew { .. } | Reason::TooNewAlg(_))
     }
 }
 

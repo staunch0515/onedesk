@@ -65,6 +65,7 @@ pub struct DeviceCert {
 
 impl DeviceCert {
     fn check(self) -> Result<Self, FormatError> {
+        keys::known_algs(&[&self.root_key, &self.sign_key, &self.box_key])?;
         if !key_matches(&self.root, &self.root_key) || !key_matches(&self.device, &self.sign_key) || !is_box_key(&self.box_key) || !name_ok(&self.name) {
             return Err(schema("device"));
         }
@@ -100,6 +101,7 @@ pub struct Revocation {
 
 pub fn open_revocation(d: &Doc) -> Result<Revocation, FormatError> {
     let r: Revocation = d.body()?;
+    keys::known_algs(&[&r.root_key])?;
     if !key_matches(&r.root, &r.root_key) || !matches!(r.target.as_str(), "device" | "member") || r.id.is_empty() {
         return Err(schema("revocation"));
     }
@@ -124,6 +126,7 @@ pub struct Rotation {
 /// A key change, checked against the OLD key (which signs it).
 pub fn open_rotation(d: &Doc) -> Result<Rotation, FormatError> {
     let r: Rotation = d.body()?;
+    keys::known_algs(&[&r.old_key, &r.new_key])?;
     if !key_matches(&r.old, &r.old_key) || !key_matches(&r.new, &r.new_key) || r.old == r.new {
         return Err(schema("rotation"));
     }
@@ -167,6 +170,7 @@ impl Membership {
 /// A membership, checked against the organisation's key.
 pub fn open_membership(d: &Doc) -> Result<Membership, FormatError> {
     let m: Membership = d.body()?;
+    keys::known_algs(&[&m.org_key, &m.member_key])?;
     if !key_matches(&m.org, &m.org_key) || !key_matches(&m.member, &m.member_key) || m.may.is_empty() || m.may.iter().any(|x| !MAY.contains(&x.as_str())) || m.id.is_empty() {
         return Err(schema("membership"));
     }

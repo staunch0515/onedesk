@@ -350,6 +350,8 @@ export const KERNEL_ERRORS: Table = {
   "invalid.tooNew.package": "kernel.error.invalid.tooNew.package",
   "invalid.tooNew.card": "kernel.error.invalid.tooNew.card",
   "invalid.tooNew.signature": "kernel.error.invalid.tooNew.signature",
+  // 7-0 §4.5 (D599): signed or sealed with an algorithm this OneDesk does not know.
+  "invalid.tooNew.alg": "kernel.error.invalid.tooNew.alg",
   "reason.blobMismatch": "kernel.error.reason.blobMismatch",
   "reason.duplicateEntry": "kernel.error.reason.duplicateEntry",
   "reason.notZip": "kernel.error.reason.notZip",

@@ -213,6 +213,15 @@ test("Di reads it last; Ann's letter says all done, and the request lists both r
     )
     .toBe(true);
   await s6(page, "4-all-done");
+  // 7-0 §6 (D600): the letter as sent (once to each person in turn) and each reply as received are kept as signed;
+  // checked again, still valid.
+  const info = page.getByRole("complementary", { name: "Info" });
+  await expect(info.getByText(/Letter as sent/)).toHaveCount(3, { timeout: 15_000 });
+  await expect(info.getByText(/Reply as received/).first()).toBeVisible();
+  await info.getByRole("button", { name: "Check" }).first().click();
+  await expect(info.getByText("Signature valid").first()).toBeVisible({ timeout: 15_000 });
+  await info.getByText("Originals").scrollIntoViewIfNeeded();
+  await s6(page, "4b-originals");
   await open(page, "Purchase request");
   await expect(page.getByText(/Bo: Agree — Fine by me \(signature valid/)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/Cy: Agree — Agreed, within budget \(signature valid/)).toBeVisible();

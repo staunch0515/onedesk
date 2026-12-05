@@ -22,3 +22,13 @@ student printing written again as format 2 and signed by a device, and an envelo
 
 **Never regenerate them** (rule R7). `v2-expected.json` holds the fingerprints they carry and, for the envelope only, the
 test receiving key that opens it (no signing key was ever written down).
+
+# Samples of a newer algorithm (before stage 7, D599)
+
+Written once, on 2026-12-05, by `tests/samples_alg.rs` (`write_algorithm_samples`, run by hand), with the practice
+algorithm `test-dup` (names starting `test-` are never real ones, spec §12.12): `alg-letter.odletter`, a letter whose
+signature block names a device whose keys and signature are `test-dup:…` (its card also holds an ordinary Ed25519
+device); `alg-card.odid`, an identity card whose root key is `test-dup:…`; `alg-envelope.odenv`, an envelope of a
+suite not known. Today's reader must answer each with `tooNew` (`what: alg`), never `badSignature` (spec §18.1 R2).
+
+**Never regenerate them** (rule R7).

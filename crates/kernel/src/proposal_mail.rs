@@ -248,12 +248,14 @@ impl Inner {
     }
 
     /// Signed by this workspace and sealed for `people` (and this person's devices).
-    fn sealed(&self, pkg: &PackageFile, people: &[(String, String)]) -> KResult<Vec<u8>> {
+    /// The package signed, and sealed for `people`: (the signed bytes, kept as the original (7-0 §6.2), the sealed ones).
+    fn sealed(&self, pkg: &PackageFile, people: &[(String, String)]) -> KResult<(Vec<u8>, Vec<u8>)> {
         let recipients = self.letter_recipients(people)?;
         let who = self.sealer(None, "letters")?;
         let data = write_package(pkg, &[], Some(&who))?;
         let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, box_key: k }).collect();
-        envelope::seal(&r, &data).map_err(format_error)
+        let sealed = envelope::seal(&r, &data).map_err(format_error)?;
+        Ok((data, sealed))
     }
 
     fn package(&self, root: String, title: String, variant: &str, letter: LetterMeta) -> KResult<PackageFile> {
@@ -298,7 +300,7 @@ impl Inner {
         let proposal = json!({ "title": row.name, "comment": comment, "copy": out.get("copy"), "edition": out.get("edition"), "printing": out.get("printing"), "items": sent });
         let meta = LetterMeta { id: letter_id.clone(), subject: cut(&row.name), comment: comment.clone(), to: vec![fp.clone()], proposal: Some(proposal), ..Default::default() };
         let pkg = self.package(letter_id.clone(), row.name.clone(), "proposal", meta)?;
-        let data = self.sealed(&pkg, &people)?;
+        let (original, data) = self.sealed(&pkg, &people)?;
         let path = self.post_or_file(&p.route, &people, &pkg, data).await?;
         let me = self.me()?.ok_or_else(|| invalid("noIdentity"))?;
         let letter = LetterRow {
@@ -316,6 +318,7 @@ impl Inner {
             at: now_ms(),
         };
         self.execute(Actor::User, Command::Letter { row: Box::new(letter), op: "proposal.send".into(), path: path.clone(), extra: None }).await?;
+        self.keep_original(Actor::User, crate::originals::PROPOSAL_OUT, &row.id, &original).await?;
         let mut o = out.clone();
         o.insert("sentAt".into(), json!(now_ms()));
         o.insert("path".into(), json!(path));
@@ -445,14 +448,15 @@ impl Inner {
         let meta = LetterMeta { id: new_id(), subject: cut(&row.name), in_reply_to: Some(letter.clone()), reply: Some(reply), ..Default::default() };
         let pkg = self.package(letter, row.name.clone(), "reply", meta)?;
         let people = vec![(s_of(&inc, "from"), s_of(&inc, "fromName"))];
-        let data = self.sealed(&pkg, &people)?;
+        let (original, data) = self.sealed(&pkg, &people)?;
         let route = route.unwrap_or_else(|| ProposalRoute { post: Some(s_of(&inc, "via")).filter(|v| !v.is_empty()), file: None });
         let path = self.post_or_file(&route, &people, &pkg, data).await?;
         let mut i = inc.clone();
         i.insert("repliedAt".into(), json!(now_ms()));
         let mut body = JsonMap::new();
         body.insert("incoming".into(), Value::Object(i));
-        self.execute(Actor::User, Command::ProposalBody { id: row.id, body, description: None, op: "proposal.reply".into() }).await?;
+        self.execute(Actor::User, Command::ProposalBody { id: row.id.clone(), body, description: None, op: "proposal.reply".into() }).await?;
+        self.keep_original(Actor::User, crate::originals::REPLY_OUT, &row.id, &original).await?;
         Ok(ProposalSendResult { path })
     }
 

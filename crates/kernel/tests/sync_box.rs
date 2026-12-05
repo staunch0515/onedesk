@@ -1398,3 +1398,31 @@ async fn a_new_writer_sends_its_entries_from_the_first() {
     round(&p.ds[0], &bx).await;
     assert_eq!(text(&p.ds[0], &page).as_deref(), Some("after the restore"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_original_goes_to_the_other_computer_and_checks_the_same_there() {
+    // 7-0 §6.4 (D600): an original kept on one computer comes to the other with the next sync — the row through the
+    // journal, the bytes as a file — and checking it again there says what it says here.
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../formats/tests/data/v1-letter.odletter")).unwrap();
+    let h = onedesk_kernel::blobs::hash(&bytes);
+    let dir = p.ds[0].kernel().db_path().parent().unwrap().to_path_buf();
+    onedesk_kernel::blobs::write_file(&dir, &h, &bytes).unwrap();
+    let page = make(&p.ds[0].c, "page", "A letter", None).await;
+    let cmd = onedesk_kernel::pipeline::Command::Original { what: "letter-in".into(), rid: page.clone(), blob: h.clone(), size: bytes.len() as i64 };
+    p.ds[0].kernel().execute_for_test(onedesk_kernel::pipeline::Actor::User, cmd).await.unwrap();
+    let here = p.ds[0].c.ok("original.check", json!({ "digest": h })).await;
+    assert_eq!(here["signing"]["status"], "valid", "{here}");
+    let all: Vec<&Device> = p.ds.iter().collect();
+    settle(&all, &bx).await;
+    let there = p.ds[1].c.ok("original.list", json!({})).await;
+    assert_eq!((there[0]["what"].as_str(), there[0]["resource"].as_str(), there[0]["here"].clone()), (Some("letter-in"), Some(page.as_str()), json!(true)), "{there}");
+    assert_eq!(p.ds[1].c.ok("original.check", json!({ "digest": h })).await, here);
+    assert!(!bx.bytes().iter().any(|(_, b)| b.windows(16).any(|w| w == &bytes[30..46])), "not in the clear in the box");
+    assert_same(&p.ds);
+}

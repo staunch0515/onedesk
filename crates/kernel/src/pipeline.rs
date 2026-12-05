@@ -291,6 +291,10 @@ pub enum Command {
     /// Stage 6 §10.2 (补-28, D578): the alarm of `resource` — at `at` on `device`; `None` takes it off. Synced (aux
     /// `wake`); `audit`: the op written (`wake.set`, `wake.clear`), none when the kernel took it off to ring it.
     Wake { resource: String, at: Option<i64>, device: String, audit: Option<String> },
+    /// 7-0 §6 (D600): the signed bytes of what was received or sent about `rid`, kept as the file `blob` (written
+    /// already). Synced (aux `original`).
+    #[cfg(feature = "letters")]
+    Original { what: String, rid: String, blob: String, size: i64 },
     /// One network call: one audit row per run and host, the rest counted (D309).
     /// `failed`: counted in `audit_counts.failures` (review #9); `error`: the row is written as failed.
     CountedAudit { run: Option<String>, op: String, object: String, summary: Value, failed: bool, error: Option<onedesk_protocol::ProtocolError> },
@@ -899,6 +903,8 @@ impl Writer {
                     o
                 }
                 #[cfg(feature = "letters")]
+                Command::Original { what, rid, blob, size } => cx.original(&what, &rid, &blob, size)?,
+                #[cfg(feature = "letters")]
                 Command::ReceiveLetter(plan) => cx.receive_letter(*plan)?,
                 #[cfg(feature = "letters")]
                 Command::FileLetter(plan) => cx.file_letter(*plan)?,
@@ -1087,6 +1093,8 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::WorkspaceName { .. } => ("workspace.name".into(), "workspace".into()),
         #[cfg(feature = "letters")]
         Command::ReceiveLetter(plan) => ("letter.receive".into(), plan.root.clone()),
+        #[cfg(feature = "letters")]
+        Command::Original { rid, .. } => ("original.keep".into(), rid.clone()),
         #[cfg(feature = "letters")]
         Command::FileLetter(plan) => ((if plan.refresh { "letter.refresh" } else { "letter.file" }).into(), plan.root.clone()),
         #[cfg(feature = "letters")]

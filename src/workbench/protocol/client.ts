@@ -1,4 +1,4 @@
-import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalDraftResult, ProposalRoute, ProposalSendResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams, SyncStatus, SyncJoinResult, PostStatus, PostCard } from "./generated";
+import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalDraftResult, ProposalRoute, ProposalSendResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams, SyncStatus, SyncJoinResult, PostStatus, PostCard, OriginalInfo, OriginalCheck } from "./generated";
 import type {
   AssistProvider,
   EmbedActResult,
@@ -404,6 +404,14 @@ export interface ProtocolClient {
     pairPoll?(kind: string): Promise<{ joined: boolean }>;
     /** Logs in with the recovery code and puts the person's card into the box. */
     pairRecover?(kind: string, code: string, deviceName: string): Promise<void>;
+  };
+
+  /** 7-0 §6 (D600): the signed originals of what was received or sent, kept unchanged; absent in the demo. */
+  originals?: {
+    /** Those about one resource (none: all), newest first. */
+    list(resource?: string): Promise<OriginalInfo[]>;
+    /** One checked again, as it is now. */
+    check(digest: string): Promise<OriginalCheck>;
   };
 
   /** Stage 6 §6.3–§6.5: mailboxes shared with other people (topic `post:status`); absent in the demo. */

@@ -80,6 +80,16 @@ pub fn guard(conn: &Connection, cmd: &Command) -> KResult<()> {
     Ok(())
 }
 
+/// A stamp's signature block's result (`StampInfo.verified`): `valid`, `invalid`, or `tooNew` when it is signed in a
+/// way this OneDesk does not know yet (7-0 §4.5, D599) — "update OneDesk", not "changed".
+fn verdict(ok: bool, signing: &onedesk_formats::Signing) -> &'static str {
+    match signing {
+        _ if ok => "valid",
+        onedesk_formats::Signing::Invalid { why } if why.is_too_new() => "tooNew",
+        _ => "invalid",
+    }
+}
+
 impl Inner {
     pub(crate) fn stamped(&self, id: &str) -> KResult<bool> {
         self.read(|c| is_stamped(c, id))
@@ -119,7 +129,7 @@ impl Inner {
                         };
                         let ok = matches!(signing, onedesk_formats::Signing::Valid { .. }) && signing.public_key() == Some(key.as_str());
                         let by = self.signed_by_signing(&signing, name.as_deref().unwrap_or("")).unwrap_or_else(|| self.signed_by(&key, name.as_deref().unwrap_or("")));
-                        (if ok { "valid" } else { "invalid" }, Some(by))
+                        (verdict(ok, &signing), Some(by))
                     }
                     (Some(key), Some(hash), Some(sig)) => {
                         let ok = now.as_deref() == Some(hash.as_str()) && crate::identity::verify(&key, stamp_message(id, &hash, &label, &signer, at).as_bytes(), &sig);
@@ -184,15 +194,18 @@ impl Inner {
                 let (verified, signed_by) = match (key, hash) {
                     (Some(key), Some(hash)) => {
                         let msg = stamp_message(sent_id, &hash, &label, &signer, at);
-                        let ok = now == hash
-                            && match s(st, "seal").and_then(|x| serde_json::from_str::<onedesk_formats::seal::SealFile>(&x).ok()) {
-                                Some(b) => {
-                                    let signing = onedesk_formats::seal::verify_block(&b, msg.as_bytes(), "stamp", &|r: &str| self.known_person(r));
-                                    matches!(signing, onedesk_formats::Signing::Valid { .. }) && signing.public_key() == Some(key.as_str())
-                                }
-                                None => s(st, "signature").is_some_and(|sig| crate::identity::verify(&key, msg.as_bytes(), &sig)),
-                            };
-                        (if ok { "valid" } else { "invalid" }, Some(self.signed_by(&key, &name)))
+                        let v = match s(st, "seal").and_then(|x| serde_json::from_str::<onedesk_formats::seal::SealFile>(&x).ok()) {
+                            Some(b) => {
+                                let signing = onedesk_formats::seal::verify_block(&b, msg.as_bytes(), "stamp", &|r: &str| self.known_person(r));
+                                let ok = now == hash && matches!(signing, onedesk_formats::Signing::Valid { .. }) && signing.public_key() == Some(key.as_str());
+                                verdict(ok, &signing)
+                            }
+                            None => {
+                                let ok = now == hash && s(st, "signature").is_some_and(|sig| crate::identity::verify(&key, msg.as_bytes(), &sig));
+                                if ok { "valid" } else { "invalid" }
+                            }
+                        };
+                        (v, Some(self.signed_by(&key, &name)))
                     }
                     _ => ("unsigned", None),
                 };

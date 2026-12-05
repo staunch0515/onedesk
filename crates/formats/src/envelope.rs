@@ -116,7 +116,8 @@ pub fn header(bytes: &[u8]) -> Result<(Header, Vec<u8>), FormatError> {
     }
     let h: Header = serde_json::from_value(v).map_err(|_| Reason::Schema("envelope"))?;
     if h.suite != SUITE {
-        return Err(Reason::Unsupported.into());
+        // D599: a suite not known here is a newer OneDesk's, not a broken file.
+        return Err(Reason::TooNewAlg(h.suite.clone()).into());
     }
     Ok((h, get("data")?))
 }

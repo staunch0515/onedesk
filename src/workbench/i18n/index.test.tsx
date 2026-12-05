@@ -45,6 +45,11 @@ describe("run failures and refusals in words", () => {
     expect(screen.getByText(/signed in a way only a newer OneDesk understands/)).toBeTruthy();
   });
 
+  it("words an unknown signing algorithm as \"update OneDesk\", not as a bad signature (7-0 §4.5, D599)", () => {
+    view("en-US", { error: new KernelError("invalid", { reason: "tooNew", what: "alg", name: "test-dup" }) });
+    expect(screen.getByText(/new way of signing\. Update OneDesk/)).toBeTruthy();
+  });
+
   it("words the host-call refusals for cancel and timeout", () => {
     const { unmount } = view("en-US", { error: new KernelError("denied", { reason: "cancelled" }) });
     expect(screen.getByText(/cancelled/i)).toBeTruthy();

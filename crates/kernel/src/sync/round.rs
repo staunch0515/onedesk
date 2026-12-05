@@ -57,24 +57,39 @@ impl Inner {
     /// A content file of `unit` opened with whichever kept key of its epoch opens it (taking keys from the box when
     /// none does). Its signature must be one of this person's devices: `(device, payload)`.
     pub(crate) async fn open_box_file(&self, store: &dyn BoxStore, unit: &str, path: &str, bytes: &[u8]) -> KResult<Option<(String, Vec<u8>)>> {
-        let Ok(epoch) = boxfile::epoch_of(bytes) else { return Ok(None) };
+        Ok(self.open_box_file_why(store, unit, path, bytes).await?.ok())
+    }
+
+    /// As `open_box_file`; when it does not open, the notice that says why: `tooNew` (with the algorithm's name) when
+    /// it is signed in a way this OneDesk does not know yet (7-0 §4.5, D599), else `badBoxFile`.
+    async fn open_box_file_why(&self, store: &dyn BoxStore, unit: &str, path: &str, bytes: &[u8]) -> KResult<Result<(String, Vec<u8>), (&'static str, Value)>> {
+        let bad = || ("badBoxFile", json!({ "file": path }));
+        let Ok(epoch) = boxfile::epoch_of(bytes) else { return Ok(Err(bad())) };
         let known = |root: &str| self.known_person(root);
+        let mut too_new = None;
         // The keys of that epoch kept here; when none opens it (another copy issued that epoch too), the box's.
         for fetch in [false, true] {
             if fetch && self.fetch_keys(store, unit).await? == 0 {
                 break;
             }
             for k in self.keys_of_epoch(unit, epoch)? {
-                if let Ok((_, signing, payload)) = boxfile::open_file(&k, path, bytes, &known) {
-                    if !self.signed_by_my_device(&signing) {
-                        return Ok(None);
+                match boxfile::open_file(&k, path, bytes, &known) {
+                    Ok((_, signing, payload)) => {
+                        if !self.signed_by_my_device(&signing) {
+                            return Ok(Err(bad()));
+                        }
+                        let onedesk_formats::Signing::Valid { by: Some(b), .. } = signing else { return Ok(Err(bad())) };
+                        return Ok(Ok((b.device.clone(), payload)));
                     }
-                    let onedesk_formats::Signing::Valid { by: Some(b), .. } = signing else { return Ok(None) };
-                    return Ok(Some((b.device.clone(), payload)));
+                    Err(e) if e.reason.is_too_new() => too_new = Some(alg_name(&e.reason)),
+                    Err(_) => {}
                 }
             }
         }
-        Ok(None)
+        Ok(Err(match too_new {
+            Some(name) => ("tooNew", json!({ "file": path, "name": name })),
+            None => bad(),
+        }))
     }
 
     /// A content file of `unit` sealed by this device with the unit's current key.
@@ -92,9 +107,12 @@ impl Inner {
                 continue;
             }
             let Some(bytes) = store.read(&name).await? else { continue };
-            let Some((device, payload)) = self.open_box_file(store, ws, &name, &bytes).await? else {
-                r.notice("badBoxFile", json!({ "file": name }));
-                continue;
+            let (device, payload) = match self.open_box_file_why(store, ws, &name, &bytes).await? {
+                Ok(x) => x,
+                Err((code, params)) => {
+                    r.notice(code, params);
+                    continue;
+                }
             };
             let Ok(t) = serde_json::from_slice::<Tips>(&payload) else { continue };
             if t.w != w || !self.writer_device_ok(w, &device)? {
@@ -352,9 +370,12 @@ impl Inner {
                         break;
                     }
                     let Some(bytes) = store.read(&name).await? else { break };
-                    let Some((signer, payload)) = self.open_box_file(store, unit, &name, &bytes).await? else {
-                        r.notice("badBoxFile", json!({ "file": name }));
-                        break;
+                    let (signer, payload) = match self.open_box_file_why(store, unit, &name, &bytes).await? {
+                        Ok(x) => x,
+                        Err((code, params)) => {
+                            r.notice(code, params);
+                            break;
+                        }
                     };
                     let seg: Option<Segment> = serde_json::from_slice(&payload).ok();
                     let Some(seg) = seg.filter(|s| &s.w == w && &s.unit == unit && s.from == a && s.to == b && &signer == device) else {
@@ -504,5 +525,13 @@ impl Inner {
             ],
         ));
         self.sync_local(st).await
+    }
+}
+
+/// The name of the algorithm a `tooNew` reason is about (empty when it is a newer format, not an algorithm).
+pub(crate) fn alg_name(r: &onedesk_formats::Reason) -> String {
+    match r {
+        onedesk_formats::Reason::TooNewAlg(n) => n.clone(),
+        _ => String::new(),
     }
 }

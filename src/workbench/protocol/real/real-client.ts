@@ -1,4 +1,4 @@
-import type { AppIdentity, AssistProvider, ContactImportResult, LoginRequest, RecoveryCard, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateResult, ProposalDraftResult, ProposalSendResult, ProposalView, ResourceAt, BlobInfo, ConnectionState, EmbedActResult, EmbedResult, RefSuggestion, EventMessage, HelloResult, TreePage, SyncStatus, SyncJoinResult, PostStatus, PostCard } from "../generated";
+import type { AppIdentity, AssistProvider, ContactImportResult, LoginRequest, RecoveryCard, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateResult, ProposalDraftResult, ProposalSendResult, ProposalView, ResourceAt, BlobInfo, ConnectionState, EmbedActResult, EmbedResult, RefSuggestion, EventMessage, HelloResult, TreePage, SyncStatus, SyncJoinResult, PostStatus, PostCard, OriginalInfo, OriginalCheck } from "../generated";
 import type { ProtocolClient } from "../client";
 import type { ExportResult, ImportPreview, ImportResult, KnownParam, RefInfo, RunExportResult, InstallPreview, InstallRequest, PluginVersionParams, SecretInfo, UndoUpgradeResult, UpgradeResult, PageEventResult, PaletteCommand, PluginDetail, Run, ViewNode, TreeMoveResult, AuditFacets, AuditFilter, McpInfo, McpStatus, AuditRow, EnvOption, EnvView, HistoryEntry, ResolvedParam, ResultAction, SearchHit, CommandContext, CommandEffect, NewItem, PageContext, PageDescriptor, PageSaveResult, PluginGrants, Resource, TreeInfo, TreeNode, WorkspaceEntry, WorkspacesResult, WorkspaceInfo, LanguageInfo, ShellTexts, WorkspaceUsage, HistoryTidyResult, LoosenItem } from "../types";
 import { EventBus } from "./event-bus";
@@ -22,6 +22,7 @@ export interface KernelClient {
   retention: NonNullable<ProtocolClient["retention"]>;
   sync: NonNullable<ProtocolClient["sync"]>;
   post: NonNullable<ProtocolClient["post"]>;
+  originals: NonNullable<ProtocolClient["originals"]>;
   identity: NonNullable<ProtocolClient["identity"]>;
   contact: NonNullable<ProtocolClient["contact"]>;
   letter: NonNullable<ProtocolClient["letter"]>;
@@ -148,6 +149,10 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       pairStart: (kind, deviceName) => call<{ check: string; device: string }>("sync.pairStart", { kind, deviceName }),
       pairPoll: (kind) => call<{ joined: boolean }>("sync.pairPoll", { kind }),
       pairRecover: async (kind, code, deviceName) => void (await call("sync.pairRecover", { kind, code, deviceName })),
+    },
+    originals: {
+      list: (resource) => call<OriginalInfo[]>("original.list", resource ? { resource } : {}),
+      check: (digest) => call<OriginalCheck>("original.check", { digest }),
     },
     post: {
       status: () => call<PostStatus>("post.status", {}),

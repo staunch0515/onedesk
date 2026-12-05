@@ -860,6 +860,14 @@ fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
                 refix(c, id).map_err(db_err)?;
             }
         }
+        // 7-0 §6.2 (D600): an original kept on another computer; its file comes as the files a page uses.
+        #[cfg(feature = "letters")]
+        "original" => {
+            if let (Some(digest), Some(w)) = (s("digest"), s("what")) {
+                let at = d.get("at").and_then(Value::as_i64).unwrap_or(cx.at);
+                crate::originals::record(c, &w, s("ref").as_deref(), at, &digest, d.get("size").and_then(Value::as_i64).unwrap_or(0), &e.unit).map_err(db_err)?;
+            }
+        }
         // Copies, sealed fields, letters, replies and files in use are kept as they came; their tables are filled
         // from them in stage 5 (which brings the files and packages they refer to).
         _ => {}

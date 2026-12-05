@@ -2724,7 +2724,8 @@ pub struct StampInfo {
     pub label: String,
     pub signer: String,
     pub at: i64,
-    /// D487 §33 (K18): `valid` (signed, and the content is what was signed), `invalid`, `unsigned`.
+    /// D487 §33 (K18): `valid` (signed, and the content is what was signed), `invalid`, `unsigned`; `tooNew`: signed in a
+    /// way this OneDesk does not know yet (7-0 §4.5, D599).
     pub verified: Option<String>,
     pub signed_by: Option<SignedBy>,
 }
@@ -4328,6 +4329,60 @@ pub mod method_s6 {
     /// `ProposalReplyParams` → `ProposalSendResult`: the answer to a reader's reviewed proposal sent.
     pub const PROPOSAL_REPLY: &str = "proposal.reply";
     pub const PROPOSAL_MAIL: &[&str] = &[PROPOSAL_START, PROPOSAL_DRAFT_EDIT, PROPOSAL_SEND, PROPOSAL_DISCARD, PROPOSAL_REPLY];
+}
+
+/// Before stage 7 (7-0 §6, D600): originals — the signed bytes of what was received or sent, kept unchanged.
+pub mod method_s7 {
+    /// `OriginalListParams` → `OriginalInfo[]`: the originals kept here (of one resource, or all), newest first.
+    pub const ORIGINAL_LIST: &str = "original.list";
+    /// `OriginalCheckParams` → `OriginalCheck`: one original's signature checked again, as it is now (the cards and
+    /// revocations known here count).
+    pub const ORIGINAL_CHECK: &str = "original.check";
+    pub const ALL: &[&str] = &[ORIGINAL_LIST, ORIGINAL_CHECK];
+}
+
+#[skip_serializing_none]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct OriginalListParams {
+    /// The resource they are about (a letter, a proposal); none: all.
+    pub resource: Option<String>,
+}
+
+/// An original kept here (7-0 §6.2).
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct OriginalInfo {
+    /// The SHA-256 of the bytes (lower-case hex).
+    pub digest: String,
+    /// `letter-in`, `letter-out`, `reply-in`, `reply-out`, `proposal-in`, `proposal-out`.
+    pub what: String,
+    pub resource: Option<String>,
+    pub at: i64,
+    pub size: i64,
+    /// The bytes are on this computer (from another one they come with the next sync).
+    pub here: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct OriginalCheckParams {
+    pub digest: String,
+}
+
+/// An original checked again: its signature as checked now (`problem` `tooNew`: signed in a way this OneDesk does
+/// not know yet).
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct OriginalCheck {
+    pub digest: String,
+    pub signing: PluginSigning,
 }
 
 pub mod topic_s6 {

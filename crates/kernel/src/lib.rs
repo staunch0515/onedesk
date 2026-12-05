@@ -78,6 +78,8 @@ pub mod letters;
 #[cfg(feature = "letters")]
 mod filing;
 #[cfg(feature = "letters")]
+pub mod originals;
+#[cfg(feature = "letters")]
 mod snapshot_read;
 #[cfg(feature = "letters")]
 mod proposal_mail;

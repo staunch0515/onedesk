@@ -123,7 +123,12 @@ fn no_cards(_: &str) -> Option<Person> {
 pub fn verify_block(s: &SealFile, content: &[u8], action: &str, known: Known) -> Signing {
     let invalid = |why| Signing::Invalid { why };
     // V2: the device certificate, and the card of its root.
-    let Ok(cert) = identity::open_device(&s.device) else { return invalid(Reason::BadSignature) };
+    let cert = match identity::open_device(&s.device) {
+        Ok(c) => c,
+        // D599: a device of an algorithm not known here: made by a newer OneDesk.
+        Err(e) if e.reason.is_too_new() => return invalid(e.reason),
+        Err(_) => return invalid(Reason::BadSignature),
+    };
     let person = match person_of(&cert.root, s.card.as_ref(), known) {
         Ok(p) => p,
         Err(why) => return invalid(why),
@@ -137,7 +142,11 @@ pub fn verify_block(s: &SealFile, content: &[u8], action: &str, known: Known) ->
             (cert.root_key.clone(), person.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| s.publisher.clone()), None, None)
         }
         Some(m) => {
-            let Ok(m) = identity::open_membership(m) else { return invalid(Reason::NotMember) };
+            let m = match identity::open_membership(m) {
+                Ok(m) => m,
+                Err(e) if e.reason.is_too_new() => return invalid(e.reason),
+                Err(_) => return invalid(Reason::NotMember),
+            };
             if m.org != s.as_root || m.member != cert.root {
                 return invalid(Reason::NotMember);
             }
@@ -150,8 +159,8 @@ pub fn verify_block(s: &SealFile, content: &[u8], action: &str, known: Known) ->
     };
     // V4: the device's signature.
     let msg = message(&s.as_root, s.at, &cert.device, member.as_ref().map(|m| m.id.as_str()), content);
-    if !crate::keys::verify(&cert.sign_key, &msg, &s.signature) {
-        return invalid(Reason::BadSignature);
+    if let Err(e) = crate::keys::check(&cert.sign_key, &msg, &s.signature) {
+        return invalid(e.reason);
     }
     // V5: when, and what the membership allows.
     if s.at < cert.since {
@@ -202,7 +211,7 @@ pub fn verify_block(s: &SealFile, content: &[u8], action: &str, known: Known) ->
 fn person_of(root: &str, carried: Option<&Card2>, known: Known) -> Result<Option<Person>, Reason> {
     let mut view = known(root);
     if let Some(c) = carried {
-        let p = Person::open(c).map_err(|_| Reason::BadSignature)?;
+        let p = Person::open(c).map_err(|e| if e.reason.is_too_new() { e.reason } else { Reason::BadSignature })?;
         if p.root != root {
             return Err(Reason::BadSignature);
         }

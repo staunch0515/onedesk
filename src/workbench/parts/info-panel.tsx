@@ -6,7 +6,7 @@ import type { ResourceAt, StampLogEntry } from "../protocol/generated";
 import { proposerText } from "../pages/proposal-page";
 import { sizeText, useTidyHistory } from "./tidy-history";
 import { signedByText } from "../pages/identity-page";
-import { useI18n } from "../i18n";
+import { useI18n, type MessageKey } from "../i18n";
 import { useQuery, useUi, useWorkbench } from "../state/context";
 
 const CLIP = 40;
@@ -70,6 +70,57 @@ function ProposalsField({ resourceId }: { resourceId: string }) {
       <Button size="sm" variant="ghost" icon="git-pull-request" onClick={() => actions.open(`resource:${q.data!.ids[0]}`)}>
         {t("info.proposalsPending", { count: q.data.pending })}
       </Button>
+    </InfoField>
+  );
+}
+
+const ORIGINAL_WHAT: Record<string, MessageKey> = {
+  "letter-in": "original.letter-in",
+  "letter-out": "original.letter-out",
+  "reply-in": "original.reply-in",
+  "reply-out": "original.reply-out",
+  "proposal-in": "original.proposal-in",
+  "proposal-out": "original.proposal-out",
+};
+
+/** 7-0 §6 (D600): the signed originals of what this resource received or sent, each checked again on request. */
+function OriginalsField({ resourceId }: { resourceId: string }) {
+  const { client } = useWorkbench();
+  const { t, dateTime } = useI18n();
+  const q = useQuery((c) => (c.originals ? c.originals.list(resourceId) : Promise.resolve([])), [resourceId], [`resource:${resourceId}`]);
+  const [checked, setChecked] = useState<Record<string, string>>({});
+  if (!q.data || q.data.length === 0 || !client.originals) return null;
+  const check = async (digest: string) => {
+    try {
+      const r = await client.originals!.check(digest);
+      setChecked((c) => ({ ...c, [digest]: r.signing.status === "valid" ? "valid" : r.signing.problem === "tooNew" ? "tooNew" : "invalid" }));
+    } catch {
+      setChecked((c) => ({ ...c, [digest]: "notHere" }));
+    }
+  };
+  return (
+    <InfoField label={t("info.originals")}>
+      <Pane gap="xs">
+        {q.data.map((o) => (
+          <Pane key={`${o.digest}${o.what}`} direction="row" gap="xs" align="center" wrap>
+            <Text size="sm">{`${t(ORIGINAL_WHAT[o.what] ?? "info.originals")} · ${dateTime(o.at)}`}</Text>
+            {checked[o.digest] === "valid" ? (
+              <Badge tone="success" icon="shield-check">{t("stamp.valid")}</Badge>
+            ) : checked[o.digest] === "tooNew" ? (
+              <Badge tone="warning" icon="shield-alert">{t("stamp.tooNew")}</Badge>
+            ) : checked[o.digest] === "invalid" ? (
+              <Badge tone="danger" icon="shield-x">{t("stamp.invalid")}</Badge>
+            ) : checked[o.digest] === "notHere" || !o.here ? (
+              <Text size="xs" tone="muted">{t("original.notHere")}</Text>
+            ) : (
+              <Button size="sm" variant="ghost" icon="shield" onClick={() => void check(o.digest)}>
+                {t("original.check")}
+              </Button>
+            )}
+          </Pane>
+        ))}
+        <Text size="xs" tone="muted">{t("info.originalsNote")}</Text>
+      </Pane>
     </InfoField>
   );
 }
@@ -458,6 +509,8 @@ export function InfoPanelPart({ resourceId, side }: { resourceId: string; side?:
                   <Text size="sm">{s.label}</Text>
                   {s.verified === "valid" ? (
                     <Badge tone="success" icon="shield-check">{t("stamp.valid")}</Badge>
+                  ) : s.verified === "tooNew" ? (
+                    <Badge tone="warning" icon="shield-alert">{t("stamp.tooNew")}</Badge>
                   ) : s.verified === "invalid" ? (
                     <Badge tone="danger" icon="shield-x">{t("stamp.invalid")}</Badge>
                   ) : (
@@ -485,6 +538,7 @@ export function InfoPanelPart({ resourceId, side }: { resourceId: string; side?:
         <Text size="sm" tabular>{String(res.rev)}</Text>
       </InfoField>
       <ProposalsField resourceId={resourceId} />
+      <OriginalsField resourceId={resourceId} />
       <RefsSection resourceId={resourceId} />
       <HistorySection resourceId={resourceId} readOnly={res.readOnly} stampLog={res.stampLog} />
     </>

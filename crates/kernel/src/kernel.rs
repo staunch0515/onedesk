@@ -1003,6 +1003,10 @@ impl Inner {
                     return self.handle_s5(m, params).await;
                 }
                 #[cfg(feature = "letters")]
+                if onedesk_protocol::method_s7::ALL.contains(&m) {
+                    return self.handle_originals(m, params).await;
+                }
+                #[cfg(feature = "letters")]
                 if onedesk_protocol::method_s6::PROPOSAL_MAIL.contains(&m) {
                     return self.handle_proposal_mail(m, params).await;
                 }

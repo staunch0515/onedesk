@@ -24,6 +24,7 @@ function fakeKernel(): KernelClient {
     proposal: { get: async () => ({}) as never, review: async () => ({}) as never, withdraw: async () => ({}) as never, count: async () => ({ pending: 0, ids: [] }), create: async () => ({ id: "p" }), start: async () => ({ id: "p", count: 0 }), draftEdit: async () => ({ id: "p", count: 0 }), send: async () => ({ path: "" }), discard: async () => undefined, reply: async () => ({ path: "" }) },
     retention: { usage: async () => ({}) as never, tidy: async () => ({ revisions: 0, bytes: 0 }), revealArchive: async () => undefined },
     sync: { loosenPending: async () => [], confirmLoosen: async () => undefined },
+    originals: { list: async () => [], check: async (digest: string) => ({ digest, signing: { status: "valid" } }) },
     post: { status: async () => ({ kinds: [], mailboxes: []}), setup: async () => undefined, now: async () => undefined, cards: async () => [], addCard: async () => undefined },
     audit: { list: async () => [], facets: async () => ({ actors: [], operations: [] }) },
     tree: {

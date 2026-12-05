@@ -690,7 +690,7 @@ impl Inner {
             return Err(invalid("badPackage"));
         }
         // A signature in a newer way: "update OneDesk first" (stage 1 §3.8), not "changed on the way".
-        if let onedesk_formats::Signing::Invalid { why: onedesk_formats::Reason::TooNew { .. } } = &read.signing {
+        if matches!(&read.signing, onedesk_formats::Signing::Invalid { why } if why.is_too_new()) {
             return Err(signing_error(&read.signing).unwrap_or_else(|| invalid("badSignature")));
         }
         let info = self.package_info(&read)?;

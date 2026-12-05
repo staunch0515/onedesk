@@ -154,6 +154,8 @@ impl Person {
         }
         let body: CardBody = c.doc().body().map_err(|_| Reason::BadCard)?;
         let bad = |_| FormatError::new(Reason::BadCard);
+        // D599: a root of an algorithm not known here: a newer OneDesk's card.
+        keys::known_algs(&[&body.root_key, &c.doc().signature])?;
         if keys::fingerprint(&body.root_key).as_deref() != Some(body.fingerprint.as_str()) || !c.doc().verify(DOMAIN, &body.root_key) {
             return Err(Reason::BadCard.into());
         }
@@ -165,7 +167,11 @@ impl Person {
         }
         let mut devices = BTreeMap::new();
         for d in &body.devices {
-            let cert = identity::open_device(d).map_err(bad)?;
+            // D599 (7-0 §4.5): a device of an algorithm not known here is passed over; the others are used.
+            let cert = match identity::open_device(d) {
+                Err(e) if e.reason.is_too_new() => continue,
+                other => other.map_err(bad)?,
+            };
             if cert.root != body.fingerprint {
                 return Err(Reason::BadCard.into());
             }

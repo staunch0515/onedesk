@@ -843,6 +843,24 @@ async fn migration_0031_notes_the_end_of_every_chain_and_keeps_the_side_records_
     assert_eq!(onedesk_kernel::journal::chain_end(&db, WORKSPACE_ID, writer).unwrap(), Some((max, last)));
 }
 
+/// 0039 (7-0 §6, D600): a 1.1.0 workspace gets an empty table of originals; one per bytes and what they were; the old
+/// rows stay, and an original's file is not one of those nobody uses.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0039_adds_an_empty_originals_table() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let (s, db) = (&u.s, u.db());
+    assert_eq!(count(&db, "originals"), 0);
+    let ins = "INSERT INTO originals (digest, what, ref, at, blob, size, unit) VALUES ('d1', ?1, ?2, 1, 'd1', 10, 'u')";
+    db.execute(ins, ["letter-in", s.note_review.as_str()]).unwrap();
+    db.execute(ins, ["letter-out", s.note_review.as_str()]).unwrap();
+    assert!(db.execute(ins, ["letter-in", s.note_review.as_str()]).is_err(), "one row per bytes and what");
+    let plan: String = db.query_row("EXPLAIN QUERY PLAN SELECT digest FROM originals WHERE ref = 'x'", [], |r| r.get(3)).unwrap();
+    assert!(plan.contains("originals_ref"), "{plan}");
+    db.execute("INSERT INTO blobs (hash, type, size, created_at) VALUES ('d1', 'application/zip', 10, 0)", []).unwrap();
+    assert!(onedesk_kernel::blobs::unused_before(&db, i64::MAX).unwrap().is_empty());
+    assert_rows_kept(&db, &u.want, &[], "0039");
+}
+
 /* ------------------------------------------------------------------ every version, with data */
 
 /// From every published version `k`, a database holding what an app of that version could have written (only the

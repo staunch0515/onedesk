@@ -91,6 +91,9 @@ pub fn check_for(sigfile: &[u8], message: &[u8], action: &str) -> Signing {
         _ => return invalid(Reason::Schema("format")),
     }
     let Ok(s) = serde_json::from_value::<SigFile>(v) else { return invalid(Reason::Schema("signature")) };
+    if let Err(e) = keys::known_algs(&[&s.public_key, &s.signature]) {
+        return invalid(e.reason);
+    }
     if keys::fingerprint(&s.public_key).as_deref() != Some(s.fingerprint.as_str()) || !keys::verify(&s.public_key, message, &s.signature) {
         return invalid(Reason::BadSignature);
     }
@@ -137,5 +140,14 @@ mod tests {
         let mut w = v.clone();
         w["publisher"] = serde_json::json!("Someone else");
         assert!(matches!(check(&serde_json::to_vec(&w).unwrap(), msg.as_bytes()), Signing::Valid { ref name, .. } if name == "Someone else"));
+        // 7-0 §4.5 (D599): a plugin package signed with a key of an algorithm not known here says "update", not "bad".
+        let mut w = v.clone();
+        w["publicKey"] = serde_json::json!("test-dup:AAECAwQF");
+        w["signature"] = serde_json::json!("test-dup:BgcICQoL");
+        assert_eq!(check(&serde_json::to_vec(&w).unwrap(), msg.as_bytes()), Signing::Invalid { why: Reason::TooNewAlg("test-dup".into()) });
+        // Ed25519 with its name in front: one way of being written only.
+        let mut w = v.clone();
+        w["signature"] = serde_json::json!(format!("ed25519:{}", v["signature"].as_str().unwrap()));
+        assert_eq!(check(&serde_json::to_vec(&w).unwrap(), msg.as_bytes()), Signing::Invalid { why: Reason::BadSignature });
     }
 }

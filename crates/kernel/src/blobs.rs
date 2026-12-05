@@ -262,7 +262,8 @@ pub fn note_coming(conn: &Connection, blob: &str) -> rusqlite::Result<()> {
 
 /// Stage 5 §7.1: the files rows of `unit` use that are not here yet, or are here but maybe not in the box.
 pub fn of_unit(conn: &Connection, unit: &str) -> rusqlite::Result<Vec<String>> {
-    conn.prepare("SELECT DISTINCT u.hash FROM blob_uses u JOIN resources r ON r.id = u.resource_id WHERE r.unit = ?1")?.query_map([unit], |r| r.get(0))?.collect()
+    // And the originals of the unit (7-0 §6.2, D600).
+    conn.prepare("SELECT DISTINCT u.hash FROM blob_uses u JOIN resources r ON r.id = u.resource_id WHERE r.unit = ?1 UNION SELECT blob FROM originals WHERE unit = ?1")?.query_map([unit], |r| r.get(0))?.collect()
 }
 
 /// Type and size of a blob, for the journal (stage 4 §9.3, `aux blob`).
@@ -276,7 +277,7 @@ pub fn used_by(conn: &Connection, resource: &str, blob: &str) -> rusqlite::Resul
 
 /// Blobs nobody uses that came before `cutoff`: their rows go; returns them (the caller removes the files).
 pub fn unused_before(conn: &Connection, cutoff: i64) -> rusqlite::Result<Vec<String>> {
-    let mut st = conn.prepare("SELECT hash FROM blobs WHERE created_at < ?1 AND hash NOT IN (SELECT hash FROM blob_uses)")?;
+    let mut st = conn.prepare("SELECT hash FROM blobs WHERE created_at < ?1 AND hash NOT IN (SELECT hash FROM blob_uses) AND hash NOT IN (SELECT blob FROM originals)")?;
     let gone: Vec<String> = st.query_map([cutoff], |r| r.get(0))?.collect::<Result<_, _>>()?;
     drop(st);
     for h in &gone {

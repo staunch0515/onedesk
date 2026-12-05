@@ -44,6 +44,7 @@ const KEYS = new Set<string>([
   "stamp.valid",
   "stamp.invalid",
   "stamp.unsigned",
+  "stamp.tooNew",
   "contact.checked",
   "contact.unchecked",
   "contact.checkedSwitch",

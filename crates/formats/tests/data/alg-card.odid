@@ -1,0 +1,5 @@
+{
+  "format": 2,
+  "signed": "{\"kind\":\"person\",\"name\":\"样本\",\"org\":\"\",\"rootKey\":\"test-dup:yMfGxcTDwsHAv769vLu6ubi3trW0s7KxsK-urayrqqnIx8bFxMPCwcC_vr28u7q5uLe2tbSzsrGwr66trKuqqQ\",\"fingerprint\":\"E05F D611 F1A2 5648 ED5F 1081 335E 4330\",\"serial\":1,\"updatedAt\":1796500000000,\"devices\":[],\"revoked\":[],\"previous\":[]}",
+  "signature": "test-dup:BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY"
+}

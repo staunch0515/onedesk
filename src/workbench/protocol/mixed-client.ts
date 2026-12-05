@@ -135,6 +135,7 @@ export function createMixedClient(kernel: KernelClient, mock: ProtocolClient): P
     retention: kernel.retention,
     sync: kernel.sync,
     post: kernel.post,
+    originals: kernel.originals,
     identity: kernel.identity,
     contact: kernel.contact,
     letter: kernel.letter,

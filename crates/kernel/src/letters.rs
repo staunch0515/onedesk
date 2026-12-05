@@ -343,6 +343,8 @@ impl Inner {
                 // Signed by this workspace's identity (stage 1: `signature.json`, over the bytes as they are).
                 let who = self.sealer(None, "letters")?;
                 let mut data = write_package(&pkg, &blobs, Some(&who))?;
+                // 7-0 §6.2 (D600): the stub — the signed letter or reply as it went, before its envelope.
+                let original = data.clone();
                 if !recipients.is_empty() {
                     let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, box_key: k }).collect();
                     data = envelope::seal(&r, &data).map_err(format_error)?;
@@ -381,8 +383,10 @@ impl Inner {
                         },
                     )
                     .await?;
+                    self.keep_original(plugin.actor(), crate::originals::LETTER_OUT, &root, &original).await?;
                 } else {
                     self.execute(plugin.actor(), Command::Audit { op: "letter.reply".into(), object: path.clone(), summary: json!({ "letter": meta.in_reply_to }) }).await?;
+                    self.keep_original(plugin.actor(), crate::originals::REPLY_OUT, &root, &original).await?;
                 }
                 Ok(json!({ "path": path, "letter": meta.id }))
             }
@@ -853,7 +857,7 @@ impl Inner {
         // Sealed (stage 6 §6.2): opened with this device's receiving key; not for it, or changed: `notForYou`.
         let sealed = match envelope::header(&bytes) {
             Ok(_) => true,
-            Err(e) if matches!(e.reason, onedesk_formats::Reason::TooNew { .. }) => return Err(format_error(e)),
+            Err(e) if e.reason.is_too_new() => return Err(format_error(e)),
             Err(_) => false,
         };
         let bytes = if sealed {
@@ -871,10 +875,12 @@ impl Inner {
         };
         // As signed (a reply is kept so, for a routing to pass on, D581).
         let signed = onedesk_formats::keys::hex(&bytes);
+        // 7-0 §6.2 (D600): the original, as signed (after its envelope), kept once it is taken.
+        let original = bytes.clone();
         let mut read = tokio::task::spawn_blocking(move || crate::packages::read_package(&bytes)).await.map_err(internal)??;
         read.signing = self.recheck(&read.signing);
         // A signature in a newer way: "update OneDesk first" (stage 1 §3.8).
-        if let Signing::Invalid { why: onedesk_formats::Reason::TooNew { .. } } = &read.signing {
+        if matches!(&read.signing, Signing::Invalid { why } if why.is_too_new()) {
             return Err(crate::packages::signing_error(&read.signing).unwrap_or_else(|| invalid("badSignature")));
         }
         let check = self.letter_check(&read)?;
@@ -899,12 +905,18 @@ impl Inner {
         let meta = pkg.letter.clone().unwrap_or_default();
         if pkg.variant == "reply" {
             let out = self.take_reply(&pkg, &meta, &key, signed).await?;
+            if let Some(rid) = out.get("resource").and_then(Value::as_str) {
+                self.keep_original(Actor::User, crate::originals::REPLY_IN, rid, &original).await?;
+            }
             self.learn_from(&read_signing).await;
             return Ok(out);
         }
         // Stage 6 §9.5 (D577): a reader's proposal of changes to this workspace's book.
         if pkg.variant == "proposal" {
             let out = self.take_proposal(&pkg, &meta, &key, mailbox).await?;
+            if let Some(rid) = out.get("resource").and_then(Value::as_str) {
+                self.keep_original(Actor::User, crate::originals::PROPOSAL_IN, rid, &original).await?;
+            }
             self.learn_from(&read_signing).await;
             return Ok(out);
         }
@@ -936,6 +948,7 @@ impl Inner {
         }
         let plan = LetterPlan { meta: meta.clone(), from_key: key.clone(), from_name: pkg.publisher_name.clone(), parent: parent.clone(), rows, root: root.clone(), versions, blobs: infos, sealed: sealed.clone(), pages };
         self.execute(Actor::User, Command::ReceiveLetter(Box::new(plan))).await?;
+        self.keep_original(Actor::User, crate::originals::LETTER_IN, &root, &original).await?;
         for s in &sealed {
             self.secret_set(&crate::packages::sealed_secret(&s.resource, &s.field), &s.value, false).await?;
         }

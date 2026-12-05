@@ -418,3 +418,76 @@ async fn a_slip_to_keep_carries_the_issuers_stamp_and_what_it_is_and_may_be_file
     let got = b.c.ok("resource.get", json!({ "id": copy })).await;
     assert_eq!(got["stamps"][0]["verified"].as_str(), Some("invalid"), "{got}");
 }
+
+/// 7-0 §4.5 (D599): a letter signed, or an envelope sealed, in a way this OneDesk does not know yet is answered "update
+/// OneDesk" (`tooNew`, `what: alg`, the algorithm's name) — not "the signature is wrong" — and is not taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_letter_signed_or_sealed_in_a_newer_way_says_update_not_bad_signature() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    let b = side(&root, "Student").await;
+    make(&b.c, "box", None, "Inbox", json!({})).await;
+    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../formats/tests/data");
+    for (file, name) in [("alg-letter.odletter", "test-dup"), ("alg-envelope.odenv", "test-dup-kem-hkdf-sha256-chacha20poly1305")] {
+        let path = b.out.join(file);
+        std::fs::copy(data.join(file), &path).unwrap();
+        let path = path.display().to_string();
+        for m in ["letter.inspect", "letter.receive"] {
+            let e = b.c.call(m, json!({ "path": path })).await.unwrap_err();
+            let p = |k: &str| e.params.get(k).map(String::as_str);
+            assert_eq!((p("reason"), p("what"), p("name")), (Some("tooNew"), Some("alg"), Some(name)), "{m} {file}: {e:?}");
+        }
+    }
+    let _ = &b.env;
+}
+
+/// 7-0 §6 (D600): what was sent and received is kept as its signed bytes, unchanged — the sender's stub, the
+/// recipient's original (after the envelope) — and stays when the letter is deleted and the trash emptied; checked
+/// again, it is what it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_originals_of_a_letter_and_its_reply_stay_after_the_trash_is_emptied() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    let a = side(&root, "Teacher").await;
+    let b = side(&root, "Student").await;
+    let to_b = know(&a, &b).await;
+    let page = make(&a.c, "page", None, "Quiz", json!({ "text": "2+2" })).await;
+    let sent = make(&a.c, "sent", None, "Homework", json!({})).await;
+    let path = a.out.join("hw.odletter").display().to_string();
+    a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "to": [to_b], "subject": "Homework", "path": path }])).await;
+    make(&b.c, "box", None, "Inbox", json!({})).await;
+    let letter = b.c.ok("letter.receive", json!({ "path": path })).await["resource"].as_str().unwrap().to_string();
+    let rpath = b.out.join("reply.odletter").display().to_string();
+    b.c.probe("test.mail", "letters.write", json!([letter, { "reply": { "pages": [], "response": { "agree": true } }, "path": rpath }])).await;
+    a.c.ok("letter.receive", json!({ "path": rpath })).await;
+    let whats = |v: &Value| -> Vec<String> { let mut w: Vec<String> = v.as_array().unwrap().iter().map(|o| o["what"].as_str().unwrap().to_string()).collect(); w.sort(); w };
+    let mine = a.c.ok("original.list", json!({})).await;
+    assert_eq!(whats(&mine), ["letter-out", "reply-in"], "{mine}");
+    let theirs = b.c.ok("original.list", json!({ "resource": letter })).await;
+    assert_eq!(whats(&theirs), ["letter-in", "reply-out"], "{theirs}");
+    // The same letter on both sides: the sender's stub is the very bytes the recipient took out of the envelope.
+    let digest = |v: &Value, w: &str| v.as_array().unwrap().iter().find(|o| o["what"] == w).unwrap()["digest"].as_str().unwrap().to_string();
+    assert_eq!(digest(&mine, "letter-out"), digest(&theirs, "letter-in"));
+    assert_eq!(digest(&mine, "reply-in"), digest(&theirs, "reply-out"));
+    assert!(onedesk_formats::envelope::header(&std::fs::read(&path).unwrap()).is_ok(), "the file went sealed");
+    // Deleted, the trash emptied: the original is still there, and checks as before.
+    let d = digest(&theirs, "letter-in");
+    let before = b.c.ok("original.check", json!({ "digest": d })).await;
+    assert_eq!((before["signing"]["status"].as_str(), before["signing"]["name"].as_str()), (Some("valid"), Some("Teacher")), "{before}");
+    b.c.ok("resource.delete", json!({ "id": letter })).await;
+    b.c.ok("resource.purge", json!({ "id": letter })).await;
+    let gone = b.c.call("resource.get", json!({ "id": letter })).await;
+    assert!(gone.as_ref().map_or(true, |v| v.is_null()), "{gone:?}");
+    let left = b.c.ok("original.list", json!({})).await;
+    assert_eq!(whats(&left), ["letter-in", "reply-out"], "{left}");
+    assert!(left.as_array().unwrap().iter().all(|o| o["here"] == true), "{left}");
+    assert_eq!(b.c.ok("original.check", json!({ "digest": d })).await, before);
+    // Files nobody uses go after a day; an original is not one of them.
+    b.env.kernel.execute_for_test(onedesk_kernel::pipeline::Actor::User, onedesk_kernel::pipeline::Command::BlobPut {
+        info: onedesk_protocol::BlobInfo { blob: "0".repeat(64), r#type: "image/png".into(), size: 1, width: None, height: None }, cutoff: i64::MAX }).await.unwrap();
+    assert_eq!(b.c.ok("original.check", json!({ "digest": d })).await, before);
+    // One not kept here.
+    let e = b.c.call("original.check", json!({ "digest": "f".repeat(64) })).await.unwrap_err();
+    assert_eq!(e.code, onedesk_protocol::ErrorCode::NotFound);
+    let _ = &a.env;
+}

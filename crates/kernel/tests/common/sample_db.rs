@@ -312,6 +312,14 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         // 0038 (stage 6 §11.3): a reply kept as its sender signed it, for a routing to pass on.
         conn.execute("UPDATE letter_replies SET signed = '504b03040a' WHERE signed IS NULL", []).unwrap();
     }
+    if k >= 39 && !rows_in(&conn, "originals") {
+        // 0039 (7-0 §6): a received letter's signed bytes kept as they came.
+        conn.execute(
+            "INSERT INTO originals (digest, what, ref, at, blob, size, unit) VALUES ('a3f1c2d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9', 'letter-in', ?1, 1796000003000, 'a3f1c2d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9', 2048, ?2)",
+            params![s.note_review, WORKSPACE_ID],
+        )
+        .unwrap();
+    }
     if k >= 35 && !rows_in(&conn, "post_sent") {
         // 0035 (stage 6 §6.7): a letter through a mailbox written and not taken yet; one taken from this person's slot.
         conn.execute(

@@ -34,6 +34,7 @@ pub const TABLES: &[(&str, Class, &str)] = &[
     ("sealed", Class::Synced, "aux sealed"),
     ("letters", Class::Synced, "aux letter"),
     ("letter_replies", Class::Synced, "aux reply"),
+    ("originals", Class::Synced, "aux original; the file is fetched as the files a page uses (7-0 §6)"),
     ("secret_names", Class::Synced, "aux secretName: only the names, the values stay in this computer's keychain"),
     ("owner", Class::Synced, "aux owner, the workspace unit"),
     ("wakes", Class::Synced, "aux wake: every copy knows the alarm, only its device rings it (stage 6 §10.2)"),

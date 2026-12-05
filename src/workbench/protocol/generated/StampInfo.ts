@@ -6,6 +6,7 @@ import type { SignedBy } from "./SignedBy";
  */
 export type StampInfo = { label: string, signer: string, at: number, 
 /**
- * D487 §33 (K18): `valid` (signed, and the content is what was signed), `invalid`, `unsigned`.
+ * D487 §33 (K18): `valid` (signed, and the content is what was signed), `invalid`, `unsigned`; `tooNew`: signed in a
+ * way this OneDesk does not know yet (7-0 §4.5, D599).
  */
 verified?: string, signedBy?: SignedBy, };

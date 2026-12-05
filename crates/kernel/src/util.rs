@@ -95,7 +95,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 pub fn format_error(e: onedesk_formats::FormatError) -> ProtocolError {
     use onedesk_formats::Reason as R;
     let reason = match &e.reason {
-        R::NotZip | R::Unsupported | R::Corrupt | R::Duplicate | R::BlobMismatch | R::TooNew { .. } | R::BadSignature | R::BadCard | R::RevokedDevice | R::NotMember | R::MemberExpired => e.reason.code(),
+        R::NotZip | R::Unsupported | R::Corrupt | R::Duplicate | R::BlobMismatch | R::TooNew { .. } | R::TooNewAlg(_) | R::BadSignature | R::BadCard | R::RevokedDevice | R::NotMember | R::MemberExpired => e.reason.code(),
         R::UnsafePath | R::TooBig | R::Missing(_) | R::BadJson | R::Schema(_) => "badPackage",
     };
     let mut out = err_p(ErrorCode::Invalid, &[("reason", reason)]);
@@ -103,6 +103,11 @@ pub fn format_error(e: onedesk_formats::FormatError) -> ProtocolError {
         out.params.insert("what".into(), what.to_string());
         out.params.insert("format".into(), format.to_string());
         out.params.insert("known".into(), known.to_string());
+    }
+    // 7-0 §4.5 (D599): signed or sealed with an algorithm this OneDesk does not know: "update OneDesk".
+    if let R::TooNewAlg(name) = &e.reason {
+        out.params.insert("what".into(), "alg".into());
+        out.params.insert("name".into(), name.clone());
     }
     out.detail = e.detail;
     out
