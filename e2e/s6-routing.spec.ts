@@ -3,7 +3,8 @@
  * devhosts) sharing one mailbox: Ann writes a purchase request and a routing slip “Bo signs → Cy signs → Di reads”,
  * attaches both to a letter and sends it: it goes to Bo only. Each answer comes back to Ann and the letter goes on to the
  * next by itself; Cy sees what Bo said, with Bo's signature checked; at the end Ann's letter says all done and the
- * request lists both reviews.
+ * request lists both reviews. Then a second one, Bo → Cy: Bo disagrees, Ann's letter says it stopped and why, Cy never gets
+ * it.
  * Screenshots (not checked in): test-results/screenshots/s6-9-*.png.
  */
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -80,14 +81,14 @@ async function arrives(page: Page, from: Host, h: Host, subject: string) {
     )
     .toBe(1);
 }
-/** Reviewing the request in the letter (Agree, an opinion), then replying. */
-async function review(page: Page, opinion: string) {
-  await open(page, "Purchase request");
+/** Reviewing the request in the letter (Agree or Disagree, an opinion), then replying. */
+async function review(page: Page, opinion: string, how: "Agree" | "Disagree" = "Agree", request = "Purchase request") {
+  await open(page, request);
   await page.getByRole("combobox", { name: "Decision" }).click();
-  await page.getByRole("option", { name: "Agree", exact: true }).click();
+  await page.getByRole("option", { name: how, exact: true }).click();
   await page.getByRole("textbox", { name: "Opinion" }).fill(opinion);
   await press(page, "Review");
-  await expect(page.getByText(/Reviewed: Agree/).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(new RegExp(`Reviewed: ${how}`)).first()).toBeVisible({ timeout: 15_000 });
 }
 
 test("set up: four people, one mailbox, all know each other; the reviewers can sign", async ({ page }) => {
@@ -216,4 +217,79 @@ test("Di reads it last; Ann's letter says all done, and the request lists both r
   await expect(page.getByText(/Bo: Agree — Fine by me \(signature valid/)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/Cy: Agree — Agreed, within budget \(signature valid/)).toBeVisible();
   await s6(page, "5-reviews");
+});
+
+test("someone disagreeing stops it: Bo disagrees, Ann's letter says stopped and why, Cy never gets it (D581)", async ({ page }) => {
+  await openKernel(page, a);
+  const tpl = (await rpc<{ nodes: Node[] }>(page, a, "tree.children", { tree: "resources" })).nodes.find((n) => n.label === "Purchase template")!.key;
+  const doc = await make(page, a, `${D}:document`, null, { name: "Desk request", "body.template": tpl, "body.v.What": "two desks" });
+  const outbox = (await rpc<{ nodes: Node[] }>(page, a, "tree.children", { tree: "resources" })).nodes.find((n) => n.label === "Letters sent")!.key;
+  await make(page, a, `${I}:sent`, outbox, { name: "Desks sign-off", "body.subject": "Desks sign-off", "body.pages": [{ page: doc, task: "sign" }] });
+  await page.reload();
+
+  // A slip Bo → Cy, both to sign; attached to the letter; sent.
+  await page.getByRole("button", { name: "New", exact: true }).first().click();
+  await page.getByRole("menuitem", { name: "Routing slip", exact: true }).click();
+  await page.getByRole("complementary", { name: "Info" }).getByRole("textbox", { name: "Name" }).fill("Desks routing");
+  for (const who of ["Bo", "Cy"]) {
+    await page.getByRole("button", { name: "Add a line" }).click();
+    await page.getByRole("combobox", { name: "Who" }).last().click();
+    await page.getByRole("option", { name: who }).first().click();
+  }
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByText(/Attach this slip to a letter/)).toBeVisible({ timeout: 15_000 });
+  await open(page, "Desks sign-off");
+  await page.getByRole("button", { name: "Add a line" }).last().click();
+  await page.getByRole("combobox", { name: "Page" }).last().click();
+  await page.getByRole("option", { name: "Desks routing" }).first().click();
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByText("To: the people on “Desks routing”, in its order.")).toBeVisible({ timeout: 15_000 });
+  await open(page, "Desks routing");
+  const asked = page.getByRole("combobox", { name: "Asked" });
+  for (const i of [0, 1]) {
+    await asked.nth(i).click();
+    await page.getByRole("option", { name: "Review and sign", exact: true }).click();
+  }
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByText(/“Send…” on the letter sends it to the first person/)).toBeVisible({ timeout: 15_000 });
+  await open(page, "Desks sign-off");
+  await press(page, "Send…");
+  await expect(page.getByText("With Bo now.")).toBeVisible({ timeout: 15_000 });
+  await look(page, a);
+
+  // Bo disagrees and replies.
+  await arrives(page, a, b, "Desks sign-off");
+  await page.reload();
+  await open(page, "Desks sign-off");
+  await expect(page.getByText("Routing: step 1 of 2")).toBeVisible({ timeout: 15_000 });
+  await review(page, "Too expensive", "Disagree", "Desk request");
+  await open(page, "Desks sign-off");
+  await press(page, "Reply…");
+  await expect(page.getByText(/The reply is in the mailbox/).first()).toBeVisible({ timeout: 15_000 });
+  await look(page, b);
+
+  // Ann takes the answer: the letter says it stopped and why; it does not go on.
+  await openKernel(page, a);
+  await expect
+    .poll(
+      async () => {
+        await look(page, a);
+        await page.reload();
+        await open(page, "Desks sign-off");
+        return page.getByText("Stopped: Bo disagreed — Too expensive").first().isVisible();
+      },
+      { timeout: 60_000, intervals: [500, 1000, 2000] },
+    )
+    .toBe(true);
+  await s6(page, "6-stopped");
+  // Cy looks twice and gets nothing new: only the earlier letter is there.
+  for (let i = 0; i < 2; i++) {
+    await openKernel(page, a);
+    await look(page, a);
+    await openKernel(page, c);
+    await look(page, c);
+  }
+  const top = (await rpc<{ nodes: Node[] }>(page, c, "tree.children", { tree: "resources" })).nodes.find((n) => n.label === "Letters received")!.key;
+  const got = (await rpc<{ nodes: Node[] }>(page, c, "tree.children", { tree: "resources", parent: top })).nodes.map((n) => n.label);
+  expect(got).toEqual(["Chairs sign-off"]);
 });

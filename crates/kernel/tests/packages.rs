@@ -98,6 +98,15 @@ fn plugins(dir: &Path) -> PathBuf {
         json!({ "commands": [probe], "actions": [{ "id": "act", "label": "act", "output": "text" }] }),
         ACT,
     );
+    // Stage 6 §12.4 (D583): reads the subtree its mirror page names (`act` in a run on that page).
+    write_pkg(
+        &root,
+        "test.mirror",
+        json!({ "requires": { "resources": true, "snapshot": true } }),
+        json!({ "kinds": [{ "id": "mirror", "label": "mirror", "icon": "box", "tree": "resources", "fields": { "book": { "type": "ref" } } }],
+                "actions": [{ "id": "act", "label": "act", "output": "text" }], "commands": [probe] }),
+        ACT,
+    );
     root
 }
 
@@ -1048,4 +1057,45 @@ async fn a_release_list_lists_what_is_signed_in_that_name() {
     std::fs::write(&path, text).unwrap();
     let e = act(&t, "listing.read", json!([{ "path": path }])).await;
     assert_eq!(e["params"]["reason"], "badSignature", "{e}");
+}
+
+/// D583: a plugin reading the user's own shelf for a mirror never gets the rows of someone else's read-only copy kept
+/// in it — its publisher has not said it may be passed on — and is told what was left out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_leaves_out_a_copy_kept_in_ones_own_shelf() {
+    let (t, s, _p) = two().await;
+    let (root, q1, q2, x, _) = book(&t).await;
+    publish(&t, "publish", &root, json!({ "edition": 1, "printing": 1, "variant": "student", "exclude": [x], "path": file(&t, "c.odpack") })).await;
+    s.c.ok("package.import", json!({ "path": file(&t, "c.odpack") })).await;
+    // The reader's own shelf: a page of their own, and the copy moved into it.
+    let mine = create(&s.c, "test.pub:shelf", None, json!({ "name": "Mine" })).await;
+    let own = create(&s.c, "test.pub:page", Some(&mine), json!({ "name": "Notes", "body.text": "mine" })).await;
+    s.c.ok("tree.move", json!({ "tree": "resources", "key": root, "target": mine, "position": "inside" })).await;
+    assert_eq!(s.c.ok("resource.get", json!({ "id": root })).await["parentId"], json!(mine));
+    let mirror = create(&s.c, "test.mirror:mirror", None, json!({ "name": "Mirror", "body.book": mine })).await;
+    let read = |args: Value| {
+        let c = &s.c;
+        let mirror = mirror.clone();
+        async move {
+            let run = c.ok("run.start", json!({ "action": "test.mirror:act", "target": format!("resource:{mirror}"), "resourceId": mirror, "tabId": "t", "input": { "method": "resources.snapshot", "args": args } })).await;
+            for _ in 0..500 {
+                let r = c.ok("run.get", json!({ "id": run })).await;
+                if r["status"] != "running" {
+                    return serde_json::from_str::<Value>(r["output"]["text"].as_str().unwrap_or_else(|| panic!("no text: {r}"))).unwrap();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("run did not end");
+        }
+    };
+    let got = read(json!([mine])).await["ok"].clone();
+    let ids: Vec<&str> = got["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, [mine.as_str(), own.as_str()], "{got}");
+    let dump = serde_json::to_string(&got["rows"]).unwrap();
+    assert!(!dump.contains("\"Q1\"") && !dump.contains(&q1) && !dump.contains(&q2), "{dump}");
+    let left: Vec<(&str, &str)> = got["left"].as_array().unwrap().iter().map(|l| (l["id"].as_str().unwrap(), l["reason"].as_str().unwrap())).collect();
+    assert!(left.contains(&(root.as_str(), "copy")) && left.contains(&(q1.as_str(), "copy")) && left.contains(&(q2.as_str(), "copy")), "{got}");
+    // The copy itself cannot be named as the subtree to read.
+    let no = read(json!([root])).await;
+    assert_eq!(no["params"]["reason"], "notChosen", "{no}");
 }

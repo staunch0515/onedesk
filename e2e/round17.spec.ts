@@ -919,13 +919,14 @@ test("I.10b-2 (page): copy onto an existing name asks overwrite / skip / keep bo
   const srcItem = page.getByRole("treeitem", { name: "ui-src", exact: true });
   await srcItem.click();
   await page.keyboard.press("ArrowRight");
+  // The copy ends a moment after the dialog closes: wait for what it does to show on disk.
   await tryCopy(/Overwrite/i);
-  expect(readFileSync(path.join(dst, "same.txt"), "utf8")).toBe("NEW");
+  await expect.poll(() => readFileSync(path.join(dst, "same.txt"), "utf8")).toBe("NEW");
   await tryCopy(/Skip/i);
   expect(readFileSync(path.join(dst, "same.txt"), "utf8")).toBe("OLD");
   expect(readdirSync(dst)).toEqual(["same.txt"]);
   await tryCopy(/Keep both/i);
-  expect(readdirSync(dst)).toHaveLength(2);
+  await expect.poll(() => readdirSync(dst).length).toBe(2);
   await tryCopy(/cancel/);
   expect(readFileSync(path.join(dst, "same.txt"), "utf8")).toBe("OLD");
   expect(readdirSync(dst)).toHaveLength(1);
