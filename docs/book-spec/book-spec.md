@@ -69,9 +69,9 @@
 | 摘要 | SHA-256，写成 64 位小写十六进制 |
 | 签名 | Ed25519。公钥 32 字节，写成 64 位十六进制；签名 64 字节，写成 128 位十六进制。写的一方必须用小写 |
 | 算法 | 每种算法有固定的名字（§12.12 的算法表）。第一代（Ed25519、X25519、SHA-256）没有前缀，永远是上一行的写法；以后的钥匙和签名写成 `<名字>:<内容>`，内容用 base64url、不带 `=`。读的一方见到不认识的名字**必须**说 `tooNew`（`what: alg`），不得说“签名不对”（§18.1 R2） |
-| 域名字符串 | 每种签名的原文第一行是一个域名字符串，一种用途一个：`onedesk-package/2`（`onedesk-package/1` 只用于读第 1 版）、`onedesk-stamp/1`、`onedesk-card/1`、`onedesk-plugin/1`。原文各行用一个换行符 `\n`（U+000A）连接，最后没有换行 |
+| 域名字符串 | 每种签名的原文第一行是一个域名字符串，一种用途一个：`onedesk-package/2`（`onedesk-package/1` 只用于读第 1 版）、`onedesk-stamp/1`、`onedesk-card/1`、`onedesk-plugin/1`；还有签名块的 `onedesk-sig/2`（§12.7）、身份卡第 2 版的 `onedesk-card/2`、单据的那几个（§12.5）、`onedesk-releases/1`（§9.9）、`onedesk-registry/1`（§12.10）。原文各行用一个换行符 `\n`（U+000A）连接，最后没有换行 |
 | **签名盖原始字节** | 新的签名一律盖文件原样的字节（§18.1 第 4 条）：打包的格式把签名单独放在 `signature.json` 里，签的原文列出其余每个文件原样字节的 SHA-256（§9.7、§15.4）。不得“读进来、重新写一遍、再算签名” |
-| **规范写法的 JSON** | 只剩两处用到：第 1 版资源包的签名（§9.7.2，只读）和签章的内容摘要（§11.2）。第 1 版的写法以样本为准（`crates/formats/tests/data`，附录 C1、C2）。规范写法是对 JSON 这样写：没有任何空白；**每一层对象的键按 Unicode 码位升序**；数组保持原来的顺序；字符串里非 ASCII 字符照原样写，不转成 `\u`；`/` 不转义 |
+| **规范写法的 JSON** | 只剩两处用到：第 1 版资源包的签名（§9.7.2，只读）和签章的内容摘要（§11.2）。第 1 版的写法以样本为准（`crates/formats/tests/data`，附录 C1、C2）。规范写法是对 JSON 这样写：没有任何空白；**每一层对象的键按 Unicode 码位升序**；数组保持原来的顺序；字符串里非 ASCII 字符照原样写，不转成 `\u`；`/` 不转义。字符串里只转义这几样：`"` 写 `\"`，`\` 写 `\\`，U+0008、U+000C、U+000A、U+000D、U+0009 写 `\b`、`\f`、`\n`、`\r`、`\t`，其余小于 U+0020 的写 `\u00xx`（小写十六进制，如 `\u0001`）（D641；样本核对过 `\"`、`\\`、`\n`、`\t`、`\u0001`） |
 
 ### 1.4 符合性
 
@@ -775,7 +775,7 @@ onedesk-package/2
 | 情况 | 结果 |
 |---|---|
 | 没有 `signature.json` | 没签名。资源包可以读，**必须**标明“未签名”；来件和回件**必须**拒绝（`badSignature`） |
-| 有，`format` 大于 1 | 拒绝，`tooNew`（`what: signature`） |
+| 有，`format` 大于 2（第 2 版是签名块，§12.7） | 拒绝，`tooNew`（`what: signature`） |
 | 有，不是 JSON、缺键、`fingerprint` 不等于由公钥算出的、或者签名验不过 | 拒绝，`badSignature` |
 | 有，验得过 | 签名有效。出版者的公钥取 `signature.json` 的 `publicKey`；名字取 `package.json` 的 `publisherName`（它在签名之内） |
 
@@ -802,10 +802,10 @@ OneDesk 从阶段 1 起不再写第 1 版，但继续能读、能验每一个曾
 1. 去掉 `signature`；`publisherKey` 留着。
 2. 只写本规范列出的键，不认识的键不写。
 3. 顶层的键按这个顺序：`format`、`publisher`、`publisherName`、`root`、`title`、`edition`、`printing`、`variant`、`publishedAt`、`resources`、`sealed`、`publisherKey`、`letter`。`sealed` 总是写（没有就写 `[]`）；`letter` 没有就不写。
-4. `resources` 每一项的键按这个顺序，全部都写：`id`、`kind`、`parent`（没有写 `null`）、`pos`、`name`、`description`、`tags`、`body`。
+4. `resources` 每一项的键按这个顺序，全部都写：`id`、`kind`、`parent`（没有写 `null`）、`pos`、`name`、`description`、`tags`、`body`。没有的键写 §9.3 的默认值（D641；样本里都有，这一点没有样本核对过）。
 5. `sealed` 每一项的键按这个顺序：`resource`、`field`、`salt`、`hashes`、`value`。
-6. `letter` 的键按这个顺序：`id`、`subject`、`comment`、`due`（没有就不写）、`to`、`tasks`、`inReplyTo`（没有就不写）、`reply`（没有就不写）、`pages`。
-7. 其余的一切（`body` 的里面、`tasks` 的每一项、`reply` 的里面、`pages`）按 §1.3 的规范写法：键按码位升序，没有空白。数字和字符串的写法以样本为准。
+6. `letter` 的键按这个顺序：`id`、`subject`、`comment`、`due`（没有就不写）、`to`、`tasks`、`inReplyTo`（没有就不写）、`reply`（没有就不写）、`pages`。其余几个没有时写 §13.2 的默认值：`subject`、`comment` 写 `""`，`to`、`tasks` 写 `[]`，`pages` 写 `{}`（D641；同上，没有样本核对过）。
+7. 其余的一切（`body` 的里面、`tasks` 的每一项、`reply` 的里面、`pages`）按 §1.3 的规范写法：键按码位升序，没有空白。数字和字符串的写法以样本为准。**数字照 `package.json` 里原来的文字照抄**，不重新格式化（样本里的 `1e+21`、`0.1`、`-2.25` 就是这样验得过的：写文件和算签名用的是同一种写法）；字符串按 §1.3（D641）。
 
 第 7 行用的是“名字是 64 位小写十六进制的全部 `blobs/` 条目”的名字（内容和名字对不上的整个包已经被 §9.4 拒绝）。
 
@@ -1010,7 +1010,7 @@ OneDesk 从阶段 1 起不再写第 1 版，但继续能读、能验每一个曾
 
 | 键 | 类型 | 必须 | 说明 |
 |---|---|---|---|
-| `format` | 整数 | 是 | 1。大于 1 的拒绝，原因 `tooNew`（`what: card`）；其余不是 1 的拒绝（`badCard`） |
+| `format` | 整数 | 是 | 1。是 2 的按 §12.6 读；大于 2 的拒绝，原因 `tooNew`（`what: card`）；其余不是 1 的拒绝（`badCard`） |
 | `name` | 文字 | 是 | 名字，不能空，最多 100 个字符 |
 | `org` | 文字 | 否，默认空 | 单位，最多 100 个字符 |
 | `publicKey` | 文字 | 是 | 公钥，64 位十六进制 |
@@ -1055,7 +1055,7 @@ onedesk-card/1
 { "signed": "<一段 JSON 文本>", "signature": "<128 位小写十六进制>" }
 ```
 
-签名盖 `<域名字符串>\n<signed 的 UTF-8 字节>`（R4、R6）。单据里的钥匙字段（`rootKey`、`signKey`、`boxKey` 等）和 `signature` 是第一代的十六进制，或以后算法的 `<名字>:<内容>`（§1.3、§12.12）；算法跟着钥匙走，不另写。名字不认识：`tooNew`（`what: alg`，参数 `name`）；第一代写成带名字的（`ed25519:…`）：拒绝（`badSignature`），第一代只有一种写法。身份卡里某台设备的钥匙是不认识的算法时，跳过那台设备，卡照样能用。`signed` **必须**原样保存、原样转交，读的一方不得重写它；里面不认识的键忽略（R3），它们在签名之内。`signed` 最长 64 KB。
+签名盖 `<域名字符串>\n<signed 的 UTF-8 字节>`（R4、R6）。单据里的钥匙字段（`rootKey`、`signKey`、`boxKey` 等）和 `signature` 是第一代的十六进制，或以后算法的 `<名字>:<内容>`（§1.3、§12.12）；算法跟着钥匙走，不另写。名字不认识：`tooNew`（`what: alg`，参数 `name`）；第一代写成带名字的（`ed25519:…`）：拒绝（`badSignature`），第一代只有一种写法。身份卡里某台设备的钥匙是不认识的算法时，跳过那台设备，卡照样能用（那张设备证上根的签名是认识的算法时照常核对，不对的整张卡拒绝；只是不用那台设备，D641）。`signed` **必须**原样保存、原样转交，读的一方不得重写它；里面不认识的键忽略（R3），它们在签名之内。`signed` 最长 64 KB。
 
 | 单据 | 域名字符串 | 谁签 | `signed` 的键（全部必须，除非写明“可选”） |
 |---|---|---|---|
@@ -1064,6 +1064,8 @@ onedesk-card/1
 | 换钥声明 | `onedesk-rotate/1` | **旧**根钥匙 | `old`、`oldKey`、`new`、`newKey`、`at`、`reason`（`suspected`、`lostCustodian`、`merged`、`routine`） |
 | 成员证 | `onedesk-member/1` | 单位的根钥匙 | `id`（32 位十六进制）、`org`、`orgKey`、`orgName`、`member`、`memberKey`、`memberName`、`may`（`publish`、`stamp`、`letters` 中至少一项）、`since`、`until`（可以是 `null`）、`issued`；可选 `title` |
 | 登录请求 | `onedesk-pair/1` | 新设备自己的签名钥匙 | `number`（身份号）、`name`、`signKey`、`boxKey`、`at` |
+
+单据自己不写是哪一种：读的一方按它所在的位置认（卡的 `devices` 里是设备证，签名块的 `member` 是成员证……）；单独存成一个文件时（如登录请求），按 `signed` 里的键认（D641）。
 
 读每一种单据**必须**核对：签名验得过；每个指纹等于由它旁边的公钥算出的；名字不空、不超长。作废不能撤销。
 
@@ -1125,17 +1127,21 @@ member <成员证 id>      ← 只有以单位名义时
 <内容原有的原文：onedesk-package/2…、onedesk-plugin/1…、onedesk-stamp/1…>
 ```
 
+各行的写法（D641，样本核对过）：`as` 照签名块里的文字原样（指纹，带空格）；`at` 是十进制整数；设备编号就是设备证 `signed` 里的 `device`，照原样带空格（如 `device 8A85 30C7 83EB 0E56 B011 7C11 DE61 8A74`）；成员证 id 是成员证 `signed` 里的 `id`。最后一行和内容原有的原文之间一个 `\n`，末尾没有换行。
+
 验法（按顺序，有一条不过就无效）：
 
 | # | 查 | 不过 |
 |---|---|---|
-| V1 | `format` 是 1 或 2；结构齐全 | `tooNew` / `badJson` / `schema` |
+| V1 | `format` 是 1 或 2；结构齐全（第 2 版：`as`、`at`、`device`、`signature` 都要有，资源包、来件、回件、插件包还要有 `card`；以单位名义时 `member` 和 `orgCard` 都要有，D641） | `tooNew` / `badJson` / `schema` |
 | V2 | 设备证是它写的根签的；`card` 验得过，根和设备证的相同 | `badSignature` |
 | V3 | 本人名义：`as` 等于设备证的根。单位名义：成员证是 `as` 签的、成员是设备证的根、`orgCard` 的根是 `as` | `badSignature` / `notMember` |
 | V4 | 设备签名盖得对 | `badSignature` |
 | V5 | `at` 不早于设备证的 `since`；单位名义时在成员证有效期内，`may` 包含这件事（资源包、插件包 `publish`，签章 `stamp`，来件、回件 `letters`） | `notMember` / `memberExpired` |
 | V6 | 把带来的卡和读者自己存着的同一个根的卡合并：这台设备（这张成员证）在 `at` 时已作废 | `revokedDevice` |
 | V7 | 作废在 `at` 之后：有效，但**应该**标明“签名的设备后来作废了，签名时间无法证实”，并且不据此自动接受新版本。例外：这份签名有读的一方认的证明人给出的时间（证明记录，见总设计[阶段 7-0 设计](../blueprint/stages/7-0-signature-agility.md) §7.6，写进本规范以前以那里为准），并且早于作废单的证明时间，就照常有效，不标这句 | — |
+
+V1–V7 按顺序查；哪一步先碰到不认识的算法（§18.1 R2），就停在那一步说 `tooNew`，在它之前查出的错照报。时间的边界（D641）：`at` 早于设备证的 `since` 不行，等于可以；成员证的 `until` 不含（`at` 必须小于 `until`）；作废单的 `at` 不晚于签名的 `at` 就算“签名时已作废”。修改意见（`variant: proposal`）和来件一样要 `letters`。
 
 出版者（“同一出版者”的判断，§10.4、§15.5）是 `as` 的根。阶段 1 的程序读到第 2 版说 `tooNew`（`what: signature`）。
 
@@ -1516,7 +1522,7 @@ onedesk-plugin/1
 ```
 
 - 插件编号和版本取自 `manifest.json`。
-- 每个文件一行，路径和摘要之间一个空格；按路径的字典序升序。
+- 每个文件一行，路径和摘要之间一个空格；按路径的字典序升序（即 UTF-8 字节的顺序，同下面第 2 条）。
 - 不含 `signature.json` 自己。
 - 摘要是对文件原样的字节算的。
 
@@ -1525,7 +1531,7 @@ onedesk-plugin/1
 2. 路径按字节顺序排序；路径分隔用 `/`。
 3. `fingerprint` 等于由 `publicKey` 算出的。
 4. `publisher`（名字）不在签名之内，只供显示。
-5. `format` 大于 1 → 拒绝（`tooNew`，`what: signature`）。
+5. `format` 大于 2 → 拒绝（`tooNew`，`what: signature`）。`format` 是 2 的是签名块，按 §12.7 验，原文的最后几行就是上面的 `onedesk-plugin/1…`。
 
 `signature.json` 自己不在签名之内，所以以后往里加键不影响旧的读取方验签。
 
