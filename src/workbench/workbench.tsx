@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityBar, Button, CommandPalette, Dialog, Sized, Splitter, WorkbenchFrame, WorkbenchMain, useTheme, useToast, type CommandGroup } from "../design";
 import { useI18n } from "./i18n";
 import { loadChildren, type LanguageInfo } from "./protocol";
@@ -6,6 +6,8 @@ import { CommandDialogs } from "./parts/command-dialogs";
 import { InstallDialogs, startInstall } from "./parts/install-dialogs";
 import { startExport, startImport, startPackageImport, TransferDialogs } from "./parts/transfer-dialogs";
 import { RunAskDialog } from "./parts/run-ask-dialog";
+import { ReadableLetterMaker } from "./parts/readable-letter";
+import { CheckPageDialog } from "./parts/check-page-dialog";
 import { AI_SETTINGS_TARGET } from "./pages/ai-settings-page";
 import { IDENTITY_TARGET } from "./pages/identity-page";
 import { WORKSPACE_TARGET } from "./pages/workspace-page";
@@ -43,6 +45,8 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
     if (!(await printCurrent(client.platform?.print))) toast({ tone: "info", title: t("print.nothing") });
   };
   const { resolvedTheme } = useTheme();
+  // D597: “Check a document…” opens the check page that comes with OneDesk.
+  const [checking, setChecking] = useState(false);
   // D473: the resource trees are the user's: the list follows their changes.
   const trees = useQuery((c) => c.tree.list(), [], ["tree:resources", "plugins"]);
   const palette = useQuery((c) => c.command.palette(), []);
@@ -242,6 +246,7 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
           { id: "ai-settings", label: t("ai.title"), icon: "bot", keywords: ["mcp", "claude"], onSelect: () => actions.open(AI_SETTINGS_TARGET) },
           ...(client.identity ? [{ id: "identity", label: t("identity.title"), icon: "fingerprint", keywords: ["key", "signature"], onSelect: () => actions.open(IDENTITY_TARGET) }] : []),
           { id: "print", label: t("print.action"), icon: "printer", shortcut: ["⌘", "P"], keywords: ["pdf"], onSelect: () => void print() },
+          { id: "check-document", label: t("checkPage.action"), icon: "shield-check", keywords: ["pdf", "verify", "signature"], onSelect: () => setChecking(true) },
           { id: "workspace.export", label: t("transfer.export"), icon: "folder-output", onSelect: () => void startExport(client, store, actions, (resources, folder) => toast({ tone: "success", title: t("transfer.exportDone", { resources, folder }) })) },
           { id: "workspace.import", label: t("transfer.import"), icon: "folder-input", onSelect: () => void startImport(client, store, actions) },
           ...(client.workspace.packageImport ? [{ id: "package.import", label: t("package.import"), icon: "package-open", onSelect: () => void startPackageImport(client, store, actions) }] : []),
@@ -373,6 +378,8 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
       <InstallDialogs />
       <TransferDialogs />
       <RunAskDialog />
+      <ReadableLetterMaker />
+      <CheckPageDialog open={checking} onClose={() => setChecking(false)} />
     </WorkbenchFrame>
   );
 }

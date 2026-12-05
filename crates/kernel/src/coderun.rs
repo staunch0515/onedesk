@@ -11,9 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use onedesk_protocol::*;
-use rquickjs::context::intrinsic;
 use rquickjs::promise::MaybePromise;
-use rquickjs::{AsyncContext, AsyncRuntime, CatchResultExt, CaughtError, Function, Module};
+use rquickjs::{AsyncRuntime, CatchResultExt, CaughtError, Function, Module};
 use serde_json::{json, Value};
 
 use crate::kernel::Inner;
@@ -69,18 +68,7 @@ pub async fn run_files(files: HashMap<String, String>, entry: String, call: Stri
     let files = Arc::new(files);
     rt.set_loader(crate::sandbox::PackageFiles(files.clone()), crate::sandbox::PackageFiles(files.clone())).await;
     // The language's built-ins only: no std/os modules, console, timers or fetch.
-    let ctx = match AsyncContext::custom::<(
-        intrinsic::Date,
-        intrinsic::Eval,
-        intrinsic::RegExpCompiler,
-        intrinsic::RegExp,
-        intrinsic::Json,
-        intrinsic::MapSet,
-        intrinsic::TypedArrays,
-        intrinsic::Promise,
-    )>(&rt)
-    .await
-    {
+    let ctx = match crate::sandbox::SharedContext::language_only(&rt).await {
         Ok(c) => c,
         Err(_) => return fail("engine"),
     };

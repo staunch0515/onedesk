@@ -28,6 +28,7 @@
     "scripts",
     "e2e",
     "plugins",
+    "tools",
     "vite.config.ts",
     "playwright.config.ts"
   ]

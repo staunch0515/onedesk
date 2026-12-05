@@ -46,6 +46,12 @@ pub enum Reason {
     /// "tooNew" (`what: alg`): a key, a signature or an envelope of an algorithm this reader does not know (7-0 §4.5,
     /// D599): made by a newer OneDesk, not a bad signature. The algorithm's name as written.
     TooNewAlg(String),
+    /// "noLetter": a PDF (or something else) with no OneDesk letter in it (readable letters, §25.4 C1).
+    NoLetter,
+    /// "badPackage": what is embedded is not a letter that can be read (§25.4 C2).
+    BadPackage,
+    /// "notReadable": a letter addressed to people (sealed for them), not one made to be read by anyone (§25.4 C4).
+    NotReadable,
     /// "proofMismatch": a proof record whose leaves or path do not lead to its root, or that is not of the original
     /// (or the earlier layer) it is checked against (7-0 §7, D620).
     ProofMismatch,
@@ -72,6 +78,9 @@ impl Reason {
             Reason::NotMember => "notMember",
             Reason::MemberExpired => "memberExpired",
             Reason::TooNewAlg(_) => "tooNew",
+            Reason::NoLetter => "noLetter",
+            Reason::BadPackage => "badPackage",
+            Reason::NotReadable => "notReadable",
             Reason::ProofMismatch => "proofMismatch",
         }
     }

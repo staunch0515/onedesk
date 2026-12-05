@@ -22,7 +22,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["src/**/*.test.{ts,tsx}", "plugins/**/*.test.ts", "plugins-external/**/*.test.ts"],
+    include: ["src/**/*.test.{ts,tsx}", "plugins/**/*.test.ts", "plugins-external/**/*.test.ts", "tools/**/*.test.ts"],
     exclude: ["node_modules/**", "**/._*"], // ._* : macOS AppleDouble files on exFAT disks
     coverage: {
       provider: "v8",

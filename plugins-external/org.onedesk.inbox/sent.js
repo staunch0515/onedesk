@@ -53,14 +53,16 @@ export async function renderSent(ctx) {
   const box = mailboxFor(str(body.via), boxes);
   const hint = slip ? (box ? "routing.sendHintMailbox" : "routing.sendHint") : !rows(body.to).some((r) => r.who) ? "sent.anyone" : box ? "sent.hintMailbox" : "sent.hint";
   view.push({ type: "text", id: "hint", text: say(ctx, hint, { name: box ? str(box.name) : "" }), tone: "muted" });
-  // Not sent yet: nothing to send on (D576).
-  return { view, actions: ["send", "save"] };
+  // Not sent yet: nothing to send on (D576). A letter to anyone may also go as a readable letter (D598).
+  return { view, actions: slip || rows(body.to).some((r) => r.who) ? ["send", "save"] : ["send", "readable", "save"] };
 }
 
 async function renderAfter(ctx, res) {
   const info = await ctx.host.letters.info(res.id);
   const b = res.body || {};
   const lines = [`**${str(b.subject)}**`, say(ctx, "sent.sentAt", { at: day(b.sentAt), file: str(b.file) })];
+  // D598: made into a readable letter — when, and its check number.
+  if (b.readableAt) lines.splice(1, 1, say(ctx, "readable.madeAt", { at: day(b.readableAt), file: str(b.file), code: str(b.readableCode) }));
   // Its 发文号, as the register that holds it numbers it (书-29).
   const no = await numberOf(ctx, res);
   if (no) lines.splice(1, 0, say(ctx, "sent.outNo", { no }));
@@ -167,6 +169,53 @@ export async function sendAction(ctx) {
   await ctx.host.resources.stamp(res.id, { label: say(ctx, "stamp.sent"), signer: "" });
   const text = box ? say(ctx, "sent.posted", { name: str(box.name) }) : say(ctx, "sent.wrote", { path: w.path });
   return { output: { type: "text", text }, summary: { message: say(ctx, "sent.done") } };
+}
+
+/**
+ * "Send to people without OneDesk…" (readable-letter design §3.1, D598): the letter to anyone, signed, laid out as a PDF
+ * people can read and check, written where the user granted; then the letter is fixed like one sent. Each page goes
+ * to be kept, with what it is; a page that has no readable form goes with its name only, and the result says so.
+ */
+export async function readableAction(ctx) {
+  const res = ctx.resource;
+  const b = res.body || {};
+  if (b.sentAt) return failed(ctx, "sent.already");
+  if (!str(b.subject).trim()) return failed(ctx, "sent.noSubject");
+  const chosen = rows(b.pages).filter((r) => r.page);
+  if (chosen.length === 0) return failed(ctx, "sent.noPages");
+  if ((await slipOf(ctx, b)).slip) return failed(ctx, "readable.noSlip");
+  if (rows(b.to).some((r) => r.who)) return failed(ctx, "readable.hasTo");
+  const tasks = [];
+  const kept = [];
+  const bare = [];
+  for (const r of chosen) {
+    const k = await keepOf(ctx, r.page);
+    if (k) {
+      tasks.push({ page: r.page, task: KEEP, label: say(ctx, "readable.keep") });
+      kept.push({ page: r.page, facts: k.facts, text: k.text });
+    } else bare.push(r.page);
+  }
+  const folder = await folderOf(ctx);
+  if (!folder) return failed(ctx, "sent.pickFolder");
+  const path = await freePath(ctx, folder, safeName(b.subject), ".pdf");
+  let w;
+  try {
+    w = await ctx.host.letters.write(res.id, { pages: chosen.map((r) => r.page), to: [], subject: str(b.subject), comment: str(b.comment), due: str(b.due), tasks, kept, receipt: false, rootKind: "letter", route: { readable: true, file: path } });
+  } catch (e) {
+    const why = e && e.params && e.params.reason;
+    if (why === "noIdentity") return failed(ctx, "sent.noIdentity");
+    if (why === "notHere") return failed(ctx, "readable.notHere");
+    if (why === "noWindow" || why === "notInRun") return failed(ctx, "readable.noWindow");
+    throw e;
+  }
+  // A OneDesk before readable letters writes the letter file as it is (no check number): say to update it.
+  if (!w || !str(w.code)) return failed(ctx, "readable.update");
+  const now = Date.now();
+  await ctx.host.resources.update(res.id, { "body.sentAt": now, "body.file": w.path, "body.readableAt": now, "body.readableCode": str(w.code) });
+  await ctx.host.resources.stamp(res.id, { label: say(ctx, "stamp.sent"), signer: "" });
+  const lines = [say(ctx, "readable.wrote", { path: w.path, code: str(w.code) })];
+  if (bare.length > 0) lines.push(say(ctx, "readable.bare", { n: bare.length }));
+  return { output: { type: "text", text: lines.join("\n\n") }, summary: { message: say(ctx, "readable.done") } };
 }
 
 /** The first step of a routing: checks the slip, sends to its first person, the letter is then fixed. */

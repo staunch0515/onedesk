@@ -59,6 +59,7 @@ pnpm check                # 以上全部，失败不得提交
 - 提交：`<范围>: <做了什么>` + 空行 + 为什么。范围如 `kernel`、`design`、`plugin/link`、`rust`、`docs`。先 `pnpm check` 再提交。
 - 改完就编译、就跑对应测试；写完 JSON 立即 `python3 -m json.tool` 校验。路径写完整绝对路径（数据目录是 `~/Library/Application Support/onedesk/`，不是 `/Library/...`）。
 - 仓库在 exFAT 盘上：macOS 会生成 `._*` 文件，已被 git、vitest、Playwright 和打包忽略；不要提交它们。界面测试的截图写到 `test-results/screenshots/`，不入库。
+- Rust 的编译目录只放在 `/Volumes/CargoTarget/` 下（XDisk 上的 APFS 磁盘映像，`~/.zshenv` 自动挂载）：默认是 `/Volumes/CargoTarget/target`；会话需要自己单独的编译目录时，建在 `/Volumes/CargoTarget/<名字>`，用完删掉。不得放在内置盘上（`~/Library/Caches`、临时目录、会话的草稿目录都不行）：一个编译目录能涨到近 20G，内置盘已多次被占满。没挂上时先 `hdiutil attach /Volumes/XDisk/CargoTarget.sparseimage`，见 `docs/blueprint/stages/README.md` 第 1.3 节。
 - 多会话：一个文件同一时间只有一个写入者；会话间只通过 `docs/handoff/` 交流；范围外的问题记到 `docs/handoff/todo.md`。
 
 总设计见 [docs/blueprint/README.md](docs/blueprint/README.md)，所有决定见 [docs/decisions.md](docs/decisions.md)。

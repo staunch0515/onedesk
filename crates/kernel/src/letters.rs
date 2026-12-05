@@ -303,6 +303,12 @@ impl Inner {
                 // Stage 6 §6.7: through a mailbox (`route: { post: <mailbox> }`), or into a file (`path`, or `route: { file }`).
                 let route = o.get("route").cloned().unwrap_or(Value::Null);
                 let mailbox = route.get("post").and_then(Value::as_str).map(String::from);
+                // Readable-letter design §9 (D595): a letter to anyone, embedded in a PDF the run's window lays out,
+                // written into a file (`route: { readable: true, file }`).
+                let readable = route.get("readable").and_then(Value::as_bool) == Some(true);
+                if readable && mailbox.is_some() {
+                    return Err(invalid_params("route"));
+                }
                 // Stage 6 §7.8 (D573): in an event handler only a receipt goes — a reply saying it arrived, nothing
                 // else, through a mailbox (no files, no dialogs).
                 // Stage 6 §11.3 (D581): or a routing passed on to its next person, checked below.
@@ -324,6 +330,8 @@ impl Inner {
                 }
                 // Who it is sealed for (stage 6 §6.2): a reply, the letter's sender; a letter, its recipients (none: anyone).
                 let (pkg, blobs, sealed_for) = match self.read(|c| letter_by_resource(c, &root))?.filter(|l| l.dir == "in") {
+                    // A reply goes to its letter's sender only.
+                    Some(_) if readable => return Err(invalid("notReadable")),
                     Some(letter) => {
                         let (p, b) = self.reply_package(&letter, &o)?;
                         let fp = letter.peer_key.as_deref().and_then(crate::identity::fingerprint).ok_or_else(|| no_card(&letter.peer_name))?;
@@ -339,6 +347,9 @@ impl Inner {
                         (p, b, named)
                     }
                 };
+                if readable && !sealed_for.is_empty() {
+                    return Err(invalid("notReadable"));
+                }
                 let recipients = self.letter_recipients(&sealed_for)?;
                 // Signed by this workspace's identity (stage 1: `signature.json`, over the bytes as they are).
                 let who = self.sealer(None, "letters")?;
@@ -348,6 +359,25 @@ impl Inner {
                 if !recipients.is_empty() {
                     let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, box_key: k }).collect();
                     data = envelope::seal(&r, &data).map_err(format_error)?;
+                }
+                // A readable letter: the pages laid out by the window, the letter embedded, checked as a reader would
+                // (§25.4) before it is written.
+                let mut code = None;
+                if readable {
+                    let signed = data.clone();
+                    let read = tokio::task::spawn_blocking(move || onedesk_formats::package::read(&signed)).await.map_err(internal)?.map_err(format_error)?;
+                    let c = onedesk_formats::readable::code(&data);
+                    let pdf = self.layout_readable(info, crate::readable_letters::layout_of("", &read, c.clone())).await?;
+                    let letter = data;
+                    data = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, onedesk_formats::FormatError> {
+                        let out = onedesk_formats::readable::wrap(&pdf, &letter)?;
+                        onedesk_formats::readable::check(&out)?;
+                        Ok(out)
+                    })
+                    .await
+                    .map_err(internal)?
+                    .map_err(format_error)?;
+                    code = Some(c);
                 }
                 let path = match mailbox {
                     Some(mb) => self.letter_to_mailbox(&mb, &sealed_for, &pkg, data).await?,
@@ -388,7 +418,11 @@ impl Inner {
                     self.execute(plugin.actor(), Command::Audit { op: "letter.reply".into(), object: path.clone(), summary: json!({ "letter": meta.in_reply_to }) }).await?;
                     self.keep_original(plugin.actor(), crate::originals::REPLY_OUT, &root, &original).await?;
                 }
-                Ok(json!({ "path": path, "letter": meta.id }))
+                let mut out = json!({ "path": path, "letter": meta.id });
+                if let Some(c) = code {
+                    out["code"] = json!(c);
+                }
+                Ok(out)
             }
             "mailboxes" => {
                 // Stage 6 §6.7: the mailboxes a letter can go through (set up ones).
@@ -854,6 +888,9 @@ impl Inner {
 
     /// `letter.inspect` (`inspect`) or `letter.receive` of a letter file's bytes.
     async fn letter_bytes(&self, inspect: bool, bytes: Vec<u8>, parent: Option<String>, from: Option<&str>, mailbox: Option<&str>) -> KResult<Value> {
+        // A readable letter (D595, public specification §25): the letter embedded in it, taken as any other.
+        let from_pdf = bytes.starts_with(b"%PDF-");
+        let bytes = if from_pdf { onedesk_formats::readable::unwrap(&bytes).map_err(format_error)? } else { bytes };
         // Sealed (stage 6 §6.2): opened with this device's receiving key; not for it, or changed: `notForYou`.
         let sealed = match envelope::header(&bytes) {
             Ok(_) => true,
@@ -889,6 +926,9 @@ impl Inner {
         if inspect {
             let mut info = check.info;
             info["sealed"] = json!(sealed);
+            if from_pdf {
+                info["readable"] = json!(true);
+            }
             return Ok(info);
         }
         // Through a mailbox: the name says who sent it; it must be who signed it (before anything else is said of it).
@@ -1132,7 +1172,10 @@ pub(crate) fn no_card(name: &str) -> ProtocolError {
 /// A letter file's bytes (sealed or not), as big as a package may be.
 fn read_letter_file(path: &str) -> KResult<Vec<u8>> {
     let meta = std::fs::metadata(path).map_err(|_| not_found("file"))?;
-    if !meta.is_file() || meta.len() > crate::packages::MAX_PACKAGE_BYTES + 64 * 1024 {
+    // A readable letter (a PDF) may be bigger than the letter it carries.
+    let pdf = std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    let most = if pdf { onedesk_formats::readable::MAX_PDF_BYTES as u64 } else { crate::packages::MAX_PACKAGE_BYTES + 64 * 1024 };
+    if !meta.is_file() || meta.len() > most {
         return Err(invalid("badPackage"));
     }
     std::fs::read(path).map_err(|_| not_found("file"))

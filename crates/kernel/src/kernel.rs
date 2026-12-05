@@ -242,6 +242,9 @@ pub(crate) struct Inner {
     /// Stage 4.5b (D562): external sessions, questions to the person, sign-ins waiting for the browser.
     #[cfg(feature = "network")]
     pub(crate) ext: crate::ext_session::State,
+    /// Readable letters (D595): layouts asked of a window, waiting for its PDF.
+    #[cfg(feature = "letters")]
+    pub(crate) readable_waits: crate::readable_letters::Waits,
 }
 
 pub(crate) fn parse<T: DeserializeOwned>(v: Value) -> KResult<T> {
@@ -353,6 +356,8 @@ impl Kernel {
             pending: Default::default(),
             #[cfg(feature = "network")]
             ext: Default::default(),
+            #[cfg(feature = "letters")]
+            readable_waits: Default::default(),
         });
         // Round 13 (D400): a new workspace copies the settings it was created with, once.
         let init = inner.read(|c| Ok(crate::workspace_settings::take_init_settings(&inner.ws.dir, c))).ok().flatten();
@@ -1005,6 +1010,10 @@ impl Inner {
                 #[cfg(feature = "sync")]
                 if onedesk_protocol::method_s5::ALL.contains(&m) {
                     return self.handle_s5(m, params).await;
+                }
+                #[cfg(feature = "letters")]
+                if onedesk_protocol::method_s7::READABLE.contains(&m) {
+                    return self.handle_readable(client, m, params).await;
                 }
                 #[cfg(feature = "letters")]
                 if onedesk_protocol::method_s7::ALL.contains(&m) {

@@ -4,7 +4,7 @@
 // Runs in the sandbox: no console, timers or fetch; everything goes through ctx.host.
 
 import { renderInbox, renderOutbox } from "./registers.js";
-import { renderSent, sendAction } from "./sent.js";
+import { readableAction, renderSent, sendAction } from "./sent.js";
 import { renderLetter, replyAction } from "./letter.js";
 import { composeAction, fileAction, onReceived, receiptAction } from "./keep.js";
 import { registerAction, registerEvent, renderVoucher, voucherKeep, voucherTasks, voucherTodo } from "./voucher.js";
@@ -20,6 +20,7 @@ export default {
     host.pages.handle("sent", { render: renderSent });
     host.pages.handle("letter", { render: renderLetter });
     host.actions.handle("send", sendAction);
+    host.actions.handle("readable", readableAction);
     host.actions.handle("reply", replyAction);
     // Stage 6 §7: filing a slip, saying it arrived, a letter made from a page (`onedesk.compose/1`), the rules.
     host.actions.handle("file", fileAction);

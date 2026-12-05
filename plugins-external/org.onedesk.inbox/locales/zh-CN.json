@@ -215,5 +215,20 @@
   "state.deleted": "已删除",
   "state.purged": "已清除",
   "state.moved": "已移到别处",
-  "list.sep": "、"
+  "list.sep": "、",
+  "action.readable": "发给没装 OneDesk 的人…",
+  "readable.confirm": "会做成一个 PDF，谁拿到都能看、能核对是你签的。它不加密：经微信、邮件发出去，微信、邮件的服务商也看得到内容。只想给一个人看，等以后的“带钥匙的链接”。",
+  "readable.keep": "留存",
+  "readable.noSlip": "带传阅单的来件按传阅单发给单上的人，不做成可读件。",
+  "readable.hasTo": "这份是写给选定的人的，请用“寄出…”。可读件是给任何人的（“收件人”留空）。",
+  "readable.notHere": "可读件在桌面版里做（网页版做不了 PDF）。",
+  "readable.noWindow": "可读件要从窗口里做：打开发件，点按钮。",
+  "readable.wrote": "已做好：{path}\n核对号 {code}。把这个 PDF 给没装 OneDesk 的人，他们可以核对。",
+  "readable.bare": "有 {n} 页没有可读的样子：PDF 上只写了它们的名字。",
+  "readable.done": "可读件已做好",
+  "readable.madeAt": "{at} 做成可读件：{file}（核对号 {code}）",
+  "setting.outsiders": "发给没装 OneDesk 的人用",
+  "setting.outsiders.pdf": "可读件（PDF）",
+  "setting.outsiders.hint": "来件怎么给没装 OneDesk 的人。以后有了主机，还可以选“链接”。",
+  "readable.update": "这个 OneDesk 还不会做可读件：请先更新 OneDesk。"
 }

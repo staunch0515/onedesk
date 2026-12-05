@@ -88,11 +88,25 @@ export async function startHost(dataDir: string, env: Record<string, string> = {
     });
     proc.on("exit", (code) => reject(new Error(`devhost exited ${code}\n${err}`)));
   });
+  // A host a test forgot to stop must not keep the test worker alive (Playwright then waits 300 s and fails the
+  // whole run, todo.md): once it is up, it no longer holds the worker open, and it is killed when the worker exits.
+  live.add(proc);
+  proc.once("exit", () => live.delete(proc));
+  proc.unref();
+  (proc.stdout as unknown as { unref?: () => void }).unref?.();
+  (proc.stderr as unknown as { unref?: () => void }).unref?.();
   return { proc, port, token, dataDir };
 }
 
+/** Hosts started and not yet gone. */
+const live = new Set<ChildProcess>();
+process.once("exit", () => {
+  for (const p of live) p.kill("SIGKILL");
+});
+
 export async function stopHost(h: Host) {
   h.proc.removeAllListeners("exit");
+  live.delete(h.proc);
   h.proc.kill("SIGTERM");
   await new Promise((r) => (h.proc.exitCode !== null ? r(null) : h.proc.once("exit", r)));
 }

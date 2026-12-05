@@ -147,6 +147,46 @@ fn print_window(window: WebviewWindow) -> Result<(), String> {
     window.print().map_err(|e| e.to_string())
 }
 
+/// Readable letters (readable-letter design §9.2, D595): the PDF of one area of this window (`x`, `y`, `width`,
+/// `height` in CSS pixels of the page), made by WKWebView's `createPDF` (macOS 11). The bytes go back as they are.
+#[tauri::command]
+async fn pdf_of_view(window: WebviewWindow, x: f64, y: f64, width: f64, height: f64) -> Result<tauri::ipc::Response, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<Vec<u8>>>();
+        let tx = std::sync::Mutex::new(Some(tx));
+        window
+            .with_webview(move |wv| {
+                use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+                use objc2_foundation::{MainThreadMarker, NSData, NSError};
+                use objc2_web_kit::{WKPDFConfiguration, WKWebView};
+                // SAFETY: on the main thread (`with_webview` runs the closure there), with the window's own WKWebView.
+                unsafe {
+                    let view: &WKWebView = &*(wv.inner() as *const WKWebView);
+                    let cfg = WKPDFConfiguration::new(MainThreadMarker::new_unchecked());
+                    cfg.setRect(CGRect::new(CGPoint::new(x, y), CGSize::new(width, height)));
+                    let done = block2::RcBlock::new(move |data: *mut NSData, _err: *mut NSError| {
+                        let bytes = data.as_ref().map(|d| d.to_vec());
+                        if let Some(tx) = tx.lock().unwrap().take() {
+                            let _ = tx.send(bytes);
+                        }
+                    });
+                    view.createPDFWithConfiguration_completionHandler(Some(&cfg), &done);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        match rx.await {
+            Ok(Some(bytes)) => Ok(tauri::ipc::Response::new(bytes)),
+            _ => Err("failed".into()),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, x, y, width, height);
+        Err("notHere".into())
+    }
+}
+
 /// Stage 6 §10.3 (D578): a notification of the system's, for what a scheduled run says while nobody is at the page.
 /// macOS's own (`osascript`'s `display notification`, no new dependency); the words go as arguments, never as script.
 #[tauri::command]
@@ -209,7 +249,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![protocol_request, pick_folder, pick_package_file,
-            pick_resource_package, pick_identity_card, pick_image_file, pick_document_file, pick_save_file, open_external, notify_system, print_window, open_window])
+            pick_resource_package, pick_identity_card, pick_image_file, pick_document_file, pick_save_file, open_external, notify_system, print_window, pdf_of_view, open_window])
         .on_window_event(|window, event| {
             let Some(state) = window.try_state::<HostState>() else { return };
             let Some(host) = state.host.clone() else { return };

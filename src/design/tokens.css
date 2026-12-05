@@ -203,6 +203,17 @@
   /* Stage 6 §12.2 (D582): on paper — the text size and the line height (the margins are in `@page` below). */
   --print-text: 11pt;
   --print-leading: 1.5;
+  /* Readable letters (D595): an A4 sheet in CSS pixels (= PDF points), its margin, the QR code, the stamp of the
+     check number; always black on white, whatever the theme. */
+  --sheet-width: 595px;
+  --sheet-min-height: 842px;
+  --sheet-margin: 48px;
+  --sheet-qr-size: 96px;
+  --sheet-paper: #ffffff;
+  --sheet-ink: #111111;
+  --sheet-muted: #555555;
+  --sheet-rule: #cccccc;
+  --page-frame-height: 70vh;
 
   /* Focus ring */
   --focus-ring-width: 2px;

@@ -8,6 +8,7 @@ import { Frame } from "../parts/frame";
 import { sizeText, useTidyHistory } from "../parts/tidy-history";
 import { SyncSection } from "../parts/sync-section";
 import { PostSection } from "../parts/post-section";
+import { ReadableSection } from "../parts/readable-letter";
 import { ProposalsSection } from "../parts/proposing";
 
 export const WORKSPACE_TARGET = "shell:workspace";
@@ -45,6 +46,7 @@ export function WorkspacePage({ tab }: { tab: TabState }) {
         <SyncSection />
         <PostSection />
         <ProposalsSection />
+        <ReadableSection />
         {(loosen.data ?? []).length > 0 && (
           <Section title={t("workspace.loosen")} description={t("workspace.loosenHelp")}>
             <Pane gap="sm">
