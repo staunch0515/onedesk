@@ -103,7 +103,7 @@ export function shown(ctx, item, value) {
   const v = String(value ?? "").trim();
   if (!v) return "";
   if (item.type === "yesno") return v === "true" ? word(ctx, "yes") : word(ctx, "no");
-  if (item.type === "multi") return v.split(",").map((x) => x.trim()).filter(Boolean).join("、");
+  if (item.type === "multi") return v.split(",").map((x) => x.trim()).filter(Boolean).join(word(ctx, "list.sep"));
   return item.unit ? `${v} ${item.unit}` : v;
 }
 

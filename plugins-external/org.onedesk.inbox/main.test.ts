@@ -207,6 +207,8 @@ describe("a letter received", () => {
     const tasks = v.view.find((n: any) => n.id === "tasks");
     expect(tasks.rows).toEqual([["测验", "作答", "已做：8/10"], ["文书", "审签", ZH["todo.todo"]]]);
     expect(tasks.rowTargets).toEqual(["resource:p1", "resource:p2"]);
+    // The sender asked no receipt: no "say it arrived" (D593).
+    expect(v.actions).toEqual(["reply", "file", "save"]);
   });
   it("the reply carries what each page's role gives back and the response; what is not done stays out", async () => {
     const w = world([["l", k("letter"), "第一次作业", "in", { "response.agree": "agree", "response.comment": "按时", "response.read": true }]], info, roles);
@@ -276,6 +278,11 @@ describe("keeping (stage 6 §7)", () => {
     expect(slip).toContain(ZH["keep.reversedBy"].replace("{number}", "CK-005"));
     expect(v.view.find((n: any) => n.id === "keptText0").text).toBe("# CK-001");
     expect(v.view.find((n: any) => n.id === "response")).toBeUndefined();
+    // A receipt asked and not yet said: the button is there; said, it goes (D593).
+    expect(v.actions).toEqual(["reply", "file", "receipt", "save"]);
+    w.res.get("a")!.body.receiptAt = NOW;
+    expect((await pages.letter.render(w.ctx("a"))).actions).toEqual(["reply", "file", "save"]);
+    delete w.res.get("a")!.body.receiptAt;
     const r = await actions.file(w.ctx("a"), {});
     expect(w.placed).toEqual([{ page: "pa", parent: "book" }]);
     expect(r.output.text).toBe(ZH["keep.filed"].replace("{n}", "1").replace("{where}", "票据册"));

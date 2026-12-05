@@ -51,7 +51,7 @@ export function issuerStamp(ctx, info, page) {
   if (st.length === 0) return "";
   const bad = st.some((x) => x.verified !== "valid");
   const who = st[0].signedBy && st[0].signedBy.name ? st[0].signedBy.name : str(st[0].signer);
-  return say(ctx, bad ? "keep.stampInvalid" : "keep.stampValid", { who, label: st.map((x) => str(x.label)).join("、") });
+  return say(ctx, bad ? "keep.stampInvalid" : "keep.stampValid", { who, label: st.map((x) => str(x.label)).join(say(ctx, "list.sep")) });
 }
 
 /**

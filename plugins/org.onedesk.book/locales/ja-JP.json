@@ -282,5 +282,6 @@
   "build.tooBig": "ページ「{name}」が長すぎます（本文は 1 MB まで）。",
   "build.partTooBig": "一度に渡された量が多すぎます（章とページ合わせて {max} 個まで）。",
   "build.tooManyPages": "この方法で作る本は {max} ページまでです。",
-  "build.tooManyChapters": "この方法で作る本は {max} 章までです。"
+  "build.tooManyChapters": "この方法で作る本は {max} 章までです。",
+  "list.sep": "、"
 }

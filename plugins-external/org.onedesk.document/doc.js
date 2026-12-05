@@ -182,11 +182,11 @@ async function sign(ctx) {
     const body = bodyNow(ctx);
     const p = await prepared(ctx, body.text, enteredOf(body));
     const bad = p.items.filter((it) => it.error);
-    if (bad.length) return { message: say(ctx, "sign.badItems", { names: bad.map((b) => b.raw).join("、") }) };
+    if (bad.length) return { message: say(ctx, "sign.badItems", { names: bad.map((b) => b.raw).join(say(ctx, "list.sep")) }) };
     const check = checkValues(p.items, p.values);
-    if (check.missing.length) return { message: say(ctx, "sign.missing", { names: check.missing.join("、") }) };
+    if (check.missing.length) return { message: say(ctx, "sign.missing", { names: check.missing.join(say(ctx, "list.sep")) }) };
     if (check.out.length && !(ctx.params && ctx.params["view.force"] === "1")) {
-      const list = check.out.map((o) => `${o.name} ${o.value}${o.unit ? ` ${o.unit}` : ""}（${o.min}~${o.max}）`).join("、");
+      const list = check.out.map((o) => `${o.name} ${o.value}${o.unit ? ` ${o.unit}` : ""}（${o.min}~${o.max}）`).join(say(ctx, "list.sep"));
       return { params: { "view.force": "1" }, message: say(ctx, "sign.outOfRange", { list }) };
     }
     // Fixed: what is read from now on, with every value written in.

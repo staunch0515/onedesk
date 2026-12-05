@@ -180,5 +180,6 @@
   "letter.task.answer": "解答",
   "letter.score": "提出済み、{score}/{total}",
   "letter.folder": "受け取った解答",
-  "letter.attemptName": "{who} · {name}"
+  "letter.attemptName": "{who} · {name}",
+  "list.sep": "、"
 }

@@ -282,5 +282,6 @@
   "build.tooBig": "The page “{name}” is too long (at most 1 MB of text).",
   "build.partTooBig": "Too much in one part (at most {max} pages and chapters).",
   "build.tooManyPages": "A book built this way holds at most {max} pages.",
-  "build.tooManyChapters": "A book built this way holds at most {max} chapters."
+  "build.tooManyChapters": "A book built this way holds at most {max} chapters.",
+  "list.sep": ", "
 }

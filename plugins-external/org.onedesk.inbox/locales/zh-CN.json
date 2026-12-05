@@ -214,5 +214,6 @@
   "action.outline": "大纲",
   "state.deleted": "已删除",
   "state.purged": "已清除",
-  "state.moved": "已移到别处"
+  "state.moved": "已移到别处",
+  "list.sep": "、"
 }

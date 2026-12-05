@@ -282,5 +282,6 @@
   "build.tooBig": "“{name}”这一页太长（正文最多 1 MB）。",
   "build.partTooBig": "一次交来的太多（章和页一共最多 {max} 个）。",
   "build.tooManyPages": "这样建的书最多 {max} 页。",
-  "build.tooManyChapters": "这样建的书最多 {max} 章。"
+  "build.tooManyChapters": "这样建的书最多 {max} 章。",
+  "list.sep": "、"
 }

@@ -214,5 +214,6 @@
   "action.outline": "Outline",
   "state.deleted": "Deleted",
   "state.purged": "Purged",
-  "state.moved": "Moved elsewhere"
+  "state.moved": "Moved elsewhere",
+  "list.sep": ", "
 }

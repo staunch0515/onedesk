@@ -180,5 +180,6 @@
   "letter.task.answer": "作答",
   "letter.score": "已交卷，{score}/{total}",
   "letter.folder": "收到的作答",
-  "letter.attemptName": "{who} · {name}"
+  "letter.attemptName": "{who} · {name}",
+  "list.sep": "、"
 }

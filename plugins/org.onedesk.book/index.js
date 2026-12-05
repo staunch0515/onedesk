@@ -16,7 +16,7 @@ export async function indexRows(ctx, contents) {
   const sorted = async (names) => (await ctx.host.util.collate(names, ctx.locale || "en-US")).map((i) => names[i]);
   const rows = [];
   const targets = [];
-  const place = (items) => items.map((k) => whereOf(contents, k)).join("、");
+  const place = (items) => items.map((k) => whereOf(contents, k)).join(say(ctx, "list.sep"));
   const open = (items) => {
     const it = contents.items.find((x) => x.key === items[0]);
     return it && it.resource ? `resource:${it.resource}` : null;

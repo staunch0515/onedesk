@@ -84,7 +84,7 @@ async function close(ctx) {
   const { rows, s, c } = await figures(ctx, book.id, month);
   if (s.closed.includes(month)) return { message: say(ctx, "close.already", { month }) };
   const open = await unposted(ctx, c, month);
-  if (open.length) return { message: say(ctx, "close.unposted", { list: open.join("、") }) };
+  if (open.length) return { message: say(ctx, "close.unposted", { list: open.join(say(ctx, "list.sep")) }) };
   const who = await signer(ctx);
   for (const r of rows) {
     if (r.sheets.length === 0) continue;

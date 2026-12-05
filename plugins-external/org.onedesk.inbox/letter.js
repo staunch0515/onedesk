@@ -62,7 +62,9 @@ export async function renderLetter(ctx) {
   // The slips to keep: what each is, the issuer's stamp, reversals among what this register holds.
   view.push(...keptView(ctx, info, await linksFor(ctx, res, info)));
   view.push({ type: "form", id: "file", layout: "stack", fields: [{ name: "fileTo", label: say(ctx, "field.fileTo"), kind: "ref", kinds: PLACES, bind: "body.fileTo" }] });
-  if (onlyKeep(info)) return { view };
+  // "Say it arrived" only while the sender asked for it and it has not been said (D593).
+  const actions = ["reply", "file", ...(info.receipt && !body.receiptAt ? ["receipt"] : []), "save"];
+  if (onlyKeep(info)) return { view, actions };
   view.push({
     type: "form",
     id: "response",
@@ -75,7 +77,7 @@ export async function renderLetter(ctx) {
   });
   const via = viaField(ctx, await mailboxesOf(ctx), "body.via");
   if (via) view[view.length - 1].fields.push(via);
-  return { view };
+  return { view, actions };
 }
 
 /** "Reply…": what each page's role gives back, and the response, signed and written where the user granted. */
@@ -111,7 +113,7 @@ export async function replyAction(ctx) {
   }
   await ctx.host.resources.update(res.id, { "body.repliedAt": Date.now() });
   const lines = [box ? say(ctx, "letter.posted", { name: str(box.name) }) : say(ctx, "letter.wrote", { path: w.path })];
-  if (missing.length) lines.push(say(ctx, "letter.notDone", { what: missing.join("、") }));
+  if (missing.length) lines.push(say(ctx, "letter.notDone", { what: missing.join(say(ctx, "list.sep")) }));
   return { output: { type: "text", text: lines.join("\n") }, summary: { message: say(ctx, "letter.replied") } };
 }
 

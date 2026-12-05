@@ -180,5 +180,6 @@
   "letter.task.answer": "Answer",
   "letter.score": "Handed in, {score}/{total}",
   "letter.folder": "Answers by letter",
-  "letter.attemptName": "{who} · {name}"
+  "letter.attemptName": "{who} · {name}",
+  "list.sep": ", "
 }

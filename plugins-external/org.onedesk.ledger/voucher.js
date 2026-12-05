@@ -210,7 +210,7 @@ async function audit(ctx) {
     const need = new Map();
     for (const l of lines) need.set(l.item, (need.get(l.item) || 0) + num(l.qty));
     const short = [...need].filter(([id, q]) => q > items.get(id).bal.qty).map(([id, q]) => say(ctx, "audit.shortItem", { name: items.get(id).res.name, qty: q, bal: items.get(id).bal.qty }));
-    if (short.length) return { params: { "view.force": "1" }, message: say(ctx, "audit.short", { list: short.join("、") }) };
+    if (short.length) return { params: { "view.force": "1" }, message: say(ctx, "audit.short", { list: short.join(say(ctx, "list.sep")) }) };
   }
   // A stocktake keeps the book quantity it was counted against.
   if (kind === "count" && !body.reverses) await ctx.host.resources.update(res.id, { "body.lines": lines.map((l) => ({ ...l, book: items.get(l.item).bal.qty })) });

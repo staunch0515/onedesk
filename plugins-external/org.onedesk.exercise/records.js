@@ -224,7 +224,7 @@ export async function renderMistakes(ctx) {
         type: "table",
         id: "mistakes",
         columns: ["q", "tags", "from", "times", "date"].map((k) => ({ key: k, label: say(ctx, `mistakes.col.${k}`), numeric: k === "times" })),
-        rows: list.map(([, p]) => [p.snap ? shortStem(partsOf(p.snap)) : "", ((p.snap && p.snap.tags) || []).join("、"), p.source, String(p.wrong), day(p.when)]),
+        rows: list.map(([, p]) => [p.snap ? shortStem(partsOf(p.snap)) : "", ((p.snap && p.snap.tags) || []).join(say(ctx, "list.sep")), p.source, String(p.wrong), day(p.when)]),
         rowTargets: list.map(([qid]) => `resource:${qid}`),
       },
     ],

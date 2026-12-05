@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 // @ts-ignore plain JS modules, no types
 import plugin from "./main.js";
 // @ts-ignore
-import { checkValues, itemsOf, parseItem, replaceItems, valuesOf, withValues } from "./items.js";
+import { checkValues, itemsOf, parseItem, replaceItems, shown, valuesOf, withValues } from "./items.js";
 // @ts-ignore
 import { readText, prepared, stateOf } from "./doc.js";
 // @ts-ignore
@@ -425,5 +425,14 @@ describe("kept by the other party (stage 6 §7)", () => {
     expect(manifest.uses).toEqual(["onedesk.compose/1"]);
     expect(manifest.implements["onedesk.letter/1"].actions).toEqual(["tasks", "todo", "reply", "keep"]);
     expect(manifest.contributes.actions.find((a: any) => a.id === "send")).toMatchObject({ kinds: ["document"], output: "link" });
+  });
+});
+
+describe("lists in the reader's language (D593)", () => {
+  it("several choices are joined with the language's separator", () => {
+    const item = { type: "multi" };
+    const ctx = (l: string) => ({ locale: l, t });
+    expect(shown(ctx("en-US"), item, "a, b,c")).toBe("a, b, c");
+    expect(shown(ctx("zh-CN"), item, "a, b,c")).toBe("a、b、c");
   });
 });

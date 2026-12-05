@@ -214,5 +214,6 @@
   "action.outline": "アウトライン",
   "state.deleted": "削除済み",
   "state.purged": "完全に削除済み",
-  "state.moved": "別の場所へ移動"
+  "state.moved": "別の場所へ移動",
+  "list.sep": "、"
 }

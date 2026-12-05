@@ -40,7 +40,7 @@ export async function renderSetup(ctx) {
     },
   ];
   const closed = Array.isArray(b.closed) ? b.closed : [];
-  view.push({ type: "text", id: "closed", text: closed.length ? say(ctx, "setup.closed", { months: closed.join("、") }) : say(ctx, "setup.noneClosed"), tone: "muted" });
+  view.push({ type: "text", id: "closed", text: closed.length ? say(ctx, "setup.closed", { months: closed.join(say(ctx, "list.sep")) }) : say(ctx, "setup.noneClosed"), tone: "muted" });
   return { view };
 }
 
