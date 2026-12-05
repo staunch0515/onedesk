@@ -194,6 +194,61 @@ describe("a letter to send", () => {
   });
 });
 
+describe("a letter for people without OneDesk (D598)", () => {
+  it("is signed as a readable letter to anyone, each page to keep with what it is; then fixed with when and its check number", async () => {
+    const { pages, actions } = registry(plugin);
+    const w = world([["s", k("sent"), "出库单", null, { subject: "出库单 CK-003", pages: [{ page: "k1" }, { page: "p1" }] }]], {}, roles);
+    w.ctx("s").host.letters.write = async (root: string, o: any) => {
+      w.written.push({ root, ...o });
+      return { path: o.route.file, letter: "L1", code: "KST7-72Z6-2Y9D" };
+    };
+    const v = await pages.sent.render(w.ctx("s"));
+    expect(v.actions).toEqual(["send", "readable", "save"]);
+    const r = await actions.readable(w.ctx("s"), {});
+    expect(w.written[0]).toMatchObject({ root: "s", pages: ["k1", "p1"], to: [], receipt: false, route: { readable: true, file: "/out/出库单 CK-003.pdf" } });
+    expect(w.written[0].tasks).toEqual([{ page: "k1", task: "keep", label: ZH["readable.keep"] }]);
+    expect(w.written[0].kept).toEqual([{ page: "k1", facts: SLIP.facts, text: SLIP.text }]);
+    expect(r.output.text).toContain("KST7-72Z6-2Y9D");
+    // The page with no readable form is named in the result.
+    expect(r.output.text).toContain(ZH["readable.bare"].split("{n}").join("1"));
+    const b = w.res.get("s")!.body;
+    expect(b.readableCode).toBe("KST7-72Z6-2Y9D");
+    expect(b.readableAt).toBeGreaterThan(0);
+    expect(b.sentAt).toBe(b.readableAt);
+    expect(w.stamps).toEqual([{ id: "s", label: ZH["stamp.sent"], signer: "" }]);
+    const after = await pages.sent.render(w.ctx("s"));
+    checkView(after.view);
+    expect(after.view[0].text).toContain("KST7-72Z6-2Y9D");
+    expect((await actions.readable(w.ctx("s"), {})).failed.message).toBe(ZH["sent.already"]);
+  });
+
+  it("not for a letter to chosen people; the web version and a run without a window say why", async () => {
+    const { pages, actions } = registry(plugin);
+    const to = world([["s", k("sent"), "x", null, { subject: "a", to: [{ who: "c1" }], pages: [{ page: "k1" }] }]], {}, roles);
+    expect((await pages.sent.render(to.ctx("s"))).actions).toEqual(["send", "save"]);
+    expect((await actions.readable(to.ctx("s"), {})).failed.message).toBe(ZH["readable.hasTo"]);
+    for (const [reason, key] of [["notHere", "readable.notHere"], ["noWindow", "readable.noWindow"]]) {
+      const w = world([["s", k("sent"), "x", null, { subject: "a", pages: [{ page: "k1" }] }]], {}, roles);
+      w.ctx("s").host.letters.write = async () => {
+        throw Object.assign(new Error("denied"), { code: "denied", params: { reason } });
+      };
+      expect((await actions.readable(w.ctx("s"), {})).failed.message).toBe(ZH[key]);
+      expect(w.res.get("s")!.body.sentAt).toBeUndefined();
+    }
+    // An older OneDesk gives no check number: not taken as made.
+    const old = world([["s", k("sent"), "x", null, { subject: "a", pages: [{ page: "k1" }] }]], {}, roles);
+    expect((await actions.readable(old.ctx("s"), {})).failed.message).toBe(ZH["readable.update"]);
+    expect(old.res.get("s")!.body.sentAt).toBeUndefined();
+  });
+
+  it("asks before it runs, and the setting says how it goes", () => {
+    const a = manifest.contributes.actions.find((x: any) => x.id === "readable");
+    expect(a.confirm).toBe("readable.confirm");
+    expect(manifest.contributes.settings[0]).toMatchObject({ name: "outsiders", default: "pdf" });
+    for (const key of ["action.readable", "readable.confirm", "setting.outsiders", "setting.outsiders.pdf"]) expect([EN[key], ZH[key]].every(Boolean)).toBe(true);
+  });
+});
+
 describe("a letter received", () => {
   const info = {
     l: { dir: "in", subject: "第一次作业", comment: "周五前", due: "2000-01-01", at: NOW, from: { name: "张老师", fingerprint: "F", known: "checked" }, tasks: [{ page: "p1", task: "answer", label: "作答" }, { page: "p2", task: "sign", label: "审签" }] },
