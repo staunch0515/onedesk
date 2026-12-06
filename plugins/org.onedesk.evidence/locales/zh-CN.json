@@ -149,5 +149,10 @@
   "witness.revokedLater": "；签名的设备后来作废了",
   "field.renewDays": "锁退役前几天续",
   "field.renewDays.hint": "卷所靠的签名锁或摘要在这么多天以内要退役时，存证簿用还在用的锁把所有卷续一次。至少 90 天。",
-  "volume.renewName": "{day} 续（{count} 件）"
+  "volume.renewName": "{day} 续（{count} 件）",
+  "trust.cannot": "{name} 核对不过，不能认。",
+  "trust.checkFirst": "{name} 不是你核对过的联系人。先在联系人里核对对方的身份卡，核对过就认了。",
+  "trust.added": "现在认 {name} 为证明人了。",
+  "register.logBadHead": "登记处的日志头不是登记处的钥匙签的，没有记下。可能是这台电脑和登记处之间有人改过；下一卷时再对照。",
+  "register.logRetiredHead": "登记处签日志头用的签名方式在这台电脑上已经退役，这个头证明不了什么，没有记下。要等登记处换成还在用的签名方式；在那以前，它的邮戳没法和它的记录对照。"
 }
