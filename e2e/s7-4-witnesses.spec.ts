@@ -11,6 +11,7 @@
  *    without openssl).
  * 3. The registry back-dates a slip in its log: at the next check the register finds its log no longer matches and
  *    says so.
+ *    The registry's postmark is no longer counted, then counted again, right from the volume's page (D772).
  * 4. The time-stamp service and the registry off the list, a colleague on it: the next volume is asked of the colleague
  *    by letter; their register (witnessing for others switched on by hand) signs it back by itself; the volume is done.
  * Screenshots (not checked in): test-results/screenshots/s7-4-*.png.
@@ -117,20 +118,24 @@ async function newestVolume(page: Page, h: Host, register: string): Promise<stri
   const v = await resolve(page, h, `resource:${await idOf(page, h, register)}`);
   return v.view.find((n) => n.id === "volumes")!.rowTargets![0]!;
 }
-/** The newest volume of the open register `register`, opened (once its table shows every volume there is). */
-async function openNewestVolume(page: Page, h: Host = a, register = "Evidence") {
+/** A volume of the open register `register` (the newest when not said), opened (once its table shows every volume
+ * there is). */
+async function openNewestVolume(page: Page, h: Host = a, register = "Evidence", vol?: string) {
   const v = await resolve(page, h, `resource:${await idOf(page, h, register)}`);
-  const n = v.view.find((x) => x.id === "volumes")!.rowTargets!.length;
+  const targets = v.view.find((x) => x.id === "volumes")!.rowTargets!;
   // Newest first; row 0 is the header.
   const rows = page.getByRole("table", { name: "volumes" }).getByRole("row");
-  await expect(rows).toHaveCount(n + 1, { timeout: 15_000 });
-  await rows.nth(1).dblclick();
+  await expect(rows).toHaveCount(targets.length + 1, { timeout: 15_000 });
+  await rows.nth(1 + Math.max(0, vol ? targets.indexOf(vol) : 0)).dblclick();
   await expect(page.getByText(/Fingerprint of the volume:/)).toBeVisible({ timeout: 15_000 });
 }
-/** Until the newest volume of `register` says `text` (what an alarm does is not pushed to an open volume page). */
-async function until(page: Page, h: Host, register: string, text: RegExp, timeout = 60_000) {
-  await expect.poll(async () => JSON.stringify((await resolve(page, h, await newestVolume(page, h, register))).view), { timeout, intervals: [2_000] }).toMatch(text);
+/** Until volume `vol` says `text` (what an alarm does is not pushed to an open volume page). A volume, not “the
+ * newest”: a moved clock that passes midnight makes the next day's volume at that wake (the rule is “every day”). */
+async function until(page: Page, h: Host, vol: string, text: RegExp, timeout = 60_000) {
+  await expect.poll(async () => JSON.stringify((await resolve(page, h, vol)).view), { timeout, intervals: [2_000] }).toMatch(text);
   await page.reload();
+  await open(page, "Evidence");
+  await openNewestVolume(page, h, "Evidence", vol);
   await expect(page.getByText(text).first()).toBeVisible({ timeout: 15_000 });
 }
 /** A register (its witnesses set: the defaults are the real public services), then an environment chosen in its page and
@@ -199,14 +204,32 @@ test("back online: a quarter of an hour later the register asks again by itself;
   tsa = await serve(FAKE_TSA, ["--listen", `127.0.0.1:${tsaPort}`, "--key", path.join(TSA_DATA, "tsa.key.hex"), "--cert", path.join(TSA_DATA, "tsa.der")]);
   await openKernel(page, a);
   await open(page, "Evidence");
+  const vol = await newestVolume(page, a, "Evidence");
   // Sixteen minutes later: the alarm set for the retry rings.
   writeFileSync(clockA, String(16 * MIN));
   await openNewestVolume(page);
-  await until(page, a, "Evidence", /Done \(2 besides you\)\./);
+  await until(page, a, vol, /Done \(2 besides you\)\./);
   await expect(page.getByText(/items?, each proven to exist no later than \d{4}-\d\d-\d\d \d\d:\d\d\./)).toBeVisible();
   await expect(page.getByRole("row", { name: /Local time-stamp service/ })).toBeVisible();
   await expect(page.getByRole("row", { name: /Registry postmark/ })).toBeVisible();
   await shot(page, "3-done");
+  // D772: a witness taken off and put back right from the volume's page (the same list as the register's).
+  // (A row button does not redraw the page: it is opened again to see the row's new state.)
+  const row = () => page.getByRole("row", { name: /Registry postmark/ });
+  const again = async () => {
+    await page.reload();
+    await open(page, "Evidence");
+    await openNewestVolume(page, a, "Evidence", vol);
+  };
+  await row().getByRole("button", { name: "Count / don't count" }).click();
+  await expect(page.getByText(/no longer counts as a witness\./).first()).toBeVisible({ timeout: 15_000 });
+  await again();
+  await expect(row()).toContainText("Valid, not from someone known", { timeout: 15_000 });
+  await shot(page, "3b-not-counted");
+  await row().getByRole("button", { name: "Count / don't count" }).click();
+  await expect(page.getByText(/counts as a witness again\./).first()).toBeVisible({ timeout: 15_000 });
+  await again();
+  await expect(row()).toContainText("Valid, counted", { timeout: 15_000 });
 });
 
 test("the token, exported with the statement it covers, passes openssl ts -verify", async ({ page }) => {
@@ -251,6 +274,7 @@ test("a colleague instead: the next volume is asked by letter; their register si
   await bar(page).getByRole("button", { name: "Make a volume now", exact: true }).click();
   await expect(page.getByText(/Made 1 volume of \d+ items?\./).first()).toBeVisible({ timeout: 15_000 });
   await openNewestVolume(page);
+  const asked = await newestVolume(page, a, "Evidence");
   await expect(page.getByText(/Li Ming: asked by letter, no answer yet/)).toBeVisible({ timeout: 15_000 });
   await shot(page, "5-asked");
   await look(page, a);
@@ -272,10 +296,14 @@ test("a colleague instead: the next volume is asked by letter; their register si
   // Back on the teacher's computer: the answer comes; at the next check the volume is done.
   await openKernel(page, a);
   await look(page, a);
-  writeFileSync(clockA, String(40 * MIN));
+  // On purpose past the next midnight (at least 40 minutes on): that wake also makes the next day's volume, which must
+  // not hide the one asked (it failed after 23:20 when this looked at the newest volume).
+  const midnight = new Date(Date.now() + 16 * MIN);
+  midnight.setHours(24, 0, 0, 0);
+  writeFileSync(clockA, String(Math.max(40 * MIN, midnight.getTime() - Date.now() + 2 * MIN)));
   await open(page, "Evidence");
   await openNewestVolume(page);
-  await until(page, a, "Evidence", /Done \(1 besides you\)\./, 90_000);
+  await until(page, a, asked, /Done \(1 besides you\)\./, 90_000);
   await expect(page.getByRole("row", { name: /Li Ming/ }).first()).toBeVisible();
   await shot(page, "7-colleague-done");
 });

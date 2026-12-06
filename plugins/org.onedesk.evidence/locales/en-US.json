@@ -149,5 +149,10 @@
   "witness.revokedLater": "; their device was revoked later",
   "field.renewDays": "Renew before a lock retires (days)",
   "field.renewDays.hint": "When a signature lock or digest the volumes rely on retires within this many days, the register renews every volume once, with the locks still in use. At least 90.",
-  "volume.renewName": "{day} renewal ({count})"
+  "volume.renewName": "{day} renewal ({count})",
+  "trust.cannot": "{name} does not check out, so it cannot be counted.",
+  "trust.checkFirst": "{name} is not a contact you checked. Check their card in your contacts first; then they count.",
+  "trust.added": "{name} now counts as a witness.",
+  "register.logBadHead": "The registry's log head is not signed by the registry's key, so it was not kept. Someone between this computer and the registry may have changed it; the check is tried again at the next volume.",
+  "register.logRetiredHead": "The registry signed its log head with a signature method retired on this computer, so the head proves nothing and was not kept. The registry has to change to a method still in use; until then its postmarks cannot be checked against its log."
 }

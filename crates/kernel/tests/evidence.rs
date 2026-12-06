@@ -98,6 +98,16 @@ async fn know(a: &W, b: &W) -> String {
     a.c.ok("contact.importCard", json!({ "path": card.display().to_string() })).await["id"].as_str().unwrap().to_string()
 }
 
+/// A checked colleague signs volume `id`'s root and `a` adds the signature: a witness besides `a` themself, whose time
+/// counts (7-0 §8.3, D771: `a`'s own devices prove no time to anyone else).
+async fn colleague_signs(a: &W, colleague: &W, id: &Value) {
+    let contact = know(a, colleague).await;
+    a.c.ok("contact.setChecked", json!({ "id": contact, "checked": true })).await;
+    let info = ok(a.c.probe("test.mail", "evidence.status", json!([{ "volume": id }])).await);
+    let w = ok(colleague.c.probe("test.mail", "evidence.attestFor", json!([{ "hash": info["hash"], "root": info["root"] }])).await);
+    ok(a.c.probe("test.mail", "evidence.witness", json!([id, w])).await);
+}
+
 fn ok(v: Value) -> Value {
     assert!(v.get("error").is_none(), "{v}");
     v["ok"].clone()
@@ -154,11 +164,17 @@ async fn a_volume_over_letters_stamps_and_a_printing_is_witnessed_and_one_item_c
     assert_eq!(whats(&v1["leaves"]).iter().filter(|w| *w == "journal").count() as u64, vol["count"].as_u64().unwrap() - 6);
     // Nothing is left to prove; the originals say they are in a volume.
     assert_eq!(ok(a.c.probe("test.mail", "evidence.originals", json!([{ "unproven": true }])).await), json!([]));
-    // The status of one original: its proof, by this device.
+    // The status of one original: in a volume, but this device's signature proves no time to anyone else (D771).
     let one = digests[0].as_str().unwrap();
     let st = ok(a.c.probe("test.mail", "evidence.status", json!([one])).await);
     assert_eq!(st["volumes"].as_array().unwrap().len(), 1);
+    assert!(st["proof"].is_null(), "{st}");
+    assert!(a.c.ok("original.check", json!({ "digest": one })).await["signing"]["proof"].is_null());
+    // A colleague's signature does: its time is the proof's.
+    colleague_signs(&a, &b, &json!(id)).await;
+    let st = ok(a.c.probe("test.mail", "evidence.status", json!([one])).await);
     assert!(st["proof"]["notAfter"].as_i64().unwrap() > 0, "{st}");
+    assert_eq!(st["proof"]["by"], json!(["Supplier"]), "{st}");
     // Shown with the signature: “there no later than …”.
     let check = a.c.ok("original.check", json!({ "digest": one })).await;
     assert_eq!(check["signing"]["status"], "valid");
@@ -304,6 +320,7 @@ async fn a_device_revoked_after_the_proof_leaves_no_doubt_and_one_revoked_before
     let ptmp = tempfile::tempdir().unwrap();
     let root = plugins(ptmp.path(), true);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let colleague = side(&root, "Colleague").await;
     for (case, revoked_at, proven, mark) in [("before", now + 86_400_000, true, None), ("after", now - 3_600_000, true, Some("revokedLater")), ("none", now + 86_400_000, false, Some("revokedLater"))] {
         let a = side(&root, "Clerk").await;
         make(&a.c, "box", None, "Inbox", json!({})).await;
@@ -318,6 +335,7 @@ async fn a_device_revoked_after_the_proof_leaves_no_doubt_and_one_revoked_before
         if proven && case == "before" {
             let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [digest] }])).await);
             ok(a.c.probe("test.mail", "evidence.attest", json!([v["id"]])).await);
+            colleague_signs(&a, &colleague, &v["id"]).await;
         }
         // The owner revokes the device (its card with the revocation reaches the clerk).
         let rev = Doc::make(&Revocation { root: r.fp(), root_key: r.public_key(), target: "device".into(), id: d.fp(), at: revoked_at, reason: "lost".into(), issued: now }, notes::REVOKE, &r).unwrap();
@@ -328,6 +346,7 @@ async fn a_device_revoked_after_the_proof_leaves_no_doubt_and_one_revoked_before
         if proven && case == "after" {
             let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [digest] }])).await);
             ok(a.c.probe("test.mail", "evidence.attest", json!([v["id"]])).await);
+            colleague_signs(&a, &colleague, &v["id"]).await;
         }
         let s = a.c.ok("original.check", json!({ "digest": digest })).await["signing"].clone();
         assert_eq!(s["status"], "valid", "{case}: {s}");
@@ -342,6 +361,7 @@ async fn a_device_revoked_after_the_proof_leaves_no_doubt_and_one_revoked_before
 async fn after_its_lock_is_retired_a_signature_counts_only_with_an_earlier_proof() {
     let ptmp = tempfile::tempdir().unwrap();
     let root = plugins(ptmp.path(), true);
+    let colleague = side(&root, "Colleague").await;
     for proven in [true, false] {
         let a = side(&root, "Clerk").await;
         make(&a.c, "box", None, "Inbox", json!({})).await;
@@ -353,9 +373,11 @@ async fn after_its_lock_is_retired_a_signature_counts_only_with_an_earlier_proof
         std::fs::write(&path, &bytes).unwrap();
         a.c.ok("letter.receive", json!({ "path": path.display().to_string() })).await;
         let digest = onedesk_formats::keys::sha256_hex(&bytes);
+        // Only this computer's own signature proves nothing here (D771): it would be `unproven` too.
+        let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [digest] }])).await);
+        ok(a.c.probe("test.mail", "evidence.attest", json!([v["id"]])).await);
         if proven {
-            let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [digest] }])).await);
-            ok(a.c.probe("test.mail", "evidence.attest", json!([v["id"]])).await);
+            colleague_signs(&a, &colleague, &v["id"]).await;
         }
         assert_eq!(a.c.ok("original.check", json!({ "digest": digest })).await["signing"]["status"], "valid");
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;

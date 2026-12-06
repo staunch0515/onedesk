@@ -87,7 +87,13 @@ function world(body: Record<string, any> = {}, opts: Opts = {}) {
         return v && { ...structuredClone(v), statementSha256: "0f".repeat(32) };
       },
       async trusted() { return structuredClone(people); },
-      async trust(o: any) { calls.push(["trust", o.key]); people.find((p) => p.key === o.key)!.trusted = true; return people; },
+      async trust(o: any) {
+        calls.push(["trust", o.key]);
+        const p = people.find((x) => x.key === o.key);
+        if (p) p.trusted = true;
+        else people.push({ key: o.key, kind: o.kind, name: o.name, source: "added", trusted: true });
+        return people;
+      },
       async distrust(o: any) { calls.push(["distrust", o.key]); people.find((p) => p.key === o.key)!.trusted = false; return people; },
       async witness(id: string, w: any) {
         calls.push(["witness", id, w.kind]);
@@ -116,7 +122,7 @@ function world(body: Record<string, any> = {}, opts: Opts = {}) {
       async list() { return sides.registry === "none" ? [] : [{ plugin: "org.onedesk.postmark" }]; },
       async call(_i: string, action: string, input: any) {
         calls.push(["registry", action]);
-        if (action === "check") return { data: sides.log === "ok" ? { state: "ok", size: 3 } : { state: "changed", since: at(2026, 12, 4, 9) } };
+        if (action === "check") return { data: sides.log === "ok" ? { state: "ok", size: 3 } : sides.log === "badHead" || sides.log === "retired" ? { state: "badHead", why: sides.log === "retired" ? "retired" : "bad", size: 3 } : { state: "changed", since: at(2026, 12, 4, 9) } };
         if (sides.registry === "offline") return { data: { error: { code: "offline" } } };
         return { data: { witness: { kind: "postmark", slip: { root: input.root }, name: "Registry postmark (127.0.0.1)" } } };
       },
@@ -481,6 +487,34 @@ describe("the witnesses (7-0 §8)", () => {
     }
   });
 
+  it("a witness not known here is counted, or no longer, right from the volume's page (D772)", async () => {
+    const w = world();
+    await pages.register.onEvent(w.ctx("rg"), "now");
+    const vol = [...w.res.values()].find((r) => r.kind === k("volume"));
+    const ws = w.volumes.get("v1").witnesses;
+    ws.push({ kind: "postmark", key: "rk-x", name: "Other registry", at: at(2026, 12, 5, 9, 3), valid: true, taken: false, self: false });
+    ws.push({ kind: "sig", key: "fp-cy", name: "Cy", at: at(2026, 12, 5, 9, 4), valid: true, taken: false, self: false });
+    ws.push({ kind: "rfc3161", key: "bad", name: "", at: null, valid: false, taken: false, self: false });
+    const page = await pages.volume.render(w.ctx(vol.id));
+    expect(checkView(page.view)).toEqual([]);
+    const tbl = page.view.find((n: any) => n.id === "witnesses");
+    expect(tbl.rowKeys).toEqual(["0:", "1:rk-x", "2:fp-cy", "3:bad"]);
+    expect(tbl.rowActions.map((a: any) => a.id)).toEqual(["toggle"]);
+    const toggle = (row: string) => pages.volume.onEvent(w.ctx(vol.id, { row }), "toggle").then((o: any) => o.message);
+    expect(await toggle("0:")).toBe("Your own computers always count.");
+    // A registry that checks out joins the register's list; clicked again, it no longer counts.
+    expect(await toggle("1:rk-x")).toBe("Other registry now counts as a witness.");
+    expect(w.calls.filter((c) => c[0] === "trust")).toEqual([["trust", "rk-x"]]);
+    expect((await pages.register.render(w.ctx("rg"))).view.find((n: any) => n.id === "trusted").rowKeys).toContain("rk-x");
+    expect(await toggle("1:rk-x")).toBe("Other registry no longer counts as a witness.");
+    // A person not checked: their card first. One that does not check out: never.
+    expect(await toggle("2:fp-cy")).toBe("Cy is not a contact you checked. Check their card in your contacts first; then they count.");
+    expect(await toggle("3:bad")).toBe("Time-stamp service does not check out, so it cannot be counted.");
+    // A row that no longer matches the volume does nothing.
+    expect(await toggle("1:other")).toBe("This volume is not on this computer.");
+    expect(w.calls.filter((c) => c[0] === "trust" || c[0] === "distrust").length).toBe(2);
+  });
+
   it("whom the person takes as a witness: listed; a contact taken off and put back; their own computers always count", async () => {
     const w = world();
     const page = await pages.register.render(w.ctx("rg"));
@@ -508,5 +542,33 @@ describe("the witnesses (7-0 §8)", () => {
     expect(w.notes.filter((n) => n.tone === "danger").length).toBe(1);
     const page = await pages.register.render(w.ctx("rg"));
     expect(page.view.find((n: any) => n.id === "logChanged")).toMatchObject({ tone: "danger" });
+    // A head not signed by the registry afterwards does not hide that the log changed.
+    w.sides.log = "badHead";
+    await actions.wake(w.ctx("rg"), { at: nine, now: nine + 120_000, missed: false });
+    expect((await pages.register.render(w.ctx("rg"))).view.find((n: any) => n.id === "logChanged")).toBeTruthy();
+  });
+
+  it("a registry log head not signed by the registry's key is said, once notified; a signed one later clears it (D770)", async () => {
+    const w = world({ witnesses: [REG] });
+    w.sides.log = "badHead";
+    const nine = at(2026, 12, 5, 9);
+    await actions.wake(w.ctx("rg"), { at: nine, now: nine, missed: false });
+    await actions.wake(w.ctx("rg"), { at: nine, now: nine + 60_000, missed: false });
+    expect(w.notes.filter((n) => n.tone === "danger").map((n) => n.m)).toEqual([
+      "The registry's log head is not signed by the registry's key, so it was not kept. Someone between this computer and the registry may have changed it; the check is tried again at the next volume.",
+    ]);
+    let page = await pages.register.render(w.ctx("rg"));
+    expect(page.view.find((n: any) => n.id === "logBadHead")).toMatchObject({ tone: "danger" });
+    expect(page.view.find((n: any) => n.id === "logChanged")).toBeUndefined();
+    // Signed with a lock retired here: said apart, and notified again.
+    w.sides.log = "retired";
+    await actions.wake(w.ctx("rg"), { at: nine, now: nine + 90_000, missed: false });
+    expect(w.notes.filter((n) => n.tone === "danger").length).toBe(2);
+    page = await pages.register.render(w.ctx("rg"));
+    expect(page.view.find((n: any) => n.id === "logBadHead").text).toMatch(/^The registry signed its log head with a signature method retired on this computer/);
+    w.sides.log = "ok";
+    await actions.wake(w.ctx("rg"), { at: nine, now: nine + 120_000, missed: false });
+    page = await pages.register.render(w.ctx("rg"));
+    expect(page.view.find((n: any) => n.id === "logBadHead")).toBeUndefined();
   });
 });

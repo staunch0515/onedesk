@@ -256,6 +256,7 @@ export async function renderRegister(ctx) {
     view.push({ type: "text", id: "next", ...head });
     const log = await ctx.host.storage.get("registryLog");
     if (log && log.state === "changed") view.push({ type: "text", id: "logChanged", text: say(ctx, "register.logChanged", { since: log.since ? whenOf(log.since) : "—" }), tone: "danger" });
+    if (log && log.state === "badHead") view.push({ type: "text", id: "logBadHead", text: say(ctx, log.why === "retired" ? "register.logRetiredHead" : "register.logBadHead"), tone: "danger" });
   }
   const contacts = people.filter((p) => p.source === "contact");
   view.push({
@@ -381,10 +382,15 @@ async function checkRegistry(ctx, reg, now) {
   }
   if (!d || d.error) return null;
   const before = await ctx.host.storage.get("registryLog");
-  const log = { state: d.state, at: now, since: d.since || null, size: d.size };
+  // D770: a head the registry's key did not sign says nothing about its log; a log found changed stays so.
+  if (d.state === "badHead" && before && before.state === "changed") return before;
+  const log = { state: d.state, at: now, since: d.since || null, size: d.size, ...(d.state === "badHead" ? { why: d.why === "retired" ? "retired" : "bad" } : {}) };
   await ctx.host.storage.set("registryLog", log);
   if (d.state === "changed" && !(before && before.state === "changed")) {
     await ctx.host.ui.notify(say(ctx, "register.logChanged", { since: d.since ? whenOf(d.since) : "—" }), "danger", { system: true, target: `resource:${reg.id}` }).catch(() => {});
+  }
+  if (d.state === "badHead" && !(before && before.state === "badHead" && before.why === log.why)) {
+    await ctx.host.ui.notify(say(ctx, log.why === "retired" ? "register.logRetiredHead" : "register.logBadHead"), "danger", { system: true, target: `resource:${reg.id}` }).catch(() => {});
   }
   return log;
 }
@@ -525,6 +531,10 @@ export async function renderVolume(ctx) {
         typeof w.at === "number" ? whenOf(w.at) : "—",
         say(ctx, w.taken ? "witness.taken" : w.valid ? "witness.notTaken" : w.kind === "sig" || w.kind === "rfc3161" || w.kind === "postmark" ? "witness.bad" : "witness.unknown") + (w.valid && w.revokedLater ? say(ctx, "witness.revokedLater") : ""),
       ]),
+      // D772: count a witness not known here (or stop counting one) right from the volume, as on the register's list.
+      // The row's key is its place and its key: witnesses are only ever added to a volume, so the place stays.
+      rowKeys: info.witnesses.map((w, i) => `${i}:${w.key || ""}`),
+      rowActions: [{ id: "toggle", label: ctx.t("action.toggle"), icon: "check-check" }],
     });
   view.push({ type: "text", id: "leavesTitle", text: `**${say(ctx, "volume.leaves")}**`, format: "markdown" });
   const leaves = (info.leaves || []).slice(0, MAX_ROWS);
@@ -550,6 +560,25 @@ export async function renderVolume(ctx) {
 
 const BAD_NAME = /[\\/:*?"<>|\n]/g;
 
+/** D772: “Count / don't count” on a volume's witness. Only where the user clicked (the kernel refuses it from an alarm,
+ * an event or an AI). A registry or a time-stamp service that checks out joins the register's list; a person counts
+ * only once their card is checked in the contacts (7-0 §8.4: whom you checked, not whom you clicked). */
+async function toggleWitness(ctx, id) {
+  const row = str(ctx.row);
+  const cut = row.indexOf(":");
+  const info = await ctx.host.evidence.status({ volume: id });
+  const w = (info.witnesses || [])[Number(row.slice(0, cut))];
+  if (!w || cut < 0 || (w.key || "") !== row.slice(cut + 1)) return { message: say(ctx, "volume.gone") };
+  if (w.self) return { message: say(ctx, "trust.selfAlways") };
+  const name = w.name || say(ctx, w.kind === "rfc3161" ? "wkind.tsa" : w.kind === "postmark" ? "wkind.registry" : "wkind.sig");
+  if (!w.valid || !w.key) return { message: say(ctx, "trust.cannot", { name }) };
+  const p = (await ctx.host.evidence.trusted()).find((x) => x.key === w.key);
+  if (w.kind === "sig" && !p) return { message: say(ctx, "trust.checkFirst", { name }) };
+  const on = p ? p.trusted : w.taken;
+  await ctx.host.evidence[on ? "distrust" : "trust"]({ key: w.key, kind: w.kind, name: (p && p.name) || w.name || "" });
+  return { message: say(ctx, on ? "trust.nowNot" : p ? "trust.now" : "trust.added", { name: (p && p.name) || name }) };
+}
+
 /** A volume's page: “Sign” (this computer, when it has not yet), “Ask the witnesses now”, “Export” one original with
  * its proof. */
 export async function volumeEvent(ctx, event) {
@@ -571,6 +600,7 @@ export async function volumeEvent(ctx, event) {
     }
     return { message: say(ctx, "ask.result", { done: a.done, asked: a.asked }) };
   }
+  if (event === "toggle") return toggleWitness(ctx, id);
   if (event !== "export") throw new Error(`unknown event ${event}`);
   const digest = str(ctx.row);
   const roots = await ctx.host.files.roots();

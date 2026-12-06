@@ -708,7 +708,7 @@ const BOOTSTRAP: &str = r#"
         readFrom: c("storage.readFrom"),
       }),
       settings: Object.freeze({ get: c("settings.get") }),
-      util: Object.freeze({ sleep: c("util.sleep"), collate: c("util.collate") }),
+      util: Object.freeze({ sleep: c("util.sleep"), collate: c("util.collate"), verify: c("util.verify") }),
       packages: Object.freeze({ publish: c("packages.publish"), reprint: c("packages.reprint"),
         requestImport: c("packages.requestImport"), changes: c("packages.changes") }),
       listing: Object.freeze({ write: c("listing.write"), read: c("listing.read"), official: c("listing.official"), identities: c("listing.identities") }),
