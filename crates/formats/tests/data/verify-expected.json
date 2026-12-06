@@ -7,8 +7,8 @@
     "envelopes": "spec §12.11: the envelope is not signed; without a receiving key only its outside is checked. `.odenv` is only the samples' extension (D642)",
     "proof-*": "spec §26 (D643): the tree of §26.2 from the leaves (or the leaf and `path`) must give `root`; each layer of `earlier` must be its leaf's digest; the `sig` witness (§26.4) is checked as a format 2 signature block over `onedesk-proof/1\\nroot sha256 <root>` for `attest`; `notAfter` is the earliest witness of the innermost layer (§26.5). `given` is what the reader brings: the originals (each must be a leaf of the innermost layer), proofs, cards it keeps (§12.7 V6). The values agree with proof-expected.json",
     "proof-witness": "D643 ⑥⑦⑧ / D644: proof-bad-witness adds two witnesses that do not check (an earlier `at` written into a valid seal; a version-1 string seal): each is dropped alone and the record stays valid; proof-revoked-later/-before were signed by a witness whose device proof-witness-revoked.odid revokes between them: with that card given, the earlier one counts (noted revoked later), the later one gives no time. The values agree with proof-witness-expected.json",
-    "rot-*": "spec §28 (D657): a person with a second root key of the drill algorithm test-dup. Read as a reader that knows only the first generation: the card and the first step's letters are valid (rootKeys, signKeys and `also` are keys it does not know, R3), the second step's letter (signed only by the new key) says tooNew (what: alg). The stripped letter is valid to such a reader on purpose (it cannot see what it does not know); rot-expected.json gives the drill reading too",
-    "algorithms/": "spec §28.4 (D660, D662): rot-algorithms.json, an algorithm status table signed by a sample publisher, is kept in this folder because tools/odcheck does not read status tables yet (folders, like readable/ and tsa/, hold samples with answers of their own). Today's reading: the signature (purpose publish, over `onedesk-algorithms/1\\n<SHA-256 of signed>`) is valid; four items as written. Once odcheck reads §28.4 it moves to the top and gets a line here"
+    "rot-*": "spec §28 (D657): a person with a second root key of the drill algorithm test-dup. `samples` is the reading of a reader that knows only the first generation: the card and the first step's letters are valid and marked alsoUnknown (rootKeys, signKeys and `also` hold keys it does not know, §28.2), the second step's letter (signed only by the new key) says tooNew (what: alg), the stripped letter is valid to such a reader on purpose (it cannot see what it does not know). `drill.samples` is the reading with test-dup known (D790): `algs` are the locks that signed, `signature`'s first, then `also`'s (§28.2); the stripped letter fails V4a. A card's `algs` are not compared: spec §28.2 puts the first generation first, the format library lists only `also`'s (D790, odcheck README gap 33). The same as rot-expected.json",
+    "rot-algorithms.json": "spec §28.4 (D660, D790): an algorithm status table signed by a sample publisher (not an official one): the seal (format 2, purpose publish, over `onedesk-algorithms/1\\n<SHA-256 hex of signed>`) is valid; `items` as written. Whose table counts (the official release place's publisher) is the reader's to know; a checker shows who signed"
   },
   "samples": {
     "alg-card.odid": {
@@ -178,19 +178,55 @@
       "revoked": 0,
       "previous": 0
     },
+    "rot-algorithms.json": {
+      "status": "valid",
+      "signer": "9A2C B366 A572 E49A 7808 EA68 069C 61FE",
+      "issued": 1797000000000,
+      "items": [
+        {
+          "name": "ed25519",
+          "kind": "sign",
+          "status": "verifyOnly",
+          "since": 1797100000000
+        },
+        {
+          "name": "test-dup",
+          "kind": "sign",
+          "status": "inUse",
+          "since": 1797000000000
+        },
+        {
+          "name": "sha256",
+          "kind": "hash",
+          "status": "retired",
+          "since": 1800000000000
+        },
+        {
+          "name": "test-sha256",
+          "kind": "hash",
+          "status": "inUse",
+          "since": 1797000000000
+        }
+      ]
+    },
     "rot-card.odid": {
       "status": "valid",
       "format": 2,
       "signer": "ED11 E2F8 79E1 B9A7 6C8D 15D8 5B36 68FA",
       "devices": 1,
       "revoked": 0,
-      "previous": 0
+      "previous": 0,
+      "alsoUnknown": true
     },
     "rot-letter-both.odletter": {
       "status": "valid",
       "format": 2,
       "signer": "ED11 E2F8 79E1 B9A7 6C8D 15D8 5B36 68FA",
-      "variant": "letter"
+      "variant": "letter",
+      "algs": [
+        "ed25519"
+      ],
+      "alsoUnknown": true
     },
     "rot-letter-new.odletter": {
       "status": "tooNew",
@@ -201,7 +237,11 @@
       "status": "valid",
       "format": 2,
       "signer": "ED11 E2F8 79E1 B9A7 6C8D 15D8 5B36 68FA",
-      "variant": "letter"
+      "variant": "letter",
+      "algs": [
+        "ed25519"
+      ],
+      "alsoUnknown": true
     },
     "signed-plugin.odplugin": {
       "status": "valid",
@@ -331,5 +371,40 @@
       "why": "§26.6: proven only no later than 1796800100000, after the revocation"
     }
   ],
+  "drill": {
+    "note": "§28.7 (D790): the rot-* samples read by a reader that knows the drill algorithm test-dup (`test-dup:<base64url>`, Ed25519's mathematics signing `test-dup` 0x00 <message>, fingerprints as §12.2's later algorithms). Only these are read so; the other samples are read as `samples` says (the alg-* ones name test-dup with content that is no key).",
+    "samples": {
+      "rot-card.odid": {
+        "status": "valid",
+        "format": 2,
+        "signer": "ED11 E2F8 79E1 B9A7 6C8D 15D8 5B36 68FA",
+        "devices": 1,
+        "alsoUnknown": false
+      },
+      "rot-letter-both.odletter": {
+        "status": "valid",
+        "format": 2,
+        "signer": "ED11 E2F8 79E1 B9A7 6C8D 15D8 5B36 68FA",
+        "algs": [
+          "ed25519",
+          "test-dup"
+        ],
+        "alsoUnknown": false
+      },
+      "rot-letter-new.odletter": {
+        "status": "valid",
+        "format": 2,
+        "signer": "ED11 E2F8 79E1 B9A7 6C8D 15D8 5B36 68FA",
+        "algs": [
+          "test-dup"
+        ],
+        "alsoUnknown": false
+      },
+      "rot-letter-stripped.odletter": {
+        "status": "invalid",
+        "reason": "badSignature"
+      }
+    }
+  },
   "flipped": "Every sample whose bytes are signed must fail (status invalid) when one byte of a signed part is changed; see test_odcheck.py. Not flipped: the envelopes (not signed: a changed byte shows only when opened with a receiving key), the alg-* samples (tooNew comes before any check), and the unsigned packages except their blobs (§9.4)."
 }

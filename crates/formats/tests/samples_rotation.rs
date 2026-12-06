@@ -234,6 +234,12 @@ fn the_rotation_samples_check_as_the_shared_answers_say() {
     common::check_group("samples_rotation");
 }
 
+/// D790: and with the drill on, as the file's `drill` says (the independent checker reads them the same way).
+#[test]
+fn the_rotation_samples_with_the_drill_on_check_as_the_shared_answers_say() {
+    common::check_drill_group("samples_rotation");
+}
+
 #[test]
 fn the_derivation_vectors() {
     let e = expected();
@@ -256,12 +262,12 @@ fn the_earlier_samples_still_read_the_same_with_the_drill_off() {
 
 /* ------------------------------------------------------------------ spec §28.4: a table (D660) */
 
-// In a folder of its own (`algorithms/`), as `readable/` and `tsa/`: the Python checker does not read tables yet, and
-// takes every file at the top as a sample it must have an expected result for. Today's reading: valid, signed in the
-// name of a sample publisher (no official one), its items as written.
+// Written into a folder of its own (`algorithms/`) while the Python checker did not read tables; moved to the top once
+// it did (D790), where `verify-expected.json` has its line. Today's reading: valid, signed in the name of a sample
+// publisher (no official one), its items as written.
 
 #[test]
-#[ignore = "writes tests/data/algorithms/rot-algorithms.json once; never run again (rule R7)"]
+#[ignore = "wrote tests/data/rot-algorithms.json once; never run again (rule R7)"]
 fn write_algorithms_sample() {
     use onedesk_formats::algorithms::{self as alg, Entry, Kind, Status, Table};
     // Signed by a publisher of its own (a sample's; no official one signs it), at a fixed time.
@@ -284,13 +290,13 @@ fn write_algorithms_sample() {
         ],
     };
     let bytes = alg::write(&Dev { dev: &dev, dev2: &dev2, cert, card: pcard, step: 0 }, &t).unwrap();
-    std::fs::write(dir().join("algorithms/rot-algorithms.json"), bytes).unwrap();
+    std::fs::write(dir().join("rot-algorithms.json"), bytes).unwrap();
 }
 
 #[test]
 fn the_algorithms_sample() {
     use onedesk_formats::algorithms::{self as alg, Status};
-    let r = alg::read(&data("algorithms/rot-algorithms.json"), &|_| None).unwrap();
+    let r = alg::read(&data("rot-algorithms.json"), &|_| None).unwrap();
     assert!(matches!(r.signing, Signing::Valid { .. }), "{:?}", r.signing);
     assert_eq!(r.table.issued, 1_797_000_000_000);
     assert_eq!(r.table.status_at("ed25519", 1_797_100_000_000), Some(Status::VerifyOnly));

@@ -31,4 +31,4 @@
 | `rot-letter-new.odletter` | 第二步：只签新锁的来件 |
 | `rot-letter-stripped.odletter` | 第一步的来件，`also` 被撕掉 |
 | `rot-expected.json` | 每份在“只认第一代”和“认 `test-dup`”时各该是什么；§28.3 的派生向量 |
-| `algorithms/rot-algorithms.json` | 一份演习用的现状表（§28.4），样本自己的出版者签的：签名有效，四项如写 |
+| `rot-algorithms.json` | 一份演习用的现状表（§28.4），样本自己的出版者签的：签名有效，四项如写 |
