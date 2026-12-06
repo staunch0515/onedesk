@@ -3,6 +3,8 @@
 //! an organisation's name) and on a resource package, an envelope. Written once by `write_format_2_samples` (run by hand,
 //! `cargo test -p onedesk-formats --test samples_v2 -- --ignored`), then never again: they keep format 2 readable.
 
+mod common;
+
 use std::path::PathBuf;
 
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -170,6 +172,13 @@ fn every_format_2_sample_reads_and_verifies() {
     let k: [u8; 32] = keys::unhex(e["envelopeKey"].as_str().unwrap()).unwrap().try_into().unwrap();
     let text = envelope::open(&data("v2-envelope.odenv"), &Opener(e["person"]["mac"].as_str().unwrap().into(), k)).unwrap();
     assert_eq!(String::from_utf8(text).unwrap(), e["envelopeText"].as_str().unwrap());
+}
+
+/// D642: status and signer of each format 2 sample, as the shared answers say (the details below are this library's own,
+/// from `v2-expected.json`).
+#[test]
+fn the_format_2_samples_check_as_the_shared_answers_say() {
+    common::check_group("samples_v2");
 }
 
 /// R4: one byte changed anywhere in a signed sample never gives a valid signature for other content.

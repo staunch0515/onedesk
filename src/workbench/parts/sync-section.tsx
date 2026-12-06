@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge, Banner, Button, FormField, Input, Pane, Section, Text, Textarea, useToast } from "../../design";
 import { useI18n } from "../i18n";
 import type { SyncStatus } from "../protocol/generated";
@@ -36,6 +36,14 @@ export function SyncSection() {
   const [recovering, setRecovering] = useState(false);
   const [code, setCode] = useState("");
   const s = status.data;
+  // Stage 5 §25.14 item 5: a join under way goes on in the kernel by itself (after the workspace opened again the page
+  // that asked is gone); once it is done, the page is loaded again with everything that came.
+  const wasJoining = useRef(false);
+  useEffect(() => {
+    if (!s) return;
+    if (wasJoining.current && !s.joining) window.location.reload();
+    wasJoining.current = s.joining;
+  }, [s]);
   // While asking: look for the other computer's answer every few seconds, then go on joining.
   useEffect(() => {
     if (!asking || !client.sync?.pairPoll) return;
@@ -115,10 +123,15 @@ export function SyncSection() {
 
   if (s.joining) {
     const canAsk = !signedIn && !!client.sync.pairStart;
+    // Logged in already: only the folder is left to choose (§25.14 item 5).
+    const help = canAsk ? t("sync.pairHelp") : signedIn ? t("sync.joinHelpSignedIn") : t("sync.joinHelp");
+    const keyWait = waiting || s.joinWaiting === "key";
     return (
-      <Section title={t("sync.joinTitle")} description={canAsk ? t("sync.pairHelp") : t("sync.joinHelp")}>
+      <Section title={t("sync.joinTitle")} description={help}>
         <Pane gap="sm">
-          {waiting && <Banner tone="info">{t("sync.waitingForKey")}</Banner>}
+          {keyWait && <Banner tone="info">{t("sync.waitingForKey")}</Banner>}
+          {!keyWait && s.joinKind && <Banner tone="info">{t("sync.joinGoingOn")}</Banner>}
+          {s.lastOk === false && <Banner tone="warning">{t("sync.failed", { reason: s.lastError ?? "" })}</Banner>}
           {asking && <Banner tone="info">{t("sync.pairWaiting", { check: asking.check })}</Banner>}
           {s.boxKinds.length === 0 && <Text size="sm" tone="muted">{t("sync.noBoxKinds")}</Text>}
           {canAsk && !asking && (
@@ -135,7 +148,7 @@ export function SyncSection() {
             <Pane key={k.kind} direction="row" gap="sm" align="center">
               {!canAsk && (
                 <Button icon="log-in" variant="primary" disabled={busy} onClick={() => join(k.kind, k.plugin)}>
-                  {waiting ? t("sync.joinAgain") : t("sync.joinWith", { kind: tx(k.label) })}
+                  {keyWait ? t("sync.joinAgain") : t("sync.joinWith", { kind: tx(k.label) })}
                 </Button>
               )}
               {canAsk && !recovering && !asking && (

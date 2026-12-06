@@ -72,7 +72,7 @@ pub async fn run_files(files: HashMap<String, String>, entry: String, call: Stri
         Ok(c) => c,
         Err(_) => return fail("engine"),
     };
-    let drive = tokio::spawn(rt.drive());
+    let drive = tokio::spawn(crate::sandbox::drive(&rt));
     let Some(src) = files.get(&entry).cloned() else { return fail("noEntry") };
     let fs = files.clone();
     let input = input.to_string();

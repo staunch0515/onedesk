@@ -1426,3 +1426,354 @@ async fn an_original_goes_to_the_other_computer_and_checks_the_same_there() {
     assert!(!bx.bytes().iter().any(|(_, b)| b.windows(16).any(|w| w == &bytes[30..46])), "not in the clear in the box");
     assert_same(&p.ds);
 }
+
+/* ------------------------------------------------------------------ the two-computer trial, §25.14 items 2, 4, 5 */
+
+fn writer_of(d: &Device) -> String {
+    d.db().query_row("SELECT value FROM meta WHERE key = 'journal.writer'", [], |r| r.get(0)).unwrap()
+}
+
+fn cutoffs(d: &Device) -> i64 {
+    d.db().query_row("SELECT count(*) FROM aux_log WHERE what = 'cutoff'", [], |r| r.get(0)).unwrap()
+}
+
+fn newest_epoch(d: &Device) -> i64 {
+    d.db().query_row("SELECT MAX(epoch) FROM unit_keys", [], |r| r.get(0)).unwrap()
+}
+
+fn has_notice(r: &Value, code: &str) -> bool {
+    r["notices"].as_array().is_some_and(|n| n.iter().any(|x| x["code"] == code))
+}
+
+/// A box file made to look written with a key of an epoch nobody here has been given yet (the epoch is in the clear).
+fn as_if_newer_epoch(bx: &FolderBox, name: &str) {
+    let path = bx.dir.join(name);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[5..9].copy_from_slice(&99u32.to_be_bytes());
+    std::fs::write(&path, bytes).unwrap();
+}
+
+/// §25.14 item 2: the first computer wrote a revoked device's cutoff after its snapshot. The new computer takes the
+/// box's entries before it deals with revocations, so it finds that cutoff: no second one, no extra key epoch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_computer_takes_the_cutoff_written_after_the_snapshot_and_turns_no_key() {
+    let mut p = person(2).await;
+    let gone = p.ds.remove(1);
+    let lost = people(&gone.env.tmp.path().join("identity"), &gone.kernel().secrets_for_test()).current().unwrap().device.device;
+    people(&p.first.0, &p.first.1).revoke(&lost, 0, "old", None).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    let page = make(&p.ds[0].c, "page", "Written on the first", None).await;
+    p.ds[0].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    assert_eq!(cutoffs(&p.ds[0]), 1);
+    assert_eq!(newest_epoch(&p.ds[0]), 2, "the first turned the keys over once");
+    let c = p.new_device("d-new").await;
+    assert!(c.kernel().sync_adopt(&*bx).await.unwrap());
+    let c = reopen(c, &p.plugins.clone()).await;
+    assert_eq!(c.kernel().sync_join(&*bx).await.unwrap()["waiting"], "key");
+    round(&p.ds[0], &bx).await;
+    let r = c.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(r["joined"], true, "{r}");
+    let name: Option<String> = c.db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).ok();
+    assert_eq!(name.as_deref(), Some("Written on the first"));
+    assert_eq!(cutoffs(&c), 1, "the new computer wrote a cutoff of its own");
+    assert_eq!(newest_epoch(&c), 2, "the new computer turned the keys over again");
+    settle(&[&p.ds[0], &c], &bx).await;
+    assert_eq!(cutoffs(&p.ds[0]), 1);
+    assert_eq!(newest_epoch(&p.ds[0]), 2);
+    assert_pair(&p.ds[0], &c);
+}
+
+/// §25.14 item 4: another computer's tips do not open on the joining one yet (written with a key it has not been
+/// given): what that computer wrote would be left out, so the join waits instead of saying "joined".
+#[tokio::test(flavor = "multi_thread")]
+async fn joining_waits_while_another_computers_tips_do_not_open() {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let book = make(&p.ds[1].c, "book", "Book of the second", None).await;
+    let all: Vec<&Device> = p.ds.iter().collect();
+    settle(&all, &bx).await;
+    let c = p.new_device("d-new").await;
+    assert!(c.kernel().sync_adopt(&*bx).await.unwrap());
+    let c = reopen(c, &p.plugins.clone()).await;
+    round(&p.ds[0], &bx).await;
+    let tips = format!("tips/{}", writer_of(&p.ds[1]));
+    let kept = std::fs::read(bx.dir.join(&tips)).unwrap();
+    as_if_newer_epoch(&bx, &tips);
+    let r = c.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(r["waiting"], "key", "joined without the second computer's units: {r}");
+    std::fs::write(bx.dir.join(&tips), kept).unwrap();
+    let r = c.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(r["joined"], true, "{r}");
+    let name: Option<String> = c.db().query_row("SELECT name FROM resources WHERE id = ?1", [&book], |r| r.get(0)).ok();
+    assert_eq!(name.as_deref(), Some("Book of the second"));
+}
+
+/// §25.14 item 4: in the joining round a unit waits for its key (made after the snapshots, its key not given to this
+/// computer yet): not "joined" with that unit missing — the join waits, and asked again it finishes.
+#[tokio::test(flavor = "multi_thread")]
+async fn joining_waits_while_a_unit_in_the_round_waits_for_its_key() {
+    let mut p = person(1).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    p.ds[0].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    // Made after the snapshots: it comes from its entries.
+    let book = make(&p.ds[0].c, "book", "A later book", None).await;
+    round(&p.ds[0], &bx).await;
+    let unit: String = p.ds[0].db().query_row("SELECT unit FROM resources WHERE id = ?1", [&book], |r| r.get(0)).unwrap();
+    let c = p.new_device("d-new").await;
+    assert!(c.kernel().sync_adopt(&*bx).await.unwrap());
+    let c = reopen(c, &p.plugins.clone()).await;
+    round(&p.ds[0], &bx).await;
+    // The new computer's key of the book's unit has not arrived yet.
+    let first = onedesk_formats::identity::compact(&people(&p.first.0, &p.first.1).current().unwrap().device.device);
+    let keys: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(bx.dir.join(&unit).join("keys"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| !p.file_name().unwrap().to_string_lossy().ends_with(&first))
+        .map(|p| (p.clone(), std::fs::read(&p).unwrap()))
+        .collect();
+    assert!(!keys.is_empty());
+    for (path, _) in &keys {
+        std::fs::remove_file(path).unwrap();
+    }
+    let r = c.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(r["waiting"], "key", "joined with the book missing: {r}");
+    assert_eq!(c.c.ok("sync.status", json!({})).await["joining"], true);
+    for (path, bytes) in keys {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let r = c.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(r["joined"], true, "{r}");
+    let name: Option<String> = c.db().query_row("SELECT name FROM resources WHERE id = ?1", [&book], |r| r.get(0)).ok();
+    assert_eq!(name.as_deref(), Some("A later book"));
+    settle(&[&p.ds[0], &c], &bx).await;
+    assert_pair(&p.ds[0], &c);
+}
+
+/// §25.14 item 4: a computer whose tips do not open here is not counted as gone when cleaning: nothing it may not
+/// have taken yet is removed from the box.
+#[tokio::test(flavor = "multi_thread")]
+async fn cleaning_keeps_what_a_computer_with_unreadable_tips_may_still_need() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let page = make(&p.ds[0].c, "page", "Shared", None).await;
+    let all: Vec<&Device> = p.ds.iter().collect();
+    settle(&all, &bx).await;
+    // The first writes; the second has not taken it. Its tips have not opened here for a long time.
+    p.ds[0].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "not taken yet" } })).await;
+    as_if_newer_epoch(&bx, &format!("tips/{}", writer_of(&p.ds[1])));
+    let r = round(&p.ds[0], &bx).await;
+    assert!(has_notice(&r, "badBoxFile") || has_notice(&r, "waitingForKey"), "{r}");
+    let db = p.ds[0].db();
+    db.execute("UPDATE peers SET last_tips = 0", []).unwrap();
+    // A snapshot that covers it is due.
+    db.execute("UPDATE unit_sync SET snapshot = NULL", []).unwrap();
+    let before = segments(&bx);
+    p.ds[0].kernel().sync_maintain(&*bx, 90).await.unwrap();
+    assert_eq!(segments(&bx), before, "segments the second may still need were cleaned away");
+    round(&p.ds[1], &bx).await;
+    assert_eq!(text(&p.ds[1], &page).as_deref(), Some("not taken yet"));
+}
+
+/// §25.14 item 4: the earliest cutoff of a revoked device names none of a writer of it that another copy had taken
+/// (the copy that wrote it had never seen that writer): that copy notes how far it had it, and everyone takes as much.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cutoff_without_one_of_the_revoked_writers_is_completed_by_a_copy_that_had_it() {
+    let p = person(3).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    p.ds[0].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    p.ds[1].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    p.ds[2].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    // The third writes; only the second takes it before the third is lost.
+    let page = make(&p.ds[2].c, "page", "Before it was lost", None).await;
+    round(&p.ds[2], &bx).await;
+    round(&p.ds[1], &bx).await;
+    let name: Option<String> = p.ds[1].db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).ok();
+    assert_eq!(name.as_deref(), Some("Before it was lost"));
+    let lost = people(&p.ds[2].env.tmp.path().join("identity"), &p.ds[2].kernel().secrets_for_test()).current().unwrap().device.device;
+    // Lost from now on: what it signed before still reads.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let card = people(&p.first.0, &p.first.1).revoke(&lost, now, "lost", None).unwrap();
+    people(&p.ds[1].env.tmp.path().join("identity"), &p.ds[1].kernel().secrets_for_test()).merge_own(&card).unwrap();
+    // The first has never seen the third's writer: its cutoff names nothing of it.
+    round(&p.ds[0], &bx).await;
+    settle(&[&p.ds[0], &p.ds[1]], &bx).await;
+    let name: Option<String> = p.ds[0].db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).ok();
+    assert_eq!(name.as_deref(), Some("Before it was lost"), "what the lost device wrote before is left out on the first");
+    assert_pair(&p.ds[0], &p.ds[1]);
+    assert_eq!(newest_epoch(&p.ds[0]), 2);
+    assert_eq!(newest_epoch(&p.ds[1]), 2);
+}
+
+/// §25.14 item 4: starting a unit over from a snapshot puts this copy's own entries on it again; one that does not
+/// read is not dropped without a word — the unit is not started over, and the round says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_over_does_not_drop_an_own_entry_that_does_not_read() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let page = make(&p.ds[0].c, "page", "Shared", None).await;
+    let all: Vec<&Device> = p.ds.iter().collect();
+    settle(&all, &bx).await;
+    // The second writes, snapshots, and its segments are cleaned away (as if the first had been away long).
+    p.ds[1].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "from the second" } })).await;
+    round(&p.ds[1], &bx).await;
+    p.ds[1].db().execute("UPDATE unit_sync SET snapshot = NULL", []).unwrap();
+    for (name, _) in bx.bytes() {
+        if name.contains("/snap/") {
+            std::fs::remove_file(bx.dir.join(&name)).unwrap();
+        }
+    }
+    assert_eq!(p.ds[1].kernel().sync_maintain(&*bx, 90).await.unwrap()[0], 1, "a snapshot was due");
+    let w1 = writer_of(&p.ds[1]);
+    for (name, _) in bx.bytes() {
+        if name.contains(&format!("/log/{w1}/")) {
+            std::fs::remove_file(bx.dir.join(&name)).unwrap();
+        }
+    }
+    // The first's own newest entry does not read any more.
+    p.ds[0].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "Renamed on the first" } })).await;
+    let w0 = writer_of(&p.ds[0]);
+    let db = p.ds[0].db();
+    let unit: String = db.query_row("SELECT unit FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    db.execute("UPDATE journal SET data = x'ff00ff', packed = 1 WHERE unit = ?1 AND writer = ?2 AND seq = (SELECT MAX(seq) FROM journal WHERE unit = ?1 AND writer = ?2)", [&unit, &w0]).unwrap();
+    let own = |db: &rusqlite::Connection| -> i64 { db.query_row("SELECT count(*) FROM journal WHERE unit = ?1 AND writer = ?2", [&unit, &w0], |r| r.get(0)).unwrap() };
+    let had = own(&db);
+    db.execute("UPDATE meta SET value = '0' WHERE key = 'sync.tipsAt'", []).unwrap();
+    let r = round(&p.ds[0], &bx).await;
+    assert!(!has_notice(&r, "restartedFromSnapshot"), "started over and dropped the entry: {r}");
+    assert!(has_notice(&r, "unreadableEntries"), "{r}");
+    assert_eq!(own(&db), had);
+}
+
+/// §25.14 item 4: the box's plugin says a file is there, and the file it was to hand over cannot be read here: an
+/// error, not "the box has no such file".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_the_plugin_read_that_does_not_arrive_is_an_error() {
+    let mut p = person(1).await;
+    let (plugin, kind) = with_folder_plugin(&p.plugins);
+    // The copy of the plugin answers "found" and hands nothing over.
+    let main = p.plugins.join(&plugin).read_dir().unwrap().flatten().next().unwrap().path().join("main.js");
+    let js = std::fs::read_to_string(&main).unwrap();
+    let js = js.replace("host.actions.handle(\"read\", (ctx, input) => read(ctx, input));", "host.actions.handle(\"read\", async () => done({ found: true }));");
+    assert!(js.contains("done({ found: true })"));
+    std::fs::write(&main, js).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = std::fs::canonicalize(tmp.path()).unwrap().join("OneDesk box");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("box.json"), b"{}").unwrap();
+    let c = p.new_device("d-new").await;
+    c.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
+    let e = c.kernel().sync_join_kind(&kind).await.unwrap_err();
+    assert_eq!(e.params.get("reason").map(String::as_str), Some("boxUnreadable"), "{e:?}");
+}
+
+/// §25.14 item 1: a copy whose writer changed (its database put back) still sends what the old writer had not sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_new_writer_the_old_writers_unsent_entries_still_go() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let page = make(&p.ds[0].c, "page", "Shared", None).await;
+    let all: Vec<&Device> = p.ds.iter().collect();
+    settle(&all, &bx).await;
+    let mut p = p;
+    let a = p.ds.remove(0);
+    // Written and not sent before the restart.
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "before the restore" } })).await;
+    let old = writer_of(&a);
+    let file = a.env.tmp.path().join("ws").join("workspace.json");
+    let a = {
+        let Device { env, c, name } = a;
+        drop(c);
+        let secrets = env.kernel.secrets_for_test();
+        let Env { tmp, kernel } = env;
+        kernel.shutdown();
+        drop(kernel);
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        v["clock"] = json!("ffffffffffff0000-x");
+        std::fs::write(&file, serde_json::to_vec(&v).unwrap()).unwrap();
+        let mut cfg = config_for(&p.plugins);
+        cfg.secrets = secrets;
+        let env = open_with(tmp, &p.plugins, cfg);
+        let c = Client::in_proc(env.kernel.clone());
+        c.hello().await;
+        Device { env, c, name }
+    };
+    assert_ne!(writer_of(&a), old);
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "Renamed after" } })).await;
+    round(&a, &bx).await;
+    round(&p.ds[0], &bx).await;
+    let name: String = p.ds[0].db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    assert_eq!(name, "Renamed after");
+    assert_eq!(text(&p.ds[0], &page).as_deref(), Some("before the restore"), "the old writer's unsent entry never went");
+    settle(&[&a, &p.ds[0]], &bx).await;
+    assert_pair(&a, &p.ds[0]);
+}
+
+/// §25.14 item 5: this computer has a workspace from the same box already (one that did not finish joining): the new
+/// one does not take the same id (it would be counted a copy made by hand and given another, again and again) — the
+/// join says which workspace it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn joining_where_a_workspace_of_the_box_is_already_says_which() {
+    let mut p = person(1).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    p.ds[0].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    let ws: String = p.ds[0].db().query_row("SELECT value FROM meta WHERE key = 'workspace_id'", [], |r| r.get(0)).unwrap();
+    let c = p.new_device("d-new").await;
+    // A leftover from an earlier try, beside it (its folder comes first by name).
+    let left = c.env.tmp.path().join("a-leftover");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("workspace.json"), serde_json::to_vec(&json!({ "id": ws, "name": "Work (first try)", "joining": true })).unwrap()).unwrap();
+    std::fs::write(left.join("workspace.db"), b"").unwrap();
+    let e = c.kernel().sync_adopt(&*bx).await.unwrap_err();
+    assert_eq!(e.params.get("reason").map(String::as_str), Some("alreadyHere"), "{e:?}");
+    assert_eq!(e.params.get("name").map(String::as_str), Some("Work (first try)"));
+    // Without it, the join goes on.
+    std::fs::remove_dir_all(&left).unwrap();
+    assert!(c.kernel().sync_adopt(&*bx).await.unwrap());
+}
+
+/// §25.14 item 5: after taking the box's id the workspace is opened again; the join goes on by itself there (the
+/// page that asked may be gone), as soon as the keys are there.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_opening_again_the_join_goes_on_by_itself() {
+    let (mut p, a, folder, plugin, kind, page, _tmp) = first_with_box().await;
+    let c = p.new_device("laptop").await;
+    c.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
+    let r = c.c.ok("sync.join", json!({ "kind": kind })).await;
+    assert_eq!(r["reopen"], true, "{r}");
+    let c = reopen(c, &p.plugins.clone()).await;
+    a.kernel().sync_now().await.unwrap();
+    let mut joined = false;
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if !c.c.ok("sync.status", json!({})).await["joining"].as_bool().unwrap() {
+            joined = true;
+            break;
+        }
+    }
+    assert!(joined, "nobody went on with the join after the workspace opened again");
+    let name: Option<String> = c.db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).ok();
+    assert_eq!(name.as_deref(), Some("Written on the first"));
+    // The page asking again is answered as joined.
+    assert_eq!(c.c.ok("sync.join", json!({ "kind": kind })).await["joined"], true);
+}

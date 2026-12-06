@@ -6,6 +6,8 @@
 //! again (rule R7). `proof-expected.json` says what each must check out as. `write_witness_samples` (D643/D644) added,
 //! once, witnesses that do not check and a witness device revoked later, with `proof-witness-expected.json`.
 
+mod common;
+
 use std::path::PathBuf;
 
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -248,6 +250,14 @@ fn write_witness_samples() {
 }
 
 /* ------------------------------------------------------------------ reading, always */
+
+/// D642: each proof sample, and the V7 letter with the cards and proofs a reader brings, check as the shared answers say
+/// (the per-layer and per-witness details below are this library's own, from `proof-expected.json` and
+/// `proof-witness-expected.json`).
+#[test]
+fn the_proof_samples_check_as_the_shared_answers_say() {
+    common::check_group("samples_proof");
+}
 
 fn witness_card() -> Person {
     let c: Card2 = serde_json::from_slice(&data("proof-witness.odid")).unwrap();

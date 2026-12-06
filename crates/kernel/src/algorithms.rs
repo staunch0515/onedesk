@@ -185,7 +185,7 @@ impl Inner {
         let official = self.cfg.official.clone().ok_or_else(|| invalid("notOfficial"))?;
         let read = alg::read(bytes, &|r: &str| self.known_person(r)).map_err(format_error)?;
         match self.recheck(&read.signing) {
-            Signing::Valid { fingerprint, .. } if fingerprint == official => {}
+            Signing::Valid { fingerprint, .. } if onedesk_formats::identity::same(&fingerprint, &official) => {}
             Signing::Invalid { why } => return Err(format_error(why.into())),
             _ => return Err(invalid("notOfficial")),
         }

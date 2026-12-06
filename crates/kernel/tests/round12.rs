@@ -339,7 +339,9 @@ async fn search_conditions_alone_and_together() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn search_pages_with_total_and_next_and_caps_the_limit() {
-    let (_env, c) = world(20000).await;
+    // Filling 520 takes 520 writes in one call: on a busy disk (the whole check running) more than 20 s, with about one
+    // second of processor time. The limit is not what this test is about.
+    let (_env, c) = world(120_000).await;
     c.ok("command.execute", json!({ "id": "test.reach:fill", "context": { "args": { "n": 520 } } })).await;
     let q = json!({ "tags": ["bulk"] });
     // Default limit 200.

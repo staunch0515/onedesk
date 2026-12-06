@@ -35,7 +35,7 @@ pub fn message(name: &str, org: &str, public_key: &str, created_at: i64) -> Stri
 /// Whether a card (as kept, e.g. in a contact) is whole: its own fingerprint and signature, a name.
 pub fn is_valid(card: &Card) -> bool {
     card.format == CARD_FORMAT
-        && keys::fingerprint(&card.public_key).as_deref() == Some(card.fingerprint.as_str())
+        && keys::fingerprint(&card.public_key).is_some_and(|f| crate::identity::same(&f, &card.fingerprint))
         && keys::verify(&card.public_key, message(&card.name, &card.org, &card.public_key, card.created_at).as_bytes(), &card.signature)
         && !card.name.trim().is_empty()
         && card.name.chars().count() <= MAX_NAME
@@ -96,5 +96,16 @@ mod tests {
         let long = write(&k, &"x".repeat(101), "", 1).unwrap();
         assert_eq!(read(&long).unwrap_err().reason, Reason::BadCard);
         assert_eq!(read(&write(&k, "  ", "", 1).unwrap()).unwrap_err().reason, Reason::BadCard);
+    }
+
+    #[test]
+    fn a_fingerprint_in_lower_case_or_with_more_spaces_is_still_its_own() {
+        // D642.
+        let k = TestSigner::new(9);
+        let mut c = make(&k, "Zhang", "", 1).unwrap();
+        c.fingerprint = crate::card2::tests::loose(&c.fingerprint);
+        assert!(read(&to_bytes(&c)).is_ok());
+        c.fingerprint = crate::card2::tests::loose(&keys::fingerprint(&TestSigner::new(8).public_key()).unwrap());
+        assert_eq!(read(&to_bytes(&c)).unwrap_err().reason, Reason::BadCard);
     }
 }

@@ -23,6 +23,8 @@ pub struct SyncState {
     pub last: Mutex<Option<Value>>,
     /// When snapshots and cleaning were last looked at (every few minutes, not every round).
     pub maintained: Mutex<i64>,
+    /// What the last try to join said it waits for (`key`), while joining.
+    pub join_waiting: Mutex<Option<String>>,
 }
 
 /// How often a round also writes due snapshots and cleans (stage 5 §9.2, §10).
@@ -51,7 +53,7 @@ impl Inner {
         *self.sync_state.last.lock().unwrap() = Some(report);
         self.emit(onedesk_protocol::topic_s5::SYNC_STATUS, None, None);
         for n in res.as_ref().map(|r| r.notices.clone()).unwrap_or_default() {
-            if matches!(n["code"].as_str(), Some("selfCheckMismatch" | "waitingForKey" | "badBoxFile" | "restartedFromSnapshot" | "gapInBox")) {
+            if matches!(n["code"].as_str(), Some("selfCheckMismatch" | "waitingForKey" | "badBoxFile" | "restartedFromSnapshot" | "gapInBox" | "unreadableEntries" | "badCutoff")) {
                 self.emit(onedesk_protocol::topic_s4::JOURNAL_NOTICE, Some(n), None);
             }
         }
@@ -67,17 +69,64 @@ impl Inner {
 
     /// Stage 5 §11.2 with a box of kind `kind` (kept by its plugin; this copy has no resource for it yet): `{ reopen: true }` after taking the box's
     /// workspace id (the main process opens the workspace again and asks again), `{ waiting: "key" }`, or joined.
+    ///
+    /// The kind is noted, so that once the workspace is open again the join goes on by itself (`run`), whether or not
+    /// the page that asked is still there (§25.14 item 5); asked when it has joined already, it says so.
     pub(crate) async fn sync_join_kind(&self, kind: &str) -> KResult<Value> {
         let _one = self.sync_state.busy.lock().await;
+        if !self.joining()? && self.box_in_use()?.is_some() {
+            return Ok(json!({ "joined": true }));
+        }
         let store = self.plugin_store_of_kind(kind)?;
-        if self.sync_adopt(&store).await? {
+        let reopen = self.sync_adopt(&store).await?;
+        self.sync_local(vec![(
+            "INSERT INTO meta (key, value) VALUES ('sync.joinKind', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value".into(),
+            vec![rusqlite::types::Value::Text(kind.into())],
+        )])
+        .await?;
+        if reopen {
             return Ok(json!({ "reopen": true }));
         }
-        self.sync_join(&store).await
+        let r = self.sync_join(&store).await;
+        *self.sync_state.join_waiting.lock().unwrap() = r.as_ref().ok().and_then(|v| v["waiting"].as_str().map(String::from));
+        r
     }
 
-    /// Whether this copy has entries the box does not have yet.
+    /// The kind of box a join under way goes through: noted by `sync_join_kind`, once this workspace is open with the
+    /// box's id (until then the main process is to open it again).
+    pub(crate) fn join_kind(&self) -> KResult<Option<String>> {
+        if !self.joining()? {
+            return Ok(None);
+        }
+        self.read(|c| {
+            let kind: Option<String> = c.query_row("SELECT value FROM meta WHERE key = 'sync.joinKind'", [], |r| r.get(0)).optional()?;
+            let id: Option<String> = c.query_row("SELECT value FROM meta WHERE key = 'workspace_id'", [], |r| r.get(0)).optional()?;
+            Ok(kind.filter(|_| id.as_deref() == Some(self.ws.id.as_str())))
+        })
+    }
+
+    /// One try of the join under way, by itself: how it went is in the status (`sync.status`).
+    async fn join_by_itself(&self, kind: &str) {
+        let res = self.sync_join_kind(kind).await;
+        if let Err(e) = &res {
+            *self.sync_state.last.lock().unwrap() = Some(json!({ "at": now_ms(), "ok": false, "error": { "code": e.code, "params": e.params } }));
+        }
+        self.emit(onedesk_protocol::topic_s5::SYNC_STATUS, None, None);
+    }
+
+    /// Whether this copy has entries the box does not have yet (its own, or an earlier writer's of it).
     fn unsent(&self) -> KResult<bool> {
+        for (w, sent) in self.old_writers()? {
+            let behind: bool = self.read(|c| {
+                c.prepare("SELECT unit, upto FROM journal_seen WHERE writer = ?1")?
+                    .query_map([&w], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(|v| v.iter().any(|(u, n)| sent.get(u).is_some_and(|s| s < n)))
+            })?;
+            if behind {
+                return Ok(true);
+            }
+        }
         let me = self.my_writer()?;
         self.read(|c| {
             c.query_row(
@@ -106,6 +155,11 @@ pub(crate) async fn run(me: Weak<Inner>) {
     loop {
         tokio::time::sleep(TICK).await;
         let Some(k) = me.upgrade() else { return };
+        // Stage 5 §11.2, §25.14 item 5: a join under way goes on here, opened again or not.
+        if let Ok(Some(kind)) = k.join_kind() {
+            k.join_by_itself(&kind).await;
+            continue;
+        }
         let Ok(Some(box_id)) = k.box_in_use() else { continue };
         if k.joining().unwrap_or(true) {
             continue;

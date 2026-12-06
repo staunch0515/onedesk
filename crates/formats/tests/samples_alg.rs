@@ -5,6 +5,8 @@
 //! `write_algorithm_samples` (run by hand, `cargo test -p onedesk-formats --test samples_alg -- --ignored`), then never
 //! again (rule R7).
 
+mod common;
+
 use std::path::PathBuf;
 
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -14,7 +16,7 @@ use onedesk_formats::identity::{self as notes, DeviceCert};
 use onedesk_formats::keys::{self, hex, Signer};
 use onedesk_formats::package::{self, JsonMap, LetterMeta, PackRow, PackageFile};
 use onedesk_formats::seal::{SealFile, Sealer};
-use onedesk_formats::{envelope, zip, FormatError, Reason, Signing};
+use onedesk_formats::{zip, FormatError, Reason};
 use sha2::Digest;
 
 const ALG: &str = "test-dup";
@@ -172,35 +174,11 @@ fn write_algorithm_samples() {
     std::fs::write(dir().join("alg-envelope.odenv"), env).unwrap();
 }
 
-fn too_new(r: &Reason) -> &str {
-    match r {
-        Reason::TooNewAlg(n) => n,
-        other => panic!("not tooNew (alg): {other:?}"),
-    }
-}
-
+/// D642: what each sample says (`tooNew`, `what: alg`, the algorithm's name) is in the shared answers.
 #[test]
-fn a_letter_from_a_device_of_a_newer_algorithm_says_update_not_bad_signature() {
-    let r = package::read(&data("alg-letter.odletter")).unwrap();
-    match &r.signing {
-        Signing::Invalid { why } => assert_eq!(too_new(why), ALG),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(r.signing.clone(), Signing::Invalid { why: Reason::TooNewAlg(ALG.into()) });
+fn the_algorithm_samples_say_update_as_the_shared_answers_say() {
+    common::check_group("samples_alg");
     assert_eq!(Reason::TooNewAlg(ALG.into()).code(), "tooNew");
-}
-
-#[test]
-fn a_card_of_a_newer_algorithm_says_update() {
-    let bytes = data("alg-card.odid");
-    let c: Card2 = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(too_new(&Person::open(&c).unwrap_err().reason), ALG);
-}
-
-#[test]
-fn an_envelope_of_a_newer_suite_says_update() {
-    let e = envelope::header(&data("alg-envelope.odenv")).unwrap_err();
-    assert_eq!(too_new(&e.reason), "test-dup-kem-hkdf-sha256-chacha20poly1305");
 }
 
 #[test]

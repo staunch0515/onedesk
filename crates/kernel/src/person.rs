@@ -503,7 +503,7 @@ impl Store {
         let root = self.root()?;
         let p = self.me().ok_or(IdError::NoPerson)?;
         let r: notes::LaterKeyRequest = request.body()?;
-        let (cert, _) = p.devices.get(&r.device).cloned().ok_or(IdError::NotFound)?;
+        let (cert, _) = p.devices.values().find(|(c, _)| notes::same(&c.device, &r.device)).cloned().ok_or(IdError::NotFound)?;
         if p.revoked_at("device", &cert.device).is_some() {
             return Err(IdError::DeviceRevoked);
         }

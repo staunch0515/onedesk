@@ -112,6 +112,12 @@ impl Inner {
                 self.write_seen(store, me, unit, &mut r).await?;
             }
         }
+        // A copy whose tips did not open in the last round may still need anything: nothing is removed until they do
+        // (§25.14 item 4). It is not counted as gone either way.
+        let unread: i64 = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.unreadTips'", [], |r| r.get::<_, String>(0)).optional())?.and_then(|v| v.parse().ok()).unwrap_or(0);
+        if unread > 0 {
+            return Ok((snaps, removed, cleaned));
+        }
         for unit in units {
             let Some((_, vector)) = self.snapshot_vector(store, &unit).await? else { continue };
             let everyone = self.everyone_has(&unit, me, unseen)?;

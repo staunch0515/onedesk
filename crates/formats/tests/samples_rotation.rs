@@ -5,6 +5,8 @@
 //! Written once by `write_rotation_samples` (`cargo test -p onedesk-formats --test samples_rotation -- --ignored`),
 //! then never again (rule R7). `rot-expected.json` says what each must check out as.
 
+mod common;
+
 use std::path::PathBuf;
 
 use onedesk_formats::card2::{self, Card2, CardBody, Person, RootKey};
@@ -223,6 +225,13 @@ fn the_letters_of_each_step() {
             }
         });
     }
+}
+
+/// D642: the rot-* samples as `verify-expected.json` says (today's reading, the drill off), the answers the independent
+/// checker is held to as well.
+#[test]
+fn the_rotation_samples_check_as_the_shared_answers_say() {
+    common::check_group("samples_rotation");
 }
 
 #[test]

@@ -36,13 +36,18 @@ pub fn compact(fingerprint: &str) -> String {
     fingerprint.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase()
 }
 
+/// D642: whether two fingerprints are the same: compared as [`compact`] writes them (spaces out, case ignored).
+pub fn same(a: &str, b: &str) -> bool {
+    compact(a) == compact(b)
+}
+
 /// Whether `key` (hex) is an X25519 public key: 32 bytes.
 pub fn is_box_key(key: &str) -> bool {
     keys::unhex(key).is_some_and(|b| b.len() == 32)
 }
 
 fn key_matches(fp: &str, key: &str) -> bool {
-    keys::is_public_key(key) && keys::fingerprint(key).as_deref() == Some(fp)
+    keys::is_public_key(key) && keys::fingerprint(key).is_some_and(|f| same(&f, fp))
 }
 
 fn name_ok(n: &str) -> bool {
@@ -179,7 +184,7 @@ pub struct Rotation {
 pub fn open_rotation(d: &Doc) -> Result<Rotation, FormatError> {
     let r: Rotation = d.body()?;
     keys::known_algs(&[&r.old_key, &r.new_key])?;
-    if !key_matches(&r.old, &r.old_key) || !key_matches(&r.new, &r.new_key) || r.old == r.new {
+    if !key_matches(&r.old, &r.old_key) || !key_matches(&r.new, &r.new_key) || same(&r.old, &r.new) {
         return Err(schema("rotation"));
     }
     d.open::<Rotation>(ROTATE, &r.old_key)?;
@@ -274,7 +279,7 @@ pub struct LaterKeyRequest {
 /// Opens a later-key request against the device's certificate: signed by its key, and by the key asked for.
 pub fn open_later_key(d: &Doc, cert: &DeviceCert) -> Result<LaterKeyRequest, FormatError> {
     let r: LaterKeyRequest = d.open(LATER_KEY, &cert.sign_key)?;
-    if r.device != cert.device || keys::named_alg(&r.key).is_none() || !keys::is_public_key(&r.key) {
+    if !same(&r.device, &cert.device) || keys::named_alg(&r.key).is_none() || !keys::is_public_key(&r.key) {
         return Err(schema("laterKey"));
     }
     let seen = d.check_also(LATER_KEY, std::slice::from_ref(&r.key))?;
@@ -371,5 +376,22 @@ mod tests {
         let mut bad = m.clone();
         bad.may = vec!["anything".into()];
         assert!(open_membership(&Doc::make(&bad, MEMBER, &org).unwrap()).is_err());
+    }
+
+    #[test]
+    fn fingerprints_are_compared_spaces_out_and_case_ignored() {
+        // D642: a writer may put a fingerprint in lower case or with other spaces; the reader still knows it.
+        let loose = crate::card2::tests::loose;
+        let (root, dev) = (TestSigner::new(1), TestSigner::new(2));
+        let mut c: DeviceCert = cert(&root, &dev, 5).body().unwrap();
+        c.root = loose(&c.root);
+        c.device = loose(&c.device);
+        assert!(open_device(&Doc::make(&c, DEVICE, &root).unwrap()).is_ok());
+        // A key change to the same root, only written otherwise, is no change.
+        let (fp, other) = (keys::fingerprint(&root.public_key()).unwrap(), TestSigner::new(3));
+        let rot = |new: String, new_key: String| Rotation { old: fp.clone(), old_key: root.public_key(), new, new_key, at: 1, reason: "routine".into() };
+        assert!(open_rotation(&Doc::make(&rot(loose(&keys::fingerprint(&other.public_key()).unwrap()), other.public_key()), ROTATE, &root).unwrap()).is_ok());
+        assert_eq!(open_rotation(&Doc::make(&rot(loose(&fp), root.public_key()), ROTATE, &root).unwrap()).unwrap_err().reason, Reason::Schema("rotation"));
+        assert!(same("ABCD 1234", " abcd1234\t") && !same("ABCD 1234", "ABCD 1235"));
     }
 }

@@ -597,14 +597,19 @@ export function bodyOf(ctx) {
 // empty (a command that reads stdin cannot eat the script). The command runs in its own process group; when
 // the ssh connection goes away (the run was cancelled or timed out here) its parent ends, and the group is
 // ended too, so nothing keeps running on the server. The file is removed in any case. 125: the runner failed.
+// The runner's own stderr goes nowhere once the command starts: with job control bash reports on its jobs there
+// ("Terminated: 15 bash …", or "child setpgid (… to …)" on a busy macOS), which is not the command's output. The
+// command's stderr is the original one, handed over as fd 3 and closed for everything else.
 export const REMOTE_RUNNER = `{
 f=$(mktemp "\${TMPDIR:-/tmp}/onedesk.XXXXXX") || exit 125
 trap 'rm -f "$f"' EXIT
 cat > "$f" || exit 125
 pp=$PPID
+exec 3>&2 2>/dev/null
 set -m
-bash "$f" </dev/null &
+bash "$f" </dev/null 2>&3 3>&- &
 p=$!
+exec 3>&-
 while kill -0 "$p" 2>/dev/null; do
   if ! kill -0 "$pp" 2>/dev/null; then kill -TERM -- "-$p" 2>/dev/null; sleep 2; kill -KILL -- "-$p" 2>/dev/null; break; fi
   sleep 0.2 2>/dev/null || sleep 1

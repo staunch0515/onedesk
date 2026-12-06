@@ -61,7 +61,10 @@ test("installed there is one tree, Resources; a new one is added from the activi
   await expect(views(page).getByRole("button", { name: "Data center", exact: true })).toHaveAttribute("aria-pressed", "true");
   const list = await resourceViews();
   expect(list.map((t) => t.title)).toEqual(["resources", "Data center"]);
-  expect((await call<Array<{ id: string; icon: string }>>(page, "tree.list")).find((t) => t.id === list[1]!.id)?.icon).toBe("server");
+  // The icon is saved after the click returns: wait for it rather than read once (failed once under a busy full check).
+  await expect
+    .poll(async () => (await call<Array<{ id: string; icon: string }>>(page, "tree.list")).find((t) => t.id === list[1]!.id)?.icon)
+    .toBe("server");
   await page.screenshot({ path: path.join(OUT, "resource-trees-new.png") });
 });
 

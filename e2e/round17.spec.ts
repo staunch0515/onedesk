@@ -789,7 +789,12 @@ const view = async (page: Page, name: string) => {
 const shot = (page: Page, name: string) => page.screenshot({ path: path.join(OUT, `round17-${name}.png`) });
 const openRes = async (page: Page, name: string) => {
   await view(page, "Resources");
-  await page.getByRole("treeitem", { name, exact: true }).first().dblclick();
+  // A double-click that lands while the tree is redrawn (a resource just made arriving) opens nothing, and the next step
+  // (clicking "Run" on the page) would then wait out the whole test: double-click until the page's tab is there.
+  await expect(async () => {
+    await page.getByRole("treeitem", { name, exact: true }).first().dblclick({ timeout: 5_000 });
+    await expect(ui.tab(page, name)).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 30_000 });
 };
 
 const waitPartial = async (page: Page, runId: string, needle: string) => {
@@ -886,8 +891,11 @@ test("I.10b-2 (page): copy onto an existing name asks overwrite / skip / keep bo
     for (const f of readdirSync(dst)) rmSync(path.join(dst, f));
     writeFileSync(path.join(dst, "same.txt"), "OLD");
   };
+  // The copy is audited once it is done on disk (`files.copy`, its target): the one sure sign that it ended.
+  const copiesInto = async () => (await call<unknown[]>(page, "audit.list", { operation: "files.copy", text: dst, limit: 1000 })).length;
   const tryCopy = async (choice: RegExp) => {
     stage();
+    const before = await copiesInto();
     await page.getByRole("treeitem", { name: "same.txt" }).first().click({ button: "right" });
     await ui.menuItem(page, "Copy").click();
     const picker = page.getByRole("dialog");
@@ -907,6 +915,11 @@ test("I.10b-2 (page): copy onto an existing name asks overwrite / skip / keep bo
       await ask.getByRole("button", { name: choice }).click();
     }
     await expect(page.getByRole("dialog")).toHaveCount(0);
+    // Once a menu or dialog layer is open the page takes no clicks (`pointer-events: none` on body) until the last one
+    // closes; the next right-click needs that over (a run under load once waited out the whole test on that click).
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).pointerEvents), { message: "the page takes clicks again" }).not.toBe("none");
+    // The dialog closes before the copy ends; Skip and Cancel write nothing (and are not audited).
+    if (/Overwrite|Keep both/i.test(choice.source)) await expect.poll(copiesInto, { message: "the copy is done" }).toBe(before + 1);
   };
   await call(page, "plugin.grantFolder", { plugin: FILES, path: granted });
   stage();
@@ -919,14 +932,13 @@ test("I.10b-2 (page): copy onto an existing name asks overwrite / skip / keep bo
   const srcItem = page.getByRole("treeitem", { name: "ui-src", exact: true });
   await srcItem.click();
   await page.keyboard.press("ArrowRight");
-  // The copy ends a moment after the dialog closes: wait for what it does to show on disk.
   await tryCopy(/Overwrite/i);
-  await expect.poll(() => readFileSync(path.join(dst, "same.txt"), "utf8")).toBe("NEW");
+  expect(readFileSync(path.join(dst, "same.txt"), "utf8")).toBe("NEW");
   await tryCopy(/Skip/i);
   expect(readFileSync(path.join(dst, "same.txt"), "utf8")).toBe("OLD");
   expect(readdirSync(dst)).toEqual(["same.txt"]);
   await tryCopy(/Keep both/i);
-  await expect.poll(() => readdirSync(dst).length).toBe(2);
+  expect(readdirSync(dst)).toHaveLength(2);
   await tryCopy(/cancel/);
   expect(readFileSync(path.join(dst, "same.txt"), "utf8")).toBe("OLD");
   expect(readdirSync(dst)).toHaveLength(1);

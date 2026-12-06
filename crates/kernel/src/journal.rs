@@ -147,8 +147,20 @@ pub fn writer_on_open(c: &Connection, file_writer: Option<&str>, file_clock: Opt
             // The device is filled in by the writer thread, which knows it (`announce`).
             c.execute("INSERT INTO writers (writer, device, since) VALUES (?1, '', ?2)", params![w, at])?;
             // A new writer's entries start at 1 in every unit: what the sync box was sent so far was the old
-            // writer's (stage 5 §25.14), so the new one sends from its first.
+            // writer's (stage 5 §25.14), so the new one sends from its first. A database put back keeps its old
+            // writer's entries: what of them had not gone out still goes, as the old writer's (§25.14 item 1, the
+            // sync module's `push_old_writers`); how far each unit had gone is kept for that.
             if c.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unit_sync'", [], |_| Ok(())).optional()?.is_some() {
+                if let (Some("restored"), Some(old)) = (new, mine.as_deref()) {
+                    let sent: std::collections::BTreeMap<String, i64> =
+                        c.prepare("SELECT unit, sent_to FROM unit_sync")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+                    if !sent.is_empty() {
+                        c.execute(
+                            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            params![format!("sync.old.{old}"), serde_json::to_string(&sent).unwrap_or_default()],
+                        )?;
+                    }
+                }
                 c.execute("UPDATE unit_sync SET sent_to = 0", [])?;
             }
             w
