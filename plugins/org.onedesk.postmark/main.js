@@ -6,7 +6,9 @@
 //
 // It implements `onedesk.witness/1` for the evidence register: `witness({ hash, root })` → `{ data: { witness } }`,
 // `check()` → `{ data: { state, … } }`; failures come back as `{ data: { error: { code } } }` (`notSet`, `offline`,
-// `refused`), never thrown, so the register can say why a volume waits.
+// `refused`, `tooNew`), never thrown, so the register can say why a volume waits. The head's signature is checked with
+// the host's `util.verify` (D770): a head the registry's key did not sign, or signed with a lock retired here, is not kept
+// (`state: "badHead"`, `why: "bad" | "retired"`).
 
 const PLUGIN = "org.onedesk.postmark";
 /** Most slips remembered per registry (the newest). */
@@ -110,6 +112,9 @@ const cat = (...parts) => {
 /** The text a postmark's signature covers (spec §27.2). */
 export const slipText = (s) => `onedesk-postmark/1\nregistry ${s.registry}\nroot ${s.hash} ${s.root}\nat ${s.at}\nindex ${s.index}`;
 
+/** The text a log head's signature covers (spec §27.2). */
+export const headText = (h) => `onedesk-log/1\nregistry ${h.registry}\nsize ${h.size}\nroot ${h.root}\nat ${h.at}`;
+
 /** A postmark's entry in the log: the SHA-256 of its text, hex. */
 export const entryOf = (s) => toHex(sha256(utf8(slipText(s))));
 
@@ -207,6 +212,12 @@ export async function checkAction(ctx) {
   if (h.error) return fail(h.error, { status: h.status });
   const head = h.body;
   if (!head || typeof head.size !== "number" || !str(head.registry)) return fail("refused");
+  if (head.format !== 1) return fail("tooNew");
+  // D770: signed by the registry's key, or not kept (someone between, or a registry that lost its key, gave it).
+  const signed = await ctx.host.util.verify(head.registry, headText(head), str(head.signature));
+  if (signed === "tooNew") return fail("tooNew");
+  // A lock the table in force has retired (§28.4) counts no more than a wrong signature: not kept either, said apart.
+  if (signed !== "valid") return { output: { type: "none" }, data: { state: "badHead", why: signed === "retired" ? "retired" : "bad", size: head.size, at: head.at, registry: head.registry } };
   const log = await logOf(ctx, head.registry);
   const done = async (state, extra) => {
     if (state === "changed" && !log.changed) log.changed = { at: Date.now(), since: log.head ? log.head.at : null };

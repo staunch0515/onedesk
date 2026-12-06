@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 // @ts-ignore plain JS module, no types
-import plugin, { checkAction, entryOf, logRoot, sha256, slipText, toHex, utf8, witnessAction } from "./main.js";
+import plugin, { checkAction, entryOf, headText, logRoot, sha256, slipText, toHex, utf8, witnessAction } from "./main.js";
 
 const locale = (f: string) => JSON.parse(readFileSync(new URL(`./locales/${f}.json`, import.meta.url), "utf8"));
 const EN = locale("en-US");
 const ROOT = "ab".repeat(32);
+/** The stand-in registry's “signature”: what the stand-in `util.verify` accepts (the real check: the kernel's tests). */
+const fakeSign = (key: string, text: string) => `${key.slice(0, 4)}${toHex(sha256(utf8(text)))}`;
 
 /** A registry (its log of slips), what the plugin keeps, and the host it sees; `online: false` answers nothing. */
 function world(opts: { registry?: string | null } = {}) {
@@ -15,7 +17,11 @@ function world(opts: { registry?: string | null } = {}) {
   const store = new Map<string, any>();
   const registryKey = "cd".repeat(32);
   const url = opts.registry === undefined ? "http://127.0.0.1:47830" : opts.registry;
-  const head = () => ({ format: 1, registry: registryKey, size: log.length, root: logRoot(log.map(entryOf)), at: 1000 + log.length, signature: "00" });
+  const sides = { forged: false, retired: false };
+  const head = () => {
+    const h: any = { format: 1, registry: registryKey, size: log.length, root: logRoot(log.map(entryOf)), at: 1000 + log.length };
+    return { ...h, signature: sides.forged ? "00" : fakeSign(registryKey, headText(h)) };
+  };
   const host = {
     network: {
       async registry() { return { url }; },
@@ -40,13 +46,14 @@ function world(opts: { registry?: string | null } = {}) {
         return { status: 404, body: "" };
       },
     },
+    util: { async verify(key: string, text: string, sig: string) { return key.includes(":") ? "tooNew" : sig !== fakeSign(key, text) ? "bad" : sides.retired ? "retired" : "valid"; } },
     storage: {
       async get(k: string) { return structuredClone(store.get(k) ?? null); },
       async set(k: string, v: any) { store.set(k, structuredClone(v)); },
     },
   };
   const ctx = { host, locale: "en-US", t: (k: string) => EN[k] ?? k } as any;
-  return { ctx, log, store, setOnline: (v: boolean) => (online = v), registryKey };
+  return { ctx, log, store, sides, setOnline: (v: boolean) => (online = v), registryKey, dropHead: () => (headCache = null) };
 }
 
 describe("postmark: the hashes", () => {
@@ -74,6 +81,31 @@ describe("postmark: the hashes", () => {
 });
 
 describe("postmark: asking and checking", () => {
+  it("a head its registry's key did not sign is not kept, and said so (D770)", async () => {
+    const w = world();
+    await witnessAction(w.ctx, { hash: "sha256", root: ROOT });
+    expect(headText({ registry: "aa", size: 2, root: ROOT, at: 9 })).toBe(`onedesk-log/1\nregistry aa\nsize 2\nroot ${ROOT}\nat 9`);
+    expect((await checkAction(w.ctx)).data).toMatchObject({ state: "ok", size: 1 });
+    const kept = w.store.get(`log:${w.registryKey}`).head;
+    await witnessAction(w.ctx, { hash: "sha256", root: ROOT });
+    w.sides.forged = true;
+    w.dropHead();
+    expect((await checkAction(w.ctx)).data).toMatchObject({ state: "badHead", why: "bad", size: 2 });
+    expect(w.store.get(`log:${w.registryKey}`).head).toEqual(kept);
+    // Signed, but with a lock the table here has retired: not kept either, said apart.
+    w.sides.forged = false;
+    w.sides.retired = true;
+    w.dropHead();
+    expect((await checkAction(w.ctx)).data).toMatchObject({ state: "badHead", why: "retired", size: 2 });
+    expect(w.store.get(`log:${w.registryKey}`).head).toEqual(kept);
+    w.sides.retired = false;
+    // Signed again: kept.
+    w.sides.forged = false;
+    w.dropHead();
+    expect((await checkAction(w.ctx)).data).toMatchObject({ state: "ok", size: 2 });
+    expect(w.store.get(`log:${w.registryKey}`).head.size).toBe(2);
+  });
+
   it("asks for a postmark: only the fingerprint is sent; the slip comes back as a witness and its place is kept", async () => {
     const w = world();
     const r = await witnessAction(w.ctx, { hash: "sha256", root: ROOT });
