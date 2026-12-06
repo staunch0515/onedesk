@@ -128,6 +128,9 @@ fn ai_allows(method: &str, args: &Value) -> bool {
     }
 }
 
+/// Longest text `util.verify` checks (D770).
+const VERIFY_MAX: usize = 64 * 1024;
+
 fn arg(args: &Value, i: usize) -> Value {
     args.get(i).cloned().unwrap_or(Value::Null)
 }
@@ -137,6 +140,25 @@ fn arg_str(args: &Value, i: usize, what: &str) -> KResult<String> {
 }
 
 impl Inner {
+    /// D770 `host.util.verify(key, text, signature)`: `"valid"`, `"bad"`, `"tooNew"` (an algorithm not known here) or
+    /// `"retired"` (it checks, but the table in force here, §28.4, has retired its algorithm: a broken lock counts
+    /// nowhere, so no plugin has to remember to ask). The format library's notation: the first generation in hex, later
+    /// ones `<name>:<base64url>` (spec §1.3, §28.1). Whose key it is, the caller decides.
+    fn host_verify(&self, args: &Value) -> KResult<Value> {
+        let key = arg_str(args, 0, "key")?;
+        let text = arg_str(args, 1, "text")?;
+        let signature = arg_str(args, 2, "signature")?;
+        if text.len() > VERIFY_MAX || key.len() > 4096 || signature.len() > 16384 {
+            return Err(invalid_params("text: at most 64 KiB"));
+        }
+        Ok(json!(match onedesk_formats::keys::check(&key, text.as_bytes(), &signature) {
+            Ok(()) if self.algorithms().retired_from(onedesk_formats::keys::alg_of(&key)).is_some_and(|t| t <= crate::util::now_ms()) => "retired",
+            Ok(()) => "valid",
+            Err(e) if matches!(e.reason, onedesk_formats::Reason::TooNewAlg(_)) => "tooNew",
+            Err(_) => "bad",
+        }))
+    }
+
     pub async fn host_call(&self, plugin: &'static Plugin, info: &CallInfo, method: &str, args: Value) -> KResult<Value> {
         let (cap, op) = method.split_once('.').ok_or_else(|| err_p(ErrorCode::UnknownMethod, &[("method", method)]))?;
         // D301: `migrate` is pure computation — only reads; `storage.readFrom` only there.
@@ -144,7 +166,7 @@ impl Inner {
         // D564: what else a pure call made while a page is drawn may do.
         const PAGE_CALL_OK: &[&str] = &["network.request", "network.hasSession"];
         const PURE_OK: &[&str] = &[
-            "resources.get", "resources.list", "resources.tree", "resources.embed", "resources.refs", "util.collate", "sealed.check", "sealed.open", "interfaces.list", "interfaces.resources", "interfaces.call", "proposals.pending", "files.roots", "files.list", "files.stat", "files.readText",
+            "resources.get", "resources.list", "resources.tree", "resources.embed", "resources.refs", "util.collate", "util.verify", "sealed.check", "sealed.open", "interfaces.list", "interfaces.resources", "interfaces.call", "proposals.pending", "files.roots", "files.list", "files.stat", "files.readText",
             "code.run", "plugins.check", "params.get", "params.config", "storage.get", "storage.keys", "storage.readFrom", "settings.get", "process.ready",
             // Stage 6 §10.2 (D578): a resource's own alarm, read; a letter's information, read (a to-do source lists the
             // letters waiting for an answer when a schedule or the to-do list asks it).
@@ -202,6 +224,8 @@ impl Inner {
             "resources" if op == "stamp" || op == "unstamp" => self.host_stamp(plugin, info, op, &args).await,
             // D487 §15 (K-j): sorting for a language.
             "util" if op == "collate" => self.host_collate(&args),
+            // D770: whether a key signed a text — a pure check any plugin may make (the registry's log head, say).
+            "util" if op == "verify" => self.host_verify(&args),
             // D487 §21 (K9, K10): a subtree published; withheld fields checked against fingerprints, or opened.
             #[cfg(feature = "packages")]
             "packages" => self.host_packages(plugin, info, op, &args).await,

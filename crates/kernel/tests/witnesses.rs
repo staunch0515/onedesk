@@ -336,3 +336,35 @@ async fn a_colleague_witnesses_a_root_and_requests_go_to_the_register_not_the_in
     assert_eq!(ok(a.c.probe("test.reg", "evidence.status", json!([{ "volume": id }])).await)["witnesses"][0]["taken"], false);
     let _ = (&a.env, &b.env);
 }
+
+/// D770: `host.util.verify(key, text, signature)` — any plugin, no permission: a registry's log head as §27.2 writes it,
+/// signed by its key, is `valid`; changed, `bad`; a key of an algorithm not known here, `tooNew`; too long, refused; once
+/// the table in force retires the algorithm, `retired`.
+#[tokio::test(flavor = "multi_thread")]
+async fn any_plugin_checks_whether_a_key_signed_a_text() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let a = side(&plugins(ptmp.path()), "Clerk", None).await;
+    let key = SigningKey::from_bytes(&[5; 32]);
+    let registry = hex(key.verifying_key().as_bytes());
+    let root = keys::sha256_hex(b"");
+    let text = postmark::head_text(&registry, 0, &root, 1_800_000_000_000);
+    let sig = hex(&key.sign(text.as_bytes()).to_bytes());
+    // The plugin without any permission asks too.
+    for p in ["test.plain", "test.reg"] {
+        assert_eq!(ok(a.c.probe(p, "util.verify", json!([registry, text, sig])).await), "valid");
+    }
+    let changed = postmark::head_text(&registry, 1, &root, 1_800_000_000_000);
+    assert_eq!(ok(a.c.probe("test.plain", "util.verify", json!([registry, changed, sig])).await), "bad");
+    let other = hex(SigningKey::from_bytes(&[6; 32]).verifying_key().as_bytes());
+    assert_eq!(ok(a.c.probe("test.plain", "util.verify", json!([other, text, sig])).await), "bad");
+    assert_eq!(ok(a.c.probe("test.plain", "util.verify", json!(["not a key", text, sig])).await), "bad");
+    assert_eq!(ok(a.c.probe("test.plain", "util.verify", json!(["future-lock:AAAA", text, "future-lock:AAAA"])).await), "tooNew");
+    assert_eq!(reason(&a.c.probe("test.plain", "util.verify", json!([registry, "x".repeat(64 * 1024 + 1), sig])).await), "invalidParams/");
+    assert_eq!(reason(&a.c.probe("test.plain", "util.verify", json!([registry, 3, sig])).await), "invalidParams/");
+    // The table in force here retires the first generation: a signature that checks is `retired`, a wrong one `bad`.
+    a.c.ok("app.algorithmsTighten", json!({ "name": "ed25519", "status": "retired" })).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    assert_eq!(ok(a.c.probe("test.plain", "util.verify", json!([registry, text, sig])).await), "retired");
+    assert_eq!(ok(a.c.probe("test.plain", "util.verify", json!([registry, changed, sig])).await), "bad");
+    let _ = &a.env;
+}

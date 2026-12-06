@@ -177,6 +177,8 @@ impl Tx<'_> {
 struct Taken {
     name: String,
     at: i64,
+    /// One of this person's own devices: it proves no time to anyone else (7-0 §8.3, D771).
+    mine: bool,
 }
 
 impl Inner {
@@ -190,26 +192,26 @@ impl Inner {
             }
             let key = w.key.as_deref()?;
             let (trusted, name) = self.read(|c| trust_of(c, key)).ok().flatten()?;
-            return trusted.then(|| Taken { name: if name.is_empty() { w.name.clone().unwrap_or_else(|| short(key)) } else { name }, at: w.at.unwrap_or_default() });
+            return trusted.then(|| Taken { name: if name.is_empty() { w.name.clone().unwrap_or_else(|| short(key)) } else { name }, at: w.at.unwrap_or_default(), mine: false });
         };
         let s = self.recheck(signing);
         let Signing::Valid { public_key, name, by: Some(b), .. } = &s else { return None };
         let who = self.signed_by(public_key, name);
         match who.known.as_str() {
-            "self" => Some(Taken { name: b.device_name.clone(), at: w.at? }),
+            "self" => Some(Taken { name: b.device_name.clone(), at: w.at?, mine: true }),
             "checked" => {
                 let fp = crate::identity::fingerprint(public_key).unwrap_or_default();
                 if self.read(|c| trust_of(c, &fp)).ok().flatten().is_some_and(|(t, _)| !t) {
                     return None;
                 }
-                Some(Taken { name: if b.person_name.is_empty() { name.clone() } else { b.person_name.clone() }, at: w.at? })
+                Some(Taken { name: if b.person_name.is_empty() { name.clone() } else { b.person_name.clone() }, at: w.at?, mine: false })
             }
             _ => None,
         }
     }
 
     /// The proof an original has here (7-0 §7.6): over every volume it is in, the earliest time a witness this reader
-    /// takes gives. `bytes`: the original, when here, so each volume's path is checked against it too.
+    /// takes gives, this person's own devices left out (7-0 §8.3, D771: they prove no time to anyone else). `bytes`: the original, when here, so each volume's path is checked against it too.
     pub(crate) fn proof_of(&self, digest: &str, bytes: Option<&[u8]>) -> KResult<Option<SigningProof>> {
         let vols = self.read(|c| volumes_of(c, digest))?;
         let known = |root: &str| self.known_person(root);
@@ -225,7 +227,7 @@ impl Inner {
                 },
                 None => proof::check_witnesses(&one, &known),
             };
-            let taken: Vec<Taken> = checks.iter().filter_map(|w| self.taken(w)).collect();
+            let taken: Vec<Taken> = checks.iter().filter_map(|w| self.taken(w)).filter(|t| !t.mine).collect();
             if taken.is_empty() {
                 continue;
             }
