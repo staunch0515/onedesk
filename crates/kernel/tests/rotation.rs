@@ -80,6 +80,18 @@ async fn a_contact_without_a_later_key_takes_one_when_it_comes() {
     assert!(keys::fingerprint(&genuine.public_key()).is_some());
 }
 
+/// 7-5 §7: once the first generation is retired, a later root key seen for the first time is not pinned by itself (the
+/// person checks it); one pinned before stays pinned.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_the_first_generation_retires_a_new_key_is_not_pinned_by_itself() {
+    let (_env, li) = world().await;
+    let id = li.ok("contact.addCard", json!({ "card": card("Zhang", 1, None) })).await["id"].as_str().unwrap().to_string();
+    li.ok("app.algorithmsTighten", json!({ "name": "ed25519", "status": "retired" })).await;
+    let genuine = DrillSigner::root_from(&SEED, "Zhang");
+    li.ok("contact.addCard", json!({ "card": card("Zhang", 2, Some(&genuine)) })).await;
+    assert_eq!(li.ok("resource.get", json!({ "id": id })).await["body"]["rootKeys"], Value::Null);
+}
+
 /* ------------------------------------------------------------------ 7-5 §8: the algorithm status table */
 
 use onedesk_formats::algorithms::{self as alg, Entry, Kind, Status, Table};
@@ -142,6 +154,7 @@ async fn the_table_only_tightens_by_itself_and_a_loosening_waits_for_the_user() 
     let v = li.ok("app.algorithmsOffer", json!({ "path": t1 })).await;
     assert_eq!((row(&v, "ed25519")["status"].as_str(), row(&v, "test-dup")["status"].as_str()), (Some("verifyOnly"), Some("inUse")));
     assert_eq!(v["log"].as_array().unwrap().len(), 2);
+    assert_eq!(v["rootKeys"], json!(["ed25519", "test-dup"]), "7-5 §9.1: the person follows the table");
     // The same again: nothing.
     li.ok("app.algorithmsOffer", json!({ "path": t1 })).await;
     assert_eq!(li.ok("app.algorithms", json!({})).await["log"].as_array().unwrap().len(), 2);
@@ -251,4 +264,66 @@ async fn the_release_place_s_table_comes_with_its_list() {
     assert_eq!(row(&c.ok("app.algorithms", json!({})).await, "test-dup")["status"], "inUse");
     let r = act(&c, "listing.read", json!([{ "path": list, "algorithms": out.join("algorithms.json").display().to_string() }])).await;
     assert_eq!(r["ok"]["algorithms"], "stale");
+}
+
+/* ------------------------------------------------------------------ 7-5 §9.1: the three steps on one device */
+
+use onedesk_formats::seal;
+use onedesk_formats::Signing;
+
+fn signed_by(sealer: &dyn seal::Sealer) -> Vec<String> {
+    let block = seal::make_block(sealer, b"content", true).unwrap();
+    match seal::verify_block(&block, b"content", "publish", &|_| None) {
+        Signing::Valid { by: Some(by), .. } => by.algs,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// First step: the table has test-dup in use; the custodian gets its root key and this device its own key, and signs
+/// with both. Second step: ed25519 only verified; only the later key signs. The device's later key stays in the
+/// keychain account of its algorithm, and a second follow changes nothing.
+#[test]
+fn following_the_table_the_device_signs_with_both_locks_then_only_the_new_one() {
+    drill::enable();
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = SecretStoreHandle::memory().0;
+    let store = Store::new(dir.path().join("identity"), secrets.clone());
+    store.create("Li", "", "Li's Mac", None, &[]).unwrap();
+    assert_eq!(signed_by(&store.sealer(None, "publish").unwrap()), vec!["ed25519".to_string()]);
+    assert!(store.follow_table(&["ed25519"]).unwrap().is_none(), "nothing new");
+
+    let p = store.follow_table(&["ed25519", "test-dup"]).unwrap().expect("a new key");
+    assert_eq!(p.root_keys.iter().map(|k| keys::alg_of(&k.key)).collect::<Vec<_>>(), vec!["test-dup"]);
+    assert!(secrets.0.list(&onedesk_kernel::person::later_account("test-dup")).unwrap().iter().any(|a| a.ends_with("/test-dup")));
+    assert_eq!(signed_by(&store.sealer(None, "publish").unwrap()), vec!["ed25519".to_string(), "test-dup".to_string()]);
+    assert!(store.follow_table(&["ed25519", "test-dup"]).unwrap().is_none(), "already there");
+
+    // Second step.
+    assert_eq!(signed_by(&store.sealer_as(None, "publish", false).unwrap()), vec!["test-dup".to_string()]);
+    // The signature itself is of the later algorithm.
+    let block = seal::make_block(&store.sealer_as(None, "publish", false).unwrap(), b"content", true).unwrap();
+    assert_eq!(keys::alg_of(&block.signature), "test-dup");
+    assert!(block.also.is_empty());
+}
+
+/// A device that is not the custodian asks for its later key; the custodian admits it into the certificate.
+#[test]
+fn a_second_device_s_later_key_comes_in_by_request() {
+    drill::enable();
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(dir.path().join("a"), SecretStoreHandle::memory().0);
+    a.create("Li", "", "Li's Mac", None, &[]).unwrap();
+    a.follow_table(&["ed25519", "test-dup"]).unwrap();
+    let b = Store::new(dir.path().join("b"), SecretStoreHandle::memory().0);
+    let (req, check) = b.pair_request("123456", "Li's iPad").unwrap();
+    let admitted = a.admit(&req, &check).unwrap();
+    b.join_with_card(&admitted).unwrap();
+    assert!(b.follow_table(&["ed25519", "test-dup"]).unwrap().is_none(), "not the custodian");
+    assert_eq!(signed_by(&b.sealer(None, "publish").unwrap()), vec!["ed25519".to_string()]);
+
+    let ask = b.later_key_request("test-dup").unwrap();
+    let p = a.admit_later_key(&ask).unwrap();
+    b.merge_own(&p).unwrap();
+    assert_eq!(signed_by(&b.sealer(None, "publish").unwrap()), vec!["ed25519".to_string(), "test-dup".to_string()]);
+    assert_eq!(signed_by(&b.sealer_as(None, "publish", false).unwrap()), vec!["test-dup".to_string()]);
 }

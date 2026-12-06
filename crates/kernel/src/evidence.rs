@@ -251,6 +251,9 @@ impl Inner {
         let mut out = self.plugin_signing(&s);
         if matches!(s, Signing::Valid { .. }) {
             out.proof = proof;
+            // With the proof: a retired lock's signature from before that day counts again.
+            out.status = "valid".into();
+            self.retire(&mut out, &s);
         }
         Ok(out)
     }
@@ -292,7 +295,7 @@ impl Inner {
                 let o = args.get(0).cloned().unwrap_or(Value::Null);
                 let hash = o.get("hash").and_then(Value::as_str).unwrap_or("sha256");
                 let root = o.get("root").and_then(Value::as_str).unwrap_or_default();
-                if !proof::HASHES.contains(&hash) {
+                if !proof::known_hash(hash) {
                     return Err(format_error(onedesk_formats::Reason::TooNewAlg(hash.into()).into()));
                 }
                 if root.len() != 64 || !root.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
@@ -367,7 +370,8 @@ impl Inner {
         let out: Vec<Value> = rows
             .into_iter()
             .filter(|r| whats.as_ref().is_none_or(|w| w.contains(&r.1)))
-            .filter(|r| !unproven || r.6 == 0)
+            // An earlier proof kept for a renewing volume is in that volume (under its digest of that volume's `hash`).
+            .filter(|r| !unproven || (r.6 == 0 && r.1 != crate::originals::PROOF))
             .map(|(digest, what, reference, at, size, blob, volumes)| json!({ "digest": digest, "what": what, "ref": reference, "at": at, "size": size, "here": crate::blobs::path(&self.ws.dir, &blob).exists(), "volumes": volumes }))
             .collect();
         Ok(Value::Array(out))
@@ -379,7 +383,7 @@ impl Inner {
     async fn ev_volume(&self, plugin: &'static Plugin, args: &Value) -> KResult<Value> {
         let o = args.get(0).cloned().unwrap_or(Value::Null);
         let hash = o.get("hash").and_then(Value::as_str).unwrap_or("sha256").to_string();
-        if !proof::HASHES.contains(&hash.as_str()) {
+        if !proof::known_hash(&hash) {
             return Err(format_error(onedesk_formats::Reason::TooNewAlg(hash).into()));
         }
         let mut digests: Vec<String> = o.get("digests").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
@@ -397,6 +401,21 @@ impl Inner {
             }
         }
         let mut leaves = vec![];
+        // 7-0 §7.7 (D661): renewing — each item of these volumes, as its single-item proof (kept as an original), is a leaf.
+        if let Some(ids) = o.get("renew").and_then(Value::as_array) {
+            for id in ids.iter().filter_map(Value::as_str) {
+                let (v, _) = self.read(|c| load(c, id))?.ok_or_else(|| not_found("volume"))?;
+                let f = v.file();
+                for l in &f.leaves {
+                    let Some(text) = self.item_text(&f, l)? else { continue };
+                    let kept = self.keep_original_as(plugin.actor(), crate::originals::PROOF, None, text.as_bytes(), crate::blobs::TYPE_JSON).await?;
+                    leaves.push(Leaf { digest: proof::digest(&hash, text.as_bytes()).map_err(format_error)?, what: crate::originals::PROOF.into(), reference: Some(kept) });
+                }
+                if leaves.len() > MAX_LEAVES {
+                    return Err(invalid("tooLarge"));
+                }
+            }
+        }
         for d in &digests {
             let row: Option<(String, Option<String>)> = self.read(|c| c.query_row("SELECT what, ref FROM originals WHERE digest = ?1 ORDER BY at LIMIT 1", [d], |r| Ok((r.get(0)?, r.get(1)?))).optional())?;
             let (what, reference) = row.ok_or_else(|| err_p(onedesk_protocol::ErrorCode::NotFound, &[("what", "original"), ("digest", d)]))?;
@@ -412,6 +431,56 @@ impl Inner {
         let count = v.leaves.len();
         self.execute(plugin.actor(), Command::Volume(Box::new(v))).await?;
         Ok(json!({ "id": id, "root": f.root, "count": count }))
+    }
+
+    /// The single-item proof text of a leaf of volume `f`: for a renewing layer's leaf the earlier proof (kept as an
+    /// original, `ref` its digest) is carried in `earlier`. `None`: the earlier text is not here, or not that leaf's.
+    fn item_text(&self, f: &ProofFile, l: &Leaf) -> KResult<Option<String>> {
+        let one = if l.what == crate::originals::PROOF {
+            let Some(kept) = &l.reference else { return Ok(None) };
+            let Some(earlier) = self.kept_text(kept)? else { return Ok(None) };
+            proof::renewed(f, &earlier)
+        } else {
+            proof::single(f, &l.digest)
+        };
+        Ok(one.map(|p| String::from_utf8(proof::to_bytes(&p)).unwrap_or_default()))
+    }
+
+    /// A kept original's bytes as text (an earlier proof).
+    fn kept_text(&self, digest: &str) -> KResult<Option<String>> {
+        let blob: Option<String> = self.read(|c| c.query_row("SELECT blob FROM originals WHERE digest = ?1 AND what = ?2 LIMIT 1", rusqlite::params![digest, crate::originals::PROOF], |r| r.get(0)).optional())?;
+        Ok(blob.and_then(|b| std::fs::read(crate::blobs::path(&self.ws.dir, &b)).ok()).and_then(|b| String::from_utf8(b).ok()))
+    }
+
+    /// Every single-item proof of an original here, the renewed ones too (7-0 §7.7): each volume it is in, then each
+    /// renewing volume that took that proof, and so on.
+    fn proofs_of(&self, digest: &str) -> KResult<Vec<(String, VolumeRow)>> {
+        let mut out = vec![];
+        let mut next: Vec<(String, VolumeRow)> = vec![];
+        for v in self.read(|c| volumes_of(c, digest))? {
+            if let Some(one) = proof::single(&v.file(), digest) {
+                next.push((String::from_utf8(proof::to_bytes(&one)).unwrap_or_default(), v));
+            }
+        }
+        for _ in 0..proof::MAX_LAYERS {
+            let mut more = vec![];
+            for (text, _) in &next {
+                for h in proof::HASHES.iter().copied().chain([proof::TEST_SHA256]).filter(|h| proof::known_hash(h)) {
+                    let Ok(d) = proof::digest(h, text.as_bytes()) else { continue };
+                    for v in self.read(|c| volumes_of(c, &d))?.into_iter().filter(|v| v.hash == h) {
+                        if let Some(r) = proof::renewed(&v.file(), text) {
+                            more.push((String::from_utf8(proof::to_bytes(&r)).unwrap_or_default(), v));
+                        }
+                    }
+                }
+            }
+            out.append(&mut next);
+            if more.is_empty() {
+                break;
+            }
+            next = more;
+        }
+        Ok(out)
     }
 
     /// The account-page summaries of now: for each unit this device has written, `{ hash, n, unit, writer }` (keys in
@@ -434,6 +503,12 @@ impl Inner {
     /// `evidence.status(digest)`: the volumes an original is in and the proof it has (as `SigningProof`);
     /// `evidence.status({ volume })`: one volume, its leaves and its witnesses.
     fn ev_status(&self, args: &Value) -> KResult<Value> {
+        // 7-5 §9.3 (D661): the locks and digests in force here and from when each is only verified or retired, so the
+        // register can renew before one retires. Read only.
+        if args.get(0).and_then(|o| o.get("algorithms")).and_then(Value::as_bool) == Some(true) {
+            let t = self.algorithms();
+            return Ok(json!({ "items": t.items, "now": now_ms() }));
+        }
         if let Some(id) = args.get(0).and_then(|o| o.get("volume")).and_then(Value::as_str) {
             return self.ev_volume_info(id);
         }
@@ -516,12 +591,11 @@ impl Inner {
         let (what, blob): (String, String) =
             self.read(|c| c.query_row("SELECT what, blob FROM originals WHERE digest = ?1 ORDER BY at LIMIT 1", [&digest], |r| Ok((r.get(0)?, r.get(1)?))).optional())?.ok_or_else(|| not_found("original"))?;
         let bytes = std::fs::read(crate::blobs::path(&self.ws.dir, &blob)).map_err(|_| invalid("notHere"))?;
-        let vols = self.read(|c| volumes_of(c, &digest))?;
+        let proofs = self.proofs_of(&digest)?;
         let mut files: Vec<(String, Vec<u8>)> = vec![(format!("{stem}.{}", crate::originals::extension(&what)), bytes)];
-        for (i, v) in vols.iter().enumerate() {
-            let Some(one) = proof::single(&v.file(), &digest) else { continue };
+        for (i, (one, v)) in proofs.into_iter().enumerate() {
             let base = if i == 0 { stem.clone() } else { format!("{stem}-{}", i + 1) };
-            files.push((format!("{base}.odproof"), proof::to_bytes(&one)));
+            files.push((format!("{base}.odproof"), one.into_bytes()));
             // 7-0 §8.2 (D628): each time-stamp token on its own, beside the statement it stamps, for a reader who checks
             // it with other tools (`openssl ts -verify -data <statement> -in <token> -token_in`).
             let tokens: Vec<Vec<u8>> = v

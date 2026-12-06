@@ -169,7 +169,9 @@ impl Inner {
     /// has an identity from before that is not upgraded yet.
     pub(crate) fn sealer(&self, org: Option<&str>, action: &str) -> KResult<DeviceSealer> {
         let Some(store) = self.person_store() else { return Err(self.no_person()) };
-        match store.sealer(org, action) {
+        // 7-5 §9.1 (D661): from the second step the first generation no longer signs.
+        let first = self.algorithms().status_at("ed25519", now_ms()).is_none_or(|s| s == onedesk_formats::algorithms::Status::InUse);
+        match store.sealer_as(org, action, first) {
             Ok(s) => {
                 self.note_owner(&s);
                 Ok(s)
@@ -276,7 +278,7 @@ impl Inner {
     /// Stage 1 (D-5): a plugin package's signature as the confirmation and the plugin page show it: who the key is here
     /// and, when it is in the contacts, the name kept there.
     pub(crate) fn plugin_signing(&self, s: &onedesk_formats::Signing) -> PluginSigning {
-        match s {
+        let mut out = match s {
             onedesk_formats::Signing::Unsigned => PluginSigning { status: "unsigned".into(), ..Default::default() },
             onedesk_formats::Signing::Invalid { why } => PluginSigning { status: "invalid".into(), problem: Some(why.code().into()), ..Default::default() },
             onedesk_formats::Signing::Valid { public_key, fingerprint, name, by } => {
@@ -294,9 +296,34 @@ impl Inner {
                     via: by.as_ref().filter(|b| b.org.is_some()).map(|b| b.person_name.clone()),
                     mark: by.as_ref().filter(|b| b.revoked_later).map(|_| "revokedLater".to_string()),
                     proof: None,
+                    algs: by.as_ref().filter(|b| !b.algs.is_empty()).map(|b| b.algs.clone()),
+                    also_unknown: by.as_ref().filter(|b| b.also_unknown).map(|_| true),
+                    retired: None,
                 }
             }
+        };
+        self.retire(&mut out, s);
+        out
+    }
+
+    /// 7-5 §9.2 (D661): a valid signing every lock of which is retired by now is `unproven`, unless its proof (set
+    /// already) shows it was there before that day.
+    pub(crate) fn retire(&self, out: &mut PluginSigning, s: &onedesk_formats::Signing) {
+        let onedesk_formats::Signing::Valid { by, .. } = s else { return };
+        let algs: Vec<String> = by.as_ref().map(|b| b.algs.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| vec!["ed25519".to_string()]);
+        let table = self.algorithms();
+        let now = now_ms();
+        let mut from: Option<i64> = None;
+        for a in &algs {
+            match table.retired_from(a).filter(|t| *t <= now) {
+                Some(t) => from = Some(from.map_or(t, |f| f.max(t))),
+                None => return,
+            }
         }
+        let Some(from) = from else { return };
+        out.retired = Some(from);
+        let proven = out.proof.as_ref().is_some_and(|p| p.not_after < from);
+        out.status = if proven { "valid" } else { "unproven" }.into();
     }
 
     /* ------------------------------------------------------------------ RPCs */
@@ -416,10 +443,12 @@ impl Inner {
         let card = serde_json::to_value(Stored::of(&merged)).map_err(internal)?;
         let mut out = self.contact_put(&merged.root_key, &merged.name, &merged.org, source, Some(card), Some(merged.serial), number).await?;
         // Pinned without asking: the later root keys of algorithms known here (their signatures on the card checked out
-        // when it was opened).
+        // when it was opened) — while the first generation is still in use or only verified. Once it is retired, a key
+        // seen for the first time proves nothing by the first generation's signature: the person checks it (7-5 §7).
+        let first_retired = self.algorithms().status_at("ed25519", now_ms()) == Some(onedesk_formats::algorithms::Status::Retired);
         let mut pins = pinned.clone();
         for k in &p.root_keys {
-            if onedesk_formats::keys::is_known(onedesk_formats::keys::alg_of(&k.key)) && !pins.contains(&k.key) {
+            if !first_retired && onedesk_formats::keys::is_known(onedesk_formats::keys::alg_of(&k.key)) && !pins.contains(&k.key) {
                 pins.push(k.key.clone());
             }
         }

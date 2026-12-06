@@ -17,6 +17,8 @@ pub const REVOKE: &str = "onedesk-revoke/1";
 pub const ROTATE: &str = "onedesk-rotate/1";
 pub const MEMBER: &str = "onedesk-member/1";
 pub const PAIR: &str = "onedesk-pair/1";
+/// 7-5 §9.1 (D661, spec §28.2): a device asks for its key of a later algorithm to go into its certificate.
+pub const LATER_KEY: &str = "onedesk-later-key/1";
 
 /// Longest device name (characters).
 pub const MAX_NAME: usize = 100;
@@ -257,6 +259,29 @@ pub fn open_pair(d: &Doc) -> Result<PairRequest, FormatError> {
     }
     d.open::<PairRequest>(PAIR, &p.sign_key)?;
     Ok(p)
+}
+
+/// 7-5 §9.1 (D661): a device's request to have `key` (a later algorithm's) listed in its certificate: signed by the
+/// device's first-generation key, and by `key` itself in `also` (it holds it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaterKeyRequest {
+    pub device: String,
+    pub key: String,
+    pub at: i64,
+}
+
+/// Opens a later-key request against the device's certificate: signed by its key, and by the key asked for.
+pub fn open_later_key(d: &Doc, cert: &DeviceCert) -> Result<LaterKeyRequest, FormatError> {
+    let r: LaterKeyRequest = d.open(LATER_KEY, &cert.sign_key)?;
+    if r.device != cert.device || keys::named_alg(&r.key).is_none() || !keys::is_public_key(&r.key) {
+        return Err(schema("laterKey"));
+    }
+    let seen = d.check_also(LATER_KEY, std::slice::from_ref(&r.key))?;
+    if seen.unknown || d.also.len() != 1 {
+        return Err(schema("laterKey"));
+    }
+    Ok(r)
 }
 
 /// The check code both screens show (§6.7): the first 60 bits of SHA-256 of the device id, 12 characters in 3 groups.

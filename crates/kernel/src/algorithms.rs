@@ -143,6 +143,11 @@ fn word<T: Serialize>(v: T) -> String {
 }
 
 impl Inner {
+    /// The table in force on this computer (the program's own without an identity folder).
+    pub(crate) fn algorithms(&self) -> Table {
+        self.person_store().map(|s| s.alg_state().in_force()).unwrap_or_else(alg::builtin)
+    }
+
     pub(crate) fn algorithms_view(&self, store: &Store) -> AlgorithmsView {
         let s = store.alg_state();
         let t = s.in_force();
@@ -157,6 +162,9 @@ impl Inner {
 
     /// A table changed here: the page and everyone watching the identity are told.
     pub(crate) fn algorithms_changed(&self, store: &Store) -> KResult<serde_json::Value> {
+        // 7-5 §9.1 first step: a later lock in use gets its root key and this device's key (on the custodian).
+        let t = store.alg_state().in_force();
+        store.follow_table(&t.in_use(alg::Kind::Sign, now_ms())).map_err(crate::identity::id_error)?;
         if let Ok(a) = self.app_identity() {
             self.emit_identity_changed(&a);
         }

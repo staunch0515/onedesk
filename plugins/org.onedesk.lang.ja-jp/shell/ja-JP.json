@@ -1838,5 +1838,8 @@
   "algorithms.log": "自動で変わったこと",
   "algorithms.logLine": "{at}：{name} — {status}",
   "kernel.error.invalid.notStricter": "ここではより厳しい設定しか選べません。",
-  "kernel.error.invalid.notOfficial": "この表は公式の配布元の署名ではありません。"
+  "kernel.error.invalid.notOfficial": "この表は公式の配布元の署名ではありません。",
+  "stamp.unproven": "確認できません",
+  "stamp.unprovenHint": "この署名に使われた鍵はもう安全ではなく、それ以前に署名されたことを示す証明もありません。",
+  "stamp.alsoUnknown": "この OneDesk が知らない新しい種類の署名も付いています。OneDesk を更新すると、それも確認できます。"
 }

@@ -29,6 +29,13 @@ pub const DOMAIN: &str = "onedesk-proof/1";
 pub const ATTEST: &str = "attest";
 /// The digests a volume may use (spec §12.12): the first generation only.
 pub const HASHES: [&str; 1] = ["sha256"];
+/// 7-5 §4.3 (D661): the drill digest, `SHA-256("test-sha256\0" ‖ bytes)`, known only while the drill switch is on.
+pub const TEST_SHA256: &str = "test-sha256";
+
+/// Whether a volume's `hash` is known here (the drill digest only while the drill switch is on).
+pub fn known_hash(hash: &str) -> bool {
+    HASHES.contains(&hash) || (hash == TEST_SHA256 && crate::keys::drill::on())
+}
 /// The witness kinds this reader checks; others are skipped and said so (7-0 §7.5).
 pub const SIG: &str = "sig";
 /// Largest proof file read (a volume of some hundred thousand originals).
@@ -86,6 +93,7 @@ fn h(parts: &[&[u8]]) -> [u8; 32] {
 pub fn digest(hash: &str, bytes: &[u8]) -> Result<String, FormatError> {
     match hash {
         "sha256" => Ok(hex(&Sha256::digest(bytes))),
+        TEST_SHA256 if crate::keys::drill::on() => Ok(hex(&Sha256::new().chain_update(b"test-sha256\0").chain_update(bytes).finalize())),
         other => Err(Reason::TooNewAlg(other.to_string()).into()),
     }
 }
@@ -162,7 +170,7 @@ fn d32(s: &str, what: &'static str) -> Result<[u8; 32], FormatError> {
 
 /// A volume of `leaves` (put in digest order, each digest once; the first `what` given for it is kept). No witnesses yet.
 pub fn volume(hash: &str, made: i64, by: &str, mut leaves: Vec<Leaf>) -> Result<ProofFile, FormatError> {
-    if !HASHES.contains(&hash) {
+    if !known_hash(hash) {
         return Err(Reason::TooNewAlg(hash.to_string()).into());
     }
     if leaves.is_empty() {
@@ -221,7 +229,7 @@ pub fn read(bytes: &[u8]) -> Result<ProofFile, FormatError> {
         _ => return Err(bad("format")),
     }
     let p: ProofFile = serde_json::from_value(v).map_err(|e| FormatError::with(Reason::BadProof("proof"), e.to_string()))?;
-    if !HASHES.contains(&p.hash.as_str()) {
+    if !known_hash(&p.hash) {
         return Err(Reason::TooNewAlg(p.hash.clone()).into());
     }
     let root = d32(&p.root, "root")?;

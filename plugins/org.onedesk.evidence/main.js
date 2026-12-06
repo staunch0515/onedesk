@@ -75,6 +75,58 @@ export function isDue(r, last, now) {
   return a.getFullYear() !== b.getFullYear() || a.getMonth() !== b.getMonth();
 }
 
+/** 7-5 §9.3 (D661): how many days before a lock or digest retires the register renews its volumes — 90, or more if the
+ * person set more (never fewer). */
+export const DEFAULT_RENEW_DAYS = 90;
+export function renewDaysOf(b) {
+  const n = Number(b && b.renewDays);
+  return Number.isFinite(n) && n > DEFAULT_RENEW_DAYS ? Math.min(Math.floor(n), 3650) : DEFAULT_RENEW_DAYS;
+}
+
+/**
+ * 7-5 §9.3: what is due to be renewed at `now` from the table in force (`items`: `{ name, kind, status, since }`): each
+ * signature lock or digest retiring within `days` days and not renewed for yet (`done`: keys `name@since`), and the
+ * digest to renew with — one in use and not itself retiring, `sha256` first. `{ keys, hash }`, or null.
+ */
+export function renewalDue(items, now, days, done) {
+  const list = Array.isArray(items) ? items : [];
+  const due = list.filter((e) => (e.kind === "sign" || e.kind === "hash") && e.status === "retired" && e.since > now && e.since - now <= days * DAY && !(done && done[`${e.name}@${e.since}`]));
+  if (!due.length) return null;
+  const hashes = list.filter((e) => e.kind === "hash" && e.status === "inUse").map((e) => e.name);
+  const hash = hashes.includes("sha256") ? "sha256" : hashes[0];
+  return hash ? { keys: due.map((e) => `${e.name}@${e.since}`), hash } : null;
+}
+
+/** Renews every volume of the book in one new volume when a lock or digest they rely on retires soon (7-0 §7.7). The
+ * new volume is signed and witnessed like any other. `{ made, done }`: the volume made (or null) and the keys renewed. */
+export async function renew(ctx, reg, now) {
+  const b = reg.body || {};
+  const done = Object.assign({}, b.renewed && typeof b.renewed === "object" ? b.renewed : {});
+  let table = null;
+  try {
+    table = await ctx.host.evidence.status({ algorithms: true });
+  } catch {
+    table = null;
+  }
+  const due = renewalDue(table && table.items, now, renewDaysOf(b), done);
+  if (!due) return { made: null, done };
+  const ids = (await ctx.host.resources.list({ kind: VOLUME, parent: reg.id })).filter((v) => v.body && v.body.volume).map((v) => v.body.volume);
+  let made = null;
+  if (ids.length) {
+    const vol = await ctx.host.evidence.volume({ renew: ids, hash: due.hash });
+    let signed = true;
+    try {
+      await ctx.host.evidence.attest(vol.id);
+    } catch {
+      signed = false;
+    }
+    await ctx.host.resources.create({ kind: VOLUME, parent: reg.id, name: say(ctx, "volume.renewName", { day: dayOf(now), count: vol.count }), body: { volume: vol.id, min: DEFAULT_MIN } });
+    made = { id: vol.id, count: vol.count, signed };
+  }
+  for (const k of due.keys) done[k] = made ? made.id : true;
+  return { made, done };
+}
+
 /** The next time the book wakes after `after`: each day at its time. */
 export function nextWake(b, after) {
   const [h, mi] = parseTime(b && b.time) || parseTime(DEFAULT_TIME);
@@ -120,7 +172,10 @@ export async function roll(ctx, reg, { force, now }) {
     await ctx.host.resources.create({ kind: VOLUME, parent: reg.id, name: say(ctx, "volume.name", { day: dayOf(now), count: vol.count }), body: { volume: vol.id, min: r.min } });
     made.push({ id: vol.id, count: vol.count, signed });
   }
-  return { made, last };
+  // 7-5 §9.3: before a lock or digest retires, every volume is renewed once.
+  const r = await renew(ctx, reg, now);
+  if (r.made) made.push(r.made);
+  return { made, last, renewed: r.done };
 }
 
 const madeText = (ctx, made) =>
@@ -221,6 +276,7 @@ export async function renderRegister(ctx) {
         ],
       },
       { name: "time", label: ctx.t("field.time"), kind: "text", bind: "body.time", placeholder: DEFAULT_TIME, hint: ctx.t("field.time.hint") },
+      { name: "renewDays", label: ctx.t("field.renewDays"), kind: "number", bind: "body.renewDays", placeholder: String(DEFAULT_RENEW_DAYS), hint: ctx.t("field.renewDays.hint") },
       {
         name: "witnesses",
         label: ctx.t("field.witnesses"),
@@ -375,8 +431,8 @@ export async function registerEvent(ctx, event) {
   }
   if (event !== "now") throw new Error(`unknown event ${event}`);
   const now = Date.now();
-  const { made, last } = await roll(ctx, reg, { force: true, now });
-  await ctx.host.resources.update(reg.id, { "body.last": last });
+  const { made, last, renewed } = await roll(ctx, reg, { force: true, now });
+  await ctx.host.resources.update(reg.id, { "body.last": last, "body.renewed": renewed });
   const a = await follow(ctx, reg, now, { force: false, check: true });
   return { message: madeText(ctx, made) + askedText(ctx, a) };
 }
@@ -398,8 +454,8 @@ export async function wakeAction(ctx, input) {
     }
     return { output: { type: "none" } };
   }
-  const { made, last } = await roll(ctx, reg, { force: false, now });
-  await ctx.host.resources.update(reg.id, { "body.last": last });
+  const { made, last, renewed } = await roll(ctx, reg, { force: false, now });
+  await ctx.host.resources.update(reg.id, { "body.last": last, "body.renewed": renewed });
   const a = await follow(ctx, reg, now, { force: false, check: true });
   const text = madeText(ctx, made) + askedText(ctx, a);
   if (made.length) await ctx.host.ui.notify(text, "info", { system: true, target: `resource:${reg.id}` });

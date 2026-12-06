@@ -23,6 +23,11 @@ use crate::secrets::SecretStoreHandle;
 pub const ROOT_ACCOUNT: &str = "#person/root";
 pub const SIGN_ACCOUNT: &str = "#device/sign";
 pub const BOX_ACCOUNT: &str = "#device/box";
+
+/// 7-5 §9.1 (D661): this device's signing key of a later algorithm.
+pub fn later_account(alg: &str) -> String {
+    format!("{SIGN_ACCOUNT}/{alg}")
+}
 /// The keychain account of a workspace's identity from before stage 2.
 pub const LEGACY_SUFFIX: &str = "/#identity";
 
@@ -153,13 +158,13 @@ impl SeedSigner {
         keys::fingerprint(&hex(self.key.verifying_key().as_bytes())).unwrap_or_default()
     }
     /// 7-5 §6 (D-SA12): the root key of the later algorithm `alg` this root (as a recovery card's seed) has.
-    pub fn later(&self, alg: &str) -> IdResult<Box<dyn keys::Signer>> {
+    pub fn later(&self, alg: &str) -> IdResult<Box<dyn keys::Signer + Send + Sync>> {
         keys::later_root(alg, &self.key.to_bytes(), &self.name).ok_or_else(|| IdError::Format(onedesk_formats::Reason::TooNewAlg(alg.to_string()).into()))
     }
     /// The later root keys a card lists, each derived again here (7-5 §6). A key this root does not derive is refused
     /// (`notMine`); one of an algorithm not known here, `tooNew`: a card is not written again by a program that cannot
     /// sign with every lock it has.
-    fn later_all(&self, listed: &[RootKey]) -> IdResult<Vec<Box<dyn keys::Signer>>> {
+    fn later_all(&self, listed: &[RootKey]) -> IdResult<Vec<Box<dyn keys::Signer + Send + Sync>>> {
         let mut out = Vec::new();
         for k in listed {
             let s = self.later(keys::alg_of(&k.key))?;
@@ -191,6 +196,10 @@ pub struct DeviceSealer {
     card: Card2,
     member: Option<(Doc, Card2)>,
     name: String,
+    /// 7-5 §9.1 (D661): this device's keys of later algorithms its certificate lists; `only_later`: the first generation
+    /// no longer signs (the second step), the first of them signs instead.
+    later: Vec<Box<dyn keys::Signer + Send + Sync>>,
+    only_later: bool,
     /// The person's root key and fingerprint (or the organisation's, when signing in its name).
     pub root_key: String,
     pub root: String,
@@ -222,7 +231,17 @@ impl seal::Sealer for DeviceSealer {
         crate::util::now_ms()
     }
     fn sign(&self, message: &[u8]) -> Result<String, FormatError> {
-        Ok(hex(&self.key.sign(message).to_bytes()))
+        match self.later.first() {
+            Some(l) if self.only_later => l.sign(message),
+            _ => Ok(hex(&self.key.sign(message).to_bytes())),
+        }
+    }
+    fn sign_also(&self, message: &[u8]) -> Result<Vec<onedesk_formats::doc::Also>, FormatError> {
+        if self.only_later {
+            return Ok(vec![]);
+        }
+        let refs: Vec<&dyn keys::Signer> = self.later.iter().map(|b| b.as_ref() as &dyn keys::Signer).collect();
+        onedesk_formats::doc::sign_also(message, &refs)
     }
 }
 
@@ -392,6 +411,12 @@ impl Store {
     /// This device, signing for its person — or, with `org`, in that organisation's name (a membership held here
     /// must allow `action`).
     pub fn sealer(&self, org: Option<&str>, action: &str) -> IdResult<DeviceSealer> {
+        self.sealer_as(org, action, true)
+    }
+
+    /// [`Store::sealer`], saying whether the first generation still signs (7-5 §9.1: not from the second step on, when
+    /// this device has a later key; one in an organisation's name keeps the first generation, D661).
+    pub fn sealer_as(&self, org: Option<&str>, action: &str, first_gen_signs: bool) -> IdResult<DeviceSealer> {
         let cur = self.current().ok_or(IdError::NoPerson)?;
         let p = cur.joined()?.clone();
         let (cert, doc) = p.devices.get(&cur.device.device).cloned().ok_or(IdError::NotJoined)?;
@@ -413,8 +438,12 @@ impl Store {
             Some((_, _, m)) => (m.org.clone(), m.org_key.clone(), m.org_name.clone()),
             None => (p.root.clone(), p.root_key.clone(), p.name.clone()),
         };
+        let later = if member.is_none() { self.own_later(&cert)? } else { vec![] };
+        let only_later = !first_gen_signs && !later.is_empty();
         Ok(DeviceSealer {
             key,
+            later,
+            only_later,
             device: doc,
             card: p.card.clone(),
             member: member.map(|(d, c, _)| (d, c)),
@@ -425,6 +454,101 @@ impl Store {
             device_name: cert.name.clone(),
             person: p.root.clone(),
         })
+    }
+
+    /// This device's keys of later algorithms its certificate lists, from the keychain (those this program knows).
+    fn own_later(&self, cert: &DeviceCert) -> IdResult<Vec<Box<dyn keys::Signer + Send + Sync>>> {
+        let mut out = Vec::new();
+        for k in cert.sign_keys()? {
+            let alg = keys::alg_of(&k).to_string();
+            let Some(seed) = self.seed(&later_account(&alg))? else { continue };
+            if let Some(s) = keys::later_signer(&alg, &seed, &cert.name) {
+                if s.public_key() == k {
+                    out.push(s);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// This device's key of the later algorithm `alg`, made on first use and kept in the keychain.
+    fn later_key(&self, alg: &str, name: &str) -> IdResult<Box<dyn keys::Signer + Send + Sync>> {
+        let account = later_account(alg);
+        let seed = match self.seed(&account)? {
+            Some(s) => s,
+            None => {
+                let s = random_seed()?;
+                self.set_seed(&account, &s)?;
+                s
+            }
+        };
+        keys::later_signer(alg, &seed, name).ok_or_else(|| IdError::Format(onedesk_formats::Reason::TooNewAlg(alg.to_string()).into()))
+    }
+
+    /// 7-5 §9.1 (D661): asks for this device's key of `alg` to go into its certificate (the custodian admits it,
+    /// [`Store::admit_later_key`]).
+    pub fn later_key_request(&self, alg: &str) -> IdResult<Doc> {
+        let cur = self.current().ok_or(IdError::NoPerson)?;
+        let p = cur.joined()?;
+        let (cert, _) = p.devices.get(&cur.device.device).ok_or(IdError::NotJoined)?;
+        let later = self.later_key(alg, &cert.name)?;
+        let dev = self.device_signer()?;
+        let r = notes::LaterKeyRequest { device: cert.device.clone(), key: later.public_key(), at: now() };
+        Ok(Doc::make_also(&r, notes::LATER_KEY, &dev, &[later.as_ref() as &dyn keys::Signer])?)
+    }
+
+    /// The custodian lists a device's later key in its certificate (vouched for by every root key). Already there:
+    /// nothing changes.
+    pub fn admit_later_key(&self, request: &Doc) -> IdResult<Person> {
+        let root = self.root()?;
+        let p = self.me().ok_or(IdError::NoPerson)?;
+        let r: notes::LaterKeyRequest = request.body()?;
+        let (cert, _) = p.devices.get(&r.device).cloned().ok_or(IdError::NotFound)?;
+        if p.revoked_at("device", &cert.device).is_some() {
+            return Err(IdError::DeviceRevoked);
+        }
+        notes::open_later_key(request, &cert)?;
+        self.with_later_key(&root, p, &cert, &r.key)
+    }
+
+    /// Writes `cert` again with `key` among its later keys (one per algorithm), signed by every root key.
+    fn with_later_key(&self, root: &SeedSigner, mut p: Person, cert: &DeviceCert, key: &str) -> IdResult<Person> {
+        let mut ks = cert.sign_keys()?;
+        if ks.iter().any(|k| k == key) {
+            return Ok(p);
+        }
+        ks.retain(|k| keys::alg_of(k) != keys::alg_of(key));
+        ks.push(key.to_string());
+        let mut c = cert.clone();
+        c.set_sign_keys(&ks);
+        c.issued = now();
+        let later = root.later_all(&p.root_keys)?;
+        let refs: Vec<&dyn keys::Signer> = later.iter().map(|b| b.as_ref() as &dyn keys::Signer).collect();
+        let doc = Doc::make_also(&c, notes::DEVICE, root, &refs)?;
+        p.devices.insert(c.device.clone(), (notes::open_device(&doc)?, doc));
+        self.resign(root, &p)
+    }
+
+    /// 7-5 §9.1 first step (D661), on the custodian: for each later signature algorithm the table has in use and this
+    /// program knows, the person gets its root key and this device its own key. Elsewhere: nothing (the custodian does
+    /// it; other devices ask with [`Store::later_key_request`]).
+    pub fn follow_table(&self, in_use: &[&str]) -> IdResult<Option<Person>> {
+        if !self.custodian() {
+            return Ok(None);
+        }
+        let mut out = None;
+        for alg in in_use.iter().filter(|a| **a != "ed25519" && keys::is_known(a)) {
+            let p = self.add_root_key(alg)?;
+            let cur = self.current().ok_or(IdError::NoPerson)?;
+            let Some((cert, _)) = p.devices.get(&cur.device.device).cloned() else { continue };
+            if cert.sign_keys()?.iter().any(|k| keys::alg_of(k) == *alg) {
+                continue;
+            }
+            let later = self.later_key(alg, &cert.name)?;
+            let root = self.root()?;
+            out = Some(self.with_later_key(&root, p, &cert, &later.public_key())?);
+        }
+        Ok(out)
     }
 
     /// This device's signing key (for the registry's requests; nothing else signs with it this way).
@@ -545,7 +669,7 @@ impl Store {
     /// Signs the merged view again (serial one more) and stores it.
     fn resign(&self, root: &SeedSigner, p: &Person) -> IdResult<Person> {
         let later = root.later_all(&p.root_keys)?;
-        let refs: Vec<&dyn keys::Signer> = later.iter().map(|b| b.as_ref()).collect();
+        let refs: Vec<&dyn keys::Signer> = later.iter().map(|b| b.as_ref() as &dyn keys::Signer).collect();
         let card = card2::make_also(root, &refs, &p.body(now()))?;
         let fresh = Person::open(&card)?;
         self.save_me(&fresh)?;
@@ -886,6 +1010,13 @@ impl Store {
 
     /// 身-15 / §9.8: the person removed from this device (folder and keys); the device's own keys too.
     pub fn delete(&self) -> IdResult<()> {
+        if let Some(cur) = self.current() {
+            if let Some((c, _)) = cur.person.as_ref().and_then(|p| p.devices.get(&cur.device.device)) {
+                for k in c.sign_keys().unwrap_or_default() {
+                    let _ = self.secrets.0.delete(&later_account(keys::alg_of(&k)));
+                }
+            }
+        }
         for a in [ROOT_ACCOUNT, SIGN_ACCOUNT, BOX_ACCOUNT] {
             self.secrets.0.delete(a).map_err(IdError::Keychain)?;
         }

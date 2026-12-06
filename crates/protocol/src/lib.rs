@@ -1999,7 +1999,8 @@ pub struct PluginVersion {
 #[serde(rename_all = "camelCase")]
 #[ts(export, optional_fields)]
 pub struct PluginSigning {
-    /// `valid`, `unsigned`, `invalid`.
+    /// `valid`, `unsigned`, `invalid`; 7-5 §9.2 (D661): `unproven` — the signature checks out, but every lock it was made
+    /// with is retired (`retired`: from when) and nothing here proves it was there before that.
     pub status: String,
     /// valid: the signer's key and fingerprint, the name the package gives (not covered by the signature), and who
     /// that key is here (`self`, `checked`, `unchecked`, `unknown`, as `SignedBy.known`).
@@ -2018,6 +2019,14 @@ pub struct PluginSigning {
     /// 7-0 §7.6 (D624): what signed is proven to have been there by a time (a proof record whose witnesses the reader
     /// takes). With it, a device revoked after that time no longer marks the signature `revokedLater`.
     pub proof: Option<SigningProof>,
+    /// 7-5 §5.5 (D657): the locks that signed and checked out here (`ed25519` first); `alsoUnknown`: it carries a
+    /// signature of a lock this program does not know (passed over).
+    pub algs: Option<Vec<String>>,
+    pub also_unknown: Option<bool>,
+    /// 7-5 §9.2 (D661): the day every lock it was made with is retired from, when that day has come. With a proof from
+    /// before it the signing stays `valid`; without, `unproven`.
+    #[ts(optional, type = "number")]
+    pub retired: Option<i64>,
 }
 
 /// 7-0 §7.6 (D624): the proof a signed original has: “there no later than `notAfter`”.

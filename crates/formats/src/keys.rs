@@ -142,7 +142,7 @@ pub fn root_seed(seed: &[u8; 32], alg: &str) -> [u8; 32] {
 
 /// A signer of the later algorithm `alg` from a 32-byte key seed, where this build can make one: today only the drill's,
 /// while the drill is on (D656). `None`: an algorithm not known here.
-pub fn later_signer(alg: &str, seed: &[u8; 32], name: &str) -> Option<Box<dyn Signer>> {
+pub fn later_signer(alg: &str, seed: &[u8; 32], name: &str) -> Option<Box<dyn Signer + Send + Sync>> {
     #[cfg(any(test, feature = "drill"))]
     if alg == DRILL_SIGN && drill::on() {
         return Some(Box::new(DrillSigner::new(seed, name)));
@@ -152,7 +152,7 @@ pub fn later_signer(alg: &str, seed: &[u8; 32], name: &str) -> Option<Box<dyn Si
 }
 
 /// D-SA12: a person's root key of the later algorithm `alg`, from the recovery card's seed (see [`root_seed`]).
-pub fn later_root(alg: &str, recovery_seed: &[u8; 32], name: &str) -> Option<Box<dyn Signer>> {
+pub fn later_root(alg: &str, recovery_seed: &[u8; 32], name: &str) -> Option<Box<dyn Signer + Send + Sync>> {
     later_signer(alg, &root_seed(recovery_seed, alg), name)
 }
 

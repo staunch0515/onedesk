@@ -1838,5 +1838,8 @@
   "algorithms.log": "自动改过的",
   "algorithms.logLine": "{at}：{name}——{status}",
   "kernel.error.invalid.notStricter": "这里只能往更严里调。",
-  "kernel.error.invalid.notOfficial": "这张表不是官方发行处签的。"
+  "kernel.error.invalid.notOfficial": "这张表不是官方发行处签的。",
+  "stamp.unproven": "无法确认",
+  "stamp.unprovenHint": "签这份的锁已经不安全了，又没有证明它在那以前就签了。",
+  "stamp.alsoUnknown": "它还带着一种这个 OneDesk 不认识的新签名：更新 OneDesk 才能一起核对。"
 }
