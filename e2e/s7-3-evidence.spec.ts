@@ -4,7 +4,8 @@
  * a signed letter, so its original is kept; makes an evidence register (rules: everything, every day), gives it an
  * environment and saves: it says when the next volume is made. “Make a volume now” puts the letter (and this computer's
  * account pages) into a volume this computer signs; the volume's page says by when each item is proven; one item is
- * exported with its proof (two files). In the letter's Info panel, “Check” on the original says it has a proof.
+ * exported with its proof (two files). In the letter's Info panel, “Check” on the original says it is valid but, signed
+ * only by this computer, not yet proven (D771).
  * Screenshots (not checked in): test-results/screenshots/s7-3-*.png.
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -126,14 +127,17 @@ test("make a volume now: the letter goes in, this computer signs it, its page sa
   expect(proof.witnesses[0].kind).toBe("sig");
 });
 
-test("the letter's original, checked again: it has a proof", async ({ page }) => {
+test("the letter's original, checked again: in a volume only this computer signed, it has no proof yet", async ({ page }) => {
   await openKernel(page, a);
   await open(page, "Homework 2");
-  // The letter as sent and the stamp put on it when sending: both in the volume, both proven.
+  // The letter as sent and the stamp put on it when sending: both in the volume, both still valid; but this person's
+  // own computer proves no time to anyone else (7-0 §8.3, D771), so neither says “Proven to exist …”. A witness besides
+  // them gives it: s7-5 (the registry) shows that.
   await info(page).getByRole("button", { name: "Check" }).first().click();
-  await expect(info(page).getByText(/Proven to exist no later than .* \(witness: .+\)/)).toHaveCount(1, { timeout: 15_000 });
+  await expect(info(page).getByText(/Letter as sent/)).toBeVisible({ timeout: 15_000 });
   await info(page).getByRole("button", { name: "Check" }).first().click();
-  await expect(info(page).getByText(/Proven to exist no later than .* \(witness: .+\)/)).toHaveCount(2, { timeout: 15_000 });
+  await expect(info(page).getByText("Signature valid").first()).toBeVisible({ timeout: 15_000 });
+  await expect(info(page).getByText(/Proven to exist no later than/)).toHaveCount(0);
   await info(page).getByText(/Letter as sent/).scrollIntoViewIfNeeded();
-  await shot(page, "4-original-proven");
+  await shot(page, "4-original-own-only");
 });
