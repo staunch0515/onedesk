@@ -803,6 +803,25 @@ class Decisions791to794(unittest.TestCase):
         card, device, vouched, seal, *_ = rotated(device_on_card=False)
         self.assertNotIsInstance(self.block(seal(device, "onedesk-package/2\nx")), tuple)
 
+    def test_32_an_earlier_certificate_after_the_first_generation_retires(self):
+        # D792 lets an earlier certificate of a listed device through without the later root. Someone who broke the
+        # first generation can forge with that device's own key too; retirement (§28.5) is the answer to that: once
+        # the lock is retired, such a block is unproven unless a proof is earlier than the day
+        card, device, vouched, seal, *_ = rotated(device_on_card=True)
+        earlier = signed("onedesk-device/1", bytes([21]) * 32, dict(json.loads(device["signed"]), issued=0))
+        sig = od.parse_json(json.dumps(seal(earlier, "onedesk-package/2\nx")), "badSignature")
+        who = od.seal_block(sig, "onedesk-package/2\nx", "publish")
+        self.assertEqual(who["algs"], ["ed25519"])
+        od.CONTEXT["tables"] = [od.read_table(table([item("ed25519", "retired", 100)]))[2]]
+        od.CONTEXT["now"] = 200
+        for proven, status in [(None, "unproven"), (150, "unproven"), (50, "valid")]:
+            od.CONTEXT["proven"] = proven
+            r = od.signed_result(od.Result("valid", None), dict(who))
+            self.assertEqual(r.status, status, "proof %s: %s" % (proven, r.line()))
+        od.CONTEXT["now"] = 50  # retired from a day still to come: still counts
+        od.CONTEXT["proven"] = None
+        self.assertEqual(od.signed_result(od.Result("valid", None), dict(who)).status, "valid")
+
     def test_35_table_limits(self):
         many = table([item("x%d" % i, "inUse", 1) for i in range(201)])
         self.assertEqual(Rotation.read(self, many, "x.json", False).status, "tooBig")

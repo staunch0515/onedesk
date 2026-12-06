@@ -273,7 +273,18 @@ fn a_device_not_on_the_card_needs_the_later_root_too() {
     let earlier = DeviceCert { root: ct::fp(&t.root), root_key: t.root.public_key(), device: ct::fp(&t.dev), name: "Mac".into(), sign_key: t.dev.public_key(), box_key: "11".repeat(32), since: 10, issued: 5, ..Default::default() };
     let mut before = seal::make_block(&Dev { t: &t, cert: Doc::make(&earlier, DEVICE, &t.root).unwrap(), card: c.clone(), only_new: false }, b"x", true).unwrap();
     before.also.clear();
-    assert!(matches!(seal::verify_block(&before, b"x", "publish", &|_: &str| None), Signing::Valid { .. }));
+    let read = seal::verify_block(&before, b"x", "publish", &|_: &str| None);
+    assert!(matches!(read, Signing::Valid { .. }));
+    // Such a block is signed by the first generation alone: once that lock is retired, someone who broke it could have
+    // forged it with the real device's own key, so it must not stay `valid`. That is retirement's work (spec §28.5): the
+    // kernel's `retire` makes a valid signing `unproven` when every lock in its `algs` is retired and no proof is earlier
+    // (tested end to end in the kernel's `evidence.rs`). What the format library owes it: `algs` is the first generation
+    // only, nothing of a later lock that would keep it counting.
+    let Signing::Valid { by: Some(by), .. } = read else { panic!("{read:?}") };
+    assert_eq!(by.algs, vec!["ed25519".to_string()]);
+    assert!(!by.also_unknown);
+    let retired = crate::algorithms::Table { issued: 1, items: vec![crate::algorithms::Entry { name: "ed25519".into(), kind: crate::algorithms::Kind::Sign, status: crate::algorithms::Status::Retired, since: 5 }] };
+    assert!(by.algs.iter().all(|a| retired.retired_from(a).is_some_and(|t| t <= 10)), "every lock that signed is retired");
     // A reader that does not know the later lock cannot ask for it.
     drill::disable_here();
     assert!(matches!(seal::verify_block(&block(Doc::make(&plain, DEVICE, &t.root).unwrap()), b"x", "publish", &|_: &str| None), Signing::Valid { .. }));
