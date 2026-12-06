@@ -10,6 +10,10 @@
 #   --card <file>       a card the reader keeps (.odid): its revocations count in V6, V7 (D642)
 #   --trust <fp>        accept only these witnesses (root fingerprints); without it every witness that checks is
 #                       accepted and named in the result, so the reader decides (§26.5 step 4)
+#   --algorithms <file> an algorithm status table (algorithms.json, §28.4) the reader brings: it can only make the
+#                       table in force stricter; signatures whose every lock it retires need an earlier proof (§28.5)
+#   --drill             know the drill algorithms test-dup and test-sha256 (§28.3, §28.5); without it this program reads
+#                       as today's release does, knowing only the first generation
 #
 # Written only from docs/book-spec/book-spec.md and the sample files in crates/formats/tests/data/, without reading any
 # OneDesk source code (stage 7-0 design §10.3, D640). Where the spec was unclear, the spec was fixed, not this program.
@@ -25,6 +29,11 @@
 #   tooNew        a format or an algorithm this program does not know: "please update", never "invalid"
 #   sealed        an encrypted envelope: only its outside can be checked without a private key
 #   tooBig        over a limit a reader may enforce (spec §9.1 limits table, §26.3, D642): not "invalid"
+#   unproven      the signature is right, but every lock that signed is retired and no proof is earlier (§28.5)
+#
+# Key rotation (§28): cards' `rootKeys`, device certificates' `signKeys`/`boxKeys` and the outer `also` of cards,
+# receipts and signature blocks (V4, V4a). Valid results name the locks that signed (`algs`) and whether a key or
+# signature of an algorithm not known was skipped (`alsoUnknown`).
 #
 # Proof records (.odproof, spec §26): the fingerprint tree (RFC 6962), `earlier` layers and `sig` witnesses; witnesses of
 # kinds not known (`postmark`, `rfc3161`, ...) are listed as "this version cannot check it", not counted (§26.4).
@@ -35,6 +44,7 @@ import json
 import os
 import struct
 import sys
+import time
 import zlib
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -129,7 +139,7 @@ class Result(Exception):
 
     def __init__(self, status, reason=None, **params):
         super().__init__(status)
-        self.status = status  # valid | unsigned | invalid | tooNew | sealed | tooBig
+        self.status = status  # valid | unsigned | invalid | tooNew | sealed | tooBig | unproven
         self.reason = reason
         self.params = params
         self.notes = []
@@ -158,7 +168,8 @@ def too_big(**params):
 
 # What the reader brings besides the file (command line options): cards it keeps, proofs, originals, trusted witnesses.
 # `proven` is set per file being checked: the proof time (§26.5) of that file, used by the V7 exception (§26.6).
-CONTEXT = {"cards": [], "proofs": [], "originals": [], "trust": None, "proven": None}
+# `tables` are the items of the algorithm status tables the reader brings (§28.4); `now` the reading time (tests fix it).
+CONTEXT = {"cards": [], "proofs": [], "originals": [], "trust": None, "proven": None, "tables": [], "now": None}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -193,38 +204,158 @@ def is_hex(s, n):
     return isinstance(s, str) and len(s) == n and all(c in HEX for c in s)
 
 
-def key_bytes(text, what):
-    """A key written in a signed thing (§1.3, §12.5): first generation is 64 hex digits; later ones are `<name>:...`.
+# Signature algorithms of later generations this program knows (§12.12, §28). None for real yet. The drill algorithm
+# `test-dup` (§28.3, names starting `test-` are never real ones) is known only with --drill: Ed25519's mathematics under
+# another name, signing `test-dup` 0x00 <message> (§28.3, D790), so a test-dup signature is never an Ed25519 one.
+DRILL = {"on": False}
+DRILL_SIGN = "test-dup"
+DRILL_HASH = "test-sha256"
 
-    Returns the 32 bytes of an Ed25519 key; raises tooNew for a name not known, badSignature otherwise."""
+
+def sign_algs():
+    return {DRILL_SIGN} if DRILL["on"] else set()
+
+
+def alg_of(text):
+    """The algorithm a key or signature is written in (§1.3): `ed25519` for the first generation's hex, else its name."""
     if isinstance(text, str) and ":" in text:
-        name = text.split(":", 1)[0]
+        return text.split(":", 1)[0]
+    return "ed25519"
+
+
+_B64URL = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+
+
+def b64url(content, what):
+    """§1.3: base64url without `=`."""
+    if not content or any(c not in _B64URL for c in content) or len(content) % 4 == 1:
+        raise invalid("badSignature", detail=what + " is not base64url")
+    import base64
+    raw = base64.urlsafe_b64decode(content + "=" * (-len(content) % 4))
+    if base64.urlsafe_b64encode(raw).decode().rstrip("=") != content:
+        raise invalid("badSignature", detail=what + " is not base64url written the one way")
+    return raw
+
+
+def _written(text, what, size, known):
+    """(algorithm, raw bytes) of a key (size 32) or signature (size 64) as §1.3, §12.5 write them.
+
+    The first generation is hex; later ones `<name>:<base64url>`. A name not known: tooNew; `ed25519:…`: badSignature."""
+    if isinstance(text, str) and ":" in text:
+        name, content = text.split(":", 1)
         if name == "ed25519":
             # §12.5: the first generation has one way of writing only
             raise invalid("badSignature", detail=what + " written with a name")
-        raise too_new("alg", name=name)
-    if not is_hex(text, 64):
-        raise invalid("badSignature", detail=what + " is not 64 hex digits")
-    return bytes.fromhex(text)
+        if name not in known:
+            raise too_new("alg", name=name)
+        raw = b64url(content, what)
+        if len(raw) != size:
+            raise invalid("badSignature", detail="%s is not %d bytes" % (what, size))
+        return name, raw
+    if not is_hex(text, size * 2):
+        raise invalid("badSignature", detail="%s is not %d hex digits" % (what, size * 2))
+    return "ed25519", bytes.fromhex(text)
 
 
-def sig_bytes(text, what):
-    if isinstance(text, str) and ":" in text:
-        name = text.split(":", 1)[0]
-        if name == "ed25519":
-            raise invalid("badSignature", detail=what + " written with a name")
-        raise too_new("alg", name=name)
-    if not is_hex(text, 128):
-        raise invalid("badSignature", detail=what + " is not 128 hex digits")
-    return bytes.fromhex(text)
+def key_fp(text, what, box=False):
+    """The fingerprint of a key written in a signed thing (§12.2): first generation SHA-256 of the 32 bytes; later
+    algorithms SHA-256("onedesk-key/1" 0 name 0 key). Receiving keys (box) know no later algorithm yet."""
+    name, raw = _written(text, what, 32, set() if box else sign_algs())
+    if name == "ed25519":
+        return fingerprint(raw)
+    return later_fingerprint(name, raw)
+
+
+def later_fingerprint(name, raw):
+    h = hashlib.sha256(b"onedesk-key/1\x00" + name.encode() + b"\x00" + raw).hexdigest()[:32].upper()
+    return " ".join(h[i:i + 4] for i in range(0, 32, 4))
 
 
 def verify(key_text, sig_text, message, what):
-    key = key_bytes(key_text, what + " key")
-    sig = sig_bytes(sig_text, what + " signature")
+    """Checks one signature. Key and signature must be of the same algorithm. Returns the key's fingerprint."""
+    alg, key = _written(key_text, what + " key", 32, sign_algs())
+    sig_alg, sig = _written(sig_text, what + " signature", 64, sign_algs())
+    if sig_alg != alg:
+        raise invalid("badSignature", detail="%s: a %s signature for a %s key" % (what, sig_alg, alg))
+    if alg == DRILL_SIGN:
+        message = DRILL_SIGN.encode() + b"\x00" + message
     if not ed25519_verify(key, message, sig):
         raise invalid("badSignature", detail=what + " does not verify")
-    return key
+    return fingerprint(key) if alg == "ed25519" else later_fingerprint(alg, key)
+
+
+def same_key(a, b):
+    """Two keys written in signed things are the same key: hex without regard to case, later ones exactly."""
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    if ":" in a or ":" in b:
+        return a == b
+    return a.lower() == b.lower()
+
+
+def later_keys(lst, reason, what):
+    """§28.1 `rootKeys`, `signKeys`, `boxKeys`: `[{ key, … }]`, later algorithms only, at most one per algorithm.
+    Returns the key texts. Left out is the same as empty."""
+    if lst is None:
+        return []
+    if not isinstance(lst, list):
+        raise invalid(reason, detail=what + " is not a list")
+    out, seen = [], set()
+    for e in lst:
+        if not isinstance(e, dict) or not isinstance(e.get("key"), str):
+            raise invalid(reason, detail=what + " entry has no key")
+        name = alg_of(e["key"])
+        if ":" not in e["key"] or name == "ed25519":
+            raise invalid(reason, detail=what + " holds only later algorithms")
+        if name in seen:
+            raise invalid(reason, detail="%s has two keys of %s" % (what, name))
+        seen.add(name)
+        out.append(e["key"])
+    return out
+
+
+def check_also(obj, listed, required, message, reason, what):
+    """§28.2: the outer `also` of a receipt, card or signature block: signatures of the same message by other keys.
+
+    `listed` are the keys that may sign there (a key not among them is smuggled in); `required` those of them that must
+    (only the ones this program knows are held to it). Keys of algorithms not known are skipped and marked.
+    Returns (algorithms whose signature checked, in the order of `also`; whether anything not known was skipped)."""
+    also = obj.get("also") if isinstance(obj, dict) else None
+    if also is None:
+        also = []
+    if not isinstance(also, list):
+        raise invalid(reason, detail=what + " also is not a list")
+    algs, unknown, signed_by, names = [], False, [], set()
+    for e in also:
+        if not isinstance(e, dict) or not isinstance(e.get("key"), str) or not isinstance(e.get("signature"), str):
+            raise invalid(reason, detail=what + " also entry is not {key, signature}")
+        name = alg_of(e["key"])
+        if name in names:
+            raise invalid(reason, detail="%s also has two keys of %s" % (what, name))
+        names.add(name)
+        if not any(same_key(e["key"], k) for k in listed):
+            # §28.2 (D791): refused also when the algorithm is not known; it shows without knowing it
+            raise invalid(reason, detail="%s also has a key that is not listed (%s)" % (what, name))
+        if name != "ed25519" and name not in sign_algs():
+            unknown = True
+            continue
+        try:
+            verify(e["key"], e["signature"], message, what + " also")
+        except Result as r:
+            if r.status == "tooNew":
+                unknown = True
+                continue
+            raise invalid(reason, detail=r.params.get("detail"))
+        algs.append(name)
+        signed_by.append(e["key"])
+    for k in required:
+        name = alg_of(k)
+        if name != "ed25519" and name not in sign_algs():
+            unknown = True
+            continue
+        if not any(same_key(k, s) for s in signed_by):
+            raise invalid(reason, detail="%s: %s has not signed in also" % (what, name))
+    return algs, unknown
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -437,6 +568,7 @@ REVOKE = "onedesk-revoke/1"
 ROTATE = "onedesk-rotate/1"
 MEMBER = "onedesk-member/1"
 PAIR = "onedesk-pair/1"
+LATER = "onedesk-later-key/1"
 
 
 def receipt(obj, domain, what):
@@ -467,21 +599,37 @@ def device_cert(obj):
     s = receipt(obj, DEVICE, "device certificate")
     need(s, ["root", "rootKey", "device", "name", "signKey", "boxKey", "since", "issued"], "badSignature", "device")
     root = verify(s["rootKey"], obj["signature"], (DEVICE + "\n" + obj["signed"]).encode(), "device certificate")
-    if not fp_eq(fingerprint(root), s["root"]):
+    if not fp_eq(root, s["root"]):
         raise invalid("badSignature", detail="device certificate root is not its rootKey's fingerprint")
-    sign = key_bytes(s["signKey"], "device signKey")  # tooNew here when the device's key is a newer algorithm
-    if not fp_eq(fingerprint(sign), s["device"]):
+    sign = key_fp(s["signKey"], "device signKey")  # tooNew here when the device's key is a newer algorithm
+    if not fp_eq(sign, s["device"]):
         raise invalid("badSignature", detail="device id is not its signKey's fingerprint")
-    key_bytes(s["boxKey"], "device boxKey")
+    key_fp(s["boxKey"], "device boxKey", box=True)
     check_name(s["name"], "badSignature", "device")
+    # §28.1: later keys of this device; they are checked when used (V4, V4a), unknown ones skipped
+    later_keys(s.get("signKeys"), "badSignature", "device signKeys")
+    later_keys(s.get("boxKeys"), "badSignature", "device boxKeys")
     return s
+
+
+def device_also(obj, s, root_keys, reason, required=False):
+    """§28.2 device certificates (D792): an `also`, when there, must be whole: every later root key of the card this
+    program knows, none else. It is required when the certificate lists later keys (`signKeys`, `boxKeys`), or when
+    the caller says so (`required`: a signature block's own certificate the card does not list, see block_v2).
+    Returns (algorithms, anything unknown skipped)."""
+    has_later = bool(later_keys(s.get("signKeys"), reason, "device signKeys")
+                     or later_keys(s.get("boxKeys"), reason, "device boxKeys"))
+    also = obj.get("also") if isinstance(obj, dict) else None
+    whole = has_later or required or bool(also)
+    return check_also(obj, root_keys, root_keys if whole else [],
+                      (DEVICE + "\n" + obj["signed"]).encode(), reason, "device certificate")
 
 
 def revocation(obj):
     s = receipt(obj, REVOKE, "revocation")
     need(s, ["root", "rootKey", "target", "id", "at", "issued"], "badSignature", "revocation")
     root = verify(s["rootKey"], obj["signature"], (REVOKE + "\n" + obj["signed"]).encode(), "revocation")
-    if not fp_eq(fingerprint(root), s["root"]):
+    if not fp_eq(root, s["root"]):
         raise invalid("badSignature", detail="revocation root is not its rootKey's fingerprint")
     return s
 
@@ -490,10 +638,9 @@ def rotation(obj):
     s = receipt(obj, ROTATE, "key change")
     need(s, ["old", "oldKey", "new", "newKey", "at", "reason"], "badSignature", "key change")
     old = verify(s["oldKey"], obj["signature"], (ROTATE + "\n" + obj["signed"]).encode(), "key change")
-    if not fp_eq(fingerprint(old), s["old"]):
+    if not fp_eq(old, s["old"]):
         raise invalid("badSignature", detail="key change old is not its oldKey's fingerprint")
-    new = key_bytes(s["newKey"], "key change newKey")
-    if not fp_eq(fingerprint(new), s["new"]):
+    if not fp_eq(key_fp(s["newKey"], "key change newKey"), s["new"]):
         raise invalid("badSignature", detail="key change new is not its newKey's fingerprint")
     return s
 
@@ -503,17 +650,31 @@ def membership(obj):
     need(s, ["id", "org", "orgKey", "orgName", "member", "memberKey", "memberName", "may", "since", "until", "issued"],
          "badSignature", "membership")
     org = verify(s["orgKey"], obj["signature"], (MEMBER + "\n" + obj["signed"]).encode(), "membership")
-    if not fp_eq(fingerprint(org), s["org"]):
+    if not fp_eq(org, s["org"]):
         raise invalid("badSignature", detail="membership org is not its orgKey's fingerprint")
-    if not fp_eq(fingerprint(key_bytes(s["memberKey"], "memberKey")), s["member"]):
+    if not fp_eq(key_fp(s["memberKey"], "memberKey"), s["member"]):
         raise invalid("badSignature", detail="membership member is not its memberKey's fingerprint")
     check_name(s["orgName"], "badSignature", "membership org")
     check_name(s["memberName"], "badSignature", "membership member")
     return s
 
 
+class Card:
+    """A format 2 card that checked (§12.6, §28.2)."""
+
+    def __init__(self, signed, devices, revoked, skipped, root_keys, algs, also_unknown, device_texts=()):
+        self.signed = signed  # the parsed `signed`
+        self.device_texts = set(device_texts)  # every device certificate's `signed`, as written (D792)
+        self.devices = devices  # {device id: certificate's signed} of the devices this program can use
+        self.revoked = revoked  # revocations' signed
+        self.skipped = skipped  # names of algorithms of devices skipped
+        self.root_keys = root_keys  # §28.1 later root keys (texts)
+        self.algs = algs  # §28.2 locks that signed it: the first generation, then `also`'s that checked
+        self.also_unknown = also_unknown  # a signature or key of an algorithm not known was skipped
+
+
 def card_v2(obj, reason="badCard"):
-    """§12.6. Returns (signed, devices {id: signed}, revoked [signed], skipped [names of algorithms not known])."""
+    """§12.6, with §28.2's `rootKeys` and `also`. Returns a Card."""
     if not isinstance(obj, dict) or not isinstance(obj.get("signed"), str) or "signature" not in obj:
         raise invalid(reason, detail="card has no signed/signature")
     s = parse_json(obj["signed"], reason)
@@ -525,9 +686,13 @@ def card_v2(obj, reason="badCard"):
         raise invalid(reason, detail="card kind")
     check_name(s["name"], reason, "card")
     try:
-        root = verify(s["rootKey"], obj["signature"], ("onedesk-card/2\n" + obj["signed"]).encode(), "card")
-        if not fp_eq(fingerprint(root), s["fingerprint"]):
+        message = ("onedesk-card/2\n" + obj["signed"]).encode()
+        root = verify(s["rootKey"], obj["signature"], message, "card")
+        if not fp_eq(root, s["fingerprint"]):
             raise invalid(reason, detail="card fingerprint is not its rootKey's")
+        # §28.2 card steps 2-3: every later root key known must have signed in `also`; nothing else may be there
+        root_keys = later_keys(s.get("rootKeys"), reason, "card rootKeys")
+        also_algs, unknown = check_also(obj, root_keys, root_keys, message, reason, "card")
         if not all(isinstance(s[k], list) for k in ("devices", "revoked", "previous")):
             raise invalid(reason, detail="card lists")
         if len(s["devices"]) > 50:
@@ -545,14 +710,20 @@ def card_v2(obj, reason="badCard"):
                 raise
             if not fp_eq(dev["root"], s["fingerprint"]):
                 raise invalid(reason, detail="device of another root")
+            # §28.2 device certificates: not passing means not using it, and so (§12.6) refusing the card
+            _a, u = device_also(d, dev, root_keys, reason)
+            unknown = unknown or u
             devices[dev["device"]] = dev
         revoked = []
         for r in s["revoked"]:
             rv = revocation(r)
             if not fp_eq(rv["root"], s["fingerprint"]):
                 raise invalid(reason, detail="revocation of another root")
+            # §28.2 "other receipts": the card's own `also` covers it (D792); an `also` of its own must be whole
+            _a, u = check_also(r, root_keys, root_keys if r.get("also") else [], (REVOKE + "\n" + r["signed"]).encode(),
+                               reason, "revocation")
+            unknown = unknown or u
             revoked.append(rv)
-        olds = []
         rotations = [rotation(p) for p in s["previous"]]
         olds = {fp_norm(p["old"]) for p in rotations}
         for p in rotations:
@@ -562,16 +733,17 @@ def card_v2(obj, reason="badCard"):
         if r.status == "invalid" and r.reason == "badSignature":
             raise invalid(reason, detail=r.params.get("detail"))
         raise
-    return s, devices, revoked, skipped
+    texts = [d["signed"] for d in s["devices"] if isinstance(d, dict) and isinstance(d.get("signed"), str)]
+    return Card(s, devices, revoked, skipped, root_keys, [alg_of(s["rootKey"])] + also_algs, unknown, texts)
 
 
 def block_v1(sig, message):
     """§9.7.1, §15.4: one key signs directly. Returns the signer."""
     need(sig, ["format", "publicKey", "fingerprint", "signature"], "badSignature", "signature.json")
     key = verify(sig["publicKey"], sig["signature"], message, "signature")
-    if not fp_eq(fingerprint(key), sig["fingerprint"]):
+    if not fp_eq(key, sig["fingerprint"]):
         raise invalid("badSignature", detail="fingerprint is not the publicKey's")
-    return {"signer": sig["fingerprint"], "name": None}
+    return {"signer": sig["fingerprint"], "name": None, "algs": [alg_of(sig["signature"])], "alsoUnknown": False}
 
 
 def block_v2(sig, inner, action):
@@ -585,10 +757,25 @@ def block_v2(sig, inner, action):
     card = sig["card"]
     if not isinstance(card, dict) or as_int(card.get("format")) != 2:
         raise invalid("badSignature", detail="card in the block is not format 2")
-    cs, _devices, revoked, _skipped = card_v2(card, reason="badSignature")
+    c = card_v2(card, reason="badSignature")
+    cs = c.signed
     if not fp_eq(cs["fingerprint"], dev["root"]):
         raise invalid("badSignature", detail="card and device certificate of different roots")
-    revoked = revoked + reader_revocations(dev["root"])
+    # §28.2 device certificates (D792): the card's later root keys must have signed this one too when it lists later
+    # keys, or when the card does not list the device (word for word, or by its id and first-generation `signKey`: an
+    # earlier certificate of a listed device, from before it was reissued with a later key); the card's own `also`
+    # covers those. Else whoever broke the first generation could make a device with no later keys and sign with it
+    kept = [k for k in CONTEXT["cards"] if fp_eq(k.signed["fingerprint"], dev["root"])]
+
+    def lists(k):
+        mine = k.devices.get(dev["device"])
+        return sig["device"]["signed"] in k.device_texts or (mine is not None and mine["signKey"] == dev["signKey"])
+
+    listed = lists(c) or any(lists(k) for k in kept)
+    # the root's later keys: the carried card's and those of the cards the reader keeps (merged, §12.6)
+    root_keys = list(c.root_keys) + [r for k in kept for r in k.root_keys if not any(same_key(r, x) for x in c.root_keys)]
+    _a, dev_unknown = device_also(sig["device"], dev, root_keys, "badSignature", required=not listed)
+    revoked = c.revoked + reader_revocations(dev["root"])
     # V3
     member = None
     if "member" in sig:
@@ -597,10 +784,15 @@ def block_v2(sig, inner, action):
             raise invalid("notMember")
         if "orgCard" not in sig:
             raise invalid("badSignature", detail="no orgCard")
-        os_, _, org_revoked, _ = card_v2(sig["orgCard"], reason="badSignature")
+        oc = card_v2(sig["orgCard"], reason="badSignature")
+        os_ = oc.signed
         if not fp_eq(os_["fingerprint"], sig["as"]) or os_["rootKey"] != member["orgKey"]:
             raise invalid("notMember", detail="orgCard is not the org's")
-        revoked = revoked + org_revoked + reader_revocations(sig["as"])
+        # D792: a membership's `also`, when there, must be whole (the organisation's later root keys known here)
+        _a, u = check_also(sig["member"], oc.root_keys, oc.root_keys if sig["member"].get("also") else [],
+                           (MEMBER + "\n" + sig["member"]["signed"]).encode(), "badSignature", "membership")
+        dev_unknown = dev_unknown or u
+        revoked = revoked + oc.revoked + reader_revocations(sig["as"])
     elif not fp_eq(sig["as"], dev["root"]):
         raise invalid("badSignature", detail="as is not the device's root")
     # V4: the text signed (§12.7); the device id is written as it is in the certificate, with its spaces (README gap 1)
@@ -608,7 +800,23 @@ def block_v2(sig, inner, action):
     if member is not None:
         lines.append("member " + member["id"])
     message = ("\n".join(lines) + "\n" + inner).encode("utf-8")
-    verify(dev["signKey"], sig["signature"], message, "device signature")
+    # §28.2 V4: the device's key of the signature's algorithm: `signKey` (first generation) or the one of `signKeys`
+    alg = alg_of(sig["signature"])
+    if not isinstance(sig["signature"], str):
+        raise invalid("badSignature", detail="signature")
+    keys = [dev["signKey"]] + later_keys(dev.get("signKeys"), "badSignature", "device signKeys")
+    mine = [k for k in keys if alg_of(k) == alg]
+    if not mine:
+        if alg == "ed25519" or alg in sign_algs():
+            raise invalid("badSignature", detail="the device has no key of " + alg)
+        raise too_new("alg", name=alg)
+    verify(mine[0], sig["signature"], message, "device signature")
+    # V4a: every other later key of the device this program knows must have signed in `also`, and no other key may
+    # be there (D791): only `signKeys`, never the first generation's `signKey`, never the one that made `signature`.
+    # After the old lock stops signing, `signature` is the new one and `also` is empty.
+    others = [k for k in keys[1:] if k is not mine[0]]
+    also_algs, also_unknown = check_also(sig, others, others, message, "badSignature", "signature block")
+    algs = [alg] + [a for a in also_algs if a != alg]
     # V5
     since = as_int(dev["since"])
     if since is None or at < since:
@@ -645,7 +853,8 @@ def block_v2(sig, inner, action):
             notes.append("%s was revoked later; the signing time cannot be proven" % target)
             revoked_later = True
     out = {"signer": sig["as"], "name": (os_["name"] if member is not None else cs["name"]), "device": dev["device"],
-           "notes": notes, "revokedLater": revoked_later, "at": at}
+           "notes": notes, "revokedLater": revoked_later, "at": at, "algs": algs,
+           "alsoUnknown": bool(also_unknown or dev_unknown or c.also_unknown)}
     if member is not None:
         out["member"] = member["memberName"]
     return out
@@ -654,9 +863,9 @@ def block_v2(sig, inner, action):
 def reader_revocations(root):
     """V6 (D642): revocations from the cards the reader keeps (--card), checked whole, of the same root only."""
     out = []
-    for cs, revoked in CONTEXT["cards"]:
-        if fp_eq(cs["fingerprint"], root):
-            out.extend(revoked)
+    for c in CONTEXT["cards"]:
+        if fp_eq(c.signed["fingerprint"], root):
+            out.extend(c.revoked)
     return out
 
 
@@ -676,6 +885,121 @@ def seal_block(sig, inner, action):
     if fmt == 1:
         return block_v1(sig, inner.encode("utf-8"))
     return block_v2(sig, inner, action)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Algorithm status tables (algorithms.json): spec §28.4; signatures whose every lock is retired: §28.5
+
+ALGORITHMS_TEXT = "onedesk-algorithms/1"
+STATUSES = ("inUse", "verifyOnly", "retired")  # each stricter than the one before (§28.4)
+KINDS = ("sign", "box", "hash", "content")  # another kind is kept: the item still applies by its name (D793)
+TABLE_MAX = 256 * 1024  # §28.4 (D793): the whole file at most 256 KiB, at most 200 items; over that tooBig
+TABLE_ITEMS = 200
+# §28.4 item 1: the table that comes with the program, §12.12's four in use
+BUILTIN = [{"name": "ed25519", "kind": "sign", "status": "inUse", "since": 0},
+           {"name": "x25519-hkdf-sha256-chacha20poly1305", "kind": "box", "status": "inUse", "since": 0},
+           {"name": "sha256", "kind": "hash", "status": "inUse", "since": 0},
+           {"name": "xchacha20poly1305", "kind": "content", "status": "inUse", "since": 0}]
+
+
+def alg_name_ok(name):
+    """§12.12: lower-case letters, digits and `-`, at most 64."""
+    return isinstance(name, str) and 0 < len(name) <= 64 and all(c in "abcdefghijklmnopqrstuvwxyz0123456789-"
+                                                                 for c in name)
+
+
+def read_table(data):
+    """§28.4: `{format: 1, signed, seal}`, the seal a signature block (§12.7) for publish over
+    `onedesk-algorithms/1\\n<SHA-256 hex of signed>`. Returns (who signed, issued, items)."""
+    if len(data) > TABLE_MAX:
+        raise too_big(bytes=len(data), limit=TABLE_MAX)
+    obj = parse_json(data, "schema")
+    if not isinstance(obj, dict):
+        raise invalid("schema")
+    fmt = as_int(obj.get("format"))
+    if fmt is not None and fmt > 1:
+        raise too_new("algorithms", format=fmt, known=1)
+    if fmt != 1 or not isinstance(obj.get("signed"), str) or not isinstance(obj.get("seal"), dict):
+        raise invalid("schema", detail="not {format: 1, signed, seal}")
+    seal = obj["seal"]
+    if as_int(seal.get("format")) == 1:
+        # §28.4 (D793): format 2 only, like the release list (§9.9)
+        raise invalid("badSignature", detail="the seal of a table is a format 2 signature block")
+    who = seal_block(seal, "%s\n%s" % (ALGORITHMS_TEXT, sha256_hex(obj["signed"].encode("utf-8"))), "publish")
+    t = parse_json(obj["signed"], "schema")
+    if not isinstance(t, dict) or as_int(t.get("issued")) is None or not isinstance(t.get("items"), list):
+        raise invalid("schema", detail="signed is not {issued, items}")
+    if len(t["items"]) > TABLE_ITEMS:
+        raise too_big(items=len(t["items"]), limit=TABLE_ITEMS)
+    items, seen = [], set()
+    for e in t["items"]:
+        if not isinstance(e, dict) or not alg_name_ok(e.get("name")) or as_int(e.get("since")) is None:
+            raise invalid("schema", detail="an item is not {name, kind, status, since}")
+        if e.get("status") not in STATUSES or not isinstance(e.get("kind"), str):
+            # §28.4 (D793): a status not known refuses the table: the reader cannot tell how strict it meant to be
+            raise invalid("schema", detail="status of " + e["name"])
+        if e["name"] in seen:
+            raise invalid("schema", detail="two items of " + e["name"])
+        seen.add(e["name"])
+        items.append({"name": e["name"], "kind": e["kind"], "status": e["status"], "since": as_int(e["since"])})
+    return who, as_int(t["issued"]), items
+
+
+def check_algorithms(data):
+    who, issued, items = read_table(data)
+    r = Result("valid", None, signer=who["signer"], signerName=who.get("name"), issued=issued, items=items)
+    r.notes.extend(who.get("notes", []))
+    for e in items:
+        r.notes.append("%s (%s): %s since %s" % (e["name"], e["kind"], e["status"], when(e["since"])))
+    r.notes.append("a table counts only when signed by the official release place's publisher (§28.4); this "
+                   "program does not know who that is, so it shows who signed and leaves it to the reader")
+    return r
+
+
+def stricter(a, b):
+    """§28.4: retired over verifyOnly over inUse; of two the same, the earlier `since` (D793)."""
+    ra, rb = STATUSES.index(a["status"]), STATUSES.index(b["status"])
+    if ra != rb:
+        return a if ra > rb else b
+    return a if a["since"] <= b["since"] else b
+
+
+def effective_table():
+    """§28.4: the table in force, item by item the strictest of the built-in one and the ones the reader brings
+    (--algorithms: taken as the user's own tightening, which can only make things stricter)."""
+    out = {e["name"]: e for e in BUILTIN}
+    for items in CONTEXT["tables"]:
+        for e in items:
+            out[e["name"]] = stricter(out[e["name"]], e) if e["name"] in out else e
+    return out
+
+
+def retirement(r, at):
+    """§28.5: a valid signature whose every lock is retired (from T on) counts only with a proof earlier than T;
+    otherwise the answer is unproven (not badSignature: the signature is right, but no longer shows it was not forged
+    later). A lock retired from a day still to come is not retired yet (D793)."""
+    if r.status != "valid" or not r.params.get("algs"):
+        return r
+    table = effective_table()
+    now = CONTEXT["now"] if CONTEXT["now"] is not None else int(time.time() * 1000)
+    ends = []
+    for a in r.params["algs"]:
+        e = table.get(a)
+        if e is None or e["status"] != "retired" or e["since"] > now:
+            return r  # §28.5 case 3: a lock still counting signed it
+        ends.append(e["since"])
+    t = max(ends)  # §28.5 (D793): of several locks, all retired, the one retired last
+    proven = CONTEXT["proven"]
+    if proven is not None and proven < t:
+        r.notes.append("the lock (%s) was retired on %s, later than the proof (no later than %s): valid (§28.5)" % (
+            ", ".join(r.params["algs"]), when(t), when(proven)))
+        return r
+    u = Result("unproven", None, **r.params)
+    u.notes = list(r.notes)
+    u.notes.append("every lock that signed (%s) is retired from %s, and %s: the signature cannot be confirmed (§28.5)"
+                   % (", ".join(r.params["algs"]), when(t), "the proof is not earlier" if proven is not None
+                      else "there is no proof of an earlier time (--proof)"))
+    return u
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -773,8 +1097,8 @@ def check_package(data, kind):
         lines = ["onedesk-package/1", pkg["root"], str(as_int(pkg["edition"])), str(as_int(pkg["printing"])),
                  variant, v1_digest(pkg), ",".join(blob_ids)]
         key = verify(pkg["publisherKey"], pkg["signature"], "\n".join(lines).encode("utf-8"), "package")
-        r = Result("valid", None, format=1, signer=fingerprint(key), **info)
-        return r
+        r = Result("valid", None, format=1, signer=key, algs=[alg_of(pkg["signature"])], **info)
+        return retirement(r, None)
 
     # format 2: §9.7.1
     if "signature.json" not in entries:
@@ -787,9 +1111,7 @@ def check_package(data, kind):
     who = signature_block(entries["signature.json"], "\n".join(lines),
                           "letters" if is_letter else "publish")
     r = Result("valid", None, format=2, signer=who["signer"], signerName=who.get("name"), **info)
-    r.params["revokedLater"] = who.get("revokedLater")
-    r.notes.extend(who.get("notes", []))
-    return r
+    return signed_result(r, who)
 
 
 def check_resources(pkg):
@@ -838,9 +1160,18 @@ def check_plugin(data):
         lines.append("%s %s" % (name, sha256_hex(entries[name])))
     who = signature_block(entries["signature.json"], "\n".join(lines), "publish")
     r = Result("valid", None, signer=who["signer"], signerName=who.get("name"), **info)
+    return signed_result(r, who)
+
+
+def signed_result(r, who):
+    """What a signature block adds to a valid result: V7's note, the locks that signed (§28.2), retirement (§28.5)."""
     r.params["revokedLater"] = who.get("revokedLater")
+    r.params["algs"] = who.get("algs")
+    r.params["alsoUnknown"] = who.get("alsoUnknown")
     r.notes.extend(who.get("notes", []))
-    return r
+    if who.get("alsoUnknown"):
+        r.notes.append("also carries a signature or key of an algorithm this program does not know (§28.2)")
+    return retirement(r, who.get("at"))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -857,11 +1188,15 @@ def check_card(data):
     if fmt is not None and fmt > 2:
         raise too_new("card", format=fmt, known=2)
     if fmt == 2:
-        s, devices, revoked, skipped = card_v2(card)
+        c = card_v2(card)
+        s = c.signed
         r = Result("valid", None, format=2, signer=s["fingerprint"], name=s["name"], kind=s["kind"],
-                   devices=len(devices), revoked=len(revoked), previous=len(s["previous"]))
-        if skipped:
-            r.notes.append("devices with keys of algorithms not known, skipped: " + ", ".join(sorted(set(skipped))))
+                   devices=len(c.devices), revoked=len(c.revoked), previous=len(s["previous"]), algs=c.algs,
+                   alsoUnknown=c.also_unknown)
+        if c.skipped:
+            r.notes.append("devices with keys of algorithms not known, skipped: " + ", ".join(sorted(set(c.skipped))))
+        if c.also_unknown:
+            r.notes.append("also carries a signature or key of an algorithm this program does not know (§28.2)")
         return r
     if fmt != 1:
         raise invalid("badCard", detail="format")
@@ -882,7 +1217,7 @@ def check_card(data):
         if r.status == "invalid":
             raise invalid("badCard", detail=r.params.get("detail"))
         raise
-    if not fp_eq(fingerprint(key), card["fingerprint"]):
+    if not fp_eq(key, card["fingerprint"]):
         raise invalid("badCard", detail="fingerprint is not the publicKey's")
     return Result("valid", None, format=1, signer=card["fingerprint"], name=card["name"])
 
@@ -897,6 +1232,7 @@ RECEIPT_KEYS = [
     (REVOKE, {"root", "rootKey", "target", "id", "at", "issued"}),
     (ROTATE, {"old", "oldKey", "new", "newKey", "at", "reason"}),
     (MEMBER, {"id", "org", "orgKey", "member", "memberKey", "may"}),
+    (LATER, {"device", "key", "at"}),
 ]
 
 
@@ -921,11 +1257,41 @@ def check_receipt(obj):
     if domain == MEMBER:
         d = membership(obj)
         return Result("valid", None, receipt=domain, signer=d["org"])
+    if domain == LATER:
+        return later_key_request(obj)
     # login request: signed by the new device's own signing key
     key = verify(s["signKey"], obj["signature"], (PAIR + "\n" + obj["signed"]).encode("utf-8"), "login request")
-    key_bytes(s["boxKey"], "boxKey")
+    key_fp(s["boxKey"], "boxKey", box=True)
     check_name(s["name"], "badSignature", "login request")
-    return Result("valid", None, receipt=domain, signer=fingerprint(key), name=s["name"])
+    return Result("valid", None, receipt=domain, signer=key, name=s["name"])
+
+
+def later_key_request(obj):
+    """§28.1 (D794): a device asks for its later key. Checked against that device's certificate from the person's card
+    (--card): signed by its `signKey`, and in `also` by exactly the key asked for, a lock this program knows."""
+    s = receipt(obj, LATER, "later-key request")
+    need(s, ["device", "key", "at"], "badSignature", "later-key request")
+    found = [(c, dev) for c in CONTEXT["cards"] for i, dev in c.devices.items() if fp_eq(i, s["device"])]
+    if not found:
+        raise invalid("unknownDevice", detail="the request can be checked only against the device's certificate: "
+                                              "give the person's card (--card)")
+    card, dev = found[0]
+    message = (LATER + "\n" + obj["signed"]).encode()
+    verify(dev["signKey"], obj["signature"], message, "later-key request")
+    key = s["key"]
+    if not isinstance(key, str) or ":" not in key or alg_of(key) == "ed25519":
+        raise invalid("schema", detail="the key asked for is not of a later algorithm")
+    if alg_of(key) not in sign_algs():
+        raise too_new("alg", name=alg_of(key))
+    also = obj.get("also")
+    if not isinstance(also, list) or len(also) != 1:
+        raise invalid("badSignature", detail="also holds exactly the key asked for")
+    check_also(obj, [key], [key], message, "badSignature", "later-key request")
+    for rv in card.revoked:
+        if rv["target"] == "device" and fp_eq(rv["id"], s["device"]):
+            raise invalid("revokedDevice", device=s["device"])
+    return Result("valid", None, receipt=LATER, signer=card.signed["fingerprint"], device=dev["device"],
+                  key=key_fp(key, "key"))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -989,6 +1355,19 @@ def is_digest(s):
     return isinstance(s, str) and len(s) == 64 and all(c in "0123456789abcdef" for c in s)
 
 
+def proof_hashes():
+    """§26.3, §28.5: digests a layer's `hash` may name. The drill digest only with --drill; a real program says tooNew."""
+    return {"sha256", DRILL_HASH} if DRILL["on"] else {"sha256"}
+
+
+def digest(hash_, data):
+    """A layer's digest of what is under it: an original's bytes, or the full text of `earlier` (§26.3). The drill
+    digest is SHA-256("test-sha256" 0 bytes) (§28.5). The tree itself (§26.2) stays SHA-256 in this version (D794)."""
+    if hash_ == DRILL_HASH:
+        return hashlib.sha256(DRILL_HASH.encode() + b"\x00" + data).hexdigest()
+    return sha256_hex(data)
+
+
 def leaf_hash(digest):
     return hashlib.sha256(b"\x00" + bytes.fromhex(digest)).digest()
 
@@ -1007,7 +1386,7 @@ def tree_root(hashes):
     return node_hash(tree_root(hashes[:k]), tree_root(hashes[k:]))
 
 
-def proof_witness(i, w, root):
+def proof_witness(i, w, root, hash_="sha256"):
     """§26.4, §26.5 step 3. Returns (fingerprint, time) for a witness that checks, or None with a note.
 
     Witnesses are added one by one after the root is fixed, so a witness that does not check is only that witness's
@@ -1029,7 +1408,8 @@ def proof_witness(i, w, root):
         return None, bad % "the seal must be a format 2 signature block"
     saved, CONTEXT["proven"] = CONTEXT["proven"], None  # the file's own proof does not lift a witness's V7 note
     try:
-        who = seal_block(seal, "%s\nroot sha256 %s" % (PROOF_TEXT, root), "attest")
+        # §26.4 writes `root sha256 <root>`; a layer of another digest names its own (D794)
+        who = seal_block(seal, "%s\nroot %s %s" % (PROOF_TEXT, hash_, root), "attest")
     except Result as r:
         if r.status == "tooNew":
             return None, "witness %d (%s): %s, this version cannot check it" % (i, name, r.line())
@@ -1056,10 +1436,11 @@ def proof_layers(data, depth=0):
         raise too_new("proof", format=fmt, known=1)
     if fmt != 1:
         raise invalid("badProof", detail="format")
-    if obj.get("hash") != "sha256":
-        if isinstance(obj.get("hash"), str):
-            raise too_new("alg", name=obj["hash"])
+    hash_ = obj.get("hash")
+    if not isinstance(hash_, str):
         raise invalid("badProof", detail="hash")
+    if hash_ not in proof_hashes():
+        raise too_new("alg", name=hash_)
     need(obj, ["made", "by", "leaves", "root", "witnesses"], "badProof", "proof record")
     if as_int(obj["made"]) is None or not isinstance(obj["by"], str):
         raise invalid("badProof", detail="made/by")
@@ -1095,14 +1476,14 @@ def proof_layers(data, depth=0):
         h = tree_root([leaf_hash(d) for d in digests])
     if h.hex() != root:
         raise invalid("proofMismatch", layer=depth, detail="the leaves do not make the root")
-    layer = {"root": root, "leaves": digests, "what": [leaf["what"] for leaf in leaves], "notes": []}
+    layer = {"root": root, "leaves": digests, "what": [leaf["what"] for leaf in leaves], "notes": [], "hash": hash_}
     # §26.5 steps 3-4
     if not isinstance(obj["witnesses"], list):
         raise invalid("badProof", detail="witnesses")
     trust = CONTEXT["trust"]
     accepted = []
     for i, w in enumerate(obj["witnesses"]):
-        got, note = proof_witness(i, w, root)
+        got, note = proof_witness(i, w, root, hash_)
         if note:
             layer["notes"].append(note)
         if got is None:
@@ -1123,7 +1504,8 @@ def proof_layers(data, depth=0):
             raise invalid("badProof", detail="earlier is not a string")
         if len(leaves) != 1 or leaves[0]["what"] != "proof":
             raise invalid("badProof", detail="a renewal has one leaf of what proof")
-        if sha256_hex(earlier.encode("utf-8")) != digests[0]:
+        # §28.5: a renewal's `hash` may be another digest; it is the one `earlier` is taken by
+        if digest(hash_, earlier.encode("utf-8")) != digests[0]:
             raise invalid("proofMismatch", layer=depth, detail="earlier is not the leaf's digest")
         inner = proof_layers(earlier, depth + 1)
         if len(inner[0]["leaves"]) != 1:
@@ -1144,8 +1526,8 @@ def check_proof(data):
     inner = layers[-1]
     # §26.5 step 2: the innermost leaf is the original (for a whole volume, one of its leaves)
     matched = 0
-    for name, digest in CONTEXT["originals"]:
-        if digest not in inner["leaves"]:
+    for name, data in CONTEXT["originals"]:
+        if digest(inner["hash"], data) not in inner["leaves"]:
             raise invalid("proofMismatch", original=os.path.basename(name), detail="not a leaf of this proof")
         matched += 1
     t, by = proof_time(layers)
@@ -1165,7 +1547,7 @@ def check_proof(data):
     return r
 
 
-def proven_for(digest):
+def proven_for(original):
     """The proof time of a signed file from the proofs the reader gave (--proof), for the V7 exception (§26.6)."""
     best, notes = None, []
     for name, data in CONTEXT["proofs"]:
@@ -1174,7 +1556,7 @@ def proven_for(digest):
         except Result as r:
             notes.append("proof %s: %s" % (os.path.basename(name), r.line()))
             continue
-        if digest not in layers[-1]["leaves"]:
+        if digest(layers[-1]["hash"], original) not in layers[-1]["leaves"]:
             notes.append("proof %s is not a proof of this file" % os.path.basename(name))
             continue
         t, _by = proof_time(layers)
@@ -1192,7 +1574,7 @@ def check_bytes(data, name):
     ext = os.path.splitext(name)[1].lower()
     CONTEXT["proven"], notes = None, []
     if ext != ".odproof" and CONTEXT["proofs"]:
-        CONTEXT["proven"], notes = proven_for(sha256_hex(data))
+        CONTEXT["proven"], notes = proven_for(data)
     try:
         r = _check_bytes(data, ext)
     finally:
@@ -1215,6 +1597,8 @@ def _check_bytes(data, ext):
             return check_envelope(data)
         if ext == ".json":
             obj = parse_json(data, "badSignature")
+            if isinstance(obj, dict) and "format" in obj and "seal" in obj:
+                return check_algorithms(data)  # §28.4
             if isinstance(obj, dict) and "format" in obj and "signed" in obj:
                 return check_card(data)
             if isinstance(obj, dict) and isinstance(obj.get("signed"), str):
@@ -1259,13 +1643,14 @@ NOT_SAMPLES = ("README.md", "expected.json", "v2-expected.json", "keys.json", "v
 
 
 def give(given, base=""):
-    """Puts what the reader brings into CONTEXT: {"originals": [...], "proofs": [...], "cards": [...], "trust": [...]}.
-    Returns a list of problems (a card that does not check is not used)."""
+    """Puts what the reader brings into CONTEXT: {"originals": [...], "proofs": [...], "cards": [...], "trust": [...],
+    "algorithms": [...]}. Returns a list of problems (a card or table that does not check is not used).
+    Whether the drill algorithms are known (DRILL) is set apart, before: it decides how the cards here read."""
     problems = []
-    CONTEXT.update(cards=[], proofs=[], originals=[], trust=None, proven=None)
+    CONTEXT.update(cards=[], proofs=[], originals=[], trust=None, proven=None, tables=[], now=None)
     for name in given.get("originals", []):
         with open(os.path.join(base, name), "rb") as f:
-            CONTEXT["originals"].append((name, sha256_hex(f.read())))
+            CONTEXT["originals"].append((name, f.read()))
     for name in given.get("proofs", []):
         with open(os.path.join(base, name), "rb") as f:
             CONTEXT["proofs"].append((name, f.read()))
@@ -1276,10 +1661,17 @@ def give(given, base=""):
             card = parse_json(data, "badCard")
             if not isinstance(card, dict) or as_int(card.get("format")) != 2:
                 raise invalid("badCard", detail="only format 2 cards carry revocations")
-            cs, _devices, revoked, _skipped = card_v2(card)
-            CONTEXT["cards"].append((cs, revoked))
+            c = card_v2(card)
+            CONTEXT["cards"].append(c)
         except Result as r:
             problems.append("card %s not used: %s" % (name, r.line()))
+    for name in given.get("algorithms", []):
+        with open(os.path.join(base, name), "rb") as f:
+            data = f.read()
+        try:
+            CONTEXT["tables"].append(read_table(data)[2])
+        except Result as r:
+            problems.append("table %s not used: %s" % (name, r.line()))
     if given.get("trust"):
         CONTEXT["trust"] = {fp_norm(t) for t in given["trust"]}
     return problems
@@ -1301,6 +1693,7 @@ def run_samples(verbose=True):
     with open(os.path.join(SAMPLES, "expected.json"), "rb") as f:
         contents = json.load(f)
     bad = 0
+    DRILL["on"] = False
     names = sorted(n for n in os.listdir(SAMPLES) if not n.startswith("._"))
     for name in names:
         path = os.path.join(SAMPLES, name)
@@ -1343,6 +1736,23 @@ def run_samples(verbose=True):
             if not ok:
                 print("         expected %s" % json.dumps(case["expect"], ensure_ascii=False, sort_keys=True))
         bad += 0 if ok else 1
+    # §28.7: the same samples read by a reader that knows the drill algorithms (test-dup, test-sha256)
+    DRILL["on"] = True
+    try:
+        for name, want in sorted(expected.get("drill", {}).get("samples", {}).items()):
+            want = dict(want)
+            problems = give(want.pop("given", {}), SAMPLES)
+            r = check_file(os.path.join(SAMPLES, name))
+            ok = compare(r, want) and not problems
+            if verbose or not ok:
+                print("%s %s (drill): %s" % ("ok      " if ok else "MISMATCH", name, r.line()))
+                for p in problems:
+                    print("         " + p)
+                if not ok:
+                    print("         expected %s" % json.dumps(want, ensure_ascii=False, sort_keys=True))
+            bad += 0 if ok else 1
+    finally:
+        DRILL["on"] = False
     give({})
     return bad
 
@@ -1366,7 +1776,8 @@ def contents_match(path, want):
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__ if __doc__ else "usage: odcheck.py <file>... | --samples")
-        print("usage: python3 -I odcheck.py [--original F] [--proof F] [--card F] [--trust FP] <file>...")
+        print("usage: python3 -I odcheck.py [--drill] [--original F] [--proof F] [--card F] [--trust FP] "
+              "[--algorithms F] <file>...")
         print("       python3 -I odcheck.py --samples")
         return 2
     if argv[0] == "--samples":
@@ -1374,9 +1785,13 @@ def main(argv):
         print("odcheck: %s" % ("all samples as expected" if bad == 0 else "%d mismatch(es)" % bad))
         return 1 if bad else 0
     given, files, i = {}, [], 0
-    options = {"--original": "originals", "--proof": "proofs", "--card": "cards", "--trust": "trust"}
+    options = {"--original": "originals", "--proof": "proofs", "--card": "cards", "--trust": "trust",
+               "--algorithms": "algorithms"}
     while i < len(argv):
-        if argv[i] in options:
+        if argv[i] == "--drill":
+            DRILL["on"] = True
+            i += 1
+        elif argv[i] in options:
             if i + 1 >= len(argv):
                 print("%s needs a value" % argv[i])
                 return 2
@@ -1400,7 +1815,7 @@ def main(argv):
             worst = 2
             continue
         show(path, r)
-        if r.status in ("invalid",):
+        if r.status in ("invalid", "unproven"):
             worst = max(worst, 1)
     return worst
 

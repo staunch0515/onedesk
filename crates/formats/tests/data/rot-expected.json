@@ -2,6 +2,7 @@
   "card": {
     "drill": {
       "algs": [
+        "ed25519",
         "test-dup"
       ],
       "alsoUnknown": false,
@@ -9,6 +10,9 @@
     },
     "file": "rot-card.odid",
     "firstOnly": {
+      "algs": [
+        "ed25519"
+      ],
       "alsoUnknown": true,
       "status": "valid"
     }

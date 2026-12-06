@@ -14,7 +14,8 @@ use std::path::PathBuf;
 use onedesk_formats::card2::{self, AnyCard, Card2, Person};
 use onedesk_formats::doc::Doc;
 use onedesk_formats::identity as notes;
-use onedesk_formats::{envelope, package, plugin, proof, seal, zip, FormatError, Reason, Signing};
+use onedesk_formats::keys::drill;
+use onedesk_formats::{algorithms, envelope, package, plugin, proof, seal, zip, FormatError, Reason, Signing};
 use serde_json::{json, Map, Value};
 
 pub fn dir() -> PathBuf {
@@ -95,7 +96,8 @@ fn err(e: FormatError) -> Value {
 
 fn signing(s: &Signing) -> Value {
     match s {
-        Signing::Valid { fingerprint, by, .. } => json!({ "status": "valid", "signer": fingerprint, "revokedLater": by.as_ref().map(|b| b.revoked_later) }),
+        Signing::Valid { fingerprint, by: Some(b), .. } => json!({ "status": "valid", "signer": fingerprint, "revokedLater": b.revoked_later, "algs": b.algs, "alsoUnknown": b.also_unknown }),
+        Signing::Valid { fingerprint, .. } => json!({ "status": "valid", "signer": fingerprint, "revokedLater": null }),
         Signing::Unsigned => json!({ "status": "unsigned" }),
         Signing::Invalid { why } => refused(why),
     }
@@ -112,7 +114,7 @@ fn merge(mut a: Value, b: Value) -> Value {
 fn card(bytes: &[u8]) -> Value {
     match card2::read_any(bytes) {
         Ok(AnyCard::V1(c)) => json!({ "status": "valid", "format": 1, "signer": c.fingerprint }),
-        Ok(AnyCard::V2(p)) => json!({ "status": "valid", "format": 2, "signer": p.root, "kind": p.kind, "devices": p.devices.len(), "revoked": p.revoked.len(), "previous": p.previous.len() }),
+        Ok(AnyCard::V2(p)) => json!({ "status": "valid", "format": 2, "signer": p.root, "kind": p.kind, "devices": p.devices.len(), "revoked": p.revoked.len(), "previous": p.previous.len(), "algs": p.algs, "alsoUnknown": p.also_unknown }),
         Err(e) => err(e),
     }
 }
@@ -170,6 +172,14 @@ fn receipt(bytes: &[u8]) -> Value {
     refused(&Reason::BadSignature)
 }
 
+/// An algorithm status table (spec §28.4): who signed it, and its items as written.
+fn table(bytes: &[u8]) -> Value {
+    match algorithms::read(bytes, &|_| None) {
+        Ok(r) => merge(signing(&r.signing), json!({ "issued": r.table.issued, "items": r.table.items })),
+        Err(e) => err(e),
+    }
+}
+
 /// A proof record (§26.5), checked against each original the reader brings.
 fn proof_record(bytes: &[u8], g: &Given) -> Value {
     let p = match proof::read(bytes) {
@@ -209,6 +219,7 @@ fn check(name: &str, g: &Given) -> Value {
         "odplugin" => plugin_package(&bytes),
         "odenv" => sealed(&bytes),
         "odproof" => proof_record(&bytes, g),
+        "json" if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v.get("seal").is_some()) => table(&bytes),
         "json" => receipt(&bytes),
         _ => panic!("{name}: a kind of sample these tests cannot check"),
     }
@@ -261,4 +272,30 @@ pub fn check_group(group: &str) {
     }
     assert!(n > 0, "group {group}: no sample in verify-expected.json");
     assert!(bad.is_empty(), "not as verify-expected.json says:\n{}", bad.join("\n"));
+}
+
+/// D790: the samples of `group` that `drill.samples` lists, read with the drill algorithms known (spec §28.7). The
+/// switch is per thread: this runs in a thread of its own.
+pub fn check_drill_group(group: &'static str) {
+    std::thread::spawn(move || {
+        drill::enable_here();
+        let e = shared();
+        let mut bad = vec![];
+        let mut n = 0;
+        for (name, want) in e["drill"]["samples"].as_object().unwrap() {
+            if !group_of(name).contains(&group) {
+                continue;
+            }
+            let mut want = want.as_object().unwrap().clone();
+            let g = given(want.remove("given").as_ref());
+            n += 1;
+            if let Err(m) = compare(&format!("{name} (drill)"), &check(name, &g), &want) {
+                bad.push(m);
+            }
+        }
+        assert!(n > 0, "group {group}: no sample in verify-expected.json's drill");
+        assert!(bad.is_empty(), "not as verify-expected.json's drill says:\n{}", bad.join("\n"));
+    })
+    .join()
+    .unwrap();
 }

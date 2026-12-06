@@ -37,10 +37,14 @@ pub struct AlsoSeen {
 
 /// D657 (spec §28.1, V4a): every key of `keys` this reader knows has signed `message` in `also`, and `also` holds no
 /// key that is not in `keys`. A known key missing or not checking out: `badSignature`. Keys of algorithms not known
-/// here are passed over (`unknown`). `except`: the key that made the first signature (needs no `also`).
+/// here are passed over (`unknown`). `except`: the key that made the first signature (needs no `also`). D791 (spec
+/// §28.1): one entry per algorithm; two of one algorithm are refused.
 pub fn check_also(message: &[u8], keys: &[String], also: &[Also], except: Option<&str>) -> Result<AlsoSeen, FormatError> {
     let mut seen = AlsoSeen::default();
     if also.iter().any(|a| !keys.contains(&a.key) || Some(a.key.as_str()) == except) {
+        return Err(Reason::BadSignature.into());
+    }
+    if !one_per_algorithm(also.iter().map(|a| a.key.as_str())) {
         return Err(Reason::BadSignature.into());
     }
     for k in keys {
@@ -61,9 +65,20 @@ pub fn check_also(message: &[u8], keys: &[String], also: &[Also], except: Option
     Ok(seen)
 }
 
+/// D791 (spec §28.1): no two keys of the same algorithm.
+pub fn one_per_algorithm<'a>(keys: impl Iterator<Item = &'a str>) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    keys.map(keys::alg_of).all(|a| seen.insert(a))
+}
+
 /// The `also` signatures of `message` by `signers`.
 pub fn sign_also(message: &[u8], signers: &[&dyn Signer]) -> Result<Vec<Also>, FormatError> {
     signers.iter().map(|s| Ok(Also { key: s.public_key(), signature: s.sign(message)? })).collect()
+}
+
+/// The bytes a note of `domain` signs: `<domain>\n<signed>` (spec §12.5).
+pub fn message_of(domain: &str, signed: &str) -> Vec<u8> {
+    message(domain, signed)
 }
 
 fn message(domain: &str, signed: &str) -> Vec<u8> {

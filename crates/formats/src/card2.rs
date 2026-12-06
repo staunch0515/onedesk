@@ -214,10 +214,13 @@ impl Person {
         // D657 (spec §28.1): every root key of a later algorithm known here signed the card too; none else did.
         let root_keys = body.root_keys()?;
         let listed: Vec<String> = root_keys.iter().map(|k| k.key.clone()).collect();
-        if listed.iter().any(|k| keys::named_alg(k).is_none()) {
+        if listed.iter().any(|k| keys::named_alg(k).is_none()) || !crate::doc::one_per_algorithm(listed.iter().map(String::as_str)) {
             return Err(Reason::BadCard.into());
         }
-        let AlsoSeen { algs, mut unknown } = c.doc().check_also(DOMAIN, &listed).map_err(|_| FormatError::new(Reason::BadCard))?;
+        let AlsoSeen { algs: also_algs, mut unknown } = c.doc().check_also(DOMAIN, &listed).map_err(|_| FormatError::new(Reason::BadCard))?;
+        // D791 (spec §28.2): the locks that signed, `signature`'s (the first generation's root key) first.
+        let mut algs = vec![keys::alg_of(&body.root_key).to_string()];
+        algs.extend(also_algs);
         if !matches!(body.kind.as_str(), "person" | "org") || body.name.trim().is_empty() || body.name.chars().count() > card::MAX_NAME || body.org.chars().count() > card::MAX_NAME {
             return Err(Reason::BadCard.into());
         }
@@ -242,6 +245,10 @@ impl Person {
             let r = identity::open_revocation(d).map_err(bad)?;
             if !identity::same(&r.root, &body.fingerprint) {
                 return Err(Reason::BadCard.into());
+            }
+            // D792 (spec §28.2): the card's `also` covers it; an `also` of its own, when there, must be whole.
+            if !d.also.is_empty() {
+                unknown |= d.check_also(identity::REVOKE, &listed).map_err(bad)?.unknown;
             }
             revoked.insert(d.signature.clone(), (r, d.clone()));
         }

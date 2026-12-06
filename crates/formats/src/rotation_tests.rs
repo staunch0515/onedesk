@@ -94,7 +94,8 @@ fn a_card_with_a_later_root_key_checks_both_and_an_older_reader_passes_it_over()
     let t = them();
     let c = card(&t, cert2(&t, true));
     let p = Person::open(&c).unwrap();
-    assert_eq!(p.algs, vec!["test-dup".to_string()]);
+    // D791 (spec §28.2): `signature`'s lock first, then `also`'s.
+    assert_eq!(p.algs, vec!["ed25519".to_string(), "test-dup".to_string()]);
     assert!(!p.also_unknown);
     assert_eq!(p.root_keys[0].key, t.root2.public_key());
     // The later root's signature stripped off: refused by a reader that knows the algorithm.
@@ -107,7 +108,7 @@ fn a_card_with_a_later_root_key_checks_both_and_an_older_reader_passes_it_over()
     // A reader that does not know the algorithm: the card is fine, said to carry something unknown.
     drill::disable_here();
     let old = Person::open(&c).unwrap();
-    assert!(old.also_unknown && old.algs.is_empty());
+    assert!(old.also_unknown && old.algs == vec!["ed25519".to_string()]);
     assert!(Person::open(&stripped).is_ok(), "an older reader cannot see a stripped signature: why to update early");
 }
 
@@ -230,4 +231,95 @@ fn the_device_certificate_s_later_keys_are_vouched_for_by_the_later_root() {
     assert_eq!(back, d);
     assert!(identity::open_device(&back).is_ok());
     drill::disable_here();
+}
+
+/// D792 (spec §28.2): a device certificate carried in a block, for a device the card does not list (by its id and its
+/// first generation's key), must be signed by the root's later keys even when it lists none itself: otherwise whoever
+/// broke the first generation could make such a device and sign with it beside the person's genuine card.
+#[test]
+fn a_device_not_on_the_card_needs_the_later_root_too() {
+    drill::enable_here();
+    let t = them();
+    let c = card(&t, cert2(&t, true));
+    // A device the card does not list: another key, another id, signed by the (broken) first-generation root.
+    let f = Them { dev: TestSigner::new(7), ..them() };
+    let plain = DeviceCert { root: ct::fp(&f.root), root_key: f.root.public_key(), device: ct::fp(&f.dev), name: "Mac".into(), sign_key: f.dev.public_key(), box_key: "11".repeat(32), since: 10, issued: 20, ..Default::default() };
+    let forged = Doc::make(&plain, DEVICE, &f.root).unwrap();
+    let dev = |cert: Doc| Dev { t: &f, cert, card: c.clone(), only_new: false };
+    let block = |cert: Doc| {
+        let mut b = seal::make_block(&dev(cert), b"x", true).unwrap();
+        b.also.clear(); // the certificate lists no later key, so nothing is asked of the block itself
+        b
+    };
+    assert_eq!(seal::verify_block(&block(forged.clone()), b"x", "publish", &|_: &str| None), Signing::Invalid { why: Reason::BadSignature });
+    // The same certificate signed by the later root too: it may be used.
+    let vouched = Doc::make_also(&plain, DEVICE, &t.root, &[&t.root2]).unwrap();
+    assert!(matches!(seal::verify_block(&block(vouched.clone()), b"x", "publish", &|_: &str| None), Signing::Valid { .. }));
+    // A certificate without later keys may carry `also`, but only a whole one (D792).
+    let mut partial = vouched.clone();
+    let mut sig: Vec<char> = partial.also[0].signature.chars().collect();
+    sig[20] = if sig[20] == 'A' { 'B' } else { 'A' };
+    partial.also[0].signature = sig.into_iter().collect();
+    assert_eq!(seal::verify_block(&block(partial), b"x", "publish", &|_: &str| None), Signing::Invalid { why: Reason::BadSignature });
+    // A card that lists the plain certificate covers it: the card's own `also` vouches for its devices.
+    let mut b = ct::body("Ann", 1, vec![forged.clone()], vec![], vec![]);
+    b.set_root_keys(&[RootKey { key: t.root2.public_key(), since: 5 }]);
+    let c2 = card2::make_also(&t.root, &[&t.root2], &b).unwrap();
+    let mut on_card = seal::make_block(&Dev { t: &f, cert: forged, card: c2, only_new: false }, b"x", true).unwrap();
+    on_card.also.clear();
+    assert!(matches!(seal::verify_block(&on_card, b"x", "publish", &|_: &str| None), Signing::Valid { .. }));
+    // An earlier certificate of a device the card lists (same id, same first-generation key), from before it was
+    // reissued with a later key: what it signed then stays good.
+    let earlier = DeviceCert { root: ct::fp(&t.root), root_key: t.root.public_key(), device: ct::fp(&t.dev), name: "Mac".into(), sign_key: t.dev.public_key(), box_key: "11".repeat(32), since: 10, issued: 5, ..Default::default() };
+    let mut before = seal::make_block(&Dev { t: &t, cert: Doc::make(&earlier, DEVICE, &t.root).unwrap(), card: c.clone(), only_new: false }, b"x", true).unwrap();
+    before.also.clear();
+    let read = seal::verify_block(&before, b"x", "publish", &|_: &str| None);
+    assert!(matches!(read, Signing::Valid { .. }));
+    // Such a block is signed by the first generation alone: once that lock is retired, someone who broke it could have
+    // forged it with the real device's own key, so it must not stay `valid`. That is retirement's work (spec §28.5): the
+    // kernel's `retire` makes a valid signing `unproven` when every lock in its `algs` is retired and no proof is earlier
+    // (tested end to end in the kernel's `evidence.rs`). What the format library owes it: `algs` is the first generation
+    // only, nothing of a later lock that would keep it counting.
+    let Signing::Valid { by: Some(by), .. } = read else { panic!("{read:?}") };
+    assert_eq!(by.algs, vec!["ed25519".to_string()]);
+    assert!(!by.also_unknown);
+    let retired = crate::algorithms::Table { issued: 1, items: vec![crate::algorithms::Entry { name: "ed25519".into(), kind: crate::algorithms::Kind::Sign, status: crate::algorithms::Status::Retired, since: 5 }] };
+    assert!(by.algs.iter().all(|a| retired.retired_from(a).is_some_and(|t| t <= 10)), "every lock that signed is retired");
+    // A reader that does not know the later lock cannot ask for it.
+    drill::disable_here();
+    assert!(matches!(seal::verify_block(&block(Doc::make(&plain, DEVICE, &t.root).unwrap()), b"x", "publish", &|_: &str| None), Signing::Valid { .. }));
+}
+
+/// D791 (spec §28.1): one key per algorithm, in `also` and in the lists of later keys.
+#[test]
+fn two_keys_of_one_algorithm_are_refused() {
+    drill::enable_here();
+    let t = them();
+    let c = card(&t, cert2(&t, true));
+    let mut twice = seal::make_block(&Dev { t: &t, cert: cert2(&t, true), card: c.clone(), only_new: false }, b"x", true).unwrap();
+    twice.also.push(twice.also[0].clone());
+    assert_eq!(seal::verify_block(&twice, b"x", "publish", &|_: &str| None), Signing::Invalid { why: Reason::BadSignature });
+    let mut b = ct::body("Ann", 1, vec![cert2(&t, true)], vec![], vec![]);
+    let other = DrillSigner::root_from(&[9; 32], "r");
+    b.set_root_keys(&[RootKey { key: t.root2.public_key(), since: 5 }, RootKey { key: other.public_key(), since: 5 }]);
+    let card = card2::make_also(&t.root, &[&t.root2, &other], &b).unwrap();
+    assert_eq!(Person::open(&card).unwrap_err().reason, Reason::BadCard);
+    drill::disable_here();
+}
+
+/// D794 (spec §28.1): a request for a device's later key, checked against that device's certificate. A key of an
+/// algorithm the reader does not know is too new, not wrong.
+#[test]
+fn a_later_key_request_is_checked_against_the_device() {
+    drill::enable_here();
+    let t = them();
+    let plain = DeviceCert { root: ct::fp(&t.root), root_key: t.root.public_key(), device: ct::fp(&t.dev), name: "Mac".into(), sign_key: t.dev.public_key(), box_key: "11".repeat(32), since: 10, issued: 10, ..Default::default() };
+    let r = identity::LaterKeyRequest { device: plain.device.clone(), key: t.dev2.public_key(), at: 20 };
+    let d = Doc::make_also(&r, identity::LATER_KEY, &t.dev, &[&t.dev2]).unwrap();
+    assert_eq!(identity::open_later_key(&d, &plain).unwrap(), r);
+    let mut none = d.clone();
+    none.also.clear();
+    assert!(identity::open_later_key(&none, &plain).is_err());
+    drill::disable_here();
+    assert_eq!(identity::open_later_key(&d, &plain).unwrap_err().reason, Reason::TooNewAlg("test-dup".into()));
 }

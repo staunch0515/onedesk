@@ -56,5 +56,5 @@ results a reader must find (spec §26).
 Written once, on 2026-12-06, by `tests/samples_rotation.rs` (`write_rotation_samples`, `write_algorithms_sample`, run
 by hand), with the drill algorithm `test-dup` (spec §28.7, D657–D660): `rot-card.odid`, `rot-letter-both.odletter`,
 `rot-letter-new.odletter`, `rot-letter-stripped.odletter`, the derivation vectors in `rot-expected.json`, and
-`algorithms/rot-algorithms.json`, a status table signed by a sample publisher (in a folder of its own: the Python
-checker does not read tables yet). **Never regenerate them** (rule R7).
+`rot-algorithms.json`, a status table signed by a sample publisher (first written into a folder of its own while the
+Python checker did not read tables; moved here once it did, D790). **Never regenerate them** (rule R7).

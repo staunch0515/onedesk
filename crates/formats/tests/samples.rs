@@ -37,6 +37,9 @@ fn every_sample_is_in_the_shared_answers_and_each_belongs_to_one_test_file() {
     for case in e["with"].as_array().unwrap() {
         assert!(answered.contains(case["file"].as_str().unwrap()), "{case}");
     }
+    for name in e["drill"]["samples"].as_object().unwrap().keys() {
+        assert!(answered.contains(name), "drill: {name} is not a sample");
+    }
 }
 
 #[test]
