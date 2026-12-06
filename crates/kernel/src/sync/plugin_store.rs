@@ -157,7 +157,13 @@ impl BoxStore for PluginStore<'_> {
             let v = self.call("read", json!({ "name": name, "to": rel })).await;
             let out = match v {
                 Ok(v) if v["found"] == false => Ok(None),
-                Ok(_) => Ok(std::fs::read(&full).ok()),
+                // Found, and what the plugin was to hand over is not here: an error, not "not in the box" (§25.14
+                // item 4) — a file taken for missing would be written again, or a box taken for empty.
+                Ok(_) => std::fs::read(&full).map(Some).map_err(|e| {
+                    let mut err = err_p(onedesk_protocol::ErrorCode::PluginError, &[("reason", "boxUnreadable"), ("action", "read")]);
+                    err.detail = Some(format!("{name}: {e}"));
+                    err
+                }),
                 Err(e) => Err(e),
             };
             let _ = std::fs::remove_file(&full);

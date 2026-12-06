@@ -21,6 +21,14 @@ use crate::util::*;
 /// A writer's cutoff: unit → the last number taken.
 pub type Cutoff = BTreeMap<String, i64>;
 
+/// Whether a cutoff record names some of writer `w`'s entries (a copy that had none of them says nothing about it).
+/// One cutoff record: the device it is about, and writer → cutoff.
+type CutoffRecord = (String, BTreeMap<String, Cutoff>);
+
+fn names(writers: &BTreeMap<String, Cutoff>, w: &str) -> bool {
+    writers.get(w).is_some_and(|c| c.values().any(|n| *n > 0))
+}
+
 impl Inner {
     /// The devices of the owner that are revoked (compact ids).
     pub(crate) fn revoked_devices(&self) -> Vec<String> {
@@ -28,35 +36,69 @@ impl Inner {
         p.revoked.values().filter(|(r, _)| r.target == "device").map(|(r, _)| compact(&r.id)).collect()
     }
 
-    /// Every cutoff record, earliest first: (device, writer → cutoff).
-    fn cutoff_records(&self) -> KResult<Vec<(String, BTreeMap<String, Cutoff>)>> {
+    /// Every cutoff record, earliest first: (device, writer → cutoff); and how many did not read.
+    fn cutoff_records(&self) -> KResult<(Vec<CutoffRecord>, usize)> {
         let rows: Vec<String> = self.read(|c| c.prepare("SELECT data FROM aux_log WHERE what = 'cutoff' ORDER BY ts")?.query_map([], |r| r.get(0))?.collect())?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|d| serde_json::from_str::<Value>(&d).ok())
-            .filter_map(|v| Some((compact(v["device"].as_str()?), serde_json::from_value(v["writers"].clone()).ok()?)))
-            .collect())
+        let mut out = Vec::new();
+        let mut bad = 0;
+        for d in rows {
+            let v = serde_json::from_str::<Value>(&d).ok();
+            match v.as_ref().and_then(|v| Some((compact(v["device"].as_str()?), serde_json::from_value(v["writers"].clone()).ok()?))) {
+                Some(x) => out.push(x),
+                None => bad += 1,
+            }
+        }
+        Ok((out, bad))
     }
 
-    /// What a round does first (stage 5 §10.2): for every revoked device without a cutoff, write one and give every
-    /// unit a new key; then note on each of its writers the cutoff that holds (the earliest record).
-    pub(crate) async fn handle_revocations(&self, store: &dyn BoxStore, me: &str) -> KResult<usize> {
+    /// Whether a device is revoked that no cutoff record here is of yet.
+    pub(crate) fn revocation_unrecorded(&self) -> KResult<bool> {
+        let revoked = self.revoked_devices();
+        if revoked.is_empty() {
+            return Ok(false);
+        }
+        let (records, _) = self.cutoff_records()?;
+        Ok(revoked.iter().any(|d| !records.iter().any(|(x, _)| x == d)))
+    }
+
+    /// What a round does before it sends (stage 5 §10.2): for every revoked device without a cutoff, write one and
+    /// give every unit a new key; for a writer of it this copy has entries of and no record names (the copies that
+    /// wrote them had none of it), note how far this copy has it (§25.14 item 4); then note on each of its writers
+    /// the cutoff that holds (the earliest record that names it; none: nothing of it).
+    pub(crate) async fn handle_revocations(&self, store: &dyn BoxStore, me: &str, r: &mut super::round::Round) -> KResult<usize> {
         let revoked = self.revoked_devices();
         if revoked.is_empty() {
             return Ok(0);
         }
         let peers: Vec<(String, String)> = self.read(|c| c.prepare("SELECT writer, device FROM peers")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
-        let mut records = self.cutoff_records()?;
+        let (mut records, bad) = self.cutoff_records()?;
+        if bad > 0 {
+            r.notice("badCutoff", json!({ "count": bad }));
+        }
+        let how_far = |w: &str| -> KResult<Cutoff> { self.read(|c| c.prepare("SELECT unit, upto FROM journal_seen WHERE writer = ?1")?.query_map([w], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()) };
         let mut rotated = 0;
         for d in &revoked {
             if records.iter().any(|(dev, _)| dev == d) {
+                let mut writers: BTreeMap<String, Cutoff> = BTreeMap::new();
+                for (w, dev) in &peers {
+                    if compact(dev) != *d || records.iter().any(|(x, ws)| x == d && names(ws, w)) {
+                        continue;
+                    }
+                    let had = how_far(w)?;
+                    if had.values().any(|n| *n > 0) {
+                        writers.insert(w.clone(), had);
+                    }
+                }
+                if !writers.is_empty() {
+                    self.execute(crate::pipeline::Actor::Sync, crate::pipeline::Command::SyncAux { what: "cutoff".into(), data: json!({ "device": d, "writers": writers }) }).await?;
+                    records.push((d.clone(), writers));
+                }
                 continue;
             }
             // How far this copy has each of its writers, in each unit.
             let mut writers: BTreeMap<String, Cutoff> = BTreeMap::new();
             for (w, _) in peers.iter().filter(|(_, dev)| compact(dev) == *d) {
-                let per: Cutoff = self.read(|c| c.prepare("SELECT unit, upto FROM journal_seen WHERE writer = ?1")?.query_map([w], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
-                writers.insert(w.clone(), per);
+                writers.insert(w.clone(), how_far(w)?);
             }
             self.execute(crate::pipeline::Actor::Sync, crate::pipeline::Command::SyncAux { what: "cutoff".into(), data: json!({ "device": d, "writers": writers }) }).await?;
             records.push((d.clone(), writers));
@@ -71,14 +113,14 @@ impl Inner {
                 }
             }
         }
-        // The cutoff that holds for each writer of a revoked device: the earliest record's.
+        // The cutoff that holds for each writer of a revoked device: the earliest record's that names it.
         let mut st = Vec::new();
         for (w, dev) in &peers {
             let d = compact(dev);
             if !revoked.contains(&d) {
                 continue;
             }
-            let held = records.iter().find(|(x, _)| *x == d).map(|(_, ws)| ws.get(w).cloned().unwrap_or_default());
+            let held = records.iter().any(|(x, _)| *x == d).then(|| records.iter().find(|(x, ws)| *x == d && names(ws, w)).and_then(|(_, ws)| ws.get(w).cloned()).unwrap_or_default());
             if let Some(c) = held {
                 st.push(("UPDATE peers SET cutoff = ?2 WHERE writer = ?1".to_string(), vec![V::Text(w.clone()), V::Text(serde_json::to_string(&c).map_err(internal)?)]));
             }

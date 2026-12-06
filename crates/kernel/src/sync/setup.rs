@@ -114,6 +114,12 @@ impl Inner {
         if info.workspace == self.ws.id {
             return Ok(false);
         }
+        // Another workspace on this computer is this box's already (one that did not finish joining, say): taking the
+        // same id would make this one a copy made by hand, given a new id again at every opening (§25.14 item 5). Say
+        // which instead; the user goes on there, or moves it to the trash.
+        if let Some(name) = self.workspace_here(&info.workspace) {
+            return Err(err_p(onedesk_protocol::ErrorCode::Invalid, &[("reason", "alreadyHere"), ("name", &name)]));
+        }
         // Nothing synced yet (this computer's own rows — plugin states — do not count).
         let has: bool = self.read(|c| {
             c.query_row("SELECT EXISTS(SELECT 1 FROM resources WHERE tree IS NOT ?1 AND external_key IS NULL)", [crate::store::TREE_PLUGIN_STATE], |r| r.get(0))
@@ -135,6 +141,18 @@ impl Inner {
         Ok(true)
     }
 
+    /// The name of another workspace on this computer (a folder beside this one) whose id is `id`.
+    fn workspace_here(&self, id: &str) -> Option<String> {
+        let parent = self.ws.dir.parent()?;
+        std::fs::read_dir(parent)
+            .ok()?
+            .flatten()
+            .filter(|e| e.path() != self.ws.dir && !e.file_name().to_string_lossy().starts_with('.') && e.path().is_dir())
+            .filter_map(|e| crate::workspace::read_info(&e.path()))
+            .find(|f| f.id == id)
+            .map(|f| f.name)
+    }
+
     /// Stage 5 §11.2, second half: builds this copy from the box — the keys for this device, the newest snapshot of
     /// every unit, then the entries after them. `{ waiting: "key" }` while no copy has issued this device its keys.
     pub(crate) async fn sync_join(&self, store: &dyn BoxStore) -> KResult<Value> {
@@ -149,19 +167,36 @@ impl Inner {
             return Ok(json!({ "waiting": "key" }));
         }
         self.use_box(&info.box_id).await?;
+        // Built from the snapshots already, and a unit was still waiting for its key: only the round again.
+        let loaded: bool = self.read(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'sync.joinLoaded')", [], |r| r.get(0)))?;
+        if loaded {
+            return self.finish_join(store, vec![]).await;
+        }
         // Every unit from the newest whole set of snapshots (§11.2, §25.12 item 15): one copy at one moment. A unit the
         // set lacks (made after it) comes from its entries, or its own newest snapshot, in the round. Should a set
         // fail to open whole, the snapshots are loaded oldest first and the newer one wins for a resource two hold.
         let me = self.my_writer()?;
         let mut units: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         units.insert(ws.clone());
+        let mut notices = Vec::new();
         for name in store.list("tips/").await? {
+            if !boxfile::is_ours(&name) {
+                continue;
+            }
             let Some(bytes) = store.read(&name).await? else { continue };
             if let Some((_, payload)) = self.open_box_file(store, &ws, &name, &bytes).await? {
                 if let Ok(t) = serde_json::from_slice::<boxfile::Tips>(&payload) {
                     units.extend(t.wrote.into_keys());
                 }
+                continue;
             }
+            // Written with a key this device has not been given yet: the units of that copy would be left out of the
+            // join — wait for the key (§25.14 item 4). Anything else wrong with it is said, and left alone.
+            let epoch = boxfile::epoch_of(&bytes).ok();
+            if epoch.is_some_and(|e| self.keys_of_epoch(&ws, e).map(|k| k.is_empty()).unwrap_or(true)) {
+                return Ok(json!({ "waiting": "key" }));
+            }
+            notices.push(json!({ "code": "badBoxFile", "params": { "file": name } }));
         }
         let mut names: Vec<(String, Vec<String>)> = Vec::new();
         for unit in &units {
@@ -198,9 +233,23 @@ impl Inner {
             self.execute(crate::pipeline::Actor::Sync, crate::pipeline::Command::LoadSnapshot(Box::new(data))).await?;
         }
         let _ = me;
-        let r = self.sync_round(store).await?;
+        self.sync_local(vec![("INSERT INTO meta (key, value) VALUES ('sync.joinLoaded', '1') ON CONFLICT(key) DO NOTHING".into(), vec![])]).await?;
+        self.finish_join(store, notices).await
+    }
+
+    /// The joining round. A unit still waiting for its key (made after the snapshots, its key not given to this device
+    /// yet) means not joined yet: `{ waiting: "key" }`, and asked again only the round is done (§25.14 item 4).
+    async fn finish_join(&self, store: &dyn BoxStore, notices: Vec<Value>) -> KResult<Value> {
+        let mut r = self.sync_round(store).await?;
+        r.notices.extend(notices);
+        if r.notices.iter().any(|n| n["code"] == "waitingForKey") {
+            return Ok(json!({ "waiting": "key", "round": r.json() }));
+        }
         if self.joining()? {
-            self.sync_local(vec![("DELETE FROM meta WHERE key = 'sync.joining'".into(), vec![])]).await?;
+            self.sync_local(vec![
+                ("DELETE FROM meta WHERE key IN ('sync.joining', 'sync.joinLoaded', 'sync.joinKind')".into(), vec![]),
+            ])
+            .await?;
             crate::workspace::write_join_state(&self.ws.dir, None, false);
         }
         Ok(json!({ "joined": true, "round": r.json() }))
