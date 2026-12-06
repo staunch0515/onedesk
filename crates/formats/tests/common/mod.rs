@@ -114,7 +114,7 @@ fn merge(mut a: Value, b: Value) -> Value {
 fn card(bytes: &[u8]) -> Value {
     match card2::read_any(bytes) {
         Ok(AnyCard::V1(c)) => json!({ "status": "valid", "format": 1, "signer": c.fingerprint }),
-        Ok(AnyCard::V2(p)) => json!({ "status": "valid", "format": 2, "signer": p.root, "kind": p.kind, "devices": p.devices.len(), "revoked": p.revoked.len(), "previous": p.previous.len(), "alsoUnknown": p.also_unknown }),
+        Ok(AnyCard::V2(p)) => json!({ "status": "valid", "format": 2, "signer": p.root, "kind": p.kind, "devices": p.devices.len(), "revoked": p.revoked.len(), "previous": p.previous.len(), "algs": p.algs, "alsoUnknown": p.also_unknown }),
         Err(e) => err(e),
     }
 }

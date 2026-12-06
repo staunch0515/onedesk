@@ -196,6 +196,26 @@ pub fn verify_block(s: &SealFile, content: &[u8], action: &str, known: Known) ->
     };
     // The certificate's own later keys are vouched for by the root's later keys the reader knows of (D657).
     let root_keys: Vec<String> = person.as_ref().map(|p| p.root_keys.iter().map(|k| k.key.clone()).collect()).unwrap_or_default();
+    // D792 (spec §28.2): a certificate carried in the block for a device the card does not list (by its id and its first
+    // generation's key) is not covered by the card's `also`: the root's later keys this reader knows must have signed it
+    // themselves. Otherwise whoever broke the first generation could make a device with no later keys and sign with it.
+    // An earlier certificate of a listed device still counts: what it signed before it was reissued with a later key
+    // stays good.
+    let in_card = person.as_ref().is_some_and(|p| {
+        p.devices.get(&cert.device).is_some_and(|(c, d)| d.signed == s.device.signed || c.sign_key == cert.sign_key)
+    });
+    if !in_card && s.device.also.is_empty() && root_keys.iter().any(|k| crate::keys::is_known(crate::keys::alg_of(k))) {
+        return invalid(Reason::BadSignature);
+    }
+    // D792: a membership's `also`, when there, must be whole: every later root key of the organisation known here.
+    if let (Some(m), Some(org)) = (&s.member, &org_view) {
+        if !m.also.is_empty() {
+            let keys: Vec<String> = org.root_keys.iter().map(|k| k.key.clone()).collect();
+            if doc::check_also(&doc::message_of(identity::MEMBER, &m.signed), &keys, &m.also, None).is_err() {
+                return invalid(Reason::BadSignature);
+            }
+        }
+    }
     let cert_unknown = match identity::check_device_also(&cert, &s.device, &root_keys) {
         Ok(u) => u,
         Err(_) => return invalid(Reason::BadSignature),

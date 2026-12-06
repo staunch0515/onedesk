@@ -146,8 +146,8 @@ fn write_rotation_samples() {
         "note": "Read as a reader that knows only the first generation (`firstOnly`: today's release builds) and with the drill algorithm test-dup known (`drill`). test-dup is Ed25519's mathematics under another name: keys and signatures written `test-dup:<base64url>`, signing `test-dup` 0x00 <message>. The step-1 samples alg-* use test-dup content that is not a key (they only need to be unknown) and are read with the drill off.",
         "person": { "root": fp(&root), "rootKey2": root2.public_key(), "rootKey2Fingerprint": fp(&root2), "device": fp(&dev), "deviceKey2": dev2.public_key() },
         "card": { "file": "rot-card.odid",
-            "firstOnly": { "status": "valid", "alsoUnknown": true },
-            "drill": { "status": "valid", "algs": ["test-dup"], "alsoUnknown": false } },
+            "firstOnly": { "status": "valid", "algs": ["ed25519"], "alsoUnknown": true },
+            "drill": { "status": "valid", "algs": ["ed25519", "test-dup"], "alsoUnknown": false } },
         "letters": [
             { "file": "rot-letter-both.odletter", "step": 1,
               "firstOnly": { "status": "valid", "algs": ["ed25519"], "alsoUnknown": true },

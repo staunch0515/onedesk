@@ -559,8 +559,7 @@ class Rotation(unittest.TestCase):
                 self.assertEqual((r.status, r.reason), (want["status"], want.get("reason")), label)
                 if "alsoUnknown" in want:
                     self.assertEqual(r.params.get("alsoUnknown"), want["alsoUnknown"], label)
-                if "algs" in want and not case["file"].endswith(".odid"):
-                    # a card's algs differ: the spec puts the first generation first (README gap 33)
+                if "algs" in want:
                     self.assertEqual(r.params.get("algs"), want["algs"], label)
 
     def test_card_also(self):
@@ -618,7 +617,7 @@ class Rotation(unittest.TestCase):
         self.assertEqual((r.status, r.params.get("name")), ("tooNew", "test-dup"), r.line())
 
     def test_drill_signature_is_not_an_ed25519_one(self):
-        # test-dup signs `test-dup` 0x00 <message> (spec gap 29): the card's also checks only so
+        # test-dup signs `test-dup` 0x00 <message> (§28.3, D790): the card's also checks only so
         card = json.loads(read("rot-card.odid"))
         message = ("onedesk-card/2\n" + card["signed"]).encode()
         also = card["also"][0]
@@ -707,13 +706,131 @@ class Rotation(unittest.TestCase):
         r = self.read(record("onedesk-proof/1\nroot test-sha256 %s"), "x.odproof", True, given)
         self.assertEqual((r.status, r.params["layers"], r.params["notAfter"]), ("valid", 2, 1796600100000), r.line())
         self.assertFalse(any("not valid" in n for n in r.notes), r.notes)
-        # the witness of that layer names its digest (README gap 39); one that wrote sha256 does not check
+        # the witness of that layer names its digest (D794); one that wrote sha256 does not check
         r = self.read(record("onedesk-proof/1\nroot sha256 %s"), "x.odproof", True, given)
         self.assertEqual(r.status, "valid")
         self.assertTrue(any("witness 0" in n and "not valid" in n for n in r.notes), r.notes)
         # a real program says tooNew (§28.5)
         r = self.read(record("onedesk-proof/1\nroot test-sha256 %s"), "x.odproof", False, given)
         self.assertEqual((r.status, r.params.get("name")), ("tooNew", "test-sha256"))
+
+
+def drill_sign(seed, message):
+    """test-dup (spec §28.3): Ed25519 over `test-dup` 0x00 <message>, written `test-dup:<base64url>`."""
+    pub, sig = ed25519_sign(seed, b"test-dup\x00" + message)
+    return "test-dup:" + b64(pub), "test-dup:" + b64(sig)
+
+
+def rotated(device_on_card=True, revoked=False):
+    """A person who has added test-dup (spec §28.1), built from the spec alone: the card lists one device (no later
+    keys) when `device_on_card`, and a second root key with `also`. Returns (card, device, signer of a block, device
+    seeds)."""
+    root_seed, root2_seed, dev_seed, dev2_seed = bytes([21]) * 32, bytes([22]) * 32, bytes([23]) * 32, bytes([24]) * 32
+    root_key = ed25519_sign(root_seed, b"")[0].hex()
+    root2_key = drill_sign(root2_seed, b"")[0]
+    dev_key = ed25519_sign(dev_seed, b"")[0].hex()
+    root_fp, dev_fp = od.fingerprint(bytes.fromhex(root_key)), od.fingerprint(bytes.fromhex(dev_key))
+    device = signed("onedesk-device/1", root_seed, {
+        "root": root_fp, "rootKey": root_key, "device": dev_fp, "name": "test", "signKey": dev_key,
+        "boxKey": "07" * 32, "since": 1, "issued": 1})
+    rv = [signed("onedesk-revoke/1", root_seed, {"root": root_fp, "rootKey": root_key, "target": "device", "id": dev_fp,
+                                                  "at": 5, "issued": 5})] if revoked else []
+    text = json.dumps({"kind": "person", "name": "test", "org": "", "rootKey": root_key, "fingerprint": root_fp,
+                       "serial": 2, "updatedAt": 1, "devices": [device] if device_on_card else [], "revoked": rv,
+                       "previous": [], "rootKeys": [{"key": root2_key, "since": 1}]}, separators=(",", ":"))
+    message = ("onedesk-card/2\n" + text).encode()
+    card = {"format": 2, "signed": text, "signature": ed25519_sign(root_seed, message)[1].hex(),
+            "also": [{"key": root2_key, "signature": drill_sign(root2_seed, message)[1]}]}
+
+    def vouched(d):
+        d = dict(d)
+        d["also"] = [{"key": root2_key, "signature": drill_sign(root2_seed, ("onedesk-device/1\n" + d["signed"]).encode())[1]}]
+        return d
+
+    def seal(dev, inner, t=10):
+        text = "onedesk-sig/2\nas %s\nat %d\ndevice %s\n%s" % (root_fp, t, dev_fp, inner)
+        return {"format": 2, "as": root_fp, "at": t, "device": dev, "card": card,
+                "signature": ed25519_sign(dev_seed, text.encode())[1].hex()}
+    return card, device, vouched, seal, dev_seed, dev2_seed, dev_fp
+
+
+class Decisions791to794(unittest.TestCase):
+    """The spec gaps of §28 settled by the main session (D791–D794)."""
+
+    def setUp(self):
+        od.DRILL["on"] = True
+        od.give({})
+
+    def tearDown(self):
+        od.DRILL["on"] = False
+        od.give({})
+
+    def block(self, sig):
+        try:
+            sig = od.parse_json(json.dumps(sig, ensure_ascii=False), "badSignature")  # numbers as a file has them
+            return od.seal_block(sig, "onedesk-package/2\nx", "publish")["signer"]
+        except od.Result as r:
+            return r.status, r.reason
+
+    def test_30_the_first_generation_is_never_in_a_block_s_also(self):
+        def first(s):
+            s["also"] = [{"key": json.loads(s["device"]["signed"])["signKey"], "signature": "00" * 64}]
+        r = Rotation.read(self, letter_with("rot-letter-new.odletter", first), "x.odletter", True)
+        self.assertEqual((r.status, r.reason), ("invalid", "badSignature"), r.line())
+
+    def test_32_a_device_not_on_the_card_needs_the_later_root(self):
+        card, device, vouched, seal, *_ = rotated(device_on_card=False)
+        with self.assertRaises(od.Result) as caught:
+            od.seal_block(od.parse_json(json.dumps(seal(device, "onedesk-package/2\nx")), "x"), "onedesk-package/2\nx",
+                          "publish")
+        self.assertIn("has not signed in also", caught.exception.params.get("detail", ""))
+        self.assertEqual(self.block(seal(device, "onedesk-package/2\nx")), ("invalid", "badSignature"))
+        self.assertNotIsInstance(self.block(seal(vouched(device), "onedesk-package/2\nx")), tuple)
+        partial = vouched(device)
+        partial["also"][0]["signature"] = partial["also"][0]["signature"][:-3] + ("AAA" if partial["also"][0][
+            "signature"][-3:] != "AAA" else "BBB")
+        self.assertEqual(self.block(seal(partial, "onedesk-package/2\nx")), ("invalid", "badSignature"))
+        # the same device on the card is covered by the card's own also
+        card, device, vouched, seal, *_ = rotated(device_on_card=True)
+        self.assertNotIsInstance(self.block(seal(device, "onedesk-package/2\nx")), tuple)
+        # so is an earlier certificate of that device (same id, same first-generation key), from before a reissue
+        earlier = dict(json.loads(device["signed"]), issued=0)
+        earlier = signed("onedesk-device/1", bytes([21]) * 32, earlier)
+        self.assertNotEqual(earlier["signed"], device["signed"])
+        self.assertNotIsInstance(self.block(seal(earlier, "onedesk-package/2\nx")), tuple)
+        # a reader that does not know the later lock cannot ask for it
+        od.DRILL["on"] = False
+        card, device, vouched, seal, *_ = rotated(device_on_card=False)
+        self.assertNotIsInstance(self.block(seal(device, "onedesk-package/2\nx")), tuple)
+
+    def test_35_table_limits(self):
+        many = table([item("x%d" % i, "inUse", 1) for i in range(201)])
+        self.assertEqual(Rotation.read(self, many, "x.json", False).status, "tooBig")
+        odd = table([item("ed25519", "retired", 1, kind="quantum")])
+        self.assertEqual(Rotation.read(self, odd, "x.json", False).status, "valid")
+
+    def test_40_later_key_request(self):
+        for revoked, want in ((False, ("valid", None)), (True, ("invalid", "revokedDevice"))):
+            card, device, vouched, seal, dev_seed, dev2_seed, dev_fp = rotated(revoked=revoked)
+            key = drill_sign(dev2_seed, b"")[0]
+            text = json.dumps({"device": dev_fp, "key": key, "at": 20}, separators=(",", ":"))
+            message = ("onedesk-later-key/1\n" + text).encode()
+            req = {"signed": text, "signature": ed25519_sign(dev_seed, message)[1].hex(),
+                   "also": [{"key": key, "signature": drill_sign(dev2_seed, message)[1]}]}
+            data = json.dumps(req).encode()
+            r = od.check_bytes(data, "x.json")
+            self.assertEqual((r.status, r.reason), ("invalid", "unknownDevice"), r.line())
+            od.CONTEXT["cards"] = [od.card_v2(card)]
+            r = od.check_bytes(data, "x.json")
+            self.assertEqual((r.status, r.reason), want, r.line())
+            if not revoked:
+                self.assertEqual(r.params["receipt"], "onedesk-later-key/1")
+                self.assertEqual(od.check_bytes(json.dumps(dict(req, also=[])).encode(), "x.json").reason,
+                                 "badSignature")
+                od.DRILL["on"] = False
+                self.assertEqual(od.check_bytes(data, "x.json").status, "tooNew")
+                od.DRILL["on"] = True
+            od.CONTEXT["cards"] = []
 
 
 class Canonical(unittest.TestCase):

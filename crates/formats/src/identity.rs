@@ -87,7 +87,7 @@ impl DeviceCert {
             Some(v) => {
                 let items: Vec<KeyItem> = serde_json::from_value(v.clone()).map_err(|_| schema("device"))?;
                 // Only later algorithms here: the first generation's keys are `signKey` and `boxKey`.
-                if items.iter().any(|k| keys::named_alg(&k.key).is_none()) {
+                if items.iter().any(|k| keys::named_alg(&k.key).is_none()) || !crate::doc::one_per_algorithm(items.iter().map(|k| k.key.as_str())) {
                     return Err(schema("device"));
                 }
                 Ok(items.into_iter().map(|k| k.key).collect())
@@ -118,12 +118,13 @@ impl DeviceCert {
     }
 }
 
-/// D657 (spec §28.1): a device certificate that lists keys of later algorithms is signed besides by each of its
-/// root's later keys `root_keys` (from the card); one that lists none needs none and may carry none. Whether some key
-/// was of an algorithm not known here.
+/// D657, D792 (spec §28.2): a device certificate that lists keys of later algorithms is signed besides by each of its
+/// root's later keys `root_keys` (from the card). One that lists none needs none here (a signature block may still ask
+/// for it, see `seal::verify_block`), but an `also` it carries must be whole: every known root key, none else. Whether
+/// some key was of an algorithm not known here.
 pub fn check_device_also(cert: &DeviceCert, d: &Doc, root_keys: &[String]) -> Result<bool, FormatError> {
-    if cert.sign_keys()?.is_empty() && cert.box_keys()?.is_empty() {
-        return if d.also.is_empty() { Ok(false) } else { Err(Reason::BadSignature.into()) };
+    if cert.sign_keys()?.is_empty() && cert.box_keys()?.is_empty() && d.also.is_empty() {
+        return Ok(false);
     }
     let seen = d.check_also(DEVICE, root_keys)?;
     let unknown_own = cert.sign_keys()?.iter().any(|k| !keys::is_known(keys::alg_of(k)));
@@ -279,6 +280,10 @@ pub struct LaterKeyRequest {
 /// Opens a later-key request against the device's certificate: signed by its key, and by the key asked for.
 pub fn open_later_key(d: &Doc, cert: &DeviceCert) -> Result<LaterKeyRequest, FormatError> {
     let r: LaterKeyRequest = d.open(LATER_KEY, &cert.sign_key)?;
+    // D794 (spec §28.1, §18.1 R2): a key of an algorithm this reader does not know is too new, not wrong.
+    if let Some(alg) = keys::named_alg(&r.key).filter(|a| *a != "ed25519" && !keys::is_known(a)) {
+        return Err(Reason::TooNewAlg(alg.to_string()).into());
+    }
     if !same(&r.device, &cert.device) || keys::named_alg(&r.key).is_none() || !keys::is_public_key(&r.key) {
         return Err(schema("laterKey"));
     }

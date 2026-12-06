@@ -145,8 +145,9 @@ fn check(t: &Table) -> Result<(), FormatError> {
         if e.name.is_empty() || e.name.len() > 64 || !e.name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
             return Err(FormatError::with(Reason::Schema("name"), e.name.clone()));
         }
+        // D793 (spec §28.4): a table written wrong is refused as `schema` (`duplicateEntry` is the zip's, Z10).
         if !seen.insert(e.name.as_str()) {
-            return Err(FormatError::with(Reason::Duplicate, e.name.clone()));
+            return Err(FormatError::with(Reason::Schema("items"), e.name.clone()));
         }
     }
     Ok(())
