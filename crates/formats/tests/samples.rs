@@ -1,14 +1,11 @@
 //! Stage 1 §3.9 (rule R7): the files written before stage 1 (`tests/data`, never regenerated) keep reading, keep their
 //! signatures, and hold what they held; changing any one byte never gives other content with a valid signature.
 
-use std::path::PathBuf;
+mod common;
 
+use common::data;
 use onedesk_formats::{card, package, plugin, zip, Signing};
 use serde_json::Value;
-
-fn data(name: &str) -> Vec<u8> {
-    std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)).unwrap()
-}
 
 fn json(name: &str) -> Value {
     serde_json::from_slice(&data(name)).unwrap()
@@ -18,14 +15,34 @@ fn key(who: &str) -> String {
     json("keys.json")[who]["publicKey"].as_str().unwrap().to_string()
 }
 
-const PACKAGES: [(&str, Option<&str>); 6] = [
-    ("v1-teacher.odpack", Some("teacher")),
-    ("v1-student.odpack", Some("teacher")),
-    ("v1-unsigned.odpack", None),
-    ("v1-archive.odpack", None),
-    ("v1-letter.odletter", Some("teacher")),
-    ("v1-reply.odletter", Some("student")),
-];
+const PACKAGES: [&str; 6] = ["v1-teacher.odpack", "v1-student.odpack", "v1-unsigned.odpack", "v1-archive.odpack", "v1-letter.odletter", "v1-reply.odletter"];
+
+/// Who signed a sample, as the shared answers (`verify-expected.json`) say; `None` when it is unsigned.
+fn signer(name: &str) -> Option<String> {
+    common::shared()["samples"][name]["signer"].as_str().map(String::from)
+}
+
+/// D642: every sample checks as `verify-expected.json` says (the same file the independent checker is held to), and
+/// that file, the sample folder and the test files' groups agree: nothing left out on either side.
+#[test]
+fn every_sample_is_in_the_shared_answers_and_each_belongs_to_one_test_file() {
+    let e = common::shared();
+    let answered: std::collections::BTreeSet<String> = e["samples"].as_object().unwrap().keys().cloned().collect();
+    let files = common::sample_files();
+    assert_eq!(files.difference(&answered).collect::<Vec<_>>(), Vec::<&String>::new(), "sample files with no answer in verify-expected.json");
+    assert_eq!(answered.difference(&files).collect::<Vec<_>>(), Vec::<&String>::new(), "answers for samples that are not in tests/data");
+    for name in &answered {
+        assert_eq!(common::group_of(name).len(), 1, "{name}: checked by no sample test file, or by more than one");
+    }
+    for case in e["with"].as_array().unwrap() {
+        assert!(answered.contains(case["file"].as_str().unwrap()), "{case}");
+    }
+}
+
+#[test]
+fn the_format_1_samples_check_as_the_shared_answers_say() {
+    common::check_group("samples");
+}
 
 /// What a package holds, as `expected.json` records it.
 fn held(r: &package::ReadPackage) -> Value {
@@ -38,13 +55,9 @@ fn held(r: &package::ReadPackage) -> Value {
 #[test]
 fn every_format_1_sample_reads_verifies_and_holds_what_it_held() {
     let expected = json("expected.json");
-    for (name, signer) in PACKAGES {
+    // Whether each verifies, and who signed it: `the_format_1_samples_check_as_the_shared_answers_say`.
+    for name in PACKAGES {
         let r = package::read(&data(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(r.format, 1, "{name}");
-        match signer {
-            Some(who) => assert!(matches!(&r.signing, Signing::Valid { public_key, .. } if *public_key == key(who)), "{name}: {:?}", r.signing),
-            None => assert_eq!(r.signing, Signing::Unsigned, "{name}"),
-        }
         assert_eq!(held(&r), expected[name], "{name}");
     }
     // The tricky text (decimals, non-ASCII, escapes) is what fixes format 1's JSON: it is in the signed teacher edition.
@@ -59,7 +72,8 @@ fn every_format_1_sample_reads_verifies_and_holds_what_it_held() {
 }
 
 #[test]
-fn the_card_and_the_plugin_package_verify() {
+fn the_card_and_the_plugin_package_are_the_teachers() {
+    // keys.json, written with the samples, names the key behind the fingerprint the shared answers give.
     let c = card::read(&data("v1-card.odid")).unwrap();
     assert_eq!(c.public_key, key("teacher"));
     let files: Vec<(String, Vec<u8>)> = zip::read(&data("signed-plugin.odplugin"), &zip::Limits::plugin(1 << 20)).unwrap().into_iter().map(|e| (e.name, e.data)).collect();
@@ -69,7 +83,7 @@ fn the_card_and_the_plugin_package_verify() {
 /// Each byte changed in turn: refused, or not valid, or read as exactly the same (a byte no check looks at).
 #[test]
 fn no_changed_byte_reads_as_other_content_with_a_valid_signature() {
-    for (name, signer) in PACKAGES.into_iter().filter(|(_, s)| s.is_some()) {
+    for (name, signer) in PACKAGES.into_iter().filter_map(|n| Some((n, signer(n)?))) {
         let original = data(name);
         let base = package::read(&original).unwrap();
         let base_held = held(&base);
@@ -82,7 +96,7 @@ fn no_changed_byte_reads_as_other_content_with_a_valid_signature() {
                 Ok(r) if !matches!(r.signing, Signing::Valid { .. }) => "not valid",
                 Ok(r) => {
                     assert_eq!((held(&r), r.blobs.clone()), (base_held.clone(), base.blobs.clone()), "{name}: byte {at} gave other content with a valid signature");
-                    assert_eq!(r.signing.public_key(), Some(key(signer.unwrap()).as_str()));
+                    assert!(matches!(&r.signing, Signing::Valid { fingerprint, .. } if *fingerprint == signer), "{name}: byte {at}");
                     "same"
                 }
             };
