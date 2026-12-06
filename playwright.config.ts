@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import "./e2e/stop-watch";
 
 /** E2E_PORT: preview server port (default 1421); set another when it is taken. */
 const PORT = Number(process.env.E2E_PORT ?? 1421);
