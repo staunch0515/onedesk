@@ -162,6 +162,11 @@ pub struct StoredBy {
     pub at: i64,
     #[serde(default)]
     pub revoked_later: bool,
+    /// D657: the algorithms that signed; whether something unknown here came with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub algs: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub also_unknown: bool,
 }
 
 impl From<&Signing> for StoredSigning {
@@ -183,6 +188,8 @@ impl From<&Signing> for StoredSigning {
                     member_id: b.member_id.clone(),
                     at: b.at,
                     revoked_later: b.revoked_later,
+                    algs: b.algs.clone(),
+                    also_unknown: b.also_unknown,
                 }),
                 ..Default::default()
             },
@@ -222,6 +229,8 @@ impl StoredSigning {
                         revoked_later: b.revoked_later,
                         card: None,
                         org_card: None,
+                        algs: b.algs.clone(),
+                        also_unknown: b.also_unknown,
                     })
                 }),
             },
@@ -447,7 +456,7 @@ mod tests {
         use onedesk_formats::keys::Signer as _;
         let (old, new) = (crate::person::SeedSigner::new([1; 32], "o"), crate::person::SeedSigner::new([2; 32], "n"));
         let rot = Rotation { old: old.fingerprint(), old_key: old.public_key(), new: new.fingerprint(), new_key: new.public_key(), at: 1, reason: "suspected".into() };
-        let body = CardBody { kind: "person".into(), name: "Zhang".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: 1, devices: vec![], revoked: vec![], previous: vec![Doc::make(&rot, ROTATE, &old).unwrap()], member_of: vec![] };
+        let body = CardBody { kind: "person".into(), name: "Zhang".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: 1, devices: vec![], revoked: vec![], previous: vec![Doc::make(&rot, ROTATE, &old).unwrap()], member_of: vec![], ..Default::default() };
         let card = card2::make(&new, &body).unwrap();
         let by = onedesk_formats::seal::By {
             person: new.fingerprint(),
@@ -461,6 +470,8 @@ mod tests {
             revoked_later: false,
             card: Some(card),
             org_card: None,
+            algs: vec![],
+            also_unknown: false,
         };
         let s = Signing::Valid { public_key: new.public_key(), fingerprint: new.fingerprint(), name: "Zhang".into(), by: Some(Box::new(by)) };
         let r = rec(&old.fingerprint());

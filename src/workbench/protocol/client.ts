@@ -1,4 +1,4 @@
-import type { AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalDraftResult, ProposalRoute, ProposalSendResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams, SyncStatus, SyncJoinResult, PostStatus, PostCard, OriginalInfo, OriginalCheck, ReadableCheck } from "./generated";
+import type { AlgorithmsView, AppIdentity, ContactImportResult, LoginRequest, RecoveryCard, SignedBy, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateParams, ProposalCreateResult, ProposalDraftResult, ProposalRoute, ProposalSendResult, ProposalReviewParams, ProposalView, ResourceAt, WorkspaceUsage, HistoryTidyParams, HistoryTidyResult, LoosenItem, ConfirmLoosenParams, SyncStatus, SyncJoinResult, PostStatus, PostCard, OriginalInfo, OriginalCheck, ReadableCheck } from "./generated";
 import type {
   AssistProvider,
   EmbedActResult,
@@ -354,6 +354,10 @@ export interface ProtocolClient {
     orgCreate(name: string): Promise<AppIdentity>;
     /** An organisation's seal brought to this computer with its recovery code (`card`: its card's text). */
     orgJoin(code: string, card: string): Promise<AppIdentity>;
+    /** 7-5 §8.5: the algorithm status table in force here; stopping a lock early; accepting a loosening. */
+    algorithms?(): Promise<AlgorithmsView>;
+    algorithmsTighten?(name: string, status: "verifyOnly" | "retired", since?: number): Promise<AlgorithmsView>;
+    algorithmsAccept?(): Promise<AlgorithmsView>;
   };
 
   /** D487 §35 (K19): letter and reply files; absent in the demo. */
@@ -376,6 +380,8 @@ export interface ProtocolClient {
     confirmRotation(old: string, next: string): Promise<ContactImportResult>;
     setChecked(id: string, checked: boolean): Promise<void>;
     exportCard(id: string, path: string): Promise<void>;
+    /** 7-5 §7: forgets the later root keys pinned for a contact (the user's only). */
+    clearRootKeys?(id: string): Promise<void>;
   };
 
   /** Stage 4 §18: how big the workspace is, tidying the history, the yearly audit archive; absent in the demo. */

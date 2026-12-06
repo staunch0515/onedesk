@@ -50,3 +50,11 @@ witnessed before and after its revocation (`proof-v7-card.odid`). `proof-expecte
 results a reader must find (spec §26).
 
 **Never regenerate them** (rule R7). A copy is in `docs/book-spec/samples/` for readers of the spec.
+
+# Samples of changing locks (stage 7, step 5)
+
+Written once, on 2026-12-06, by `tests/samples_rotation.rs` (`write_rotation_samples`, `write_algorithms_sample`, run
+by hand), with the drill algorithm `test-dup` (spec §28.7, D657–D660): `rot-card.odid`, `rot-letter-both.odletter`,
+`rot-letter-new.odletter`, `rot-letter-stripped.odletter`, the derivation vectors in `rot-expected.json`, and
+`algorithms/rot-algorithms.json`, a status table signed by a sample publisher (in a folder of its own: the Python
+checker does not read tables yet). **Never regenerate them** (rule R7).

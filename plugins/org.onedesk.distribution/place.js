@@ -82,7 +82,38 @@ export async function check(ctx, state, key) {
   }
   const out = { ...s, pending: null, name: list.publisher.name, serial: list.serial, listSha, list: keep(list) };
   out.files = await bringFiles(ctx, out);
+  out.algorithms = await offerAlgorithms(ctx, out, path, key);
   return out;
+}
+
+/**
+ * 7-5 §8.2: the algorithm status table a list names (`algorithms.json`), brought here like any file and handed to the
+ * kernel with the list read again: only the official publisher's counts, and only a stricter one is taken without the
+ * user. Says what the kernel did (`taken`, `waiting`, `stale`, `notOfficial`…), or "" without one.
+ */
+async function offerAlgorithms(ctx, s, listPath, key) {
+  const item = (s.list.items || []).find((i) => i && i.type === "algorithms" && typeof i.file === "string");
+  if (!item) return "";
+  const want = String(item.sha256 || "").toLowerCase();
+  let path;
+  if (!isWeb(s.address)) {
+    path = itemAddress(s.address, item.file);
+  } else {
+    try {
+      await ctx.host.files.mkdir(DOWNLOADS, { recursive: true }).catch(() => undefined);
+      const res = await ctx.host.transfer.download({ url: itemAddress(s.address, item.file), to: `${DOWNLOADS}/algorithms-${key}.json`, overwrite: true });
+      if (!res || res.sha256 !== want || res.bytes !== item.bytes) return "mismatch";
+      path = res.path;
+    } catch {
+      return "unreachable";
+    }
+  }
+  try {
+    const r = await ctx.host.listing.read({ path: listPath, root: s.root || undefined, algorithms: path });
+    return String((r && r.algorithms) || "");
+  } catch (e) {
+    return errOf(e, "bad");
+  }
 }
 
 /** The user confirmed the publisher (first check, or a key change with a proof): it is the one from now on. */

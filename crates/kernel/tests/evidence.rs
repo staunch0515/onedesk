@@ -270,7 +270,7 @@ impl Sealer for Dev<'_> {
 }
 
 fn body(serial: u64, devices: Vec<Doc>, revoked: Vec<Doc>) -> CardBody {
-    CardBody { kind: "person".into(), name: "Supplier".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1_700_000_000_000 + serial as i64, devices, revoked, previous: vec![], member_of: vec![] }
+    CardBody { kind: "person".into(), name: "Supplier".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1_700_000_000_000 + serial as i64, devices, revoked, previous: vec![], member_of: vec![], ..Default::default() }
 }
 
 fn letter(name: &str) -> PackageFile {
@@ -308,7 +308,7 @@ async fn a_device_revoked_after_the_proof_leaves_no_doubt_and_one_revoked_before
         let a = side(&root, "Clerk").await;
         make(&a.c, "box", None, "Inbox", json!({})).await;
         let (r, d) = (Key::random(), Key::random());
-        let cert = Doc::make(&DeviceCert { root: r.fp(), root_key: r.public_key(), device: d.fp(), name: "Old Mac".into(), sign_key: d.public_key(), box_key: hex(&[7; 32]), since: 1_600_000_000_000, issued: 1_600_000_000_000, former_ids: vec![] }, notes::DEVICE, &r).unwrap();
+        let cert = Doc::make(&DeviceCert { root: r.fp(), root_key: r.public_key(), device: d.fp(), name: "Old Mac".into(), sign_key: d.public_key(), box_key: hex(&[7; 32]), since: 1_600_000_000_000, issued: 1_600_000_000_000, former_ids: vec![], ..Default::default() }, notes::DEVICE, &r).unwrap();
         let card = card2::make(&r, &body(1, vec![cert.clone()], vec![])).unwrap();
         let bytes = package::write(&letter(case), &[], Some(&Dev { key: &d, cert: cert.clone(), card })).unwrap();
         let path = a.out.join(format!("{case}.odletter"));
@@ -334,4 +334,77 @@ async fn a_device_revoked_after_the_proof_leaves_no_doubt_and_one_revoked_before
         assert_eq!(s["mark"].as_str(), mark, "{case}: {s}");
         assert_eq!(s["proof"].is_object(), proven, "{case}: {s}");
     }
+}
+
+/// 7-5 §9.2 (D661): once the first generation is retired (here the user stops it early, from now), a signature made with
+/// it counts only with a proof from before that day; without one, `unproven`.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_its_lock_is_retired_a_signature_counts_only_with_an_earlier_proof() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path(), true);
+    for proven in [true, false] {
+        let a = side(&root, "Clerk").await;
+        make(&a.c, "box", None, "Inbox", json!({})).await;
+        let (r, d) = (Key::random(), Key::random());
+        let cert = Doc::make(&DeviceCert { root: r.fp(), root_key: r.public_key(), device: d.fp(), name: "Mac".into(), sign_key: d.public_key(), box_key: hex(&[7; 32]), since: 1_600_000_000_000, issued: 1_600_000_000_000, former_ids: vec![], ..Default::default() }, notes::DEVICE, &r).unwrap();
+        let card = card2::make(&r, &body(1, vec![cert.clone()], vec![])).unwrap();
+        let bytes = package::write(&letter("old"), &[], Some(&Dev { key: &d, cert, card })).unwrap();
+        let path = a.out.join("old.odletter");
+        std::fs::write(&path, &bytes).unwrap();
+        a.c.ok("letter.receive", json!({ "path": path.display().to_string() })).await;
+        let digest = onedesk_formats::keys::sha256_hex(&bytes);
+        if proven {
+            let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [digest] }])).await);
+            ok(a.c.probe("test.mail", "evidence.attest", json!([v["id"]])).await);
+        }
+        assert_eq!(a.c.ok("original.check", json!({ "digest": digest })).await["signing"]["status"], "valid");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        a.c.ok("app.algorithmsTighten", json!({ "name": "ed25519", "status": "retired" })).await;
+        let s = a.c.ok("original.check", json!({ "digest": digest })).await["signing"].clone();
+        assert_eq!(s["status"], if proven { "valid" } else { "unproven" }, "{s}");
+        assert!(s["retired"].as_i64().is_some(), "{s}");
+    }
+}
+
+/// 7-5 §9.4 (7-0 §7.10 fourth item, D661): with the drill switch on, a volume renewed with the drill digest
+/// `test-sha256`: the exported single-item proof checks with the format library from the new layer down to the original,
+/// and the time it proves is still the oldest layer's. The table the register reads says what is in force.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_volume_renewed_with_the_drill_digest_checks_down_to_the_original() {
+    onedesk_formats::keys::drill::enable();
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path(), true);
+    let a = side(&root, "Clerk").await;
+    make(&a.c, "box", None, "Inbox", json!({})).await;
+    let path = a.out.join("one.odletter");
+    let (r, d) = (Key::random(), Key::random());
+    let cert = Doc::make(&DeviceCert { root: r.fp(), root_key: r.public_key(), device: d.fp(), name: "Mac".into(), sign_key: d.public_key(), box_key: hex(&[7; 32]), since: 1_600_000_000_000, issued: 1_600_000_000_000, former_ids: vec![], ..Default::default() }, notes::DEVICE, &r).unwrap();
+    let card = card2::make(&r, &body(1, vec![cert.clone()], vec![])).unwrap();
+    let bytes = package::write(&letter("one"), &[], Some(&Dev { key: &d, cert, card })).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    a.c.ok("letter.receive", json!({ "path": path.display().to_string() })).await;
+    let digest = onedesk_formats::keys::sha256_hex(&bytes);
+    let v1 = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [digest] }])).await);
+    ok(a.c.probe("test.mail", "evidence.attest", json!([v1["id"]])).await);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+    let t = ok(a.c.probe("test.mail", "evidence.status", json!([{ "algorithms": true }])).await);
+    assert!(t["items"].as_array().unwrap().iter().any(|e| e["name"] == "sha256" && e["kind"] == "hash"), "{t}");
+    let v2 = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "renew": [v1["id"]], "hash": "test-sha256" }])).await);
+    assert_eq!(v2["count"], 1, "{v2}");
+    ok(a.c.probe("test.mail", "evidence.attest", json!([v2["id"]])).await);
+    assert_eq!(ok(a.c.probe("test.mail", "evidence.originals", json!([{ "unproven": true }])).await), json!([]), "the kept earlier proof is not left to prove");
+
+    let stem = a.out.join("renewed").display().to_string();
+    let ex = ok(a.c.probe("test.mail", "evidence.export", json!([digest, stem])).await);
+    let proofs = ex["proofs"].as_array().unwrap();
+    assert_eq!(proofs.len(), 2, "the first layer, and the renewed one: {ex}");
+    let outer = std::fs::read(proofs[1].as_str().unwrap()).unwrap();
+    let c = proof::check_item(&outer, &bytes, &|_: &str| None).unwrap();
+    assert_eq!(c.layers.iter().map(|l| l.hash.as_str()).collect::<Vec<_>>(), ["test-sha256", "sha256"]);
+    assert_eq!(c.layers[0].what, "proof");
+    let inner = proof::check_item(&std::fs::read(proofs[0].as_str().unwrap()).unwrap(), &bytes, &|_: &str| None).unwrap();
+    let all = |_: &proof::WitnessCheck| true;
+    assert_eq!(c.not_after(&all), inner.not_after(&all), "the oldest layer's time");
+    assert!(c.layers[0].witnesses[0].at.unwrap() > c.not_after(&all).unwrap());
 }

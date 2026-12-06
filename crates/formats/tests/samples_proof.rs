@@ -87,11 +87,11 @@ impl Sealer for Dev<'_> {
 }
 
 fn body(name: &str, serial: u64, devices: Vec<Doc>, revoked: Vec<Doc>) -> CardBody {
-    CardBody { kind: "person".into(), name: name.into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1_796_000_000_000 + serial as i64, devices, revoked, previous: vec![], member_of: vec![] }
+    CardBody { kind: "person".into(), name: name.into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1_796_000_000_000 + serial as i64, devices, revoked, previous: vec![], member_of: vec![], ..Default::default() }
 }
 
 fn cert(root: &Key, dev: &Key, name: &str) -> Doc {
-    Doc::make(&DeviceCert { root: root.fp(), root_key: root.public_key(), device: dev.fp(), name: name.into(), sign_key: dev.public_key(), box_key: hex(&[7; 32]), since: 1_796_000_000_000, issued: 1_796_000_000_000, former_ids: vec![] }, notes::DEVICE, root).unwrap()
+    Doc::make(&DeviceCert { root: root.fp(), root_key: root.public_key(), device: dev.fp(), name: name.into(), sign_key: dev.public_key(), box_key: hex(&[7; 32]), since: 1_796_000_000_000, issued: 1_796_000_000_000, former_ids: vec![], ..Default::default() }, notes::DEVICE, root).unwrap()
 }
 
 fn letter_pkg() -> PackageFile {

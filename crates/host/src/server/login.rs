@@ -222,13 +222,13 @@ pub(crate) mod tests {
             box_key: "11".repeat(32),
             since: 1,
             issued: 1,
-            former_ids: vec![],
+            former_ids: vec![], ..Default::default()
         };
         Doc::make(&c, DEVICE, root).unwrap()
     }
 
     pub fn card(root: &TestSigner, serial: u64, devices: Vec<Doc>, revoked: Vec<Doc>) -> Person {
-        let body = CardBody { kind: "person".into(), name: "Ann".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1, devices, revoked, previous: vec![], member_of: vec![] };
+        let body = CardBody { kind: "person".into(), name: "Ann".into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1, devices, revoked, previous: vec![], member_of: vec![], ..Default::default() };
         Person::open(&card2::make(root, &body).unwrap()).unwrap()
     }
 

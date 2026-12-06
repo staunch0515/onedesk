@@ -146,5 +146,8 @@
   "volume.noRegister": "这一卷不在存证簿下面。",
   "volume.ownOnly": "{items}，{when} 由你自己的电脑签了名；在有你以外的证明人签字之前，它对别人证明不了时间。",
   "sent.privacy": "证明人只看得到这台电脑（它的网络地址）在那个时刻请过一次证明：每天一卷，就是每天最多一次。嫌多可以改成每月一卷。",
-  "witness.revokedLater": "；签名的设备后来作废了"
+  "witness.revokedLater": "；签名的设备后来作废了",
+  "field.renewDays": "锁退役前几天续",
+  "field.renewDays.hint": "卷所靠的签名锁或摘要在这么多天以内要退役时，存证簿用还在用的锁把所有卷续一次。至少 90 天。",
+  "volume.renewName": "{day} 续（{count} 件）"
 }

@@ -72,6 +72,7 @@ pub mod platform;
 mod plugin_dirs;
 pub mod identity;
 pub mod person;
+pub mod algorithms;
 mod person_rpc;
 #[cfg(feature = "letters")]
 pub mod letters;

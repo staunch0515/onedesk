@@ -94,11 +94,14 @@ function OriginalsField({ resourceId }: { resourceId: string }) {
   const [checked, setChecked] = useState<Record<string, string>>({});
   // 7-0 §7 (D620): the time a proof record shows it was there by, when it has one here.
   const [proven, setProven] = useState<Record<string, SigningProof>>({});
+  // 7-5 §5.5, §9.2: it also carries a signature of a lock this OneDesk does not know.
+  const [unknown, setUnknown] = useState<Record<string, boolean>>({});
   if (!q.data || q.data.length === 0 || !client.originals) return null;
   const check = async (digest: string) => {
     try {
       const r = await client.originals!.check(digest);
-      setChecked((c) => ({ ...c, [digest]: r.signing.status === "valid" ? "valid" : r.signing.problem === "tooNew" ? "tooNew" : "invalid" }));
+      setChecked((c) => ({ ...c, [digest]: r.signing.status === "valid" || r.signing.status === "unproven" ? r.signing.status : r.signing.problem === "tooNew" ? "tooNew" : "invalid" }));
+      if (r.signing.alsoUnknown) setUnknown((u) => ({ ...u, [digest]: true }));
       const proof = r.signing.proof;
       if (proof) setProven((p) => ({ ...p, [digest]: proof }));
     } catch {
@@ -113,6 +116,8 @@ function OriginalsField({ resourceId }: { resourceId: string }) {
             <Text size="sm">{`${t(ORIGINAL_WHAT[o.what] ?? "info.originals")} · ${dateTime(o.at)}`}</Text>
             {checked[o.digest] === "valid" ? (
               <Badge tone="success" icon="shield-check">{t("stamp.valid")}</Badge>
+            ) : checked[o.digest] === "unproven" ? (
+              <Badge tone="warning" icon="shield-alert">{t("stamp.unproven")}</Badge>
             ) : checked[o.digest] === "tooNew" ? (
               <Badge tone="warning" icon="shield-alert">{t("stamp.tooNew")}</Badge>
             ) : checked[o.digest] === "invalid" ? (
@@ -130,6 +135,16 @@ function OriginalsField({ resourceId }: { resourceId: string }) {
                   {t("original.proven", { when: dateTime(Number(p.notAfter)), by: p.by.join(t("original.sep")) })}
                 </Text>
               ) : null)(proven[o.digest])}
+            {checked[o.digest] === "unproven" && (
+              <Text size="xs" tone="muted">
+                {t("stamp.unprovenHint")}
+              </Text>
+            )}
+            {unknown[o.digest] && (
+              <Text size="xs" tone="muted">
+                {t("stamp.alsoUnknown")}
+              </Text>
+            )}
           </Pane>
         ))}
         <Text size="xs" tone="muted">{t("info.originalsNote")}</Text>

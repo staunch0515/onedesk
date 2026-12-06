@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::card::{self, Card};
-use crate::doc::Doc;
+use crate::doc::{Also, AlsoSeen, Doc};
 use crate::error::{FormatError, Reason};
 use crate::identity::{self, DeviceCert, Revocation, Rotation};
 use crate::keys::{self, Signer};
@@ -27,9 +27,19 @@ pub struct Card2 {
     pub format: u64,
     pub signed: String,
     pub signature: String,
+    /// D657 (spec §28.1): the card signed besides by each of `rootKeys`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<Also>,
 }
 
+/// One of a root's keys of a later algorithm (spec §28.1): the first generation's stays in `rootKey`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootKey {
+    pub key: String,
+    pub since: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CardBody {
     /// `person` or `org`.
@@ -49,21 +59,54 @@ pub struct CardBody {
     pub previous: Vec<Doc>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub member_of: Vec<Doc>,
+    /// Every other key, kept as it was (D658, spec §28.6): a card written again keeps what a newer OneDesk put in —
+    /// `rootKeys` among them.
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, serde_json::Value>,
+}
+
+impl CardBody {
+    /// `rootKeys` (spec §28.1); none when absent. One that is not written as `{key, since}` makes the card bad.
+    pub fn root_keys(&self) -> Result<Vec<RootKey>, FormatError> {
+        match self.rest.get("rootKeys") {
+            None => Ok(vec![]),
+            Some(v) => serde_json::from_value(v.clone()).map_err(|_| Reason::BadCard.into()),
+        }
+    }
+
+    pub fn set_root_keys(&mut self, keys: &[RootKey]) {
+        if keys.is_empty() {
+            self.rest.remove("rootKeys");
+        } else {
+            self.rest.insert("rootKeys".into(), serde_json::to_value(keys).unwrap_or_default());
+        }
+    }
 }
 
 impl Card2 {
     fn doc(&self) -> Doc {
-        Doc { signed: self.signed.clone(), signature: self.signature.clone() }
+        Doc { signed: self.signed.clone(), signature: self.signature.clone(), also: self.also.clone() }
     }
 }
 
 /// A card, signed by `root` (its `root_key` and `fingerprint` are set from the signer).
 pub fn make(root: &dyn Signer, body: &CardBody) -> Result<Card2, FormatError> {
+    make_also(root, &[], body)
+}
+
+/// A card signed by the first generation's `root` and besides by `also` (D657): every key of the body's `rootKeys`
+/// must be among `also`, and nothing else — a card that would not check is not written.
+pub fn make_also(root: &dyn Signer, also: &[&dyn Signer], body: &CardBody) -> Result<Card2, FormatError> {
     let mut b = body.clone();
     b.root_key = root.public_key();
     b.fingerprint = keys::fingerprint(&b.root_key).ok_or(Reason::BadCard)?;
-    let d = Doc::make(&b, DOMAIN, root)?;
-    Ok(Card2 { format: CARD_FORMAT_2, signed: d.signed, signature: d.signature })
+    let listed: Vec<String> = b.root_keys()?.into_iter().map(|k| k.key).collect();
+    let signing: Vec<String> = also.iter().map(|s| s.public_key()).collect();
+    if listed.len() != signing.len() || listed.iter().any(|k| !signing.contains(k)) {
+        return Err(Reason::BadCard.into());
+    }
+    let d = Doc::make_also(&b, DOMAIN, root, also)?;
+    Ok(Card2 { format: CARD_FORMAT_2, signed: d.signed, signature: d.signature, also: d.also })
 }
 
 pub fn to_bytes(c: &Card2) -> Vec<u8> {
@@ -72,6 +115,9 @@ pub fn to_bytes(c: &Card2) -> Vec<u8> {
 
 /// A card as it was read: format 1, or format 2 opened.
 #[derive(Debug, Clone)]
+// A card is read a few times per import; boxing the merged view would change every reader for nothing (D657 made it
+// larger).
+#[allow(clippy::large_enum_variant)]
 pub enum AnyCard {
     V1(Card),
     V2(Person),
@@ -133,6 +179,12 @@ pub struct Person {
     /// By signature (a note seen twice is one).
     pub revoked: BTreeMap<String, (Revocation, Doc)>,
     pub previous: BTreeMap<String, (Rotation, Doc)>,
+    /// D657: the root's keys of later algorithms, from every card seen (a key once seen stays).
+    pub root_keys: Vec<RootKey>,
+    /// Some key of the cards seen (a root key, or a device's) is of an algorithm not known here (shown, 7-0 §4.5).
+    pub also_unknown: bool,
+    /// The algorithms the card was checked with, besides the first generation.
+    pub algs: Vec<String>,
 }
 
 /// How a card relates to a root one knew before (身-14).
@@ -159,6 +211,13 @@ impl Person {
         if !keys::fingerprint(&body.root_key).is_some_and(|f| identity::same(&f, &body.fingerprint)) || !c.doc().verify(DOMAIN, &body.root_key) {
             return Err(Reason::BadCard.into());
         }
+        // D657 (spec §28.1): every root key of a later algorithm known here signed the card too; none else did.
+        let root_keys = body.root_keys()?;
+        let listed: Vec<String> = root_keys.iter().map(|k| k.key.clone()).collect();
+        if listed.iter().any(|k| keys::named_alg(k).is_none()) {
+            return Err(Reason::BadCard.into());
+        }
+        let AlsoSeen { algs, mut unknown } = c.doc().check_also(DOMAIN, &listed).map_err(|_| FormatError::new(Reason::BadCard))?;
         if !matches!(body.kind.as_str(), "person" | "org") || body.name.trim().is_empty() || body.name.chars().count() > card::MAX_NAME || body.org.chars().count() > card::MAX_NAME {
             return Err(Reason::BadCard.into());
         }
@@ -175,6 +234,7 @@ impl Person {
             if !identity::same(&cert.root, &body.fingerprint) {
                 return Err(Reason::BadCard.into());
             }
+            unknown |= identity::check_device_also(&cert, d, &listed).map_err(bad)?;
             devices.insert(cert.device.clone(), (cert, d.clone()));
         }
         let mut revoked = BTreeMap::new();
@@ -207,6 +267,9 @@ impl Person {
             devices,
             revoked,
             previous,
+            root_keys,
+            also_unknown: unknown,
+            algs,
         })
     }
 
@@ -246,6 +309,17 @@ impl Person {
         for (k, v) in &other.previous {
             self.previous.entry(k.clone()).or_insert_with(|| v.clone());
         }
+        for k in &other.root_keys {
+            if !self.root_keys.iter().any(|x| x.key == k.key) {
+                self.root_keys.push(k.clone());
+            }
+        }
+        self.also_unknown |= other.also_unknown;
+        for a in &other.algs {
+            if !self.algs.contains(a) {
+                self.algs.push(a.clone());
+            }
+        }
         if other.serial > self.serial {
             self.serial = other.serial;
             self.name = other.name.clone();
@@ -264,14 +338,16 @@ impl Person {
     /// Whether the merged notes are all in `card` (nothing to sign again).
     pub fn is_whole(&self) -> bool {
         match Person::open(&self.card) {
-            Ok(p) => p.devices.len() == self.devices.len() && p.revoked.len() == self.revoked.len() && p.previous.len() == self.previous.len(),
+            Ok(p) => p.devices.len() == self.devices.len() && p.revoked.len() == self.revoked.len() && p.previous.len() == self.previous.len() && p.root_keys.len() == self.root_keys.len(),
             Err(_) => false,
         }
     }
 
     /// The body of a new card holding every merged note (serial: one more than any seen).
     pub fn body(&self, now: i64) -> CardBody {
-        CardBody {
+        // D658: what the latest card holds beyond what this version writes is kept.
+        let rest = self.card.doc().body::<CardBody>().map(|b| b.rest).unwrap_or_default();
+        let mut b = CardBody {
             kind: self.kind.clone(),
             name: self.name.clone(),
             org: self.org.clone(),
@@ -283,7 +359,10 @@ impl Person {
             revoked: self.revoked.values().map(|(_, d)| d.clone()).collect(),
             previous: self.previous.values().map(|(_, d)| d.clone()).collect(),
             member_of: vec![],
-        }
+            rest,
+        };
+        b.set_root_keys(&self.root_keys);
+        b
     }
 
     /// The notes not in `card` (kept beside it so the merged view survives being stored: `{card, extra}`).
@@ -338,7 +417,7 @@ pub(crate) mod tests {
             box_key: "11".repeat(32),
             since,
             issued: since,
-            former_ids: vec![],
+            former_ids: vec![], ..Default::default()
         };
         Doc::make(&c, DEVICE, root).unwrap()
     }
@@ -359,11 +438,11 @@ pub(crate) mod tests {
         b.root_key = root.public_key();
         b.fingerprint = loose(&fp(root));
         let d = Doc::make(&b, DOMAIN, root).unwrap();
-        Card2 { format: CARD_FORMAT_2, signed: d.signed, signature: d.signature }
+        Card2 { format: CARD_FORMAT_2, signed: d.signed, signature: d.signature, also: d.also }
     }
 
     pub fn body(name: &str, serial: u64, devices: Vec<Doc>, revoked: Vec<Doc>, previous: Vec<Doc>) -> CardBody {
-        CardBody { kind: "person".into(), name: name.into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1, devices, revoked, previous, member_of: vec![] }
+        CardBody { kind: "person".into(), name: name.into(), org: String::new(), root_key: String::new(), fingerprint: String::new(), serial, updated_at: 1, devices, revoked, previous, member_of: vec![], ..Default::default() }
     }
 
     #[test]

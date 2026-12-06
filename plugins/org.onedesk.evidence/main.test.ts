@@ -17,7 +17,7 @@ const hex = (c: string) => c.repeat(64);
 const TOKEN = "3003020105";
 const tsaAnswer = (status: number) => (status === 0 ? `300a3003020100${TOKEN}` : "30053003020102");
 
-type Opts = { identity?: boolean; roots?: string[]; tsa?: "ok" | "offline" | "no"; registry?: "ok" | "offline" | "none"; mailbox?: boolean };
+type Opts = { table?: any[]; identity?: boolean; roots?: string[]; tsa?: "ok" | "offline" | "no"; registry?: "ok" | "offline" | "none"; mailbox?: boolean };
 
 /** A register, three originals not yet in a volume, the witnesses' sides, and what the host was asked. */
 function world(body: Record<string, any> = {}, opts: Opts = {}) {
@@ -57,9 +57,15 @@ function world(body: Record<string, any> = {}, opts: Opts = {}) {
         calls.push(["originals", q]);
         return originals.filter((o) => (!q.unproven || o.volumes.length === 0) && (!q.what || q.what.includes(o.what)));
       },
-      async volume(q: { digests: string[]; journal?: boolean }) {
+      async volume(q: { digests?: string[]; journal?: boolean; renew?: string[]; hash?: string }) {
         calls.push(["volume", q]);
         const id = `v${volumes.size + 1}`;
+        if (q.renew) {
+          const count = q.renew.reduce((n, v) => n + volumes.get(v).count, 0);
+          volumes.set(id, { id, hash: q.hash, root: hex("f"), made: at(2026, 12, 5, 9), by: "me", count, leaves: [], witnesses: [] as any[] });
+          return { id, root: hex("f"), count };
+        }
+        q.digests = q.digests ?? [];
         const leaves = q.digests.map((d) => ({ digest: d, what: originals.find((o) => o.digest === d)!.what, ref: originals.find((o) => o.digest === d)!.ref }));
         // The account page is new once (until something changes again); nothing new at all is refused, as the kernel does.
         if (q.journal && !journalTaken) leaves.push({ digest: hex("d"), what: "journal", ref: "unit u1" });
@@ -76,6 +82,7 @@ function world(body: Record<string, any> = {}, opts: Opts = {}) {
         return volumes.get(id);
       },
       async status(q: any) {
+        if (q.algorithms) return { items: opts.table ?? [], now: 0 };
         const v = volumes.get(q.volume);
         return v && { ...structuredClone(v), statementSha256: "0f".repeat(32) };
       },
@@ -224,6 +231,45 @@ describe("the register's alarm", () => {
     expect(checkView(page.view)).toEqual([]);
     expect(page.view[0].tone).toBe("muted");
     expect(page.actions).toEqual(["attest"]);
+  });
+});
+
+describe("renewing before a lock retires (7-5 §9.3)", () => {
+  const { actions } = registry(plugin);
+  const nine = at(2026, 12, 5, 9);
+  const table = (sha256: any) => [
+    { name: "ed25519", kind: "sign", status: "inUse", since: 0 },
+    { name: "sha256", kind: "hash", ...sha256 },
+    { name: "test-sha256", kind: "hash", status: "inUse", since: 0 },
+  ];
+
+  it("within 90 days of sha256 retiring every volume is renewed once, with a digest still in use", async () => {
+    const w = world({}, { table: table({ status: "retired", since: nine + 30 * 24 * 3600 * 1000 }) });
+    await actions.wake(w.ctx("rg"), { at: nine, now: nine, missed: false });
+    const vols = w.calls.filter((c) => c[0] === "volume").map((c) => c[1]);
+    expect(vols[1]).toEqual({ renew: ["v1"], hash: "test-sha256" });
+    expect(w.calls.some((c) => c[0] === "attest" && c[1] === "v2")).toBe(true);
+    const pages = [...w.res.values()].filter((r) => r.kind === k("volume")).map((r) => r.name);
+    expect(pages).toEqual(["2026-12-05 (4)", "2026-12-05 renewal (4)"]);
+    expect(Object.keys(w.res.get("rg").body.renewed)).toEqual([`sha256@${nine + 30 * 24 * 3600 * 1000}`]);
+    // The next day: already renewed for it.
+    await actions.wake(w.ctx("rg"), { at: nine + 86_400_000, now: nine + 86_400_000, missed: false });
+    expect(w.calls.filter((c) => c[0] === "volume" && c[1].renew).length).toBe(1);
+  });
+
+  it("further off than the days set, or already retired: nothing; the days set can only be more than 90", async () => {
+    const far = world({}, { table: table({ status: "retired", since: nine + 120 * 24 * 3600 * 1000 }) });
+    await actions.wake(far.ctx("rg"), { at: nine, now: nine, missed: false });
+    expect(far.calls.some((c) => c[0] === "volume" && c[1].renew)).toBe(false);
+    const longer = world({ renewDays: 150 }, { table: table({ status: "retired", since: nine + 120 * 24 * 3600 * 1000 }) });
+    await actions.wake(longer.ctx("rg"), { at: nine, now: nine, missed: false });
+    expect(longer.calls.some((c) => c[0] === "volume" && c[1].renew)).toBe(true);
+    const shorter = world({ renewDays: 10 }, { table: table({ status: "retired", since: nine + 30 * 24 * 3600 * 1000 }) });
+    await actions.wake(shorter.ctx("rg"), { at: nine, now: nine, missed: false });
+    expect(shorter.calls.some((c) => c[0] === "volume" && c[1].renew)).toBe(true);
+    const past = world({}, { table: table({ status: "retired", since: nine - 1 }) });
+    await actions.wake(past.ctx("rg"), { at: nine, now: nine, missed: false });
+    expect(past.calls.some((c) => c[0] === "volume" && c[1].renew)).toBe(false);
   });
 });
 

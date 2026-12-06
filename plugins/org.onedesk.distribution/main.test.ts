@@ -147,6 +147,18 @@ describe("distribution: checking a place (L4, L5, L6)", () => {
     expect(s.pending).toMatchObject({ relation: "rotated", root: "R1" });
   });
 
+  it("hands the algorithm status table a list names to the kernel with the list read again (7-5 §8.2)", async () => {
+    const withTable = list({ items: [...list().items, { type: "algorithms", file: "algorithms.json", bytes: 9, sha256: SHA }] });
+    const host = fakeHost({ files: here, read: { list: withTable, signer: { fingerprint: "R1" }, relation: "same", algorithms: "taken" } });
+    const s = await check(ctxOf(host), { address: folder, root: "R1" }, "k");
+    expect(host.listing.read).toHaveBeenLastCalledWith({ path: `${folder}/releases.json`, root: "R1", algorithms: `${folder}/algorithms.json` });
+    expect(s.algorithms).toBe("taken");
+    // Without one: nothing more.
+    const plain = fakeHost({ files: here });
+    expect((await check(ctxOf(plain), { address: folder, root: "R1" }, "k")).algorithms).toBe("");
+    expect(plain.listing.read).toHaveBeenCalledTimes(1);
+  });
+
   it("downloads from a web address into its own folder and keeps only files whose SHA-256 is right", async () => {
     const host = fakeHost();
     const s = await check(ctxOf(host), { address: "https://x.github.io/rel", root: "R1" }, "k");

@@ -129,6 +129,26 @@ for (const dir of ["crates/kernel", "crates/host", "crates/worker", "crates/mcp"
   }
 }
 
+// ---- 2c: 7-0 §13 step 5 (D656): the drill algorithms never reach a release build. The format library's `drill` feature
+// is never a default, and a crate asks for it only among its dev-dependencies or behind a feature of its own that is
+// not a default (the debug worker for interface tests).
+for (const toml of [join(root, "Cargo.toml"), ...walk(join(root, "crates"), /Cargo\.toml$/), join(root, "src-tauri/Cargo.toml")]) {
+  if (!existsSync(toml)) continue;
+  let section = "";
+  readFileSync(toml, "utf8").split("\n").forEach((line, i) => {
+    const h = line.match(/^\s*\[([^\]]+)\]\s*$/);
+    if (h) {
+      section = h[1];
+      return;
+    }
+    const code = line.replace(/#.*$/, "");
+    if (!/\bdrill\b/.test(code)) return;
+    const where = `${rel(toml)}:${i + 1}`;
+    if (section === "features" && /^\s*default\s*=/.test(code)) errors.push(`${where}: 演习算法（drill）不得是缺省的特性`);
+    else if (section !== "features" && section !== "dev-dependencies") errors.push(`${where}: 演习算法（drill）只能在 dev-dependencies 或不是缺省的特性里要`);
+  });
+}
+
 // ---- 3: workbench imports
 const wb = join(root, "src/workbench");
 for (const f of walk(wb, /\.(ts|tsx)$/)) {

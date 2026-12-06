@@ -30,11 +30,11 @@ pub fn shared() -> Value {
 }
 
 /// Which test file checks which samples (by the start of the name).
-pub const GROUPS: &[(&str, &[&str])] = &[("samples", &["v1-", "signed-plugin."]), ("samples_v2", &["v2-"]), ("samples_alg", &["alg-"]), ("samples_proof", &["proof-"])];
+pub const GROUPS: &[(&str, &[&str])] = &[("samples", &["v1-", "signed-plugin."]), ("samples_v2", &["v2-"]), ("samples_alg", &["alg-"]), ("samples_proof", &["proof-"]), ("samples_rotation", &["rot-"])];
 
 /// The files in `tests/data` that are not samples (as `tools/odcheck` leaves them out): the answers, and what the
 /// samples were made from. Folders hold samples with answers of their own (`readable/`, `tsa/`).
-pub const NOT_SAMPLES: &[&str] = &["README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json", "proof-expected.json", "proof-journal.json", "proof-witness-expected.json"];
+pub const NOT_SAMPLES: &[&str] = &["README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json", "proof-expected.json", "proof-journal.json", "proof-witness-expected.json", "rot-expected.json"];
 
 pub fn group_of(name: &str) -> Vec<&'static str> {
     GROUPS.iter().filter(|(_, starts)| starts.iter().any(|s| name.starts_with(s))).map(|(g, _)| *g).collect()

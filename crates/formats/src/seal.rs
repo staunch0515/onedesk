@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::card2::{Card2, Person};
-use crate::doc::Doc;
+use crate::doc::{self, Also, Doc};
 use crate::error::{FormatError, Reason};
 use crate::identity::{self, DeviceCert, Membership};
 use crate::sigfile::Signing;
@@ -35,6 +35,9 @@ pub struct SealFile {
     #[serde(default)]
     pub publisher: String,
     pub signature: String,
+    /// D657 (spec §28.1, V4a): the same message signed by the device's other keys (`signKeys`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<Also>,
 }
 
 /// Who signed, beyond the publisher (`Signing::Valid`'s key, fingerprint and name are those of `as`).
@@ -55,6 +58,10 @@ pub struct By {
     /// The cards carried, to be merged into what the reader keeps.
     pub card: Option<Card2>,
     pub org_card: Option<Card2>,
+    /// D657: the algorithms that signed (the first signature's, then the `also` ones checked).
+    pub algs: Vec<String>,
+    /// Some key the device certificate or the card lists is of an algorithm not known here (passed over, 7-0 §4.5).
+    pub also_unknown: bool,
 }
 
 /// What a device needs to sign: its key, its certificate, its person's latest card and, to sign in an organisation's
@@ -66,7 +73,13 @@ pub trait Sealer {
     /// Shown as `publisher`.
     fn name(&self) -> String;
     fn now(&self) -> i64;
+    /// The signature that goes in `signature`: the first generation's, or — once it only checks (7-5 §9.1, second
+    /// step) — a later algorithm's.
     fn sign(&self, message: &[u8]) -> Result<String, FormatError>;
+    /// D657: the signatures of the device's other keys, for `also` (none by default).
+    fn sign_also(&self, _message: &[u8]) -> Result<Vec<Also>, FormatError> {
+        Ok(vec![])
+    }
 }
 
 /// The bytes signed.
@@ -92,7 +105,9 @@ pub fn make_block(sealer: &dyn Sealer, content: &[u8], with_cards: bool) -> Resu
         None => (cert.root.clone(), None),
     };
     let at = sealer.now();
-    let signature = sealer.sign(&message(&as_root, at, &cert.device, member_id.as_deref(), content))?;
+    let m = message(&as_root, at, &cert.device, member_id.as_deref(), content);
+    let signature = sealer.sign(&m)?;
+    let also = sealer.sign_also(&m)?;
     Ok(SealFile {
         format: SEAL_FORMAT,
         as_root,
@@ -103,6 +118,7 @@ pub fn make_block(sealer: &dyn Sealer, content: &[u8], with_cards: bool) -> Resu
         org_card: if with_cards { member.map(|(_, c)| c.clone()) } else { None },
         publisher: sealer.name(),
         signature,
+        also,
     })
 }
 
@@ -157,11 +173,35 @@ pub fn verify_block(s: &SealFile, content: &[u8], action: &str, known: Known) ->
             (m.org_key.clone(), org.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| m.org_name.clone()), Some(m), org)
         }
     };
-    // V4: the device's signature.
+    // V4: the device's signature — by its first generation's key, or by its key of the signature's algorithm (D657).
     let msg = message(&s.as_root, s.at, &cert.device, member.as_ref().map(|m| m.id.as_str()), content);
-    if let Err(e) = crate::keys::check(&cert.sign_key, &msg, &s.signature) {
+    let Ok(sign_keys) = cert.sign_keys() else { return invalid(Reason::BadSignature) };
+    let alg = crate::keys::alg_of(&s.signature).to_string();
+    let signer = if alg == "ed25519" { Some(cert.sign_key.clone()) } else { sign_keys.iter().find(|k| crate::keys::alg_of(k) == alg).cloned() };
+    let signer = match signer {
+        Some(k) => k,
+        // A later algorithm the certificate has no key of: unknown here, or simply not this device's.
+        None if crate::keys::is_known(&alg) => return invalid(Reason::BadSignature),
+        None => return invalid(Reason::TooNewAlg(alg)),
+    };
+    if let Err(e) = crate::keys::check(&signer, &msg, &s.signature) {
         return invalid(e.reason);
     }
+    // V4a: every key of a later algorithm the certificate lists and this reader knows signed too, so such a signature
+    // cannot be stripped off unseen; keys not known here are passed over and said so. The first generation's key is
+    // never asked for in `also`: past the first step (7-5 §9.1) only the later key signs.
+    let seen = match doc::check_also(&msg, &sign_keys, &s.also, Some(&signer)) {
+        Ok(x) => x,
+        Err(e) => return invalid(e.reason),
+    };
+    // The certificate's own later keys are vouched for by the root's later keys the reader knows of (D657).
+    let root_keys: Vec<String> = person.as_ref().map(|p| p.root_keys.iter().map(|k| k.key.clone()).collect()).unwrap_or_default();
+    let cert_unknown = match identity::check_device_also(&cert, &s.device, &root_keys) {
+        Ok(u) => u,
+        Err(_) => return invalid(Reason::BadSignature),
+    };
+    let mut algs = vec![alg.clone()];
+    algs.extend(seen.algs.iter().filter(|a| **a != alg).cloned());
     // V5: when, and what the membership allows.
     if s.at < cert.since {
         return invalid(Reason::BadSignature);
@@ -202,6 +242,8 @@ pub fn verify_block(s: &SealFile, content: &[u8], action: &str, known: Known) ->
             revoked_later,
             card: s.card.clone(),
             org_card: s.org_card.clone(),
+            algs,
+            also_unknown: seen.unknown || cert_unknown || person.as_ref().is_some_and(|p| p.also_unknown),
         })),
     }
 }

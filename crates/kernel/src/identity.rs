@@ -28,7 +28,7 @@ pub use onedesk_formats::card::Card;
 /// Keys, fingerprints and signatures are the format library's (stage 1 §3.3).
 pub use onedesk_formats::keys::{fingerprint, hex, sha256_hex, unhex, verify};
 
-pub const METHODS: &[&str] = &[method5::IDENTITY_GET, method5::CONTACT_IMPORT_CARD, method5::CONTACT_SET_CHECKED, method5::CONTACT_EXPORT_CARD, method5::CONTACT_CONFIRM_ROTATION, method5::CONTACT_ADD_CARD];
+pub const METHODS: &[&str] = &[method5::IDENTITY_GET, method5::CONTACT_IMPORT_CARD, method5::CONTACT_SET_CHECKED, method5::CONTACT_EXPORT_CARD, method5::CONTACT_CONFIRM_ROTATION, method5::CONTACT_ADD_CARD, method5::CONTACT_CLEAR_ROOT_KEYS];
 
 /// The reason an identity error is shown with.
 pub fn id_error(e: IdError) -> ProtocolError {
@@ -169,7 +169,9 @@ impl Inner {
     /// has an identity from before that is not upgraded yet.
     pub(crate) fn sealer(&self, org: Option<&str>, action: &str) -> KResult<DeviceSealer> {
         let Some(store) = self.person_store() else { return Err(self.no_person()) };
-        match store.sealer(org, action) {
+        // 7-5 §9.1 (D661): from the second step the first generation no longer signs.
+        let first = self.algorithms().status_at("ed25519", now_ms()).is_none_or(|s| s == onedesk_formats::algorithms::Status::InUse);
+        match store.sealer_as(org, action, first) {
             Ok(s) => {
                 self.note_owner(&s);
                 Ok(s)
@@ -276,7 +278,7 @@ impl Inner {
     /// Stage 1 (D-5): a plugin package's signature as the confirmation and the plugin page show it: who the key is here
     /// and, when it is in the contacts, the name kept there.
     pub(crate) fn plugin_signing(&self, s: &onedesk_formats::Signing) -> PluginSigning {
-        match s {
+        let mut out = match s {
             onedesk_formats::Signing::Unsigned => PluginSigning { status: "unsigned".into(), ..Default::default() },
             onedesk_formats::Signing::Invalid { why } => PluginSigning { status: "invalid".into(), problem: Some(why.code().into()), ..Default::default() },
             onedesk_formats::Signing::Valid { public_key, fingerprint, name, by } => {
@@ -294,9 +296,34 @@ impl Inner {
                     via: by.as_ref().filter(|b| b.org.is_some()).map(|b| b.person_name.clone()),
                     mark: by.as_ref().filter(|b| b.revoked_later).map(|_| "revokedLater".to_string()),
                     proof: None,
+                    algs: by.as_ref().filter(|b| !b.algs.is_empty()).map(|b| b.algs.clone()),
+                    also_unknown: by.as_ref().filter(|b| b.also_unknown).map(|_| true),
+                    retired: None,
                 }
             }
+        };
+        self.retire(&mut out, s);
+        out
+    }
+
+    /// 7-5 §9.2 (D661): a valid signing every lock of which is retired by now is `unproven`, unless its proof (set
+    /// already) shows it was there before that day.
+    pub(crate) fn retire(&self, out: &mut PluginSigning, s: &onedesk_formats::Signing) {
+        let onedesk_formats::Signing::Valid { by, .. } = s else { return };
+        let algs: Vec<String> = by.as_ref().map(|b| b.algs.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| vec!["ed25519".to_string()]);
+        let table = self.algorithms();
+        let now = now_ms();
+        let mut from: Option<i64> = None;
+        for a in &algs {
+            match table.retired_from(a).filter(|t| *t <= now) {
+                Some(t) => from = Some(from.map_or(t, |f| f.max(t))),
+                None => return,
+            }
         }
+        let Some(from) = from else { return };
+        out.retired = Some(from);
+        let proven = out.proof.as_ref().is_some_and(|p| p.not_after < from);
+        out.status = if proven { "valid" } else { "unproven" }.into();
     }
 
     /* ------------------------------------------------------------------ RPCs */
@@ -351,6 +378,14 @@ impl Inner {
                 self.execute(Actor::User, Command::Update { id: row.id, changes, basis: None, overwrite: vec![] }).await?;
                 Ok(Value::Null)
             }
+            method5::CONTACT_CLEAR_ROOT_KEYS => {
+                // 7-5 §7: only the user forgets a contact's later root keys (plugins and AI cannot write contacts).
+                let p: ContactIdParams = crate::kernel::parse(params)?;
+                let row = self.contact_row(&p.id)?;
+                let changes = Changes { body: [("rootKeys".to_string(), Value::Null)].into_iter().collect(), ..Default::default() };
+                self.execute(Actor::User, Command::Update { id: row.id, changes, basis: None, overwrite: vec![] }).await?;
+                Ok(Value::Null)
+            }
             method5::CONTACT_EXPORT_CARD => {
                 let p: ContactCardParams = crate::kernel::parse(params)?;
                 let row = self.contact_row(&p.id)?;
@@ -391,7 +426,14 @@ impl Inner {
     /// A person's card into the contacts (`source`: `card`, `package`, `registry`).
     pub(crate) async fn contact_person(&self, p: &Person, source: &str, number: Option<&str>) -> KResult<ContactImportResult> {
         let existing = self.read(|c| contact_with(c, &p.root))?;
-        let merged = match existing.as_ref().and_then(|id| self.read(|c| store::get(c, id)).ok().flatten()).and_then(|r| stored_person(&r)) {
+        let row = existing.as_ref().and_then(|id| self.read(|c| store::get(c, id)).ok().flatten());
+        // 7-5 §7 (7-0 §5.5): the later root keys seen before are pinned. A card without one of them is refused, however
+        // well its first-generation signature checks out: once that lock is broken, a forger has only it.
+        let pinned = row.as_ref().map(pinned_root_keys).unwrap_or_default();
+        if pinned.iter().any(|k| !p.root_keys.iter().any(|r| &r.key == k)) {
+            return Err(invalid("rootKeyMissing"));
+        }
+        let merged = match row.as_ref().and_then(stored_person) {
             Some(mut old) => {
                 old.merge(p).map_err(format_error)?;
                 old
@@ -400,6 +442,20 @@ impl Inner {
         };
         let card = serde_json::to_value(Stored::of(&merged)).map_err(internal)?;
         let mut out = self.contact_put(&merged.root_key, &merged.name, &merged.org, source, Some(card), Some(merged.serial), number).await?;
+        // Pinned without asking: the later root keys of algorithms known here (their signatures on the card checked out
+        // when it was opened) — while the first generation is still in use or only verified. Once it is retired, a key
+        // seen for the first time proves nothing by the first generation's signature: the person checks it (7-5 §7).
+        let first_retired = self.algorithms().status_at("ed25519", now_ms()) == Some(onedesk_formats::algorithms::Status::Retired);
+        let mut pins = pinned.clone();
+        for k in &p.root_keys {
+            if !first_retired && onedesk_formats::keys::is_known(onedesk_formats::keys::alg_of(&k.key)) && !pins.contains(&k.key) {
+                pins.push(k.key.clone());
+            }
+        }
+        if pins != pinned {
+            let changes = Changes { body: [("rootKeys".to_string(), json!(pins))].into_iter().collect(), ..Default::default() };
+            self.execute(Actor::Core, Command::Update { id: out.id.clone(), changes, basis: None, overwrite: vec![] }).await?;
+        }
         if out.created {
             // Someone already here who changed keys to this one (身-14 second row): ask once.
             for old_root in merged.previous_roots() {
@@ -476,6 +532,11 @@ impl Inner {
             let _ = self.contact_person(&p, "package", None).await;
         }
     }
+}
+
+/// 7-5 §7: the later root keys a contact has pinned (`rootKeys` in its body).
+pub fn pinned_root_keys(row: &Row) -> Vec<String> {
+    row.body.get("rootKeys").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
 }
 
 /// A contact's kept card, as a person (format 2 only).

@@ -1999,7 +1999,8 @@ pub struct PluginVersion {
 #[serde(rename_all = "camelCase")]
 #[ts(export, optional_fields)]
 pub struct PluginSigning {
-    /// `valid`, `unsigned`, `invalid`.
+    /// `valid`, `unsigned`, `invalid`; 7-5 §9.2 (D661): `unproven` — the signature checks out, but every lock it was made
+    /// with is retired (`retired`: from when) and nothing here proves it was there before that.
     pub status: String,
     /// valid: the signer's key and fingerprint, the name the package gives (not covered by the signature), and who
     /// that key is here (`self`, `checked`, `unchecked`, `unknown`, as `SignedBy.known`).
@@ -2018,6 +2019,14 @@ pub struct PluginSigning {
     /// 7-0 §7.6 (D624): what signed is proven to have been there by a time (a proof record whose witnesses the reader
     /// takes). With it, a device revoked after that time no longer marks the signature `revokedLater`.
     pub proof: Option<SigningProof>,
+    /// 7-5 §5.5 (D657): the locks that signed and checked out here (`ed25519` first); `alsoUnknown`: it carries a
+    /// signature of a lock this program does not know (passed over).
+    pub algs: Option<Vec<String>>,
+    pub also_unknown: Option<bool>,
+    /// 7-5 §9.2 (D661): the day every lock it was made with is retired from, when that day has come. With a proof from
+    /// before it the signing stays `valid`; without, `unproven`.
+    #[ts(optional, type = "number")]
+    pub retired: Option<i64>,
 }
 
 /// 7-0 §7.6 (D624): the proof a signed original has: “there no later than `notAfter`”.
@@ -2487,6 +2496,9 @@ pub mod method5 {
     pub const CONTACT_ADD_CARD: &str = "contact.addCard";
     /// D487 §33 (K18): `ContactCheckedParams` → `null`: the user checked (or no longer vouches for) a fingerprint.
     pub const CONTACT_SET_CHECKED: &str = "contact.setChecked";
+    /// 7-5 §7 (D659): `ContactIdParams` → `null`: the user forgets the later root keys a contact has pinned (the next
+    /// card pins those it has again).
+    pub const CONTACT_CLEAR_ROOT_KEYS: &str = "contact.clearRootKeys";
     /// D487 §33 (K18): `ContactCardParams` → `null`: writes a contact's identity card.
     pub const CONTACT_EXPORT_CARD: &str = "contact.exportCard";
     /// D484 §16: `BlobPutParams` → `BlobInfo`: stores a file (an image) by its content. The user's only (never a plugin).
@@ -2800,6 +2812,71 @@ pub struct CardPathParams {
 pub struct ContactCardParams {
     pub id: String,
     pub path: String,
+}
+
+/// 7-5 §8.5 (D660): one lock of the algorithm status table in force. `kind`: `sign`, `box`, `hash`, `content`;
+/// `status`: `inUse`, `verifyOnly`, `retired` (from `since`); `mine`: the user stopped it early.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AlgorithmRow {
+    pub name: String,
+    pub kind: String,
+    pub status: String,
+    #[ts(type = "number")]
+    pub since: i64,
+    pub mine: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AlgorithmLogLine {
+    #[ts(type = "number")]
+    pub at: i64,
+    pub name: String,
+    pub status: String,
+    #[ts(type = "number")]
+    pub since: i64,
+}
+
+/// The "signature methods" page: the table in force, the locks a waiting table loosens, what changed by itself, and
+/// the kinds of root key this person has (`ed25519` first).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AlgorithmsView {
+    pub items: Vec<AlgorithmRow>,
+    pub loosened: Vec<String>,
+    pub log: Vec<AlgorithmLogLine>,
+    pub root_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AlgorithmsTightenParams {
+    pub name: String,
+    /// `verifyOnly` or `retired`.
+    pub status: String,
+    /// From when (milliseconds); absent: now.
+    #[serde(default)]
+    #[ts(optional, type = "number")]
+    pub since: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AlgorithmsOfferParams {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ContactIdParams {
+    pub id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -4167,6 +4244,14 @@ pub mod method_id {
     pub const ORG_CREATE: &str = "app.orgCreate";
     /// `{ code, number }` → `AppIdentity`.
     pub const ORG_JOIN: &str = "app.orgJoin";
+    /// 7-5 §8.5 (D660): `{}` → `AlgorithmsView`: the algorithm status table in force here.
+    pub const ALGORITHMS: &str = "app.algorithms";
+    /// `AlgorithmsTightenParams` → `AlgorithmsView`: the user stops a lock early (only ever stricter).
+    pub const ALGORITHMS_TIGHTEN: &str = "app.algorithmsTighten";
+    /// `{}` → `AlgorithmsView`: the user accepts the waiting table that loosens something (7-5 §8.3).
+    pub const ALGORITHMS_ACCEPT: &str = "app.algorithmsAccept";
+    /// `AlgorithmsOfferParams` → `AlgorithmsView`: a table file (`algorithms.json`) signed by the official publisher.
+    pub const ALGORITHMS_OFFER: &str = "app.algorithmsOffer";
     /// `{}` → `null`: sends what is waiting to the registry now.
     pub const SYNC: &str = "app.identitySync";
     /// Event: the identity changed (`AppIdentity`).

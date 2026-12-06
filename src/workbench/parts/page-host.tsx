@@ -7,6 +7,7 @@ import { EnvPage } from "../pages/env-page";
 import { ProposalPage } from "../pages/proposal-page";
 import { PluginPage } from "../pages/plugin-page";
 import { AI_SETTINGS_TARGET, AiSettingsPage } from "../pages/ai-settings-page";
+import { ALGORITHMS_TARGET, AlgorithmsPage } from "../pages/algorithms-page";
 import { ContactPage, IDENTITY_TARGET, IdentityPage } from "../pages/identity-page";
 import { WORKSPACE_TARGET, WorkspacePage } from "../pages/workspace-page";
 import { SECRETS_TARGET, SecretsPage } from "../pages/secrets-page";
@@ -65,6 +66,7 @@ export function PageHost({ tab }: { tab: TabState }) {
   if (tab.target === SECRETS_TARGET) return <ShellSecrets tab={tab} />;
   if (tab.target === AI_SETTINGS_TARGET) return <ShellAi tab={tab} />;
   if (tab.target === IDENTITY_TARGET) return <ShellIdentity tab={tab} />;
+  if (tab.target === ALGORITHMS_TARGET) return <AlgorithmsPage tab={tab} />;
   if (tab.target === WORKSPACE_TARGET) return <WorkspacePage tab={tab} />;
   return <ResolvedPage tab={tab} />;
 }

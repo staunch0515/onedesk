@@ -95,6 +95,15 @@ pub struct PluginItem {
     pub programs: bool,
 }
 
+/// 7-5 §8.2 (D660): the release place's algorithm status table (`algorithms.json`, signed by the list's publisher).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlgorithmsItem {
+    pub file: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppItem {
@@ -116,6 +125,7 @@ pub enum Item {
     Starter(PackageItem),
     Plugin(PluginItem),
     App(AppItem),
+    Algorithms(AlgorithmsItem),
     /// A type this reader does not know: skipped.
     #[serde(other)]
     Unknown,
@@ -127,6 +137,7 @@ impl Item {
         match self {
             Item::Copy(p) | Item::Starter(p) => Some(&p.file),
             Item::Plugin(p) => Some(&p.file),
+            Item::Algorithms(a) => Some(&a.file),
             _ => None,
         }
     }
@@ -205,6 +216,7 @@ fn check(list: &ReleaseList) -> Result<(), FormatError> {
                 ".odpack"
             }
             Item::Plugin(_) => ".odplugin",
+            Item::Algorithms(_) => ".json",
             _ => continue,
         };
         let f = item.file().unwrap_or_default();

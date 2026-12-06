@@ -54,7 +54,7 @@ fn write_web_vectors() {
         box_key: "08".repeat(32),
         since: 1_700_000_000_000,
         issued: 1_700_000_000_000,
-        former_ids: vec![],
+        former_ids: vec![], ..Default::default()
     };
     let body = CardBody {
         kind: "person".into(),
@@ -67,7 +67,7 @@ fn write_web_vectors() {
         devices: vec![Doc::make(&cert, DEVICE, &root).unwrap()],
         revoked: vec![],
         previous: vec![],
-        member_of: vec![],
+        member_of: vec![], ..Default::default()
     };
     let card = card2::make(&root, &body).unwrap();
     let mac_device = keys::fingerprint(&mac.public_key()).unwrap();

@@ -40,6 +40,10 @@ pub const METHODS: &[&str] = &[
     method_id::DELETE,
     method_id::ORG_CREATE,
     method_id::ORG_JOIN,
+    method_id::ALGORITHMS,
+    method_id::ALGORITHMS_TIGHTEN,
+    method_id::ALGORITHMS_ACCEPT,
+    method_id::ALGORITHMS_OFFER,
     "app.identityPairRequest",
     "app.identityAdmit",
     "app.identityJoinCard",
@@ -59,9 +63,9 @@ pub struct Pending {
 }
 
 /// One writer of the identity folder at a time, across every worker (a lock file in it).
-struct Lock(#[allow(dead_code)] std::fs::File);
+pub(crate) struct Lock(#[allow(dead_code)] std::fs::File);
 
-fn lock(store: &Store) -> KResult<Lock> {
+pub(crate) fn lock(store: &Store) -> KResult<Lock> {
     std::fs::create_dir_all(&store.dir).map_err(internal)?;
     let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(store.dir.join(".lock")).map_err(internal)?;
     f.lock().map_err(internal)?;
@@ -87,6 +91,19 @@ fn card_of(v: &Value) -> KResult<Person> {
 fn groups_ok(groups: &[String], answers: &Option<Vec<(u32, String)>>) -> bool {
     let a = answers.clone().unwrap_or_default();
     a.len() >= 2 && a.iter().all(|(i, t)| recovery::group_matches(groups, *i as usize, t))
+}
+
+/// A file the user named (an absolute path), at most `max` bytes.
+fn read_small(path: &str, max: usize) -> KResult<Vec<u8>> {
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() {
+        return Err(invalid_params("path"));
+    }
+    let meta = std::fs::metadata(p).map_err(|_| not_found("file"))?;
+    if !meta.is_file() || meta.len() > max as u64 {
+        return Err(invalid("tooBig"));
+    }
+    std::fs::read(p).map_err(|_| not_found("file"))
 }
 
 fn write_text(path: &str, bytes: &[u8]) -> KResult<()> {
@@ -375,6 +392,42 @@ impl Inner {
                 }
                 changed(self)
             }
+            method_id::ALGORITHMS => to_value(self.algorithms_view(&store)),
+            method_id::ALGORITHMS_TIGHTEN => {
+                let p: AlgorithmsTightenParams = crate::kernel::parse(params)?;
+                let status: onedesk_formats::algorithms::Status = serde_json::from_value(json!(p.status)).map_err(|_| invalid_params("status"))?;
+                if status == onedesk_formats::algorithms::Status::InUse {
+                    return Err(invalid("notStricter"));
+                }
+                {
+                    let _l = lock(&store)?;
+                    let mut s = store.alg_state();
+                    if !s.tighten(&p.name, status, p.since.unwrap_or_else(now_ms)) {
+                        return Err(invalid("notStricter"));
+                    }
+                    store.save_alg_state(&s).map_err(id_error)?;
+                }
+                self.algorithms_changed(&store)
+            }
+            method_id::ALGORITHMS_ACCEPT => {
+                {
+                    let _l = lock(&store)?;
+                    let mut s = store.alg_state();
+                    if s.accept(now_ms()) {
+                        store.save_alg_state(&s).map_err(id_error)?;
+                    }
+                }
+                self.algorithms_changed(&store)
+            }
+            method_id::ALGORITHMS_OFFER => {
+                let p: AlgorithmsOfferParams = crate::kernel::parse(params)?;
+                let bytes = read_small(&p.path, onedesk_formats::algorithms::MAX_BYTES)?;
+                {
+                    let _l = lock(&store)?;
+                    self.algorithms_offer(&store, &bytes)?;
+                }
+                self.algorithms_changed(&store)
+            }
             "app.identityPairRequest" => {
                 let p = op(params)?;
                 let (doc, check) = {
@@ -423,7 +476,7 @@ impl Inner {
         }
     }
 
-    fn emit_identity_changed(&self, a: &AppIdentity) {
+    pub(crate) fn emit_identity_changed(&self, a: &AppIdentity) {
         let _ = self.events.send(EventMessage { topic: method_id::CHANGED.into(), payload: serde_json::to_value(a).ok(), client: None });
     }
 }

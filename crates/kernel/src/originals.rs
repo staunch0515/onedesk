@@ -26,7 +26,9 @@ pub const PACKAGE_OUT: &str = "package-out";
 pub const PACKAGE_IN: &str = "package-in";
 /// 7-0 §7.3 (D622): an account-page summary — how far this device had written a unit's journal, and that entry's hash.
 pub const JOURNAL: &str = "journal";
-pub const WHATS: [&str; 10] = [LETTER_IN, LETTER_OUT, REPLY_IN, REPLY_OUT, PROPOSAL_IN, PROPOSAL_OUT, STAMP, PACKAGE_OUT, PACKAGE_IN, JOURNAL];
+/// 7-0 §7.7 (D661): an earlier single-item proof, kept when a renewing volume takes it (its text, unchanged).
+pub const PROOF: &str = "proof";
+pub const WHATS: [&str; 11] = [LETTER_IN, LETTER_OUT, REPLY_IN, REPLY_OUT, PROPOSAL_IN, PROPOSAL_OUT, STAMP, PACKAGE_OUT, PACKAGE_IN, JOURNAL, PROOF];
 
 /// The type its file is recorded with: a letter file (a zip).
 pub const TYPE: &str = "application/vnd.onedesk.letter+zip";
@@ -37,6 +39,7 @@ pub const TYPE_PACKAGE: &str = "application/vnd.onedesk.package+zip";
 pub fn extension(what: &str) -> &'static str {
     match what {
         STAMP | JOURNAL => "json",
+        PROOF => "odproof",
         PACKAGE_OUT | PACKAGE_IN => "odpack",
         _ => "odletter",
     }
