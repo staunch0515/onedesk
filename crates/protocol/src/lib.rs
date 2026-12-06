@@ -4683,7 +4683,7 @@ pub struct SyncStatus {
     /// The resource standing for the box in use.
     pub box_id: Option<String>,
     pub joining: bool,
-    /// Stage 5 §25.14 item 5 (D650): while joining, the kind of box the join under way goes through — it goes on by
+    /// Stage 5 §25.14 item 5 (D675): while joining, the kind of box the join under way goes through — it goes on by
     /// itself once the workspace is open again — and what its last try waits for (`key`).
     pub join_kind: Option<String>,
     pub join_waiting: Option<String>,
