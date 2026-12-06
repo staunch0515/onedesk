@@ -9,6 +9,7 @@ import { RunAskDialog } from "./parts/run-ask-dialog";
 import { ReadableLetterMaker } from "./parts/readable-letter";
 import { CheckPageDialog } from "./parts/check-page-dialog";
 import { AI_SETTINGS_TARGET } from "./pages/ai-settings-page";
+import { ALGORITHMS_TARGET } from "./pages/algorithms-page";
 import { IDENTITY_TARGET } from "./pages/identity-page";
 import { WORKSPACE_TARGET } from "./pages/workspace-page";
 import { enUS, type MessageKey } from "./i18n/en-US";
@@ -92,7 +93,7 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
   // Restored tabs get their name and icon without having to be activated first.
   useEffect(() => {
     for (const tab of store.get().tabs) {
-      if (tab.title || tab.target === SECRETS_TARGET || tab.target === AI_SETTINGS_TARGET || tab.target === IDENTITY_TARGET) continue;
+      if (tab.title || tab.target === SECRETS_TARGET || tab.target === AI_SETTINGS_TARGET || tab.target === IDENTITY_TARGET || tab.target === ALGORITHMS_TARGET) continue;
       // A tab without a name yet takes the page's own (the plugin page replaces it with the plugin's name once it is shown).
       client.page.resolve(tab.target, { envId: tab.envId, locale }).then((d) => actions.updateTab(tab.id, { ...tabFieldsFromPage(d), title: d.title }), () => undefined);
     }
@@ -109,6 +110,7 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
       if (tab.target === SECRETS_TARGET) actions.updateTab(tab.id, { title: t("secrets.title") });
       else if (tab.target === AI_SETTINGS_TARGET) actions.updateTab(tab.id, { title: t("ai.title") });
       else if (tab.target === IDENTITY_TARGET) actions.updateTab(tab.id, { title: t("identity.title") });
+      else if (tab.target === ALGORITHMS_TARGET) actions.updateTab(tab.id, { title: t("algorithms.title") });
       else if (!isSelfNamed(tab.target)) client.page.resolve(tab.target, { envId: tab.envId, locale }).then((d) => actions.updateTab(tab.id, tabFieldsFromPage(d)), () => undefined);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -245,6 +247,7 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
           ...(client.secrets ? [{ id: "secrets", label: t("secrets.title"), icon: "key-round", onSelect: () => actions.open(SECRETS_TARGET) }] : []),
           { id: "ai-settings", label: t("ai.title"), icon: "bot", keywords: ["mcp", "claude"], onSelect: () => actions.open(AI_SETTINGS_TARGET) },
           ...(client.identity ? [{ id: "identity", label: t("identity.title"), icon: "fingerprint", keywords: ["key", "signature"], onSelect: () => actions.open(IDENTITY_TARGET) }] : []),
+          ...(client.identity?.algorithms ? [{ id: "algorithms", label: t("algorithms.title"), icon: "lock", keywords: ["signature", "algorithm", "lock"], onSelect: () => actions.open(ALGORITHMS_TARGET) }] : []),
           { id: "print", label: t("print.action"), icon: "printer", shortcut: ["⌘", "P"], keywords: ["pdf"], onSelect: () => void print() },
           { id: "check-document", label: t("checkPage.action"), icon: "shield-check", keywords: ["pdf", "verify", "signature"], onSelect: () => setChecking(true) },
           { id: "workspace.export", label: t("transfer.export"), icon: "folder-output", onSelect: () => void startExport(client, store, actions, (resources, folder) => toast({ tone: "success", title: t("transfer.exportDone", { resources, folder }) })) },

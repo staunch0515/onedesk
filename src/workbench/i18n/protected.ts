@@ -33,6 +33,8 @@ const PREFIXES = [
   "waiting.",
   "upgrade.",
   "rotate.",
+  // 7-5 §8.5: which locks are still safe.
+  "algorithms.",
   "devices.",
   "org.",
 ];

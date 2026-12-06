@@ -79,3 +79,176 @@ async fn a_contact_without_a_later_key_takes_one_when_it_comes() {
     assert_eq!(li.ok("resource.get", json!({ "id": id })).await["body"]["rootKeys"], json!([genuine.public_key()]));
     assert!(keys::fingerprint(&genuine.public_key()).is_some());
 }
+
+/* ------------------------------------------------------------------ 7-5 §8: the algorithm status table */
+
+use onedesk_formats::algorithms::{self as alg, Entry, Kind, Status, Table};
+use onedesk_kernel::person::Store;
+use onedesk_kernel::secrets::SecretStoreHandle;
+
+/// The official publisher of a test, and a table it signs.
+struct Official {
+    _dir: tempfile::TempDir,
+    store: Store,
+}
+
+impl Official {
+    fn new() -> Official {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("identity"), SecretStoreHandle::memory().0);
+        store.create("OneDesk", "", "Release Mac", None, &[]).unwrap();
+        Official { _dir: dir, store }
+    }
+    fn root(&self) -> String {
+        self.store.me().unwrap().root
+    }
+    fn table(&self, at: &std::path::Path, issued: i64, items: &[(&str, Status, i64)]) -> String {
+        let t = Table { issued, items: items.iter().map(|(n, s, since)| Entry { name: n.to_string(), kind: Kind::Sign, status: *s, since: *since }).collect() };
+        let bytes = alg::write(&self.store.sealer(None, "publish").unwrap(), &t).unwrap();
+        let p = at.join(format!("algorithms-{issued}.json"));
+        std::fs::write(&p, bytes).unwrap();
+        p.display().to_string()
+    }
+}
+
+async fn world_with(official: Option<String>) -> (Env, Client) {
+    drill::enable();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = plugins_with(tmp.path(), &[]);
+    let mut cfg = config_for(&root);
+    cfg.official = official;
+    let env = open_with(tmp, &root, cfg);
+    let c = Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    c.ok("app.identityCreate", json!({ "name": "Li" })).await;
+    (env, c)
+}
+
+fn row<'a>(v: &'a Value, name: &str) -> &'a Value {
+    v["items"].as_array().unwrap().iter().find(|r| r["name"] == name).unwrap_or_else(|| panic!("{name}: {v}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_table_only_tightens_by_itself_and_a_loosening_waits_for_the_user() {
+    let o = Official::new();
+    let (env, li) = world_with(Some(o.root())).await;
+    let v = li.ok("app.algorithms", json!({})).await;
+    assert_eq!(row(&v, "ed25519")["status"], "inUse");
+    assert_eq!(v["rootKeys"], json!(["ed25519"]));
+    assert_eq!(v["items"].as_array().unwrap().len(), 4, "the program's own: four, all in use");
+
+    // The official table: test-dup in use, ed25519 only verified. Stricter: taken at once.
+    let t1 = o.table(&env.path(), 1, &[("test-dup", Status::InUse, 10), ("ed25519", Status::VerifyOnly, 10)]);
+    let v = li.ok("app.algorithmsOffer", json!({ "path": t1 })).await;
+    assert_eq!((row(&v, "ed25519")["status"].as_str(), row(&v, "test-dup")["status"].as_str()), (Some("verifyOnly"), Some("inUse")));
+    assert_eq!(v["log"].as_array().unwrap().len(), 2);
+    // The same again: nothing.
+    li.ok("app.algorithmsOffer", json!({ "path": t1 })).await;
+    assert_eq!(li.ok("app.algorithms", json!({})).await["log"].as_array().unwrap().len(), 2);
+
+    // A newer one putting ed25519 back in use: waits; nothing loosens until the user accepts.
+    let t2 = o.table(&env.path(), 2, &[("test-dup", Status::InUse, 10), ("ed25519", Status::InUse, 0)]);
+    let v = li.ok("app.algorithmsOffer", json!({ "path": t2 })).await;
+    assert_eq!(v["loosened"], json!(["ed25519"]));
+    assert_eq!(row(&v, "ed25519")["status"], "verifyOnly");
+    let v = li.ok("app.algorithmsAccept", json!({})).await;
+    assert_eq!(row(&v, "ed25519")["status"], "inUse");
+    assert_eq!(v["loosened"], json!([]));
+
+    // The user stops sha256 early; never back.
+    let e = li.call("app.algorithmsTighten", json!({ "name": "sha256", "status": "inUse" })).await.unwrap_err();
+    assert_eq!(code(&e), "invalid/notStricter");
+    let v = li.ok("app.algorithmsTighten", json!({ "name": "sha256", "status": "verifyOnly" })).await;
+    assert_eq!((row(&v, "sha256")["status"].as_str(), row(&v, "sha256")["mine"].as_bool()), (Some("verifyOnly"), Some(true)));
+    let e = li.call("app.algorithmsTighten", json!({ "name": "sha256", "status": "verifyOnly", "since": 1 })).await;
+    assert!(e.is_ok(), "an earlier day is stricter");
+
+    // Someone else's table counts for nothing.
+    let other = Official::new();
+    let t3 = other.table(&env.path(), 3, &[("ed25519", Status::Retired, 1)]);
+    assert_eq!(code(&li.call("app.algorithmsOffer", json!({ "path": t3 })).await.unwrap_err()), "invalid/notOfficial");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_an_official_publisher_no_table_is_taken() {
+    let o = Official::new();
+    let (env, li) = world_with(None).await;
+    let t = o.table(&env.path(), 1, &[("ed25519", Status::Retired, 1)]);
+    assert_eq!(code(&li.call("app.algorithmsOffer", json!({ "path": t })).await.unwrap_err()), "invalid/notOfficial");
+    assert_eq!(row(&li.ok("app.algorithms", json!({})).await, "ed25519")["status"], "inUse");
+}
+
+/// A plugin that calls `host.<method>(...args)` in a run (the user acting).
+const ACT: &str = r#"
+export default { activate(host) {
+  host.actions.handle("act", async (ctx, input) => {
+    const [cap, op] = String(input.method).split(".");
+    let out;
+    try { const r = await ctx.host[cap][op](...(input.args || [])); out = { ok: r === undefined ? null : r }; }
+    catch (e) { out = { error: e.code || String(e), params: e.params || {} }; }
+    return { output: { type: "text", text: JSON.stringify(out) } };
+  });
+} };
+"#;
+
+async fn act(c: &Client, method: &str, args: Value) -> Value {
+    let run = c.ok("run.start", json!({ "action": "test.place:act", "target": "core:none", "tabId": "t", "input": { "method": method, "args": args } })).await;
+    for _ in 0..500 {
+        let r = c.ok("run.get", json!({ "id": run })).await;
+        if r["status"] != "running" {
+            return serde_json::from_str(r["output"]["text"].as_str().unwrap_or_else(|| panic!("{r}"))).unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("run did not end");
+}
+
+/// 7-5 §8.2: the official release place lists its table; a reader's release-place plugin brings it and the kernel takes
+/// it with the list (here the reader is the official publisher itself, the simplest place to sign both).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_release_place_s_table_comes_with_its_list() {
+    drill::enable();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = plugins_with(tmp.path(), &[]);
+    let pkg = root.join("test.place").join("0.1.0");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let m = json!({ "id": "test.place", "version": "0.1.0", "apiVersion": "2", "name": "n", "icon": "box", "main": "main.js",
+        "requires": { "files": true, "packages": { "listing": true } },
+        "contributes": { "actions": [{ "id": "act", "label": "act", "output": "text" }] } });
+    std::fs::write(pkg.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    std::fs::write(pkg.join("main.js"), ACT).unwrap();
+    // The person is made before the kernel opens, so the kernel can be told it is the official publisher.
+    let mut cfg = config_for(&root);
+    let dir = tmp.path().join("identity");
+    let store = Store::new(&dir, cfg.secrets.clone());
+    let me = store.create("OneDesk", "", "Release Mac", None, &[]).unwrap();
+    cfg.identity_dir = Some(dir);
+    cfg.official = Some(me.root.clone());
+    let env = open_with(tmp, &root, cfg);
+    let c = Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    let out = env.path().join("place");
+    std::fs::create_dir_all(&out).unwrap();
+    c.ok("plugin.grantFolder", json!({ "plugin": "test.place", "path": out.display().to_string() })).await;
+
+    let t = Table { issued: 7, items: vec![Entry { name: "test-dup".into(), kind: Kind::Sign, status: Status::InUse, since: 1 }] };
+    std::fs::write(out.join("algorithms.json"), alg::write(&store.sealer(None, "publish").unwrap(), &t).unwrap()).unwrap();
+    let w = act(&c, "listing.write", json!([{ "folder": out.display().to_string(), "title": "OneDesk" }])).await;
+    assert_eq!(w["ok"]["items"], 1, "{w}");
+    let list = out.join("releases.json").display().to_string();
+    let r = act(&c, "listing.read", json!([{ "path": list }])).await;
+    assert_eq!(r["ok"]["list"]["items"][0]["type"], "algorithms", "{r}");
+    assert!(r["ok"].get("algorithms").is_none(), "nothing offered unless asked");
+
+    // Another file in its place: not the one the list names.
+    let wrong = out.join("other.json");
+    std::fs::write(&wrong, b"{}").unwrap();
+    let r = act(&c, "listing.read", json!([{ "path": list, "algorithms": wrong.display().to_string() }])).await;
+    assert_eq!(r["ok"]["algorithms"], "mismatch", "{r}");
+    // The one it names: taken.
+    let r = act(&c, "listing.read", json!([{ "path": list, "algorithms": out.join("algorithms.json").display().to_string() }])).await;
+    assert_eq!(r["ok"]["algorithms"], "taken", "{r}");
+    assert_eq!(row(&c.ok("app.algorithms", json!({})).await, "test-dup")["status"], "inUse");
+    let r = act(&c, "listing.read", json!([{ "path": list, "algorithms": out.join("algorithms.json").display().to_string() }])).await;
+    assert_eq!(r["ok"]["algorithms"], "stale");
+}

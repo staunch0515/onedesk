@@ -460,6 +460,15 @@ impl Store {
         })
     }
 
+    /// 7-5 §8.4 (D660): the algorithm status tables kept here (none yet: an empty state).
+    pub fn alg_state(&self) -> crate::algorithms::AlgState {
+        read_json(&self.dir.join(crate::algorithms::STATE_FILE)).unwrap_or_default()
+    }
+
+    pub fn save_alg_state(&self, s: &crate::algorithms::AlgState) -> IdResult<()> {
+        self.write_json(crate::algorithms::STATE_FILE, s)
+    }
+
     fn write_json<T: Serialize>(&self, name: &str, v: &T) -> IdResult<()> {
         self.write_atomic(Path::new(name), &serde_json::to_vec_pretty(v).map_err(|e| IdError::Io(e.to_string()))?)
     }

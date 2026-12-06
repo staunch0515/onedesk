@@ -211,6 +211,14 @@ impl Inner {
             items.push(item);
         }
         let _ = std::fs::remove_dir_all(&scratch);
+        // 7-5 §8.2 (D660): an algorithm status table in the folder, signed in the same name, is listed too.
+        if let Ok(bytes) = std::fs::read(folder.join(onedesk_formats::algorithms::FILE)) {
+            if let Ok(read) = onedesk_formats::algorithms::read(&bytes, &|r: &str| self.known_person(r)) {
+                if root_of(&self.recheck(&read.signing)) == Some(block_root.as_str()) {
+                    items.push(Item::Algorithms(releases::AlgorithmsItem { file: onedesk_formats::algorithms::FILE.into(), bytes: bytes.len() as u64, sha256: sha256_hex(&bytes) }));
+                }
+            }
+        }
         if let Some(a) = app {
             items.push(Item::App(a));
         }
@@ -266,6 +274,39 @@ impl Inner {
         Value::Array(out)
     }
 
+    /// 7-5 §8.2 (D660): the `algorithms.json` the list names, brought here by the plugin (`path`), offered to this
+    /// computer's table: it must be the file the list names (size and SHA-256), and only the official publisher's table
+    /// counts. Says what happened: `taken`, `waiting` (a loosening waits for the user), `stale`, or why not.
+    fn listing_offer_algorithms(&self, plugin: &'static Plugin, list: &releases::ReleaseList, raw: &str) -> KResult<&'static str> {
+        let Some(item) = list.items.iter().find_map(|i| if let Item::Algorithms(a) = i { Some(a) } else { None }) else { return Ok("none") };
+        let (grants, raw) = self.files_scope_pub(plugin, raw)?;
+        let path = crate::files::resolve(&grants, &raw)?;
+        let meta = std::fs::metadata(&path).map_err(|_| not_found("file"))?;
+        if meta.len() != item.bytes || meta.len() > onedesk_formats::algorithms::MAX_BYTES as u64 {
+            return Ok("mismatch");
+        }
+        let bytes = std::fs::read(&path).map_err(|_| not_found("file"))?;
+        if onedesk_formats::keys::sha256_hex(&bytes) != item.sha256.to_lowercase() {
+            return Ok("mismatch");
+        }
+        let Some(store) = self.person_store() else { return Ok("noIdentity") };
+        let out = {
+            let _l = crate::person_rpc::lock(&store)?;
+            match self.algorithms_offer(&store, &bytes) {
+                Ok(o) => o,
+                Err(e) => return Ok(if e.params.get("reason").map(String::as_str) == Some("notOfficial") { "notOfficial" } else { "bad" }),
+            }
+        };
+        if out != crate::algorithms::Offered::Stale {
+            let _ = self.algorithms_changed(&store);
+        }
+        Ok(match out {
+            crate::algorithms::Offered::Taken => "taken",
+            crate::algorithms::Offered::Waiting(_) => "waiting",
+            crate::algorithms::Offered::Stale => "stale",
+        })
+    }
+
     fn listing_read(&self, plugin: &'static Plugin, args: &Value) -> KResult<Value> {
         let o = args.get(0).cloned().unwrap_or(Value::Null);
         let raw = o.get("path").and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?;
@@ -282,6 +323,10 @@ impl Inner {
         }
         let relation = o.get("root").and_then(Value::as_str).filter(|r| !r.is_empty()).map(|r| relation_to(&signing, r));
         let signer = self.signed_by_signing(&signing, &read.list.publisher.name);
-        Ok(json!({ "list": read.list, "signer": signer, "relation": relation }))
+        let mut out = json!({ "list": read.list, "signer": signer, "relation": relation });
+        if let Some(a) = o.get("algorithms").and_then(Value::as_str).filter(|a| !a.is_empty()) {
+            out["algorithms"] = json!(self.listing_offer_algorithms(plugin, &read.list, a)?);
+        }
+        Ok(out)
     }
 }

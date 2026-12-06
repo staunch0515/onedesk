@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, DropdownMenu, IconButton, SearchBox, TopBar, useToast, type MenuEntry, type OptionListItem } from "../../design";
 import { useI18n } from "../i18n";
 import { AI_SETTINGS_TARGET } from "../pages/ai-settings-page";
+import { ALGORITHMS_TARGET } from "../pages/algorithms-page";
 import { IDENTITY_TARGET } from "../pages/identity-page";
 import { WORKSPACE_TARGET } from "../pages/workspace-page";
 import { SECRETS_TARGET } from "../pages/secrets-page";
@@ -124,6 +125,7 @@ export function TopBarPart({ onSettings }: { onSettings: () => void }) {
                 ...(client.secrets ? [{ key: "secrets", label: t("secrets.title"), icon: "key-round", onSelect: () => actions.open(SECRETS_TARGET) }] : []),
                 { key: "ai-settings", label: t("ai.title"), icon: "bot", onSelect: () => actions.open(AI_SETTINGS_TARGET) },
                 ...(client.identity ? [{ key: "identity", label: t("identity.title"), icon: "fingerprint", onSelect: () => actions.open(IDENTITY_TARGET) }] : []),
+                ...(client.identity?.algorithms ? [{ key: "algorithms", label: t("algorithms.title"), icon: "lock", onSelect: () => actions.open(ALGORITHMS_TARGET) }] : []),
                 // Stage 4 §18.1: size, tidying the history, rules lifted on another device.
                 ...(client.retention ? [{ key: "workspace", label: t("workspace.page"), icon: "hard-drive", onSelect: () => actions.open(WORKSPACE_TARGET) }] : []),
                 { type: "separator", key: "sep-transfer" } as MenuEntry,

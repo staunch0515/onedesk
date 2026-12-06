@@ -1,5 +1,10 @@
 export type * from "./ActionDecl";
 export type * from "./ActionRole";
+export type * from "./AlgorithmLogLine";
+export type * from "./AlgorithmRow";
+export type * from "./AlgorithmsOfferParams";
+export type * from "./AlgorithmsTightenParams";
+export type * from "./AlgorithmsView";
 export type * from "./AppIdentity";
 export type * from "./AppInstallParams";
 export type * from "./AskField";

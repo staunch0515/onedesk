@@ -10,6 +10,7 @@
 //! a format only optional keys are added and unknown ones are ignored; signatures cover the bytes as they are; a format
 //! sent out never changes its meaning; older formats are read, never written, their code frozen and guarded by samples.
 
+pub mod algorithms;
 pub mod b32;
 pub mod boxfile;
 pub mod card;
