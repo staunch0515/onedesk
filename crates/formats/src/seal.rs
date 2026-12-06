@@ -136,7 +136,7 @@ pub fn verify_block(s: &SealFile, content: &[u8], action: &str, known: Known) ->
     // V3: whose name it is signed in.
     let (as_key, as_name, member, org_view) = match &s.member {
         None => {
-            if s.as_root != cert.root {
+            if !identity::same(&s.as_root, &cert.root) {
                 return invalid(Reason::BadSignature);
             }
             (cert.root_key.clone(), person.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| s.publisher.clone()), None, None)
@@ -147,7 +147,7 @@ pub fn verify_block(s: &SealFile, content: &[u8], action: &str, known: Known) ->
                 Err(e) if e.reason.is_too_new() => return invalid(e.reason),
                 Err(_) => return invalid(Reason::NotMember),
             };
-            if m.org != s.as_root || m.member != cert.root {
+            if !identity::same(&m.org, &s.as_root) || !identity::same(&m.member, &cert.root) {
                 return invalid(Reason::NotMember);
             }
             let org = match person_of(&m.org, s.org_card.as_ref(), known) {
@@ -212,7 +212,7 @@ fn person_of(root: &str, carried: Option<&Card2>, known: Known) -> Result<Option
     let mut view = known(root);
     if let Some(c) = carried {
         let p = Person::open(c).map_err(|e| if e.reason.is_too_new() { e.reason } else { Reason::BadSignature })?;
-        if p.root != root {
+        if !identity::same(&p.root, root) {
             return Err(Reason::BadSignature);
         }
         match &mut view {
@@ -426,5 +426,40 @@ pub(crate) mod tests {
             b.kind = "org".into();
             b
         }
+    }
+
+    #[test]
+    fn roots_written_loosely_are_still_known() {
+        // D642: `as`, the carried card's fingerprint and the membership's roots in lower case, with more spaces.
+        let mut s = sealer(1, 2, 100);
+        let me = TestSigner::new(1);
+        s.card = ct::loose_card(&me, &ct::body("Zhang", 1, vec![s.device.clone()], vec![], vec![]));
+        let cert = identity::open_device(&s.device).unwrap();
+        let mut b = make_block(&s, b"c", true).unwrap();
+        b.as_root = ct::loose(&b.as_root);
+        b.signature = s.key.sign(&message(&b.as_root, b.at, &cert.device, None, b"c")).unwrap();
+        assert!(matches!(verify_block(&b, b"c", "publish", &no_cards), Signing::Valid { ref name, .. } if name == "Zhang"));
+        // In an organisation's name.
+        let org = TestSigner::new(7);
+        let m = Membership {
+            id: "b".repeat(32),
+            org: ct::loose(&ct::fp(&org)),
+            org_key: org.public_key(),
+            org_name: "OneDesk".into(),
+            member: ct::loose(&ct::fp(&me)),
+            member_key: me.public_key(),
+            member_name: "Zhang".into(),
+            title: String::new(),
+            may: vec!["publish".into()],
+            since: 0,
+            until: Some(1000),
+            issued: 0,
+        };
+        let org_card = ct::loose_card(&org, &CardBodyOrg::body());
+        s.member = Some((Doc::make(&m, MEMBER, &org).unwrap(), org_card));
+        let mut b = make_block(&s, b"c", true).unwrap();
+        b.as_root = ct::fp(&org);
+        b.signature = s.key.sign(&message(&b.as_root, b.at, &cert.device, Some(m.id.as_str()), b"c")).unwrap();
+        assert!(matches!(verify_block(&b, b"c", "publish", &no_cards), Signing::Valid { ref name, .. } if name == "OneDesk"));
     }
 }

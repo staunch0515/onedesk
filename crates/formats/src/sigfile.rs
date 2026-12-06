@@ -94,7 +94,7 @@ pub fn check_for(sigfile: &[u8], message: &[u8], action: &str) -> Signing {
     if let Err(e) = keys::known_algs(&[&s.public_key, &s.signature]) {
         return invalid(e.reason);
     }
-    if keys::fingerprint(&s.public_key).as_deref() != Some(s.fingerprint.as_str()) || !keys::verify(&s.public_key, message, &s.signature) {
+    if !keys::fingerprint(&s.public_key).is_some_and(|f| crate::identity::same(&f, &s.fingerprint)) || !keys::verify(&s.public_key, message, &s.signature) {
         return invalid(Reason::BadSignature);
     }
     Signing::Valid { public_key: s.public_key, fingerprint: s.fingerprint, name: s.publisher, by: None }
@@ -149,5 +149,14 @@ mod tests {
         let mut w = v.clone();
         w["signature"] = serde_json::json!(format!("ed25519:{}", v["signature"].as_str().unwrap()));
         assert_eq!(check(&serde_json::to_vec(&w).unwrap(), msg.as_bytes()), Signing::Invalid { why: Reason::BadSignature });
+    }
+
+    #[test]
+    fn a_fingerprint_in_lower_case_or_with_more_spaces_is_still_the_keys() {
+        // D642.
+        let k = TestSigner::new(3);
+        let mut v: serde_json::Value = serde_json::from_slice(&make(&k, b"m").unwrap()).unwrap();
+        v["fingerprint"] = serde_json::json!(crate::card2::tests::loose(v["fingerprint"].as_str().unwrap()));
+        assert!(matches!(check(&serde_json::to_vec(&v).unwrap(), b"m"), Signing::Valid { .. }));
     }
 }
