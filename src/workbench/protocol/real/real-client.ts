@@ -220,6 +220,7 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       confirmRotation: (old, next) => call<ContactImportResult>("contact.confirmRotation", { old, new: next }),
       setChecked: async (id, checked) => void (await call("contact.setChecked", { id, checked })),
       exportCard: async (id, path) => void (await call("contact.exportCard", { id, path })),
+      clearRootKeys: async (id) => void (await call("contact.clearRootKeys", { id })),
     },
     proposal: {
       get: (id) => call<ProposalView>("proposal.get", { id }),

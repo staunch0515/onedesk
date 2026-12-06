@@ -1,4 +1,4 @@
-//! 7-0 §5 / 7-5 §11.2 (D646, D647; spec §28): samples of a person who has added a second lock, the drill algorithm
+//! 7-0 §5 / 7-5 §11.2 (D657, D658; spec §28): samples of a person who has added a second lock, the drill algorithm
 //! `test-dup`. An identity card with `rootKeys`; a letter of the first step (both sign), of the second (only the new
 //! key) and the first step's with the new signature stripped off; and the key derivation's vectors. Each is read twice:
 //! as a reader that knows only the first generation (today's release builds) and with the drill on.

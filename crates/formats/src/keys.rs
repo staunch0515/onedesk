@@ -29,7 +29,7 @@ fn key_of(public_key: &str) -> Option<VerifyingKey> {
     VerifyingKey::from_bytes(&b).ok()
 }
 
-/// The drill algorithm's key (`test-dup:<base64url>`): Ed25519's mathematics under another name (D645).
+/// The drill algorithm's key (`test-dup:<base64url>`): Ed25519's mathematics under another name (D656).
 fn drill_key_of(public_key: &str) -> Option<VerifyingKey> {
     let (name, content) = public_key.split_once(':')?;
     if name != DRILL_SIGN || !drill::on() {
@@ -140,6 +140,22 @@ pub fn root_seed(seed: &[u8; 32], alg: &str) -> [u8; 32] {
     hkdf32(seed, format!("onedesk-root/{alg}").as_bytes())
 }
 
+/// A signer of the later algorithm `alg` from a 32-byte key seed, where this build can make one: today only the drill's,
+/// while the drill is on (D656). `None`: an algorithm not known here.
+pub fn later_signer(alg: &str, seed: &[u8; 32], name: &str) -> Option<Box<dyn Signer>> {
+    #[cfg(any(test, feature = "drill"))]
+    if alg == DRILL_SIGN && drill::on() {
+        return Some(Box::new(DrillSigner::new(seed, name)));
+    }
+    let _ = (alg, seed, name);
+    None
+}
+
+/// D-SA12: a person's root key of the later algorithm `alg`, from the recovery card's seed (see [`root_seed`]).
+pub fn later_root(alg: &str, recovery_seed: &[u8; 32], name: &str) -> Option<Box<dyn Signer>> {
+    later_signer(alg, &root_seed(recovery_seed, alg), name)
+}
+
 /// What the drill algorithm signs: its name, a zero byte, then the message — so its signatures are never Ed25519's.
 fn drill_message(message: &[u8]) -> Vec<u8> {
     let mut m = Vec::with_capacity(message.len() + DRILL_SIGN.len() + 1);
@@ -161,7 +177,7 @@ pub fn named_alg(s: &str) -> Option<&str> {
 /// The later algorithms this reader knows (none yet: only Ed25519, written as hex).
 pub const KNOWN_ALGS: [&str; 0] = [];
 
-/// 7-0 §13 step 5 (D645): the drill's second signature algorithm and second digest. Known only where the drill is
+/// 7-0 §13 step 5 (D656): the drill's second signature algorithm and second digest. Known only where the drill is
 /// switched on ([`drill`]); everywhere else they are later algorithms not known here (`tooNew`), as any build that is
 /// not a test says.
 pub const DRILL_SIGN: &str = "test-dup";
@@ -177,7 +193,7 @@ pub fn alg_of(s: &str) -> &str {
     named_alg(s).unwrap_or("ed25519")
 }
 
-/// The drill switch (D645). It exists only in tests and in builds with the `drill` feature (never a release build:
+/// The drill switch (D656). It exists only in tests and in builds with the `drill` feature (never a release build:
 /// `pnpm lint` checks the feature is only asked for by dev-dependencies and debug tooling); off unless switched on.
 pub mod drill {
     #[cfg(any(test, feature = "drill"))]
@@ -255,7 +271,7 @@ pub fn verify(public_key_hex: &str, message: &[u8], signature_hex: &str) -> bool
     k.verify(message, &Signature::from_bytes(&sig)).is_ok()
 }
 
-/// The drill algorithm's signer (D645): from a 32-byte seed, as a root or device key of `test-dup`.
+/// The drill algorithm's signer (D656): from a 32-byte seed, as a root or device key of `test-dup`.
 #[cfg(any(test, feature = "drill"))]
 pub struct DrillSigner(pub ed25519_dalek::SigningKey, pub String);
 

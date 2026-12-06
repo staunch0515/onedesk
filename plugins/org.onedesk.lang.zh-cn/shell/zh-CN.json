@@ -1811,5 +1811,12 @@
   "readable.checkPageBad": "以 https://（或 http://）开头、不带 # 的地址。",
   "checkPage.action": "核对一份单据…",
   "checkPage.title": "核对一份单据",
-  "checkPage.lead": "把可读件（PDF）放进来：看它是不是签了名、没被改过，以及签名里写的是什么。文件不离开这台电脑。"
+  "checkPage.lead": "把可读件（PDF）放进来：看它是不是签了名、没被改过，以及签名里写的是什么。文件不离开这台电脑。",
+  "contact.rootKeys": "记住的新钥匙",
+  "contact.rootKeysHint": "{name} 以后的身份卡也必须带着这些钥匙。少了的卡会被拒绝：可能是伪造的。",
+  "contact.rootKeysForget": "忘掉这些钥匙…",
+  "contact.rootKeysForgetTitle": "忘掉 {name} 的新钥匙？",
+  "contact.rootKeysForgetBody": "只有 {name} 当面或打电话告诉你这些钥匙不再是 TA 的时候才这样做。在 TA 的下一张卡来之前，不带这些钥匙的卡不再被拒绝。",
+  "contact.rootKeysForgetOk": "忘掉",
+  "kernel.error.invalid.rootKeyMissing": "这张卡少了你以前见过的这个人的新钥匙，可能是伪造的。"
 }

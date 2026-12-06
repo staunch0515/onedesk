@@ -15,7 +15,7 @@ pub const MAX_DOC_BYTES: usize = 64 * 1024;
 pub struct Doc {
     pub signed: String,
     pub signature: String,
-    /// 7-0 §5 (D-SA3, D646): the same text signed by the signer's other keys (a root's keys of later algorithms).
+    /// 7-0 §5 (D-SA3, D657): the same text signed by the signer's other keys (a root's keys of later algorithms).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<Also>,
 }
@@ -35,7 +35,7 @@ pub struct AlsoSeen {
     pub unknown: bool,
 }
 
-/// D646 (spec §28.1, V4a): every key of `keys` this reader knows has signed `message` in `also`, and `also` holds no
+/// D657 (spec §28.1, V4a): every key of `keys` this reader knows has signed `message` in `also`, and `also` holds no
 /// key that is not in `keys`. A known key missing or not checking out: `badSignature`. Keys of algorithms not known
 /// here are passed over (`unknown`). `except`: the key that made the first signature (needs no `also`).
 pub fn check_also(message: &[u8], keys: &[String], also: &[Also], except: Option<&str>) -> Result<AlsoSeen, FormatError> {
@@ -80,7 +80,7 @@ impl Doc {
         Self::make_also(body, domain, signer, &[])
     }
 
-    /// The same, signed besides by `also` (the root's keys of later algorithms, D646).
+    /// The same, signed besides by `also` (the root's keys of later algorithms, D657).
     pub fn make_also<T: Serialize>(body: &T, domain: &str, signer: &dyn Signer, also: &[&dyn Signer]) -> Result<Doc, FormatError> {
         let signed = serde_json::to_string(body).map_err(|e| FormatError::with(Reason::BadJson, e.to_string()))?;
         let m = message(domain, &signed);

@@ -27,7 +27,7 @@ pub struct Card2 {
     pub format: u64,
     pub signed: String,
     pub signature: String,
-    /// D646 (spec §28.1): the card signed besides by each of `rootKeys`.
+    /// D657 (spec §28.1): the card signed besides by each of `rootKeys`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<Also>,
 }
@@ -59,7 +59,7 @@ pub struct CardBody {
     pub previous: Vec<Doc>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub member_of: Vec<Doc>,
-    /// Every other key, kept as it was (D647, spec §28.6): a card written again keeps what a newer OneDesk put in —
+    /// Every other key, kept as it was (D658, spec §28.6): a card written again keeps what a newer OneDesk put in —
     /// `rootKeys` among them.
     #[serde(flatten)]
     pub rest: serde_json::Map<String, serde_json::Value>,
@@ -94,7 +94,7 @@ pub fn make(root: &dyn Signer, body: &CardBody) -> Result<Card2, FormatError> {
     make_also(root, &[], body)
 }
 
-/// A card signed by the first generation's `root` and besides by `also` (D646): every key of the body's `rootKeys`
+/// A card signed by the first generation's `root` and besides by `also` (D657): every key of the body's `rootKeys`
 /// must be among `also`, and nothing else — a card that would not check is not written.
 pub fn make_also(root: &dyn Signer, also: &[&dyn Signer], body: &CardBody) -> Result<Card2, FormatError> {
     let mut b = body.clone();
@@ -115,7 +115,7 @@ pub fn to_bytes(c: &Card2) -> Vec<u8> {
 
 /// A card as it was read: format 1, or format 2 opened.
 #[derive(Debug, Clone)]
-// A card is read a few times per import; boxing the merged view would change every reader for nothing (D646 made it
+// A card is read a few times per import; boxing the merged view would change every reader for nothing (D657 made it
 // larger).
 #[allow(clippy::large_enum_variant)]
 pub enum AnyCard {
@@ -179,7 +179,7 @@ pub struct Person {
     /// By signature (a note seen twice is one).
     pub revoked: BTreeMap<String, (Revocation, Doc)>,
     pub previous: BTreeMap<String, (Rotation, Doc)>,
-    /// D646: the root's keys of later algorithms, from every card seen (a key once seen stays).
+    /// D657: the root's keys of later algorithms, from every card seen (a key once seen stays).
     pub root_keys: Vec<RootKey>,
     /// Some key of the cards seen (a root key, or a device's) is of an algorithm not known here (shown, 7-0 §4.5).
     pub also_unknown: bool,
@@ -211,7 +211,7 @@ impl Person {
         if keys::fingerprint(&body.root_key).as_deref() != Some(body.fingerprint.as_str()) || !c.doc().verify(DOMAIN, &body.root_key) {
             return Err(Reason::BadCard.into());
         }
-        // D646 (spec §28.1): every root key of a later algorithm known here signed the card too; none else did.
+        // D657 (spec §28.1): every root key of a later algorithm known here signed the card too; none else did.
         let root_keys = body.root_keys()?;
         let listed: Vec<String> = root_keys.iter().map(|k| k.key.clone()).collect();
         if listed.iter().any(|k| keys::named_alg(k).is_none()) {
@@ -345,7 +345,7 @@ impl Person {
 
     /// The body of a new card holding every merged note (serial: one more than any seen).
     pub fn body(&self, now: i64) -> CardBody {
-        // D647: what the latest card holds beyond what this version writes is kept.
+        // D658: what the latest card holds beyond what this version writes is kept.
         let rest = self.card.doc().body::<CardBody>().map(|b| b.rest).unwrap_or_default();
         let mut b = CardBody {
             kind: self.kind.clone(),

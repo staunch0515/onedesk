@@ -90,6 +90,10 @@ post = ["letters", "sync"]
 # D487 §15 (K-j): sorting by language with ICU collation. Turned on by the worker (where the app's kernel runs), not by
 # the host the window links: that keeps the window's build as it is.
 collate = ["dep:icu_collator", "dep:icu_locale_core"]
+# 7-5 (D656): the key-rotation drill's algorithms (test-dup, test-sha256), switched on at run time. Never default and never
+# in a release build (`pnpm lint`, rule 2c): tests and the debug worker of the drill only.
+drill = ["onedesk-formats/drill"]
 
 [dev-dependencies]
 tempfile.workspace = true
+onedesk-formats = { workspace = true, features = ["drill"] }

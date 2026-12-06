@@ -31,12 +31,12 @@ p384 = { version = "0.13", optional = true, default-features = false, features =
 [features]
 default = ["tsa"]
 tsa = ["dep:der", "dep:cms", "dep:x509-cert", "dep:rsa", "dep:p256", "dep:p384"]
-# 7-0 §13 step 5 (D645): the drill algorithms `test-dup` and `test-sha256`, behind a switch that is off until a test
+# 7-0 §13 step 5 (D656): the drill algorithms `test-dup` and `test-sha256`, behind a switch that is off until a test
 # or a debug tool turns it on. Never in a release build (`pnpm lint`).
 drill = []
 
 [dev-dependencies]
 tempfile.workspace = true
 # The library itself with the drill compiled in, for its own integration tests (the switch stays off until a test turns
-# it on; D645).
+# it on; D656).
 onedesk-formats = { path = ".", features = ["drill"] }

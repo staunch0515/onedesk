@@ -1811,5 +1811,12 @@
   "readable.checkPageBad": "https://（または http://）で始まり、# を含まないアドレス。",
   "checkPage.action": "文書を照合…",
   "checkPage.title": "文書を照合",
-  "checkPage.lead": "閲覧用文書（PDF）を入れてください：署名されていて改ざんされていないか、署名された内容は何かを表示します。ファイルはこのコンピューターから出ません。"
+  "checkPage.lead": "閲覧用文書（PDF）を入れてください：署名されていて改ざんされていないか、署名された内容は何かを表示します。ファイルはこのコンピューターから出ません。",
+  "contact.rootKeys": "記憶している新しい鍵",
+  "contact.rootKeysHint": "{name} の今後の身分証にもこれらの鍵が必要です。欠けている身分証は偽造の可能性があるため拒否されます。",
+  "contact.rootKeysForget": "これらの鍵を忘れる…",
+  "contact.rootKeysForgetTitle": "{name} の新しい鍵を忘れますか？",
+  "contact.rootKeysForgetBody": "{name} 本人から直接または電話で、これらの鍵はもう使っていないと聞いた場合だけにしてください。次の身分証が届くまで、これらの鍵のない身分証も拒否されなくなります。",
+  "contact.rootKeysForgetOk": "忘れる",
+  "kernel.error.invalid.rootKeyMissing": "この身分証には、以前この人について見た新しい鍵がありません。偽造の可能性があります。"
 }

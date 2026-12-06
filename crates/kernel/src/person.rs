@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{Signer as _, SigningKey};
-use onedesk_formats::card2::{self, Card2, CardBody, Person};
+use onedesk_formats::card2::{self, Card2, CardBody, Person, RootKey};
 use onedesk_formats::doc::Doc;
 use onedesk_formats::identity::{self as notes, DeviceCert, Membership, PairRequest, Revocation, Rotation};
 use onedesk_formats::keys::{self, hex, unhex};
@@ -151,6 +151,24 @@ impl SeedSigner {
     }
     pub fn fingerprint(&self) -> String {
         keys::fingerprint(&hex(self.key.verifying_key().as_bytes())).unwrap_or_default()
+    }
+    /// 7-5 §6 (D-SA12): the root key of the later algorithm `alg` this root (as a recovery card's seed) has.
+    pub fn later(&self, alg: &str) -> IdResult<Box<dyn keys::Signer>> {
+        keys::later_root(alg, &self.key.to_bytes(), &self.name).ok_or_else(|| IdError::Format(onedesk_formats::Reason::TooNewAlg(alg.to_string()).into()))
+    }
+    /// The later root keys a card lists, each derived again here (7-5 §6). A key this root does not derive is refused
+    /// (`notMine`); one of an algorithm not known here, `tooNew`: a card is not written again by a program that cannot
+    /// sign with every lock it has.
+    fn later_all(&self, listed: &[RootKey]) -> IdResult<Vec<Box<dyn keys::Signer>>> {
+        let mut out = Vec::new();
+        for k in listed {
+            let s = self.later(keys::alg_of(&k.key))?;
+            if s.public_key() != k.key {
+                return Err(IdError::NotMine);
+            }
+            out.push(s);
+        }
+        Ok(out)
     }
 }
 
@@ -517,7 +535,9 @@ impl Store {
 
     /// Signs the merged view again (serial one more) and stores it.
     fn resign(&self, root: &SeedSigner, p: &Person) -> IdResult<Person> {
-        let card = card2::make(root, &p.body(now()))?;
+        let later = root.later_all(&p.root_keys)?;
+        let refs: Vec<&dyn keys::Signer> = later.iter().map(|b| b.as_ref()).collect();
+        let card = card2::make_also(root, &refs, &p.body(now()))?;
         let fresh = Person::open(&card)?;
         self.save_me(&fresh)?;
         Ok(fresh)
@@ -654,6 +674,20 @@ impl Store {
         }
         self.save_me(&me)?;
         Ok(me)
+    }
+
+    /// 7-5 §9.1 first step (7-0 §5.4): the person gets a root key of the later algorithm `alg`, derived from the
+    /// recovery card's seed (D-SA12), so the same card brings it back. Only where the root is (§16 item 2). Already
+    /// there: nothing changes.
+    pub fn add_root_key(&self, alg: &str) -> IdResult<Person> {
+        let root = self.root()?;
+        let mut p = self.me().ok_or(IdError::NoPerson)?;
+        if p.root_keys.iter().any(|k| keys::alg_of(&k.key) == alg) {
+            return Ok(p);
+        }
+        let key = root.later(alg)?.public_key();
+        p.root_keys.push(RootKey { key, since: now() });
+        self.resign(&root, &p)
     }
 
     /// 身-6 step 4 / 身-11: joins (or restores) with the recovery code. `card`: the person's latest card if known;
@@ -909,7 +943,7 @@ pub struct Stored {
     pub format: u64,
     pub signed: String,
     pub signature: String,
-    /// D646: the card's signatures by the root's later keys.
+    /// D657: the card's signatures by the root's later keys.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<onedesk_formats::doc::Also>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -974,6 +1008,37 @@ mod tests {
         assert_eq!(fresh.devices.len(), 1, "the revoked device is not signed again");
         assert!(a.custodian());
         assert!(a.sealer(None, "publish").is_ok());
+    }
+
+    /// 7-0 §5.8 third item: the same recovery card brings back both root keys, the first generation's and the later one.
+    #[test]
+    fn a_recovery_card_brings_back_the_later_root_key_too() {
+        keys::drill::enable_here();
+        let (_t, a) = store();
+        a.create("Zhang", "", "Mac A", None, &[]).unwrap();
+        let p = a.add_root_key(keys::DRILL_SIGN).unwrap();
+        assert_eq!(p.root_keys.len(), 1);
+        assert!(p.root_keys[0].key.starts_with("test-dup:"));
+        assert_eq!(a.add_root_key(keys::DRILL_SIGN).unwrap().root_keys, p.root_keys, "once");
+        let code = a.recovery_code(None).unwrap().join(" ");
+
+        // A new computer, nothing but the recovery card: the same two root keys.
+        let (_t2, b) = store();
+        let back = b.recovery_join(&code, None, true, "Mac B").unwrap();
+        assert_eq!(back.root, p.root);
+        let again = b.add_root_key(keys::DRILL_SIGN).unwrap();
+        assert_eq!(again.root_keys[0].key, p.root_keys[0].key);
+        assert_eq!(keys::fingerprint(&again.root_keys[0].key), keys::fingerprint(&p.root_keys[0].key));
+        // With the card from before: written again with both roots.
+        let (_t3, c) = store();
+        let joined = c.recovery_join(&code, Some(&p), false, "Mac C").unwrap();
+        assert_eq!(joined.root_keys, p.root_keys);
+        assert!(!joined.also_unknown);
+
+        // A program that does not know the later lock cannot write the card again: it could not sign with that lock.
+        keys::drill::disable_here();
+        let (_t4, d) = store();
+        assert_eq!(d.recovery_join(&code, Some(&p), false, "Mac D").unwrap_err().reason(), "tooNew");
     }
 
     #[test]

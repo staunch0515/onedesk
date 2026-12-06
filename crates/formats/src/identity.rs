@@ -62,7 +62,7 @@ pub struct DeviceCert {
     pub issued: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub former_ids: Vec<String>,
-    /// Every other key, kept as it was (D647) — `signKeys` and `boxKeys` (spec §28.1) among them.
+    /// Every other key, kept as it was (D658) — `signKeys` and `boxKeys` (spec §28.1) among them.
     #[serde(flatten)]
     pub rest: serde_json::Map<String, serde_json::Value>,
 }
@@ -87,7 +87,7 @@ impl DeviceCert {
             }
         }
     }
-    /// `signKeys`: the device's signing keys of later algorithms (D646).
+    /// `signKeys`: the device's signing keys of later algorithms (D657).
     pub fn sign_keys(&self) -> Result<Vec<String>, FormatError> {
         self.listed("signKeys")
     }
@@ -111,7 +111,7 @@ impl DeviceCert {
     }
 }
 
-/// D646 (spec §28.1): a device certificate that lists keys of later algorithms is signed besides by each of its
+/// D657 (spec §28.1): a device certificate that lists keys of later algorithms is signed besides by each of its
 /// root's later keys `root_keys` (from the card); one that lists none needs none and may carry none. Whether some key
 /// was of an algorithm not known here.
 pub fn check_device_also(cert: &DeviceCert, d: &Doc, root_keys: &[String]) -> Result<bool, FormatError> {

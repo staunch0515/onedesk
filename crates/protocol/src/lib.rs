@@ -2487,6 +2487,9 @@ pub mod method5 {
     pub const CONTACT_ADD_CARD: &str = "contact.addCard";
     /// D487 §33 (K18): `ContactCheckedParams` → `null`: the user checked (or no longer vouches for) a fingerprint.
     pub const CONTACT_SET_CHECKED: &str = "contact.setChecked";
+    /// 7-5 §7 (D659): `ContactIdParams` → `null`: the user forgets the later root keys a contact has pinned (the next
+    /// card pins those it has again).
+    pub const CONTACT_CLEAR_ROOT_KEYS: &str = "contact.clearRootKeys";
     /// D487 §33 (K18): `ContactCardParams` → `null`: writes a contact's identity card.
     pub const CONTACT_EXPORT_CARD: &str = "contact.exportCard";
     /// D484 §16: `BlobPutParams` → `BlobInfo`: stores a file (an image) by its content. The user's only (never a plugin).
@@ -2800,6 +2803,13 @@ pub struct CardPathParams {
 pub struct ContactCardParams {
     pub id: String,
     pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ContactIdParams {
+    pub id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

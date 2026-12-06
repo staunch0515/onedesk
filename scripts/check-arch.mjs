@@ -129,7 +129,7 @@ for (const dir of ["crates/kernel", "crates/host", "crates/worker", "crates/mcp"
   }
 }
 
-// ---- 2c: 7-0 §13 step 5 (D645): the drill algorithms never reach a release build. The format library's `drill` feature
+// ---- 2c: 7-0 §13 step 5 (D656): the drill algorithms never reach a release build. The format library's `drill` feature
 // is never a default, and a crate asks for it only among its dev-dependencies or behind a feature of its own that is
 // not a default (the debug worker for interface tests).
 for (const toml of [join(root, "Cargo.toml"), ...walk(join(root, "crates"), /Cargo\.toml$/), join(root, "src-tauri/Cargo.toml")]) {

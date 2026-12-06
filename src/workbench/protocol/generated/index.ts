@@ -25,6 +25,7 @@ export type * from "./ConfirmLoosenParams";
 export type * from "./ConnectionState";
 export type * from "./ContactCardParams";
 export type * from "./ContactCheckedParams";
+export type * from "./ContactIdParams";
 export type * from "./ContactImportResult";
 export type * from "./ContactRotationParams";
 export type * from "./ConversationInput";

@@ -1,4 +1,4 @@
-//! 7-0 §5 (D646, D647; spec §28): two keys side by side, checked with the drill algorithm `test-dup`. Each test turns
+//! 7-0 §5 (D657, D658; spec §28): two keys side by side, checked with the drill algorithm `test-dup`. Each test turns
 //! the drill on for its own thread only, beside tests that expect it off.
 
 use crate::card2::{self, tests as ct, Card2, Person, RootKey};

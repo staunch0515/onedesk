@@ -376,6 +376,8 @@ export interface ProtocolClient {
     confirmRotation(old: string, next: string): Promise<ContactImportResult>;
     setChecked(id: string, checked: boolean): Promise<void>;
     exportCard(id: string, path: string): Promise<void>;
+    /** 7-5 §7: forgets the later root keys pinned for a contact (the user's only). */
+    clearRootKeys?(id: string): Promise<void>;
   };
 
   /** Stage 4 §18: how big the workspace is, tidying the history, the yearly audit archive; absent in the demo. */

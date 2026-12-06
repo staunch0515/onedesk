@@ -28,7 +28,7 @@ pub use onedesk_formats::card::Card;
 /// Keys, fingerprints and signatures are the format library's (stage 1 §3.3).
 pub use onedesk_formats::keys::{fingerprint, hex, sha256_hex, unhex, verify};
 
-pub const METHODS: &[&str] = &[method5::IDENTITY_GET, method5::CONTACT_IMPORT_CARD, method5::CONTACT_SET_CHECKED, method5::CONTACT_EXPORT_CARD, method5::CONTACT_CONFIRM_ROTATION, method5::CONTACT_ADD_CARD];
+pub const METHODS: &[&str] = &[method5::IDENTITY_GET, method5::CONTACT_IMPORT_CARD, method5::CONTACT_SET_CHECKED, method5::CONTACT_EXPORT_CARD, method5::CONTACT_CONFIRM_ROTATION, method5::CONTACT_ADD_CARD, method5::CONTACT_CLEAR_ROOT_KEYS];
 
 /// The reason an identity error is shown with.
 pub fn id_error(e: IdError) -> ProtocolError {
@@ -351,6 +351,14 @@ impl Inner {
                 self.execute(Actor::User, Command::Update { id: row.id, changes, basis: None, overwrite: vec![] }).await?;
                 Ok(Value::Null)
             }
+            method5::CONTACT_CLEAR_ROOT_KEYS => {
+                // 7-5 §7: only the user forgets a contact's later root keys (plugins and AI cannot write contacts).
+                let p: ContactIdParams = crate::kernel::parse(params)?;
+                let row = self.contact_row(&p.id)?;
+                let changes = Changes { body: [("rootKeys".to_string(), Value::Null)].into_iter().collect(), ..Default::default() };
+                self.execute(Actor::User, Command::Update { id: row.id, changes, basis: None, overwrite: vec![] }).await?;
+                Ok(Value::Null)
+            }
             method5::CONTACT_EXPORT_CARD => {
                 let p: ContactCardParams = crate::kernel::parse(params)?;
                 let row = self.contact_row(&p.id)?;
@@ -391,7 +399,14 @@ impl Inner {
     /// A person's card into the contacts (`source`: `card`, `package`, `registry`).
     pub(crate) async fn contact_person(&self, p: &Person, source: &str, number: Option<&str>) -> KResult<ContactImportResult> {
         let existing = self.read(|c| contact_with(c, &p.root))?;
-        let merged = match existing.as_ref().and_then(|id| self.read(|c| store::get(c, id)).ok().flatten()).and_then(|r| stored_person(&r)) {
+        let row = existing.as_ref().and_then(|id| self.read(|c| store::get(c, id)).ok().flatten());
+        // 7-5 §7 (7-0 §5.5): the later root keys seen before are pinned. A card without one of them is refused, however
+        // well its first-generation signature checks out: once that lock is broken, a forger has only it.
+        let pinned = row.as_ref().map(pinned_root_keys).unwrap_or_default();
+        if pinned.iter().any(|k| !p.root_keys.iter().any(|r| &r.key == k)) {
+            return Err(invalid("rootKeyMissing"));
+        }
+        let merged = match row.as_ref().and_then(stored_person) {
             Some(mut old) => {
                 old.merge(p).map_err(format_error)?;
                 old
@@ -400,6 +415,18 @@ impl Inner {
         };
         let card = serde_json::to_value(Stored::of(&merged)).map_err(internal)?;
         let mut out = self.contact_put(&merged.root_key, &merged.name, &merged.org, source, Some(card), Some(merged.serial), number).await?;
+        // Pinned without asking: the later root keys of algorithms known here (their signatures on the card checked out
+        // when it was opened).
+        let mut pins = pinned.clone();
+        for k in &p.root_keys {
+            if onedesk_formats::keys::is_known(onedesk_formats::keys::alg_of(&k.key)) && !pins.contains(&k.key) {
+                pins.push(k.key.clone());
+            }
+        }
+        if pins != pinned {
+            let changes = Changes { body: [("rootKeys".to_string(), json!(pins))].into_iter().collect(), ..Default::default() };
+            self.execute(Actor::Core, Command::Update { id: out.id.clone(), changes, basis: None, overwrite: vec![] }).await?;
+        }
         if out.created {
             // Someone already here who changed keys to this one (身-14 second row): ask once.
             for old_root in merged.previous_roots() {
@@ -476,6 +503,11 @@ impl Inner {
             let _ = self.contact_person(&p, "package", None).await;
         }
     }
+}
+
+/// 7-5 §7: the later root keys a contact has pinned (`rootKeys` in its body).
+pub fn pinned_root_keys(row: &Row) -> Vec<String> {
+    row.body.get("rootKeys").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
 }
 
 /// A contact's kept card, as a person (format 2 only).

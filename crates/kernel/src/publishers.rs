@@ -162,7 +162,7 @@ pub struct StoredBy {
     pub at: i64,
     #[serde(default)]
     pub revoked_later: bool,
-    /// D646: the algorithms that signed; whether something unknown here came with it.
+    /// D657: the algorithms that signed; whether something unknown here came with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub algs: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

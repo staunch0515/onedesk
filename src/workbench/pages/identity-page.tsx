@@ -1022,10 +1022,13 @@ export function ContactPage({ tab, descriptor }: { tab: TabState; descriptor: Pa
   const id = descriptor.resourceId ?? "";
   const q = useQuery((c) => c.resource.get(id), [id], [`resource:${id}`]);
   const [asking, setAsking] = useState(false);
+  const [forgetting, setForgetting] = useState(false);
   const save = useSavePath();
   const r = q.data as Resource | null | undefined;
   const body = (r?.body ?? {}) as Record<string, unknown>;
   const checked = body.checked === true;
+  const rootKeys = Array.isArray(body.rootKeys) ? body.rootKeys.filter((k): k is string => typeof k === "string") : [];
+  const forget = () => client.contact?.clearRootKeys?.(id).then(() => q.reload(), actions.fail);
   const fp = String(body.fingerprint ?? "");
   const set = (on: boolean) => client.contact?.setChecked(id, on).then(() => q.reload(), actions.fail);
   return (
@@ -1058,6 +1061,22 @@ export function ContactPage({ tab, descriptor }: { tab: TabState; descriptor: Pa
               <Text size="sm" tone="muted">
                 {t(body.source === "package" ? "contact.fromPackage" : "contact.fromCard")}
               </Text>
+              {rootKeys.length > 0 && (
+                <FormField label={t("contact.rootKeys")} description={t("contact.rootKeysHint", { name: r.name })}>
+                  <Pane gap="xs">
+                    {rootKeys.map((k) => (
+                      <Text key={k} size="sm" mono>
+                        {k}
+                      </Text>
+                    ))}
+                    {client.contact?.clearRootKeys && (
+                      <Pane direction="row">
+                        <Button onClick={() => setForgetting(true)}>{t("contact.rootKeysForget")}</Button>
+                      </Pane>
+                    )}
+                  </Pane>
+                </FormField>
+              )}
               <Switch checked={checked} label={t("contact.checkedSwitch")} description={t("contact.checkedHint")} onCheckedChange={(on) => (on ? setAsking(true) : void set(false))} />
               {Boolean(body.card) && (
                 <Pane direction="row">
@@ -1088,6 +1107,27 @@ export function ContactPage({ tab, descriptor }: { tab: TabState; descriptor: Pa
               }}
             >
               {t("contact.confirmOk")}
+            </Button>
+          </>
+        }
+      />
+      <Dialog
+        open={forgetting}
+        onOpenChange={(o) => !o && setForgetting(false)}
+        size="sm"
+        title={t("contact.rootKeysForgetTitle", { name: r?.name ?? "" })}
+        description={t("contact.rootKeysForgetBody", { name: r?.name ?? "" })}
+        footer={
+          <>
+            <Button onClick={() => setForgetting(false)}>{t("common.cancel")}</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setForgetting(false);
+                void forget();
+              }}
+            >
+              {t("contact.rootKeysForgetOk")}
             </Button>
           </>
         }

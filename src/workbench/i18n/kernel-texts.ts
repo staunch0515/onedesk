@@ -307,6 +307,7 @@ export const KERNEL_ERRORS: Table = {
   "invalid.prefixOwner": "kernel.error.invalid.prefixOwner",
   "invalid.badSignature": "kernel.error.invalid.badSignature",
   "invalid.badCard": "kernel.error.invalid.badCard",
+  "invalid.rootKeyMissing": "kernel.error.invalid.rootKeyMissing",
   "invalid.ownCard": "kernel.error.invalid.ownCard",
   "invalid.badContact": "kernel.error.invalid.badContact",
   "invalid.noCard": "kernel.error.invalid.noCard",
