@@ -138,6 +138,13 @@ impl AlgState {
     }
 }
 
+/// 7-5 §4.2 (D656): the drill algorithms (`test-dup`, `test-sha256`) known in this whole process. Only in a build with
+/// the non-default `drill` feature; the worker turns it on with `ONEDESK_TEST_HOOKS=1` and `ONEDESK_DRILL_ALGS=test-dup`.
+#[cfg(feature = "drill")]
+pub fn enable_drill() {
+    onedesk_formats::keys::drill::enable();
+}
+
 fn word<T: Serialize>(v: T) -> String {
     serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
 }

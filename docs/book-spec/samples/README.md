@@ -19,3 +19,16 @@
 | `proof-expected.json` | 每份证明该查出的树根、证明时间（毫秒）、V7 是否该标“后来作废” |
 
 把任何一份原件改一个字节，它的证明就应该查不过（`proofMismatch`）。
+
+## 换锁（§28）
+
+用演习算法 `test-dup`（以 `test-` 开头，永远不是正式的算法）写的，只写一次。
+
+| 文件 | 是什么 |
+|---|---|
+| `rot-card.odid` | 带 `rootKeys`（`test-dup`）和 `also` 的身份卡 |
+| `rot-letter-both.odletter` | 第一步：新旧两种都签的来件 |
+| `rot-letter-new.odletter` | 第二步：只签新锁的来件 |
+| `rot-letter-stripped.odletter` | 第一步的来件，`also` 被撕掉 |
+| `rot-expected.json` | 每份在“只认第一代”和“认 `test-dup`”时各该是什么；§28.3 的派生向量 |
+| `algorithms/rot-algorithms.json` | 一份演习用的现状表（§28.4），样本自己的出版者签的：签名有效，四项如写 |

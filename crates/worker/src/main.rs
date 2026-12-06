@@ -244,6 +244,11 @@ fn test_hooks(cfg: &mut KernelConfig, var: impl Fn(&str) -> Option<String>) -> b
     if let Some(log) = var("ONEDESK_OPEN_LOG").filter(|v| !v.is_empty()) {
         cfg.opener = onedesk_kernel::Opener::log_to(std::path::PathBuf::from(log));
     }
+    // 7-5 §4.2 (D656): the drill algorithms, in a build made for the drill only.
+    #[cfg(feature = "drill")]
+    if var("ONEDESK_DRILL_ALGS").is_some_and(|v| v.split(',').any(|a| a.trim() == "test-dup")) {
+        onedesk_kernel::algorithms::enable_drill();
+    }
     // Stage 6 §16: the alarms' clock, moved by the milliseconds written in this file.
     if let Some(f) = var("ONEDESK_TEST_CLOCK_FILE").filter(|v| !v.is_empty()) {
         cfg.clock = onedesk_kernel::wakes::Clock::shifted_by_file(std::path::PathBuf::from(f));

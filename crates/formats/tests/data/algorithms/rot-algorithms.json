@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "signed": "{\"issued\":1797000000000,\"items\":[{\"name\":\"ed25519\",\"kind\":\"sign\",\"status\":\"verifyOnly\",\"since\":1797100000000},{\"name\":\"test-dup\",\"kind\":\"sign\",\"status\":\"inUse\",\"since\":1797000000000},{\"name\":\"sha256\",\"kind\":\"hash\",\"status\":\"retired\",\"since\":1800000000000},{\"name\":\"test-sha256\",\"kind\":\"hash\",\"status\":\"inUse\",\"since\":1797000000000}]}",
+  "seal": {
+    "as": "9A2C B366 A572 E49A 7808 EA68 069C 61FE",
+    "at": 1797000000000,
+    "card": {
+      "format": 2,
+      "signature": "f854516687e08ec9e7a572e0ca67c29823388caf12a433362a12feb19d4c1ad89c245df687a1fcccecd8465ad4b8a955f7b3267202efa32e8a7905ab8e583003",
+      "signed": "{\"kind\":\"person\",\"name\":\"样本的发行处\",\"org\":\"\",\"rootKey\":\"0f70dfa643590d4e0cf9680ab06c126dc90065363d11f5944e52da58e75517f5\",\"fingerprint\":\"9A2C B366 A572 E49A 7808 EA68 069C 61FE\",\"serial\":1,\"updatedAt\":1796900000000,\"devices\":[{\"signed\":\"{\\\"root\\\":\\\"9A2C B366 A572 E49A 7808 EA68 069C 61FE\\\",\\\"rootKey\\\":\\\"0f70dfa643590d4e0cf9680ab06c126dc90065363d11f5944e52da58e75517f5\\\",\\\"device\\\":\\\"4FB7 0BE2 93C3 ED45 DF0A C3CD 2D29 BCCA\\\",\\\"name\\\":\\\"样本的发行处\\\",\\\"signKey\\\":\\\"4b397c565a9e6a1975410929ed4a61154109705224b684ea8d6a12ea6ada2253\\\",\\\"boxKey\\\":\\\"0707070707070707070707070707070707070707070707070707070707070707\\\",\\\"since\\\":1796900000000,\\\"issued\\\":1796900000000}\",\"signature\":\"3fc2c92a41cbf5506669a39560c958d38e23032217f817a78f9524171ad66cec4e0ad16708ee89068375d7e88765249f8d3604ee0d55b04baf1ca9e942d51703\"}],\"revoked\":[],\"previous\":[]}"
+    },
+    "device": {
+      "signature": "3fc2c92a41cbf5506669a39560c958d38e23032217f817a78f9524171ad66cec4e0ad16708ee89068375d7e88765249f8d3604ee0d55b04baf1ca9e942d51703",
+      "signed": "{\"root\":\"9A2C B366 A572 E49A 7808 EA68 069C 61FE\",\"rootKey\":\"0f70dfa643590d4e0cf9680ab06c126dc90065363d11f5944e52da58e75517f5\",\"device\":\"4FB7 0BE2 93C3 ED45 DF0A C3CD 2D29 BCCA\",\"name\":\"样本的发行处\",\"signKey\":\"4b397c565a9e6a1975410929ed4a61154109705224b684ea8d6a12ea6ada2253\",\"boxKey\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"since\":1796900000000,\"issued\":1796900000000}"
+    },
+    "format": 2,
+    "publisher": "样本",
+    "signature": "bd411b3d2b2457c5d7599e04357599ca2bf1ef57246a5c6ba2e3e43e961d7e9a9e1cbff3990f0a58161e24fcd4b2cfeec33fd6f5f03515b7b0ddad198289350f"
+  }
+}

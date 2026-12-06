@@ -10,6 +10,11 @@ onedesk-protocol.workspace = true
 onedesk-kernel = { workspace = true, features = ["collate"] }
 tokio.workspace = true
 
+[features]
+# 7-5 §4.2 (D656): a debug build for the lock-changing drill (`cargo build -p onedesk-worker --features drill`); never
+# in a release build.
+drill = ["onedesk-kernel/drill"]
+
 [dev-dependencies]
 tempfile.workspace = true
 serde_json.workspace = true

@@ -244,3 +244,46 @@ fn the_earlier_samples_still_read_the_same_with_the_drill_off() {
     let read = package::read(&data("alg-letter.odletter")).unwrap();
     assert!(matches!(read.signing, Signing::Invalid { why: onedesk_formats::Reason::TooNewAlg(_) }));
 }
+
+/* ------------------------------------------------------------------ spec §28.4: a table (D660) */
+
+// In a folder of its own (`algorithms/`), as `readable/` and `tsa/`: the Python checker does not read tables yet, and
+// takes every file at the top as a sample it must have an expected result for. Today's reading: valid, signed in the
+// name of a sample publisher (no official one), its items as written.
+
+#[test]
+#[ignore = "writes tests/data/algorithms/rot-algorithms.json once; never run again (rule R7)"]
+fn write_algorithms_sample() {
+    use onedesk_formats::algorithms::{self as alg, Entry, Kind, Status, Table};
+    // Signed by a publisher of its own (a sample's; no official one signs it), at a fixed time.
+    let seed = random();
+    let root = Ed(ed25519_dalek::SigningKey::from_bytes(&seed));
+    let dev = Ed(ed25519_dalek::SigningKey::from_bytes(&random()));
+    let dev2 = DrillSigner::new(&random(), "样本的发行处");
+    let fp = |k: &dyn Signer| keys::fingerprint(&k.public_key()).unwrap();
+    let c = DeviceCert { root: fp(&root), root_key: root.public_key(), device: fp(&dev), name: "样本的发行处".into(), sign_key: dev.public_key(), box_key: hex(&[7; 32]), since: 1_796_900_000_000, issued: 1_796_900_000_000, ..Default::default() };
+    let cert = Doc::make(&c, notes::DEVICE, &root).unwrap();
+    let b = CardBody { kind: "person".into(), name: "样本的发行处".into(), serial: 1, updated_at: 1_796_900_000_000, devices: vec![cert.clone()], ..Default::default() };
+    let pcard = card2::make(&root, &b).unwrap();
+    let t = Table {
+        issued: 1_797_000_000_000,
+        items: vec![
+            Entry { name: "ed25519".into(), kind: Kind::Sign, status: Status::VerifyOnly, since: 1_797_100_000_000 },
+            Entry { name: "test-dup".into(), kind: Kind::Sign, status: Status::InUse, since: 1_797_000_000_000 },
+            Entry { name: "sha256".into(), kind: Kind::Hash, status: Status::Retired, since: 1_800_000_000_000 },
+            Entry { name: "test-sha256".into(), kind: Kind::Hash, status: Status::InUse, since: 1_797_000_000_000 },
+        ],
+    };
+    let bytes = alg::write(&Dev { dev: &dev, dev2: &dev2, cert, card: pcard, step: 0 }, &t).unwrap();
+    std::fs::write(dir().join("algorithms/rot-algorithms.json"), bytes).unwrap();
+}
+
+#[test]
+fn the_algorithms_sample() {
+    use onedesk_formats::algorithms::{self as alg, Status};
+    let r = alg::read(&data("algorithms/rot-algorithms.json"), &|_| None).unwrap();
+    assert!(matches!(r.signing, Signing::Valid { .. }), "{:?}", r.signing);
+    assert_eq!(r.table.issued, 1_797_000_000_000);
+    assert_eq!(r.table.status_at("ed25519", 1_797_100_000_000), Some(Status::VerifyOnly));
+    assert_eq!(r.table.retired_from("sha256"), Some(1_800_000_000_000));
+}
