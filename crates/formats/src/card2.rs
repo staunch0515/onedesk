@@ -259,7 +259,8 @@ impl Person {
             kind: body.kind,
             name: body.name,
             org: body.org,
-            root: body.fingerprint,
+            // D781: as worked out from the key (checked above to be the same), not as the card wrote it.
+            root: keys::fingerprint(&body.root_key).unwrap_or(body.fingerprint),
             root_key: body.root_key,
             serial: body.serial,
             updated_at: body.updated_at,
@@ -524,5 +525,33 @@ pub(crate) mod tests {
         p.merge(&Person::open(&make(&new, &body("Z", 2, vec![], vec![], vec![])).unwrap()).unwrap()).unwrap();
         let back = Person::from_stored(&p.card, &p.extra()).unwrap();
         assert_eq!((back.devices.len(), back.revoked.len(), back.previous.len()), (1, 1, 1));
+    }
+
+    #[test]
+    fn what_is_read_from_a_card_holds_its_fingerprints_the_canonical_way() {
+        // D781: whatever compares them later (the kernel, the main process) need not normalise them again.
+        let (old, new, d) = (TestSigner::new(1), TestSigner::new(2), TestSigner::new(4));
+        let rot = Doc::make(&Rotation { old: loose(&fp(&old)), old_key: old.public_key(), new: loose(&fp(&new)), new_key: new.public_key(), at: 1, reason: "routine".into() }, ROTATE, &old).unwrap();
+        let mut c = identity::open_device(&cert(&new, &d, 1)).unwrap();
+        c.root = loose(&c.root);
+        c.device = loose(&c.device);
+        let loose_cert = Doc::make(&c, identity::DEVICE, &new).unwrap();
+        let rev = Doc::make(&Revocation { root: loose(&fp(&new)), root_key: new.public_key(), target: "device".into(), id: fp(&d), at: 9, reason: String::new(), issued: 9 }, identity::REVOKE, &new).unwrap();
+        let p = Person::open(&loose_card(&new, &body("Z", 1, vec![loose_cert], vec![rev], vec![rot]))).unwrap();
+        assert_eq!(p.root, fp(&new));
+        assert_eq!(p.previous_roots(), vec![fp(&old)]);
+        let (dc, _) = p.devices.values().next().unwrap();
+        assert_eq!((dc.root.as_str(), dc.device.as_str()), (fp(&new).as_str(), fp(&d).as_str()));
+        assert!(p.devices.contains_key(&fp(&d)));
+        assert_eq!(p.revoked.values().next().unwrap().0.root, fp(&new));
+        let (r, _) = p.previous.values().next().unwrap();
+        assert_eq!((r.old.as_str(), r.new.as_str()), (fp(&old).as_str(), fp(&new).as_str()));
+        // A card of format 1 too.
+        let mut v1 = card::make(&old, "Old", "", 1).unwrap();
+        v1.fingerprint = loose(&v1.fingerprint);
+        assert_eq!(card::read(&card::to_bytes(&v1)).unwrap().fingerprint, fp(&old));
+        // And a fingerprint written any way, by itself.
+        assert_eq!(identity::canonical(&loose(&fp(&old))), fp(&old));
+        assert_eq!(identity::canonical("not one"), "not one");
     }
 }

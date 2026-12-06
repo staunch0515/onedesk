@@ -172,6 +172,51 @@ async fn cards_go_into_the_contacts_one_per_root_and_are_checked_by_the_user() {
     assert_eq!(b.c.ok("contact.importCard", json!({ "path": v1.display().to_string() })).await["created"], true);
 }
 
+/// D781: a contact's card written by another program, its fingerprints in lower case and spaced oddly (the format
+/// allows it: readers compare them spaces out, case ignored). It is the same person as the card written the canonical
+/// way: it goes into the same contact, merged — a device revoked on the earlier card stays revoked — and the contact
+/// keeps the fingerprint the canonical way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_whose_fingerprints_are_not_written_the_canonical_way_is_the_same_person() {
+    use onedesk_formats::card2::{self, Card2, CardBody, Person};
+    use onedesk_formats::doc::Doc;
+    use onedesk_formats::identity::{self as notes, DeviceCert, Revocation};
+    use onedesk_formats::keys::{fingerprint, hex, Signer};
+    use onedesk_kernel::person::{SeedSigner, Stored};
+    let b = world().await;
+    b.c.ok("app.identityCreate", json!({ "name": "Li" })).await;
+    let (root, dev, lost) = (SeedSigner::new([21; 32], "Wang"), SeedSigner::new([22; 32], "Mac"), SeedSigner::new([23; 32], "Old Mac"));
+    let fp = fingerprint(&root.public_key()).unwrap();
+    let loose = |f: &str| format!(" {} \t", f.to_lowercase().replace(' ', "  "));
+    let cert = |d: &SeedSigner, how: &dyn Fn(&str) -> String| {
+        let device = fingerprint(&d.public_key()).unwrap();
+        Doc::make(&DeviceCert { root: how(&fp), root_key: root.public_key(), device: how(&device), name: "Mac".into(), sign_key: d.public_key(), box_key: hex(&[7; 32]), since: 1, issued: 1, former_ids: vec![], ..Default::default() }, notes::DEVICE, &root).unwrap()
+    };
+    let same_way = |f: &str| f.to_string();
+    // The first card, written the canonical way: two devices, one of them revoked.
+    let rev = Doc::make(&Revocation { root: fp.clone(), root_key: root.public_key(), target: "device".into(), id: fingerprint(&lost.public_key()).unwrap(), at: 1, reason: "lost".into(), issued: 1 }, notes::REVOKE, &root).unwrap();
+    let first = CardBody { kind: "person".into(), name: "Wang".into(), serial: 1, updated_at: 1, devices: vec![cert(&dev, &same_way), cert(&lost, &same_way)], revoked: vec![rev], ..Default::default() };
+    let path = b.env.path().join("wang.odid");
+    std::fs::write(&path, card2::to_bytes(&card2::make(&root, &first).unwrap())).unwrap();
+    let r = b.c.ok("contact.importCard", json!({ "path": path.display().to_string() })).await;
+    assert_eq!(r["created"], true, "{r}");
+    let id = r["id"].as_str().unwrap().to_string();
+    // A later one written by the other program: the revocation is not on it.
+    let later = CardBody { kind: "person".into(), name: "Wang".into(), root_key: root.public_key(), fingerprint: loose(&fp), serial: 2, updated_at: 2, devices: vec![cert(&dev, &loose)], ..Default::default() };
+    let d = Doc::make(&later, card2::DOMAIN, &root).unwrap();
+    std::fs::write(&path, card2::to_bytes(&Card2 { format: card2::CARD_FORMAT_2, signed: d.signed, signature: d.signature, also: d.also })).unwrap();
+    let again = b.c.ok("contact.importCard", json!({ "path": path.display().to_string() })).await;
+    assert_eq!((again["created"].clone(), again["id"].as_str()), (json!(false), Some(id.as_str())), "{again}");
+    let row = b.c.ok("resource.get", json!({ "id": id })).await;
+    assert_eq!(row["body"]["fingerprint"].as_str(), Some(fp.as_str()));
+    let kept: Stored = serde_json::from_value(row["body"]["card"].clone()).unwrap();
+    let p = Person::from_stored(&kept.card(), &kept.extra).unwrap();
+    assert_eq!((p.serial, p.root.as_str()), (2, fp.as_str()));
+    assert_eq!(p.revoked.len(), 1, "the device revoked on the earlier card is still revoked");
+    let n: i64 = db(&b).query_row("SELECT count(*) FROM resources WHERE kind = 'core:contact' AND deleted_at IS NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_contact_who_changed_keys_is_asked_about_once_and_keeps_being_checked() {
     let a = world().await;

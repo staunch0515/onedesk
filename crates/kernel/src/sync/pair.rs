@@ -174,7 +174,7 @@ impl Inner {
                 r.notice("badBoxFile", json!({ "file": name }));
                 continue;
             };
-            if card.root != me.root || card.devices.keys().all(|d| me.devices.contains_key(d)) {
+            if !crate::identity::same(&card.root, &me.root) || card.devices.keys().all(|d| me.devices.contains_key(d)) {
                 continue;
             }
             if s.merge_own(&card).is_ok() {

@@ -131,7 +131,7 @@ impl Inner {
             .orgs()
             .into_iter()
             .map(|(o, holds)| {
-                let may = store.memberships().into_iter().find(|(m, _)| m.org == o.root).map(|(m, _)| m.may).unwrap_or_default();
+                let may = store.memberships().into_iter().find(|(m, _)| crate::identity::same(&m.org, &o.root)).map(|(m, _)| m.may).unwrap_or_default();
                 OrgInfo { name: o.name.clone(), fingerprint: o.root.clone(), number: None, custodian: holds, may }
             })
             .collect();
@@ -188,7 +188,7 @@ impl Inner {
                 for (ws, _, fp) in store.legacy_keys().map_err(id_error)? {
                     let name = names.get(&ws).cloned();
                     let Some(name) = name else { continue };
-                    match keys.iter_mut().find(|k| k.fingerprint == fp) {
+                    match keys.iter_mut().find(|k| crate::identity::same(&k.fingerprint, &fp)) {
                         Some(k) => k.workspaces.push(name),
                         None => keys.push(LegacyKey { fingerprint: fp, workspaces: vec![name] }),
                     }
@@ -198,14 +198,14 @@ impl Inner {
             "app.identityUpgradePrepare" => {
                 let p = op(params)?;
                 let root = need(&p.root, "root")?;
-                let seed = store.legacy_keys().map_err(id_error)?.into_iter().find(|(_, _, fp)| *fp == root).map(|(_, s, _)| s).ok_or_else(|| not_found("key"))?;
+                let seed = store.legacy_keys().map_err(id_error)?.into_iter().find(|(_, _, fp)| crate::identity::same(fp, &root)).map(|(_, s, _)| s).ok_or_else(|| not_found("key"))?;
                 self.pending.lock().unwrap().upgrade = Some(seed);
                 to_value(self.recovery_card(&store, recovery::encode(&seed), &root, p.name.as_deref().unwrap_or("")))
             }
             method_id::UPGRADE => {
                 let p = op(params)?;
                 let root = need(&p.root, "root")?;
-                let seed = self.pending.lock().unwrap().upgrade.filter(|s| SeedSigner::new(*s, "").fingerprint() == root).ok_or_else(|| invalid("recoveryNotConfirmed"))?;
+                let seed = self.pending.lock().unwrap().upgrade.filter(|s| crate::identity::same(&SeedSigner::new(*s, "").fingerprint(), &root)).ok_or_else(|| invalid("recoveryNotConfirmed"))?;
                 if !groups_ok(&recovery::encode(&seed), &p.answers) {
                     return Err(invalid("recoveryNotConfirmed"));
                 }
@@ -231,12 +231,12 @@ impl Inner {
                 // organisation's.
                 let waiting = {
                     let w = self.pending.lock().unwrap();
-                    [w.rotate, w.upgrade].into_iter().flatten().find(|s| p.root.as_deref() == Some(SeedSigner::new(*s, "").fingerprint().as_str()))
+                    [w.rotate, w.upgrade].into_iter().flatten().find(|s| p.root.as_deref().is_some_and(|r| crate::identity::same(r, &SeedSigner::new(*s, "").fingerprint())))
                 };
                 let (groups, root, name) = match (waiting, p.root.as_deref()) {
                     (Some(seed), Some(r)) => (recovery::encode(&seed), r.to_string(), me.map(|x| x.name).unwrap_or_default()),
-                    (None, Some(o)) if me.as_ref().is_none_or(|x| x.root != o) => {
-                        (store.recovery_code(Some(o)).map_err(id_error)?, o.to_string(), store.orgs().into_iter().find(|(x, _)| x.root == o).map(|(x, _)| x.name).unwrap_or_default())
+                    (None, Some(o)) if me.as_ref().is_none_or(|x| !crate::identity::same(&x.root, o)) => {
+                        (store.recovery_code(Some(o)).map_err(id_error)?, o.to_string(), store.orgs().into_iter().find(|(x, _)| crate::identity::same(&x.root, o)).map(|(x, _)| x.name).unwrap_or_default())
                     }
                     _ => {
                         let m = me.ok_or_else(|| invalid("noIdentity"))?;
@@ -264,12 +264,12 @@ impl Inner {
                 // organisation's.
                 let waiting = {
                     let w = self.pending.lock().unwrap();
-                    [w.rotate, w.upgrade].into_iter().flatten().find(|s| p.root.as_deref() == Some(SeedSigner::new(*s, "").fingerprint().as_str()))
+                    [w.rotate, w.upgrade].into_iter().flatten().find(|s| p.root.as_deref().is_some_and(|r| crate::identity::same(r, &SeedSigner::new(*s, "").fingerprint())))
                 };
                 let (groups, root, name) = match (waiting, p.root.as_deref()) {
                     (Some(seed), Some(r)) => (recovery::encode(&seed), r.to_string(), me.map(|x| x.name).unwrap_or_default()),
-                    (None, Some(o)) if me.as_ref().is_none_or(|x| x.root != o) => {
-                        (store.recovery_code(Some(o)).map_err(id_error)?, o.to_string(), store.orgs().into_iter().find(|(x, _)| x.root == o).map(|(x, _)| x.name).unwrap_or_default())
+                    (None, Some(o)) if me.as_ref().is_none_or(|x| !crate::identity::same(&x.root, o)) => {
+                        (store.recovery_code(Some(o)).map_err(id_error)?, o.to_string(), store.orgs().into_iter().find(|(x, _)| crate::identity::same(&x.root, o)).map(|(x, _)| x.name).unwrap_or_default())
                     }
                     _ => {
                         let m = me.ok_or_else(|| invalid("noIdentity"))?;
@@ -296,7 +296,7 @@ impl Inner {
                 let p = op(params)?;
                 let card = match p.root.as_deref() {
                     None => store.me().ok_or_else(|| invalid("noIdentity"))?.card,
-                    Some(o) => store.orgs().into_iter().find(|(x, _)| x.root == o).map(|(x, _)| x.card).ok_or_else(|| not_found("org"))?,
+                    Some(o) => store.orgs().into_iter().find(|(x, _)| crate::identity::same(&x.root, o)).map(|(x, _)| x.card).ok_or_else(|| not_found("org"))?,
                 };
                 write_text(&need(&p.path, "path")?, &card2::to_bytes(&card))?;
                 Ok(Value::Null)

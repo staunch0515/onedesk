@@ -46,7 +46,7 @@ fn root_of(s: &Signing) -> Option<&str> {
 /// it carries says it changed keys from `old`), or `other`.
 pub(crate) fn relation_to(s: &Signing, old: &str) -> &'static str {
     let Signing::Valid { fingerprint, by, .. } = s else { return "other" };
-    if fingerprint == old {
+    if crate::identity::same(fingerprint, old) {
         return "same";
     }
     let card = by.as_ref().and_then(|b| if b.org.is_some() { b.org_card.as_ref() } else { b.card.as_ref() });
@@ -156,7 +156,7 @@ impl Inner {
                 };
                 let signing = self.recheck(&read.signing);
                 match root_of(&signing) {
-                    Some(r) if r == block_root => {}
+                    Some(r) if crate::identity::same(r, &block_root) => {}
                     Some(_) => {
                         skipped.push(Skipped { file, reason: "otherSigner".into() });
                         continue;
@@ -185,7 +185,7 @@ impl Inner {
                 };
                 let signing = self.recheck(&pl.signing);
                 match root_of(&signing) {
-                    Some(r) if r == block_root => {}
+                    Some(r) if crate::identity::same(r, &block_root) => {}
                     Some(_) => {
                         skipped.push(Skipped { file, reason: "otherSigner".into() });
                         continue;
@@ -265,7 +265,7 @@ impl Inner {
             out.push(json!({ "root": p.root, "name": p.name, "kind": "person" }));
             if let Some(store) = self.person_store() {
                 for (m, _) in store.memberships() {
-                    if m.member == p.root && m.allows("publish", now_ms()).is_ok() {
+                    if crate::identity::same(&m.member, &p.root) && m.allows("publish", now_ms()).is_ok() {
                         out.push(json!({ "root": m.org, "name": m.org_name, "kind": "org" }));
                     }
                 }

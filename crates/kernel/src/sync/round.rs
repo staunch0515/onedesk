@@ -258,14 +258,10 @@ impl Inner {
                 continue;
             };
             // Blanked entries (a permanent deletion) go out with their place in the chain, as stage 4's export does.
-            let rows: Vec<(i64, Value)> = self.read(|c| {
-                c.prepare("SELECT seq, ts, op, rid, f, data, packed, prev, hash FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq")?
-                    .query_map(rusqlite::params![unit, me, sent], |x| {
-                        let data: Vec<u8> = x.get(5)?;
-                        Ok((x.get::<_, i64>(0)?, crate::apply::wire_row(unit.clone(), me.to_string(), x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?, x.get(4)?, &data, x.get(6)?, x.get(7)?, x.get(8)?)))
-                    })?
-                    .collect()
-            })?;
+            let (rows, stopped) = self.own_rows(&unit, me, sent, r)?;
+            if rows.is_empty() && stopped {
+                continue;
+            }
             if rows.first().is_none_or(|x| x.0 != sent + 1) {
                 // Gone from this journal before it went out (cannot happen while a box is in use): a snapshot covers it.
                 r.notice("unsent", json!({ "unit": unit, "from": sent + 1 }));
@@ -293,6 +289,30 @@ impl Inner {
         self.write_tips(store, me, ws, acks).await
     }
 
+    /// The entries of `writer`'s chain in `unit` after `after`, as they go out. One that does not read stops them
+    /// (D780): neither it nor any after it goes (the chain has no holes), the round says `unreadableEntries`, and the
+    /// next round tries again from it. Passed on as a blank, it would reach the other side as a permanent deletion.
+    /// With whether it stopped there.
+    fn own_rows(&self, unit: &str, writer: &str, after: i64, r: &mut Round) -> KResult<(Vec<(i64, Value)>, bool)> {
+        let rows: Vec<(i64, Option<Value>)> = self.read(|c| {
+            c.prepare("SELECT seq, ts, op, rid, f, data, packed, prev, hash FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq")?
+                .query_map(rusqlite::params![unit, writer, after], |x| {
+                    let data: Vec<u8> = x.get(5)?;
+                    Ok((x.get::<_, i64>(0)?, crate::apply::wire_row(unit.to_string(), writer.to_string(), x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?, x.get(4)?, &data, x.get(6)?, x.get(7)?, x.get(8)?)))
+                })?
+                .collect()
+        })?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (n, v) in rows {
+            let Some(v) = v else {
+                r.notice("unreadableEntries", json!({ "unit": unit, "from": n }));
+                return Ok((out, true));
+            };
+            out.push((n, v));
+        }
+        Ok((out, false))
+    }
+
     /// This copy's earlier writers (its database put back from a backup, §25.14 item 1) and, by unit, how far each
     /// had gone out to the box when the writer changed: `meta` `sync.old.<writer>`.
     pub(crate) fn old_writers(&self) -> KResult<Vec<(String, BTreeMap<String, i64>)>> {
@@ -314,14 +334,10 @@ impl Inner {
                     r.notice("waitingForKey", json!({ "unit": unit }));
                     continue;
                 };
-                let rows: Vec<(i64, Value)> = self.read(|c| {
-                    c.prepare("SELECT seq, ts, op, rid, f, data, packed, prev, hash FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq")?
-                        .query_map(rusqlite::params![unit, w, from], |x| {
-                            let data: Vec<u8> = x.get(5)?;
-                            Ok((x.get::<_, i64>(0)?, crate::apply::wire_row(unit.clone(), w.clone(), x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?, x.get(4)?, &data, x.get(6)?, x.get(7)?, x.get(8)?)))
-                        })?
-                        .collect()
-                })?;
+                let (rows, stopped) = self.own_rows(&unit, &w, from, r)?;
+                if rows.is_empty() && stopped {
+                    continue;
+                }
                 if rows.first().is_none_or(|x| x.0 != from + 1) {
                     r.notice("unsent", json!({ "unit": unit, "from": from + 1 }));
                     continue;

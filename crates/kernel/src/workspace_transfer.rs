@@ -885,7 +885,7 @@ impl Inner {
                 }
             }
         }
-        if a.fingerprint != p.fingerprint {
+        if !crate::identity::same(&a.fingerprint, &p.fingerprint) {
             return Err(invalid("fingerprintChanged"));
         }
         if let Err(e) = self.read(|c| Ok(crate::policy::check(c, crate::policy::READONLY, None)))? {

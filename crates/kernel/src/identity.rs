@@ -27,6 +27,14 @@ pub use onedesk_formats::card::MAX_NAME;
 pub use onedesk_formats::card::Card;
 /// Keys, fingerprints and signatures are the format library's (stage 1 §3.3).
 pub use onedesk_formats::keys::{fingerprint, hex, sha256_hex, unhex, verify};
+/// D642, D781: fingerprints are compared with spaces left out and case ignored (one may be from someone else's
+/// document, or stored before cards were read the canonical way).
+pub use onedesk_formats::identity::same;
+
+/// D781: whether `fp` is among `list` (compared as [`same`] does).
+pub fn among<'a>(list: impl IntoIterator<Item = &'a String>, fp: &str) -> bool {
+    list.into_iter().any(|x| same(x, fp))
+}
 
 pub const METHODS: &[&str] = &[method5::IDENTITY_GET, method5::CONTACT_IMPORT_CARD, method5::CONTACT_SET_CHECKED, method5::CONTACT_EXPORT_CARD, method5::CONTACT_CONFIRM_ROTATION, method5::CONTACT_ADD_CARD, method5::CONTACT_CLEAR_ROOT_KEYS];
 
@@ -53,7 +61,8 @@ impl Inner {
 fn contact_with(conn: &Connection, fp: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT id FROM resources WHERE kind = ?1 AND deleted_at IS NULL AND json_extract(body, '$.fingerprint') = ?2",
-        params![store::KIND_CONTACT, fp],
+        // Kept the canonical way (checked when the contact was made); asked for however it came (D781).
+        params![store::KIND_CONTACT, onedesk_formats::identity::canonical(fp)],
         |r| r.get(0),
     )
     .optional()
@@ -219,12 +228,12 @@ impl Inner {
 
     /// Whether a public key (a root) is ours.
     pub(crate) fn is_mine(&self, public_key: &str) -> bool {
-        fingerprint(public_key).is_some_and(|fp| self.my_roots().contains(&fp))
+        fingerprint(public_key).is_some_and(|fp| among(&self.my_roots(), &fp))
     }
 
     /// What is known of a root here: the person (ours), or a contact's merged card.
     pub(crate) fn known_person(&self, root: &str) -> Option<Person> {
-        if let Some(p) = self.person().filter(|p| p.root == root) {
+        if let Some(p) = self.person().filter(|p| same(&p.root, root)) {
             return Some(p);
         }
         let id = self.read(|c| contact_with(c, root)).ok().flatten()?;
@@ -235,9 +244,9 @@ impl Inner {
     /// Who a public key (a root) is, as this workspace knows it.
     pub(crate) fn signed_by(&self, public_key: &str, name: &str) -> SignedBy {
         let fp = fingerprint(public_key).unwrap_or_default();
-        let known = if self.my_roots().contains(&fp) {
+        let known = if among(&self.my_roots(), &fp) {
             "self".to_string()
-        } else if self.cfg.official.as_deref() == Some(fp.as_str()) {
+        } else if self.cfg.official.as_deref().is_some_and(|o| same(o, &fp)) {
             // The official publisher: its card comes with OneDesk, so it counts as checked (身-24).
             "checked".to_string()
         } else {
@@ -341,7 +350,7 @@ impl Inner {
                 }
                 let owner = self.read(read_owner)?.map(|(r, _)| r);
                 let this = store.as_ref().and_then(|s| s.device_file()).map(|d| d.device);
-                let owner_is_me = owner.as_ref().is_some_and(|o| self.my_roots().contains(o));
+                let owner_is_me = owner.as_ref().is_some_and(|o| among(&self.my_roots(), o));
                 to(WorkspaceIdentity { person: person.as_ref().map(|p| person_info(p, store.as_ref(), this.as_deref())), owner, legacy: self.identity()?, owner_is_me })
             }
             method5::CONTACT_IMPORT_CARD => {
@@ -526,7 +535,7 @@ impl Inner {
         let onedesk_formats::Signing::Valid { by: Some(b), .. } = s else { return };
         for c in [b.card.as_ref(), b.org_card.as_ref()].into_iter().flatten() {
             let Ok(p) = Person::open(c) else { continue };
-            if self.my_roots().contains(&p.root) {
+            if among(&self.my_roots(), &p.root) {
                 continue;
             }
             let _ = self.contact_person(&p, "package", None).await;
