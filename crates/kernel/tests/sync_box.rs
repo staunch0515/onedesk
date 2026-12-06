@@ -1660,6 +1660,49 @@ async fn starting_over_does_not_drop_an_own_entry_that_does_not_read() {
     assert_eq!(own(&db), had);
 }
 
+/// D780: one of this copy's own entries does not read when it is to go out. It used to go as a blank — on the other
+/// computer a permanent deletion it could not check, and what the entry did was lost there without a word. Now
+/// neither it nor anything after it goes, the round says why, and the other computer has nothing in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_entry_that_does_not_read_is_not_sent_as_a_deletion() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let page = make(&p.ds[0].c, "page", "Shared", None).await;
+    let all: Vec<&Device> = p.ds.iter().collect();
+    settle(&all, &bx).await;
+    let w0 = writer_of(&p.ds[0]);
+    let db = p.ds[0].db();
+    let unit: String = db.query_row("SELECT unit FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    let last = |db: &rusqlite::Connection| -> i64 { db.query_row("SELECT COALESCE(MAX(seq), 0) FROM journal WHERE unit = ?1 AND writer = ?2", [&unit, &w0], |r| r.get(0)).unwrap() };
+    let before = last(&db);
+    // Two changes on the first; the first of them does not read any more (its stored bytes damaged).
+    p.ds[0].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "Renamed once" } })).await;
+    p.ds[0].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "Renamed twice" } })).await;
+    assert!(last(&db) >= before + 2);
+    db.execute("UPDATE journal SET data = x'ff00ff', packed = 1 WHERE unit = ?1 AND writer = ?2 AND seq = ?3", rusqlite::params![unit, w0, before + 1]).unwrap();
+    let r = round(&p.ds[0], &bx).await;
+    // The second takes what is in the box: nothing in place of the entry, and the page is as it was.
+    round(&p.ds[1], &bx).await;
+    let d1 = p.ds[1].db();
+    let blanks: i64 = d1.query_row("SELECT count(*) FROM journal WHERE writer = ?1 AND op <> 'purge' AND data = CAST('{\"purged\":true}' AS BLOB)", [&w0], |r| r.get(0)).unwrap();
+    assert_eq!(blanks, 0, "a blank (a permanent deletion) reached the second in place of the entry");
+    let theirs: i64 = d1.query_row("SELECT COALESCE(MAX(seq), 0) FROM journal WHERE unit = ?1 AND writer = ?2", [&unit, &w0], |r| r.get(0)).unwrap();
+    assert_eq!(theirs, before, "the second has nothing of the first's from the unreadable entry on");
+    let name: String = d1.query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    assert_eq!(name, "Shared");
+    // The first says why, and notes nothing from it on as sent.
+    assert!(has_notice(&r, "unreadableEntries"), "{r}");
+    let sent: i64 = db.query_row("SELECT sent_to FROM unit_sync WHERE unit = ?1", [&unit], |r| r.get(0)).unwrap();
+    assert_eq!(sent, before, "nothing from the unreadable entry on went out");
+    // Each round says it again, until the entry reads (or the unit is started over from a snapshot).
+    let r = round(&p.ds[0], &bx).await;
+    assert!(has_notice(&r, "unreadableEntries"), "{r}");
+}
+
 /// §25.14 item 4: the box's plugin says a file is there, and the file it was to hand over cannot be read here: an
 /// error, not "the box has no such file".
 #[tokio::test(flavor = "multi_thread")]

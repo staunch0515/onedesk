@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use onedesk_formats::{Reason, Signing};
+
+use crate::identity::{among, same};
 use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = ".publishers.json";
@@ -345,7 +347,7 @@ pub fn decide(signing: &Signing, source: Source, c: &Checks, id: &str) -> Result
     // with its own reasons: `signedBefore`, `otherPublisher`, `rotated`).
     if let (Some(owner), None) = (&c.prefix_owner, c.record) {
         let ok = match &roots {
-            Some((root, before)) => *root == owner.0 || before.contains(&owner.0) || (c.mine.contains(root) && c.mine.contains(&owner.0)),
+            Some((root, before)) => same(root, &owner.0) || among(before, &owner.0) || (among(c.mine, root) && among(c.mine, &owner.0)),
             None => false,
         };
         if !ok {
@@ -354,12 +356,12 @@ pub fn decide(signing: &Signing, source: Source, c: &Checks, id: &str) -> Result
     }
     match (c.record, &roots) {
         (Some(_), None) => Err(Refusal::of("signedBefore")),
-        (Some(r), Some((root, before))) if *root != r.fingerprint => {
-            if c.mine.contains(root) && c.mine.contains(&r.fingerprint) {
+        (Some(r), Some((root, before))) if !same(root, &r.fingerprint) => {
+            if among(c.mine, root) && among(c.mine, &r.fingerprint) {
                 return Ok("same");
             }
-            let rotated = before.contains(&r.fingerprint);
-            match (rotated, c.accept_root == Some(root.as_str())) {
+            let rotated = among(before, &r.fingerprint);
+            match (rotated, c.accept_root.is_some_and(|a| same(a, root))) {
                 (true, true) => Ok("rotated"),
                 (true, false) => Err(Refusal { reason: "rotated", params: vec![("name", r.name.clone()), ("fingerprint", r.fingerprint.clone())] }),
                 (false, true) => Ok("accepted"),
@@ -388,8 +390,8 @@ pub fn load_refusal(version: &str, signing: &Signing, record: Option<&Record>) -
     }
     let r = record?;
     match signing {
-        Signing::Valid { fingerprint, .. } if *fingerprint != r.fingerprint && !r.history.iter().any(|h| h.root == *fingerprint) => {
-            let rotated = roots_of(signing).is_some_and(|(_, before)| before.contains(&r.fingerprint));
+        Signing::Valid { fingerprint, .. } if !same(fingerprint, &r.fingerprint) && !r.history.iter().any(|h| same(&h.root, fingerprint)) => {
+            let rotated = roots_of(signing).is_some_and(|(_, before)| among(&before, &r.fingerprint));
             Some(if rotated { Refusal { reason: "rotated", params: vec![("name", r.name.clone()), ("fingerprint", r.fingerprint.clone())] } } else { other_publisher(r) })
         }
         Signing::Unsigned => {

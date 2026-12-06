@@ -1212,23 +1212,27 @@ pub fn export(c: &Connection, seen: &HashMap<(String, String), i64>) -> rusqlite
         })?;
         for row in rows {
             let (unit, writer, seq, ts, op, rid, f, data, packed, prev, hash) = row?;
-            let text = fmt::unpack(&data, packed).unwrap_or_default();
-            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let e = Incoming { unit, writer, seq, ts, op, rid, prev, hash, f, body: v.as_object().filter(|o| o.get("purged").is_none()).cloned() };
-            out.push(wire(&e));
+            // One that does not read ends what goes of this chain (D780): passed on blanked, it would be a deletion
+            // the other side cannot check.
+            let Some(v) = wire_row(unit, writer, seq, ts, op, rid, f, &data, packed, prev, hash) else { break };
+            out.push(v);
         }
     }
     Ok(out)
 }
 
 /// One stored entry as it is passed on (stage 5: a segment holds these): its content, or — blanked by a permanent
-/// deletion — the marker with its place in the chain.
+/// deletion — the marker with its place in the chain. `None`: its stored bytes do not read (the database was damaged;
+/// this kernel never writes such). It is not passed on as a blank (D780): a blank carries no content to check against
+/// its hash, so the other side would take it as a permanent deletion and lose what the entry did, without a word.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn wire_row(unit: String, writer: String, seq: i64, ts: String, op: String, rid: Option<String>, f: i64, data: &[u8], packed: bool, prev: String, hash: String) -> Value {
-    let text = fmt::unpack(data, packed).unwrap_or_default();
-    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    let e = Incoming { unit, writer, seq, ts, op, rid, prev, hash, f, body: v.as_object().filter(|o| o.get("purged").is_none()).cloned() };
-    wire(&e)
+pub(crate) fn wire_row(unit: String, writer: String, seq: i64, ts: String, op: String, rid: Option<String>, f: i64, data: &[u8], packed: bool, prev: String, hash: String) -> Option<Value> {
+    let text = fmt::unpack(data, packed).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let o = v.as_object()?;
+    let blanked = o.get("purged").is_some();
+    let e = Incoming { unit, writer, seq, ts, op, rid, prev, hash, f, body: (!blanked).then(|| o.clone()) };
+    Some(wire(&e))
 }
 
 /// How far this copy has each (unit, writer): its chains have no holes, and their ends are noted (stage 5 §10.1).

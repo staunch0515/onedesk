@@ -131,7 +131,7 @@ pub async fn latest_card(registry: &Registry, dir: &Path, cache: &mut CardCache,
                 let fetched = read_card(&text).ok_or("badCard")?;
                 // Merge with what was kept: an older card at the registry never takes a revocation back.
                 let merged = match cache.card.take().or_else(|| kept(dir)) {
-                    Some(mut k) if k.root == fetched.root => {
+                    Some(mut k) if onedesk_formats::identity::same(&k.root, &fetched.root) => {
                         k.merge(&fetched).map_err(|_| "badCard".to_string())?;
                         k
                     }
@@ -170,7 +170,7 @@ pub fn check_recovered(current: Option<&Person>, text: &str, device: &str, now: 
             return Err("otherPerson");
         }
         let keeps = cur.devices.keys().all(|k| new.devices.contains_key(k)) && cur.revoked.keys().all(|k| new.revoked.contains_key(k));
-        if new.root == cur.root && !keeps {
+        if onedesk_formats::identity::same(&new.root, &cur.root) && !keeps {
             return Err("staleCard");
         }
     }

@@ -763,7 +763,7 @@ impl Inner {
                 let signer = r.pkg.publisher_key.as_deref().and_then(crate::identity::fingerprint);
                 let reply = m.reply.clone().unwrap_or(Value::Null);
                 let response = reply.get("response").cloned().unwrap_or(Value::Null);
-                let ok = matches!(signing, Signing::Valid { .. }) && r.pkg.variant == "reply" && m.in_reply_to.as_deref() == Some(meta.id.as_str()) && signer.as_deref() == Some(who.as_str()) && response == claimed;
+                let ok = matches!(signing, Signing::Valid { .. }) && r.pkg.variant == "reply" && m.in_reply_to.as_deref() == Some(meta.id.as_str()) && signer.as_deref().is_some_and(|s| crate::identity::same(s, &who)) && response == claimed;
                 item["verified"] = json!(ok);
                 item["name"] = json!(r.pkg.publisher_name);
                 item["at"] = json!(r.pkg.published_at);
@@ -933,8 +933,8 @@ impl Inner {
         }
         // Through a mailbox: the name says who sent it; it must be who signed it (before anything else is said of it).
         if let Some(f) = from {
-            let signer = pkg.publisher_key.as_deref().and_then(crate::identity::fingerprint).map(|fp| onedesk_formats::identity::compact(&fp));
-            if check.refused.as_deref() != Some("badSignature") && signer.as_deref() != Some(f) {
+            let signer = pkg.publisher_key.as_deref().and_then(crate::identity::fingerprint);
+            if check.refused.as_deref() != Some("badSignature") && !signer.as_deref().is_some_and(|s| crate::identity::same(s, f)) {
                 return Err(invalid("badSender"));
             }
         }

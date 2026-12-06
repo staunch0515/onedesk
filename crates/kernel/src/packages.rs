@@ -707,7 +707,7 @@ impl Inner {
             return Err(err_p(ErrorCode::Invalid, &[("reason", why)]));
         }
         // Stage 2 (身-14): the publisher changed keys — taken only when the user said they know (`acceptRoot`).
-        if info.rotated == Some(true) && p.accept_root.as_deref() != read.signing.public_key().and_then(crate::identity::fingerprint).as_deref() {
+        if info.rotated == Some(true) && !p.accept_root.as_deref().zip(read.signing.public_key().and_then(crate::identity::fingerprint)).is_some_and(|(a, f)| crate::identity::same(a, &f)) {
             return Err(err_p(ErrorCode::Invalid, &[("reason", "rotated")]));
         }
         // The images first (their rows go in with the rest); each was checked against its name as the file was read.

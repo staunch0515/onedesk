@@ -36,6 +36,16 @@ pub fn compact(fingerprint: &str) -> String {
     fingerprint.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase()
 }
 
+/// D781: a fingerprint written the canonical way (8 groups of 4 upper-case hex digits, one space between), however
+/// it was spaced or cased; what is not a fingerprint (not 32 hex digits once spaces are out) is given back as it was.
+pub fn canonical(fingerprint: &str) -> String {
+    let c = compact(fingerprint).to_uppercase();
+    if c.len() != 32 || !c.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return fingerprint.to_string();
+    }
+    c.as_bytes().chunks(4).map(|g| String::from_utf8_lossy(g).into_owned()).collect::<Vec<_>>().join(" ")
+}
+
 /// D642: whether two fingerprints are the same: compared as [`compact`] writes them (spaces out, case ignored).
 pub fn same(a: &str, b: &str) -> bool {
     compact(a) == compact(b)
@@ -48,6 +58,14 @@ pub fn is_box_key(key: &str) -> bool {
 
 fn key_matches(fp: &str, key: &str) -> bool {
     keys::is_public_key(key) && keys::fingerprint(key).is_some_and(|f| same(&f, fp))
+}
+
+/// D781: a fingerprint read from someone else's document, once [`key_matches`] said it is its key's, written the
+/// canonical way (as worked out from the key): whatever is compared with it later need not normalise it again.
+fn canonical_of(fp: &mut String, key: &str) {
+    if let Some(f) = keys::fingerprint(key) {
+        *fp = f;
+    }
 }
 
 fn name_ok(n: &str) -> bool {
@@ -133,8 +151,10 @@ pub fn check_device_also(cert: &DeviceCert, d: &Doc, root_keys: &[String]) -> Re
 /// A device certificate, checked against the root key it names.
 pub fn open_device(d: &Doc) -> Result<DeviceCert, FormatError> {
     let c: DeviceCert = d.body()?;
-    let c = c.check()?;
+    let mut c = c.check()?;
     d.open::<DeviceCert>(DEVICE, &c.root_key)?;
+    canonical_of(&mut c.root, &c.root_key);
+    canonical_of(&mut c.device, &c.sign_key);
     Ok(c)
 }
 
@@ -157,12 +177,13 @@ pub struct Revocation {
 }
 
 pub fn open_revocation(d: &Doc) -> Result<Revocation, FormatError> {
-    let r: Revocation = d.body()?;
+    let mut r: Revocation = d.body()?;
     keys::known_algs(&[&r.root_key])?;
     if !key_matches(&r.root, &r.root_key) || !matches!(r.target.as_str(), "device" | "member") || r.id.is_empty() {
         return Err(schema("revocation"));
     }
     d.open::<Revocation>(REVOKE, &r.root_key)?;
+    canonical_of(&mut r.root, &r.root_key);
     Ok(r)
 }
 
@@ -182,12 +203,14 @@ pub struct Rotation {
 
 /// A key change, checked against the OLD key (which signs it).
 pub fn open_rotation(d: &Doc) -> Result<Rotation, FormatError> {
-    let r: Rotation = d.body()?;
+    let mut r: Rotation = d.body()?;
     keys::known_algs(&[&r.old_key, &r.new_key])?;
     if !key_matches(&r.old, &r.old_key) || !key_matches(&r.new, &r.new_key) || same(&r.old, &r.new) {
         return Err(schema("rotation"));
     }
     d.open::<Rotation>(ROTATE, &r.old_key)?;
+    canonical_of(&mut r.old, &r.old_key);
+    canonical_of(&mut r.new, &r.new_key);
     Ok(r)
 }
 
@@ -226,12 +249,14 @@ impl Membership {
 
 /// A membership, checked against the organisation's key.
 pub fn open_membership(d: &Doc) -> Result<Membership, FormatError> {
-    let m: Membership = d.body()?;
+    let mut m: Membership = d.body()?;
     keys::known_algs(&[&m.org_key, &m.member_key])?;
     if !key_matches(&m.org, &m.org_key) || !key_matches(&m.member, &m.member_key) || m.may.is_empty() || m.may.iter().any(|x| !MAY.contains(&x.as_str())) || m.id.is_empty() {
         return Err(schema("membership"));
     }
     d.open::<Membership>(MEMBER, &m.org_key)?;
+    canonical_of(&mut m.org, &m.org_key);
+    canonical_of(&mut m.member, &m.member_key);
     Ok(m)
 }
 

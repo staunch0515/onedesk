@@ -1596,7 +1596,7 @@
   "notice.sync.badBoxFile": "同步箱里有个文件读不了，没有碰它。",
   "notice.sync.restartedFromSnapshot": "这台电脑很久没对账，已经从同步箱重新取了一本书。",
   "notice.sync.gapInBox": "同步箱里缺了几笔修改，正在等。",
-  "notice.sync.unreadableEntries": "这台电脑上有几笔修改读不出来：没有从同步箱重新取那本书，免得把它们丢掉。",
+  "notice.sync.unreadableEntries": "这台电脑上有几笔修改读不出来。为了不丢东西，它们和之后的修改都留在这台电脑上：不送出去，也不为它们从同步箱重新取那本书。",
   "notice.sync.badCutoff": "同步箱里一条关于已移除电脑的记录读不出来。",
   "notice.sync.secretReceived": "收到另一台电脑交来的密钥。",
   "notice.sync.secretDiffers": "交来的密钥和这里的不一样：去设置 → 工作区里选。",

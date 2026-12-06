@@ -1702,7 +1702,7 @@ export const enUS = {
   "notice.sync.badBoxFile": "A file in the sync box could not be read and was left alone.",
   "notice.sync.restartedFromSnapshot": "This computer had not synced for long: a book was taken again from the sync box.",
   "notice.sync.gapInBox": "Some changes are missing from the sync box; waiting for them.",
-  "notice.sync.unreadableEntries": "Some changes made on this computer could not be read: a book was not taken again from the sync box, so that nothing of them is lost.",
+  "notice.sync.unreadableEntries": "Some changes made on this computer could not be read. So that nothing is lost, they and the changes after them stay on this computer: they are not sent, and no book is taken again from the sync box in their place.",
   "notice.sync.badCutoff": "A note in the sync box about a removed computer could not be read.",
   "notice.sync.secretReceived": "A secret was handed over from another computer.",
   "notice.sync.secretDiffers": "A secret handed over differs from the one here: see Settings → Workspace.",

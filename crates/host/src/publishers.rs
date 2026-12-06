@@ -115,7 +115,7 @@ pub fn record_root_change(plugin_root: &Path, id: &str, public_key: &str, finger
     let _one = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut p) = publishers::read(plugin_root) else { return };
     let Some(r) = p.plugins.get_mut(id) else { return };
-    if r.fingerprint == fingerprint {
+    if onedesk_formats::identity::same(&r.fingerprint, fingerprint) {
         return;
     }
     r.history.push(publishers::RootChange { root: r.fingerprint.clone(), root_key: r.public_key.clone(), until: now_ms(), how: how.to_string() });
@@ -123,7 +123,7 @@ pub fn record_root_change(plugin_root: &Path, id: &str, public_key: &str, finger
     r.fingerprint = fingerprint.to_string();
     r.name = name.to_string();
     if let Some(prefix) = publishers::prefix_of(id) {
-        if let Some(x) = p.prefixes.get_mut(&prefix).filter(|x| x.root == r.history.last().map(|h| h.root.clone()).unwrap_or_default()) {
+        if let Some(x) = p.prefixes.get_mut(&prefix).filter(|x| r.history.last().is_some_and(|h| onedesk_formats::identity::same(&x.root, &h.root))) {
             x.root = fingerprint.to_string();
             x.root_key = public_key.to_string();
         }

@@ -130,7 +130,7 @@ impl Inner {
     /// Whether a checked signature is one of this person's own devices.
     pub(crate) fn signed_by_my_device(&self, s: &onedesk_formats::Signing) -> bool {
         let onedesk_formats::Signing::Valid { by: Some(b), .. } = s else { return false };
-        b.org.is_none() && self.my_roots().contains(&b.person)
+        b.org.is_none() && crate::identity::among(&self.my_roots(), &b.person)
     }
 
     /// Writes the key files of `key` for every device of the owner that has none of that epoch yet. Returns how many.

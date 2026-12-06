@@ -773,7 +773,7 @@ impl Host {
             preview.get("valid").and_then(Value::as_bool) == Some(true)
                 && preview["id"].as_str() == Some(wanted.id.as_str())
                 && preview["version"].as_str() == Some(wanted.version.as_str())
-                && preview["fingerprint"].as_str() == Some(wanted.fingerprint.as_str())
+                && preview["fingerprint"].as_str().is_some_and(|f| onedesk_formats::identity::same(f, &wanted.fingerprint))
         };
         let seen = self.forward(client, "plugin.inspect", json!({ "folder": wanted.folder, "request": wanted.request })).await?;
         if !same(&seen) {

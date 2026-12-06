@@ -104,7 +104,7 @@ impl Inner {
         let onedesk_formats::Signing::Valid { fingerprint, by, .. } = &p.signing else { return false };
         // Stage 2: the same root (a key change is confirmed in the install dialog, never taken on by itself), and not
         // signed by a device revoked since (design §0.5).
-        if self.registry.publisher(&p.id).is_none_or(|r| r.fingerprint != *fingerprint) || p.runs_programs() || by.as_ref().is_some_and(|b| b.revoked_later) {
+        if self.registry.publisher(&p.id).is_none_or(|r| !crate::identity::same(&r.fingerprint, fingerprint)) || p.runs_programs() || by.as_ref().is_some_and(|b| b.revoked_later) {
             return false;
         }
         let atoms = p.permissions();

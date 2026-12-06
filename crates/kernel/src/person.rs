@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use ed25519_dalek::{Signer as _, SigningKey};
 use onedesk_formats::card2::{self, Card2, CardBody, Person, RootKey};
 use onedesk_formats::doc::Doc;
-use onedesk_formats::identity::{self as notes, DeviceCert, Membership, PairRequest, Revocation, Rotation};
+use onedesk_formats::identity::{self as notes, same, DeviceCert, Membership, PairRequest, Revocation, Rotation};
 use onedesk_formats::keys::{self, hex, unhex};
 use onedesk_formats::{envelope, recovery, seal, FormatError};
 use serde::{Deserialize, Serialize};
@@ -307,7 +307,7 @@ impl Current {
     /// The person, when this device belongs to one and is not revoked.
     pub fn joined(&self) -> IdResult<&Person> {
         let p = self.person.as_ref().ok_or(IdError::NotJoined)?;
-        if self.device.root.as_deref() != Some(p.root.as_str()) || !p.devices.contains_key(&self.device.device) {
+        if !self.device.root.as_deref().is_some_and(|r| same(r, &p.root)) || !p.devices.contains_key(&self.device.device) {
             return Err(IdError::NotJoined);
         }
         if p.revoked_at("device", &self.device.device).is_some() {
@@ -428,7 +428,7 @@ impl Store {
         let member = match org {
             None => None,
             Some(o) => {
-                let (m, d) = self.memberships().into_iter().find(|(m, _)| m.org == o && m.member == p.root).ok_or(IdError::Invalid("notMember"))?;
+                let (m, d) = self.memberships().into_iter().find(|(m, _)| same(&m.org, o) && same(&m.member, &p.root)).ok_or(IdError::Invalid("notMember"))?;
                 m.allows(action, now()).map_err(|r| IdError::Invalid(r.code()))?;
                 let card = self.org_card(o).ok_or(IdError::Invalid("notMember"))?;
                 Some((d, card, m))
@@ -624,7 +624,7 @@ impl Store {
         let p = self.me().ok_or(IdError::NoPerson)?;
         let seed = self.seed(ROOT_ACCOUNT)?.ok_or(IdError::NotCustodian)?;
         let s = SeedSigner::new(seed, p.name.clone());
-        if s.fingerprint() != p.root {
+        if !same(&s.fingerprint(), &p.root) {
             return Err(IdError::NotCustodian);
         }
         Ok(s)
@@ -693,7 +693,7 @@ impl Store {
         let mut previous = Vec::new();
         for old in merged {
             let o = SeedSigner::new(*old, name.clone());
-            if o.fingerprint() == fp {
+            if same(&o.fingerprint(), &fp) {
                 continue;
             }
             let r = Rotation { old: o.fingerprint(), old_key: keys::Signer::public_key(&o), new: fp.clone(), new_key: keys::Signer::public_key(&root), at: now(), reason: "merged".into() };
@@ -767,7 +767,7 @@ impl Store {
         if !card.devices.contains_key(&d.device) {
             return Err(IdError::NotMine);
         }
-        let merged = match self.me().filter(|m| m.root == card.root) {
+        let merged = match self.me().filter(|m| same(&m.root, &card.root)) {
             Some(mut m) => {
                 m.merge(card)?;
                 m
@@ -784,7 +784,7 @@ impl Store {
     /// device holds the root and the merge brought something new.
     pub fn merge_own(&self, card: &Person) -> IdResult<Person> {
         let mut me = self.me().ok_or(IdError::NoPerson)?;
-        if card.root != me.root {
+        if !same(&card.root, &me.root) {
             // A key change to a new root (stage 2 §9.7 step 5): taken when the new card says it was ours.
             if card.is_or_was(&me.root) {
                 if self.root().is_ok() {
@@ -833,8 +833,8 @@ impl Store {
         let root = SeedSigner::new(seed, "");
         let fp = root.fingerprint();
         let mut base = match (card, self.me()) {
-            (Some(c), _) if c.root == fp => c.clone(),
-            (_, Some(m)) if m.root == fp => m,
+            (Some(c), _) if same(&c.root, &fp) => c.clone(),
+            (_, Some(m)) if same(&m.root, &fp) => m,
             (Some(_), _) => return Err(IdError::NotMine),
             _ => {
                 // No card: a fresh one (merged with the old ones when they are seen).
@@ -870,7 +870,7 @@ impl Store {
         let seed = recovery::decode(code).map_err(|_| IdError::BadRecovery(None))?;
         let p = self.me().ok_or(IdError::NoPerson)?;
         let s = SeedSigner::new(seed, p.name.clone());
-        if s.fingerprint() != p.root {
+        if !same(&s.fingerprint(), &p.root) {
             return Err(IdError::NotMine);
         }
         Ok(s)
@@ -1001,7 +1001,7 @@ impl Store {
     /// An organisation's root brought here with its recovery code (its card must be known: `card`).
     pub fn join_org(&self, code: &str, card: &Person) -> IdResult<()> {
         let seed = recovery::decode(code).map_err(|e| IdError::BadRecovery(if let recovery::RecoveryError::Group(n) = e { Some(n) } else { None }))?;
-        if SeedSigner::new(seed, "").fingerprint() != card.root || card.kind != "org" {
+        if !same(&SeedSigner::new(seed, "").fingerprint(), &card.root) || card.kind != "org" {
             return Err(IdError::NotMine);
         }
         self.set_seed(&org_account(&card.root), &seed)?;
@@ -1062,7 +1062,7 @@ impl Store {
     /// After a successful upgrade: the keys from before go (the root's is in `#person/root` now, read back).
     pub fn forget_legacy(&self, workspaces: &[String]) -> IdResult<()> {
         let p = self.me().ok_or(IdError::NoPerson)?;
-        if !self.custodian() || self.root()?.fingerprint() != p.root {
+        if !self.custodian() || !same(&self.root()?.fingerprint(), &p.root) {
             return Err(IdError::NotCustodian);
         }
         for ws in workspaces {

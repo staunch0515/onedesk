@@ -24,6 +24,6 @@ pub fn org_for(id: &str, builtin_ids: &[String], store: &onedesk_kernel::person:
     let official = official?;
     let prefix = onedesk_kernel::publishers::prefix_of(id)?;
     let ours = builtin_ids.iter().any(|b| onedesk_kernel::publishers::prefix_of(b).as_deref() == Some(prefix.as_str()));
-    let member = store.memberships().into_iter().any(|(m, _)| m.org == official && m.may.iter().any(|x| x == "publish"));
+    let member = store.memberships().into_iter().any(|(m, _)| onedesk_formats::identity::same(&m.org, official) && m.may.iter().any(|x| x == "publish"));
     (ours && member).then(|| official.to_string())
 }

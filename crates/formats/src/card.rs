@@ -51,9 +51,13 @@ pub fn read(bytes: &[u8]) -> Result<Card, FormatError> {
     if let Some(f) = v.get("format").and_then(serde_json::Value::as_u64).filter(|f| *f > CARD_FORMAT) {
         return Err(Reason::TooNew { what: "card", format: f, known: CARD_FORMAT }.into());
     }
-    let card: Card = serde_json::from_value(v).map_err(|_| Reason::BadCard)?;
+    let mut card: Card = serde_json::from_value(v).map_err(|_| Reason::BadCard)?;
     if !is_valid(&card) {
         return Err(Reason::BadCard.into());
+    }
+    // D781: the fingerprint as worked out from the key (checked above to be the same; the signature does not cover it).
+    if let Some(f) = keys::fingerprint(&card.public_key) {
+        card.fingerprint = f;
     }
     Ok(card)
 }
