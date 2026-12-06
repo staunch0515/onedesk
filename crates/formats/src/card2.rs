@@ -156,7 +156,7 @@ impl Person {
         let bad = |_| FormatError::new(Reason::BadCard);
         // D599: a root of an algorithm not known here: a newer OneDesk's card.
         keys::known_algs(&[&body.root_key, &c.doc().signature])?;
-        if keys::fingerprint(&body.root_key).as_deref() != Some(body.fingerprint.as_str()) || !c.doc().verify(DOMAIN, &body.root_key) {
+        if !keys::fingerprint(&body.root_key).is_some_and(|f| identity::same(&f, &body.fingerprint)) || !c.doc().verify(DOMAIN, &body.root_key) {
             return Err(Reason::BadCard.into());
         }
         if !matches!(body.kind.as_str(), "person" | "org") || body.name.trim().is_empty() || body.name.chars().count() > card::MAX_NAME || body.org.chars().count() > card::MAX_NAME {
@@ -172,7 +172,7 @@ impl Person {
                 Err(e) if e.reason.is_too_new() => continue,
                 other => other.map_err(bad)?,
             };
-            if cert.root != body.fingerprint {
+            if !identity::same(&cert.root, &body.fingerprint) {
                 return Err(Reason::BadCard.into());
             }
             devices.insert(cert.device.clone(), (cert, d.clone()));
@@ -180,7 +180,7 @@ impl Person {
         let mut revoked = BTreeMap::new();
         for d in &body.revoked {
             let r = identity::open_revocation(d).map_err(bad)?;
-            if r.root != body.fingerprint {
+            if !identity::same(&r.root, &body.fingerprint) {
                 return Err(Reason::BadCard.into());
             }
             revoked.insert(d.signature.clone(), (r, d.clone()));
@@ -191,8 +191,8 @@ impl Person {
             previous.insert(d.signature.clone(), (r, d.clone()));
         }
         // Every key change leads, through the others, to this root.
-        let olds: std::collections::HashSet<&str> = previous.values().map(|(r, _)| r.old.as_str()).collect();
-        if previous.values().any(|(r, _)| r.new != body.fingerprint && !olds.contains(r.new.as_str())) {
+        let olds: std::collections::HashSet<String> = previous.values().map(|(r, _)| identity::compact(&r.old)).collect();
+        if previous.values().any(|(r, _)| !identity::same(&r.new, &body.fingerprint) && !olds.contains(&identity::compact(&r.new))) {
             return Err(Reason::BadCard.into());
         }
         Ok(Person {
@@ -217,14 +217,14 @@ impl Person {
 
     /// Whether `root` is this root or one it was before.
     pub fn is_or_was(&self, root: &str) -> bool {
-        self.root == root || self.previous.values().any(|(r, _)| r.old == root)
+        identity::same(&self.root, root) || self.previous.values().any(|(r, _)| identity::same(&r.old, root))
     }
 
     /// How this card relates to a root known before.
     pub fn relation(&self, old_root: &str) -> Relation {
-        if self.root == old_root {
+        if identity::same(&self.root, old_root) {
             Relation::Same
-        } else if self.previous.values().any(|(r, _)| r.old == old_root) {
+        } else if self.previous.values().any(|(r, _)| identity::same(&r.old, old_root)) {
             Relation::Rotated
         } else {
             Relation::Other
@@ -234,7 +234,7 @@ impl Person {
     /// Puts another card of the same root in: notes are put together; name and organisation follow the higher serial.
     /// Another root: refused (`BadCard`) — that is a key change, decided by whoever holds this view.
     pub fn merge(&mut self, other: &Person) -> Result<(), FormatError> {
-        if other.root != self.root {
+        if !identity::same(&other.root, &self.root) {
             return Err(Reason::BadCard.into());
         }
         for (k, v) in &other.devices {
@@ -301,15 +301,15 @@ impl Person {
         let mut p = Person::open(card)?;
         for d in extra {
             if let Ok(c) = identity::open_device(d) {
-                if c.root == p.root {
+                if identity::same(&c.root, &p.root) {
                     p.devices.entry(c.device.clone()).or_insert((c, d.clone()));
                 }
             } else if let Ok(r) = identity::open_revocation(d) {
-                if r.root == p.root {
+                if identity::same(&r.root, &p.root) {
                     p.revoked.entry(d.signature.clone()).or_insert((r, d.clone()));
                 }
             } else if let Ok(r) = identity::open_rotation(d) {
-                if r.new == p.root || p.previous.values().any(|(x, _)| x.old == r.new) {
+                if identity::same(&r.new, &p.root) || p.previous.values().any(|(x, _)| identity::same(&x.old, &r.new)) {
                     p.previous.entry(d.signature.clone()).or_insert((r, d.clone()));
                 }
             }
@@ -346,6 +346,20 @@ pub(crate) mod tests {
     pub fn revoke(root: &TestSigner, dev: &TestSigner, at: i64) -> Doc {
         let r = Revocation { root: fp(root), root_key: root.public_key(), target: "device".into(), id: fp(dev), at, reason: "lost".into(), issued: at };
         Doc::make(&r, REVOKE, root).unwrap()
+    }
+
+    /// D642: a fingerprint as another writer may put it: lower case, spaces doubled, a tab, spaces around.
+    pub fn loose(fp: &str) -> String {
+        format!(" {} \t", fp.to_lowercase().replace(' ', "  "))
+    }
+
+    /// A card whose own fingerprint is written [`loose`]ly (`make` writes the canonical form).
+    pub fn loose_card(root: &TestSigner, body: &CardBody) -> Card2 {
+        let mut b = body.clone();
+        b.root_key = root.public_key();
+        b.fingerprint = loose(&fp(root));
+        let d = Doc::make(&b, DOMAIN, root).unwrap();
+        Card2 { format: CARD_FORMAT_2, signed: d.signed, signature: d.signature }
     }
 
     pub fn body(name: &str, serial: u64, devices: Vec<Doc>, revoked: Vec<Doc>, previous: Vec<Doc>) -> CardBody {
@@ -414,5 +428,22 @@ pub(crate) mod tests {
         // Another root does not merge.
         let stranger = make(&a, &body("X", 1, vec![], vec![], vec![])).unwrap();
         assert!(p.merge(&Person::open(&stranger).unwrap()).is_err());
+    }
+
+    #[test]
+    fn roots_are_compared_spaces_out_and_case_ignored() {
+        // D642: the card's own fingerprint and a key change written in lower case, with more spaces.
+        let (old, new, d) = (TestSigner::new(1), TestSigner::new(2), TestSigner::new(4));
+        let rot = Doc::make(&Rotation { old: loose(&fp(&old)), old_key: old.public_key(), new: loose(&fp(&new)), new_key: new.public_key(), at: 1, reason: "routine".into() }, ROTATE, &old).unwrap();
+        let c = loose_card(&new, &body("Z", 1, vec![cert(&new, &d, 1)], vec![revoke(&new, &d, 9)], vec![rot]));
+        let mut p = Person::open(&c).unwrap();
+        assert_eq!((p.devices.len(), p.revoked.len(), p.previous.len()), (1, 1, 1));
+        assert_eq!(p.relation(&fp(&new)), Relation::Same);
+        assert_eq!(p.relation(&fp(&old)), Relation::Rotated);
+        assert!(p.is_or_was(&fp(&old)) && p.is_or_was(&loose(&fp(&new))));
+        // Merged with a card written the canonical way, and stored as that card + extra notes.
+        p.merge(&Person::open(&make(&new, &body("Z", 2, vec![], vec![], vec![])).unwrap()).unwrap()).unwrap();
+        let back = Person::from_stored(&p.card, &p.extra()).unwrap();
+        assert_eq!((back.devices.len(), back.revoked.len(), back.previous.len()), (1, 1, 1));
     }
 }

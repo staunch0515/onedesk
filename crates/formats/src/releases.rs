@@ -229,7 +229,7 @@ pub fn write(sealer: &dyn Sealer, list: &ReleaseList) -> Result<Vec<u8>, FormatE
     check(list)?;
     let signed = serde_json::to_string(list).map_err(|e| FormatError::with(Reason::BadJson, e.to_string()))?;
     let block = seal::make_block(sealer, &message(&signed), true)?;
-    if block.as_root != list.publisher.root {
+    if !crate::identity::same(&block.as_root, &list.publisher.root) {
         return Err(FormatError::with(Reason::BadSignature, "publisher"));
     }
     let file = ReleasesFile { format: RELEASES_FORMAT, signed, seal: serde_json::to_value(&block).map_err(|e| FormatError::with(Reason::BadJson, e.to_string()))? };
@@ -263,7 +263,7 @@ pub fn read(bytes: &[u8], known: Known) -> Result<Read, FormatError> {
     check(&list)?;
     let signing = seal::verify_with(&file.seal, &message(&file.signed), "publish", known);
     match &signing {
-        Signing::Valid { fingerprint, .. } if *fingerprint == list.publisher.root => Ok(Read { list, signing }),
+        Signing::Valid { fingerprint, .. } if crate::identity::same(fingerprint, &list.publisher.root) => Ok(Read { list, signing }),
         Signing::Valid { .. } => Err(FormatError::with(Reason::BadSignature, "publisher")),
         Signing::Invalid { why } => Err(FormatError::new(why.clone())),
         Signing::Unsigned => Err(FormatError::new(Reason::BadSignature)),
@@ -359,5 +359,14 @@ mod tests {
         let mut l = list(&root());
         l.items.push(l.items[0].clone());
         assert_eq!(write(&s, &l).unwrap_err().reason, Reason::Duplicate);
+    }
+
+    #[test]
+    fn the_publisher_root_in_lower_case_or_with_more_spaces_is_still_the_signer() {
+        // D642.
+        let s = sealer(1, 2, 100);
+        let l = list(&ct::loose(&root()));
+        let r = read(&write(&s, &l).unwrap(), &none).unwrap();
+        assert_eq!(r.list, l);
     }
 }
