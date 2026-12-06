@@ -192,6 +192,7 @@ async fn without_an_official_publisher_no_table_is_taken() {
 }
 
 /// A plugin that calls `host.<method>(...args)` in a run (the user acting).
+#[cfg(feature = "listing")]
 const ACT: &str = r#"
 export default { activate(host) {
   host.actions.handle("act", async (ctx, input) => {
@@ -204,6 +205,7 @@ export default { activate(host) {
 } };
 "#;
 
+#[cfg(feature = "listing")]
 async fn act(c: &Client, method: &str, args: Value) -> Value {
     let run = c.ok("run.start", json!({ "action": "test.place:act", "target": "core:none", "tabId": "t", "input": { "method": method, "args": args } })).await;
     for _ in 0..500 {
@@ -218,6 +220,7 @@ async fn act(c: &Client, method: &str, args: Value) -> Value {
 
 /// 7-5 §8.2: the official release place lists its table; a reader's release-place plugin brings it and the kernel takes
 /// it with the list (here the reader is the official publisher itself, the simplest place to sign both).
+#[cfg(feature = "listing")]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_release_place_s_table_comes_with_its_list() {
     drill::enable();
