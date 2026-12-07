@@ -109,7 +109,8 @@ for (const f of walk(join(root, "crates/kernel"), /\.rs$/)) {
 const formatsToml = join(root, "crates/formats/Cargo.toml");
 if (existsSync(formatsToml)) {
   // Stage 2 (D-9): hpke and the content key's cipher for envelopes; getrandom for that key.
-  const ALLOWED = ["serde", "serde_json", "sha2", "ed25519-dalek", "flate2", "crc32fast", "hpke", "chacha20poly1305", "getrandom"];
+  const ALLOWED = ["serde", "serde_json", "sha2", "ed25519-dalek", "flate2", "crc32fast", "hpke", "chacha20poly1305", "getrandom", "blind-rsa-signatures"];
+  // Stage 6.5 (D705): blind-rsa-signatures, the ballots of a call (RFC 9474).
   const TSA = ["der", "cms", "x509-cert", "rsa", "p256", "p384"];
   const toml = readFileSync(formatsToml, "utf8");
   const section = toml.match(/^\[dependencies\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m);

@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "signed": "{\"title\":\"样本的发行处\",\"description\":\"\",\"publisher\":{\"name\":\"样本\",\"root\":\"9DC9 BD37 029D 14D3 1F69 0EA1 475A 6FC4\"},\"serial\":1,\"updatedAt\":1796600000000,\"items\":[{\"type\":\"letter\",\"file\":\"call-letter.odletter\",\"bytes\":3040,\"sha256\":\"8bf6782779403c561d6f386810deb1e08293816867d9956394b5203729b10979\",\"id\":\"sample-call\",\"subject\":\"居家办公情况调查\",\"due\":\"2026-12-31\",\"publishedAt\":1796600000000,\"call\":{\"answer\":{\"anonymous\":\"open\",\"signed\":true},\"due\":\"2026-12-31\",\"for\":{\"facts\":[{\"any\":[\"教师\"],\"key\":\"职业\"}],\"places\":[\"日本/东京\"],\"tags\":[\"中文教育\",\"东京\"],\"text\":\"面向在东京工作、教中文的老师\"},\"returnTo\":[{\"post\":\"坚果云 · 单位信箱\"},{\"file\":\"请寄到 zhang@example.com\"}],\"who\":{\"kind\":\"anyone\"}}}],\"withdrawn\":[]}",
+  "seal": {
+    "as": "9DC9 BD37 029D 14D3 1F69 0EA1 475A 6FC4",
+    "at": 1796600000000,
+    "card": {
+      "format": 2,
+      "signature": "17f1b45b5c8f09de81160a82f99f9df5c52a8b7b671b9a88901c10bfd4f10ed7b50403dc2bb2acc4b183c63ad6c0032ffbd5ea33d304e433a9e5961760323a03",
+      "signed": "{\"kind\":\"person\",\"name\":\"样本\",\"org\":\"\",\"rootKey\":\"98e2eb482f57b6f0fd043f0db715915940c16c66fe21f3d6019d0b97f2a857a1\",\"fingerprint\":\"9DC9 BD37 029D 14D3 1F69 0EA1 475A 6FC4\",\"serial\":1,\"updatedAt\":1796600000000,\"devices\":[{\"signed\":\"{\\\"root\\\":\\\"9DC9 BD37 029D 14D3 1F69 0EA1 475A 6FC4\\\",\\\"rootKey\\\":\\\"98e2eb482f57b6f0fd043f0db715915940c16c66fe21f3d6019d0b97f2a857a1\\\",\\\"device\\\":\\\"516D 6803 508B 05B9 182B 614B 376B 2EC1\\\",\\\"name\\\":\\\"Mac\\\",\\\"signKey\\\":\\\"a5e9678960bbd31d6bd25a94c1ac2f6b7f3b7aa7bd0350e5280a6145da4d4926\\\",\\\"boxKey\\\":\\\"0707070707070707070707070707070707070707070707070707070707070707\\\",\\\"since\\\":1796600000000,\\\"issued\\\":1796600000000}\",\"signature\":\"74954c838604476ff52e8c0e047d3cdca0a87434ecd9c3e0acb2e2f99174cb6a633811803e9ded1709ddd2b76c33622fa03ed89cc613ce884e76aa0bb4594b02\"}],\"revoked\":[],\"previous\":[]}"
+    },
+    "device": {
+      "signature": "74954c838604476ff52e8c0e047d3cdca0a87434ecd9c3e0acb2e2f99174cb6a633811803e9ded1709ddd2b76c33622fa03ed89cc613ce884e76aa0bb4594b02",
+      "signed": "{\"root\":\"9DC9 BD37 029D 14D3 1F69 0EA1 475A 6FC4\",\"rootKey\":\"98e2eb482f57b6f0fd043f0db715915940c16c66fe21f3d6019d0b97f2a857a1\",\"device\":\"516D 6803 508B 05B9 182B 614B 376B 2EC1\",\"name\":\"Mac\",\"signKey\":\"a5e9678960bbd31d6bd25a94c1ac2f6b7f3b7aa7bd0350e5280a6145da4d4926\",\"boxKey\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"since\":1796600000000,\"issued\":1796600000000}"
+    },
+    "format": 2,
+    "publisher": "样本",
+    "signature": "e7e3fe3a2cc0a4ac662cd38a5efea4b5436a2705cea0f8e79e2c73604452f1185c068cc2bd514562e7bbb8df91e24e2fe80fca023fa67d61a48d45f90a37580e"
+  }
+}

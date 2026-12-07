@@ -11,7 +11,9 @@
 //! sent out never changes its meaning; older formats are read, never written, their code frozen and guarded by samples.
 
 pub mod algorithms;
+pub mod ballot;
 pub mod b32;
+pub mod call;
 pub mod boxfile;
 pub mod card;
 pub mod card2;

@@ -19,6 +19,8 @@ hpke = { version = "0.15", default-features = false, features = ["alloc", "x2551
 # The content key of an envelope (already brought in by hpke; MIT/Apache-2.0).
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 getrandom = "0.3"
+# Stage 6.5 §9 (D703, D705): RSA blind signatures (RFC 9474) for the ballots of a call that takes one answer each (MIT).
+blind-rsa-signatures = { version = "0.19", default-features = false }
 # 7-0 §8.3 (D627): reading and checking RFC 3161 time-stamp tokens, an optional module (原-22). RustCrypto, all
 # Apache-2.0 OR MIT; `der`, `spki`, `const-oid` were already in the tree.
 der = { version = "0.7", optional = true, features = ["alloc", "derive", "oid"] }

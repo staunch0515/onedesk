@@ -72,3 +72,12 @@ Written once, on 2026-12-07, by `write_org_rotation_samples` (D805): `rot-org-ca
 later root key, and `rot-org-early.odletter`, `rot-org-forged.odletter`, `rot-org-full.odletter`, letters signed in its
 name with a membership issued before that key, after it without `also`, and after it with `also`. **Never regenerate
 them** (rule R7).
+
+# Samples of matching and push (stage 6.5 step 2, D707)
+
+Written once, on 2026-12-08, by `tests/samples_s65.rs` (`write_s65_samples`, run by hand), into `s65/`: a call to
+anyone (`call-letter.odletter`, its `letter.call` inside the signature), the release list naming it (`releases.json`,
+a `letter` item), an anonymous reply to it (`anonymous-reply.odletter`, signed by a one-time key directly), a call that
+takes one answer each (`ballot-call.odletter`, with its `ballotKey`) and an anonymous answer carrying its ballot
+(`ballot-reply.odletter`). `s65/expected.json` says what each must read as. **Never regenerate them** (rule R7).
+`rfc9474-a1/` holds the numbers of RFC 9474 appendix A.1, checked against the blind-signature library.

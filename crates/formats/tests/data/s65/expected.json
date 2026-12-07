@@ -1,0 +1,64 @@
+{
+  "anonymous-reply.odletter": {
+    "anonymous": true,
+    "inReplyTo": "sample-call",
+    "status": "valid"
+  },
+  "ballot-call.odletter": {
+    "ballotKey": "rsabssa-sha384:MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA5OezkpJXujRYnzT1jgxOawJp9W6v05cQlB3sFud-ozAm_BOILBI36t9gxQzPWJZ_O5E3ywZ7S2YaW0D4PFykck1gCox_c_25qg4w3RUO8XF_qslOaPPCh65R4vzH4VIbSO_1gRns_6PvLFyVUaHAPnPbS7MEaWMG_sSinIdBiksnXHrQPlwFECC4-f5wFajuaVWTixJIALWH2OZSC-vbCuqdgmV27VAZcU6oBcValA3fQ9QphXeMVNthaL3i174VnxIStMiTblK4_cj8THS1Xf0v9MybozMU-PPhDfEQLp00Qdnyc4Vh9LdeWV52NJPwdvkj8xIb4OGFxtPqdhw2W4Apfq-6oYCQW7i105Pm7VaTxlWIoB1Lp9i2wUuYw-Q4bi-dw9DVzCsGsQRbQnZ04yAWxhR04MYmZSkzE5jYqQY7XNxq3ZCe5kR3cjNFhCp9BPdQx4KaUVBP7r_foLsb7fcn-R3N_yGRjrG05fof7d5-Qz3isWjam8-yFtaYnKu1AgMBAAE",
+    "signer": "9DC9 BD37 029D 14D3 1F69 0EA1 475A 6FC4",
+    "status": "valid"
+  },
+  "ballot-reply.odletter": {
+    "anonymous": true,
+    "ballotMark": "75c944be22b35294b39ad6c6eab28718849d553f69cd8d240cf9b5a18e4e901e",
+    "inReplyTo": "sample-ballot-call",
+    "status": "valid"
+  },
+  "call-letter.odletter": {
+    "call": {
+      "answer": {
+        "anonymous": "open",
+        "signed": true
+      },
+      "due": "2026-12-31",
+      "for": {
+        "facts": [
+          {
+            "any": [
+              "教师"
+            ],
+            "key": "职业"
+          }
+        ],
+        "places": [
+          "日本/东京"
+        ],
+        "tags": [
+          "中文教育",
+          "东京"
+        ],
+        "text": "面向在东京工作、教中文的老师"
+      },
+      "returnTo": [
+        {
+          "post": "坚果云 · 单位信箱"
+        },
+        {
+          "file": "请寄到 zhang@example.com"
+        }
+      ],
+      "who": {
+        "kind": "anyone"
+      }
+    },
+    "signer": "9DC9 BD37 029D 14D3 1F69 0EA1 475A 6FC4",
+    "status": "valid"
+  },
+  "note": "Written once on 2026-12-08 by samples_s65.rs (write_s65_samples). Never regenerate (rule R7).",
+  "publisher": "9DC9 BD37 029D 14D3 1F69 0EA1 475A 6FC4",
+  "releases.json": {
+    "letter": "sample-call",
+    "status": "valid"
+  }
+}

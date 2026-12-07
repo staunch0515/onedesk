@@ -104,6 +104,27 @@ pub struct AlgorithmsItem {
     pub sha256: String,
 }
 
+/// Stage 6.5 §6.4 (D697): a call put into the place — a letter to anyone with a `letter.call`, signed in the list's
+/// publisher's name. `call` is the letter's, copied by the kernel, without `ballotKey`: a reader can match before it
+/// fetches.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LetterItem {
+    pub file: String,
+    pub bytes: u64,
+    pub sha256: String,
+    /// `letter.id`.
+    pub id: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
+    #[serde(default)]
+    pub published_at: i64,
+    #[serde(default)]
+    pub call: serde_json::Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppItem {
@@ -116,7 +137,7 @@ pub struct AppItem {
     pub page: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Item {
     /// The reader gets a read-only copy.
@@ -126,6 +147,8 @@ pub enum Item {
     Plugin(PluginItem),
     App(AppItem),
     Algorithms(AlgorithmsItem),
+    /// Stage 6.5 (D697): a call.
+    Letter(LetterItem),
     /// A type this reader does not know: skipped.
     #[serde(other)]
     Unknown,
@@ -138,6 +161,7 @@ impl Item {
             Item::Copy(p) | Item::Starter(p) => Some(&p.file),
             Item::Plugin(p) => Some(&p.file),
             Item::Algorithms(a) => Some(&a.file),
+            Item::Letter(l) => Some(&l.file),
             _ => None,
         }
     }
@@ -153,7 +177,7 @@ pub struct Withdrawn {
     pub at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseList {
     pub title: String,
@@ -217,6 +241,12 @@ fn check(list: &ReleaseList) -> Result<(), FormatError> {
             }
             Item::Plugin(_) => ".odplugin",
             Item::Algorithms(_) => ".json",
+            Item::Letter(l) => {
+                if l.subject.chars().count() > crate::call::MAX_TEXT || l.call.to_string().len() > 64 * 1024 {
+                    return Err(FormatError::new(Reason::Schema("call")));
+                }
+                ".odletter"
+            }
             _ => continue,
         };
         let f = item.file().unwrap_or_default();
