@@ -389,6 +389,9 @@ async fn a_revocation_dated_ahead_counts_from_when_it_was_proven() {
     // The revocation is kept as an original of its own.
     let kept = a.c.ok("original.list", json!({})).await;
     assert!(kept.as_array().unwrap().iter().any(|o| o["digest"] == rev_digest && o["what"] == "revocation"), "{kept}");
+    // D834: kept without its signature, it is not checked as an original (the card it came on is), not "invalid".
+    let rc = a.c.ok("original.check", json!({ "digest": rev_digest })).await;
+    assert_eq!(rc["signing"]["status"], "unsigned", "{rc}");
     // Proven in turn: the early letter, then the revocation, then the late letter.
     for ds in [vec![digests[0].clone()], vec![rev_digest], vec![digests[1].clone()]] {
         let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": ds }])).await);

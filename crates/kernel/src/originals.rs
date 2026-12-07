@@ -121,7 +121,9 @@ impl Inner {
                 let signing = match what.as_str() {
                     // 7-0 §6.2 (D622): a stamp's base is checked as the stamp was; an account-page summary is not signed.
                     STAMP => self.recheck(&crate::stamps::check_base(&bytes, &|root: &str| self.known_person(root))),
-                    JOURNAL => onedesk_formats::Signing::Unsigned,
+                    // D834: a revocation is kept as its signed text, without the signature (D804), so like an account-page
+                    // summary it is not checked here; the card it came on is.
+                    JOURNAL | REVOCATION => onedesk_formats::Signing::Unsigned,
                     // D830: a card is signed by its own root; its notes are checked with it.
                     CARD => match onedesk_formats::card2::read_any(&bytes) {
                         Ok(c) => {
