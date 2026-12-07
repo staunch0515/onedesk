@@ -179,6 +179,9 @@ struct Taken {
     at: i64,
     /// One of this person's own devices: it proves no time to anyone else (7-0 §8.3, D771).
     mine: bool,
+    /// The locks its own signature is made with (a `sig`'s `algs`, a postmark's registry key's), for whether they are
+    /// retired by now (7-0 §7.6, D800). None for a time-stamp token: its locks are not in the table.
+    locks: Vec<String>,
 }
 
 impl Inner {
@@ -192,19 +195,21 @@ impl Inner {
             }
             let key = w.key.as_deref()?;
             let (trusted, name) = self.read(|c| trust_of(c, key)).ok().flatten()?;
-            return trusted.then(|| Taken { name: if name.is_empty() { w.name.clone().unwrap_or_else(|| short(key)) } else { name }, at: w.at.unwrap_or_default(), mine: false });
+            let locks = if w.kind == proof::POSTMARK { vec![onedesk_formats::keys::alg_of(key).to_string()] } else { vec![] };
+            return trusted.then(|| Taken { name: if name.is_empty() { w.name.clone().unwrap_or_else(|| short(key)) } else { name }, at: w.at.unwrap_or_default(), mine: false, locks });
         };
         let s = self.recheck(signing);
         let Signing::Valid { public_key, name, by: Some(b), .. } = &s else { return None };
         let who = self.signed_by(public_key, name);
+        let locks = if b.algs.is_empty() { vec!["ed25519".to_string()] } else { b.algs.clone() };
         match who.known.as_str() {
-            "self" => Some(Taken { name: b.device_name.clone(), at: w.at?, mine: true }),
+            "self" => Some(Taken { name: b.device_name.clone(), at: w.at?, mine: true, locks }),
             "checked" => {
                 let fp = crate::identity::fingerprint(public_key).unwrap_or_default();
                 if self.read(|c| trust_of(c, &fp)).ok().flatten().is_some_and(|(t, _)| !t) {
                     return None;
                 }
-                Some(Taken { name: if b.person_name.is_empty() { name.clone() } else { b.person_name.clone() }, at: w.at?, mine: false })
+                Some(Taken { name: if b.person_name.is_empty() { name.clone() } else { b.person_name.clone() }, at: w.at?, mine: false, locks })
             }
             _ => None,
         }
@@ -212,9 +217,13 @@ impl Inner {
 
     /// The proof an original has here (7-0 §7.6): over every volume it is in, the earliest time a witness this reader
     /// takes gives, this person's own devices left out (7-0 §8.3, D771: they prove no time to anyone else). `bytes`: the original, when here, so each volume's path is checked against it too.
+    /// A witness whose own locks are all retired by now counts only when its layer is proven, by a newer layer that
+    /// renewed it, to have been there before that day — layer by layer from the oldest up (7-0 §7.6, 7-5 §9.2 item 4,
+    /// D800).
     pub(crate) fn proof_of(&self, digest: &str, bytes: Option<&[u8]>) -> KResult<Option<SigningProof>> {
         let vols = self.read(|c| volumes_of(c, digest))?;
         let known = |root: &str| self.known_person(root);
+        let table = self.algorithms();
         let mut best: Option<i64> = None;
         let mut by: Vec<String> = vec![];
         let mut layers = 0u32;
@@ -227,7 +236,8 @@ impl Inner {
                 },
                 None => proof::check_witnesses(&one, &known),
             };
-            let taken: Vec<Taken> = checks.iter().filter_map(|w| self.taken(w)).filter(|t| !t.mine).collect();
+            let text = String::from_utf8(proof::to_bytes(&one)).unwrap_or_default();
+            let taken: Vec<Taken> = self.standing(&table, &checks, &text, 0)?;
             if taken.is_empty() {
                 continue;
             }
@@ -240,6 +250,46 @@ impl Inner {
             }
         }
         Ok(best.map(|not_after| SigningProof { not_after, by, layers }))
+    }
+
+    /// The witnesses of one layer (`checks`; `text`: that layer's single-item proof) whose time this reader takes: taken
+    /// (7-0 §8.4), not this person's own, and not resting on a lock retired by now unless the layer is proven to have
+    /// been there before that day (7-0 §7.6, D800).
+    fn standing(&self, table: &onedesk_formats::algorithms::Table, checks: &[WitnessCheck], text: &str, depth: usize) -> KResult<Vec<Taken>> {
+        let now = now_ms();
+        let mut out = vec![];
+        for t in checks.iter().filter_map(|w| self.taken(w)).filter(|t| !t.mine) {
+            match retired_by(table, &t.locks, now) {
+                None => out.push(t),
+                Some(from) => {
+                    if self.layer_proven_before(table, text, from, depth + 1)? {
+                        out.push(t);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether a layer (its single-item proof `text`) is proven, by a volume that renewed it, to have been there before
+    /// `before` (7-0 §7.7): one of that volume's standing witnesses gives an earlier time.
+    fn layer_proven_before(&self, table: &onedesk_formats::algorithms::Table, text: &str, before: i64, depth: usize) -> KResult<bool> {
+        if depth >= proof::MAX_LAYERS {
+            return Ok(false);
+        }
+        let known = |root: &str| self.known_person(root);
+        for h in proof::HASHES.iter().copied().chain([proof::TEST_SHA256]).filter(|h| proof::known_hash(h)) {
+            let Ok(d) = proof::digest(h, text.as_bytes()) else { continue };
+            for v in self.read(|c| volumes_of(c, &d))?.into_iter().filter(|v| v.hash == h) {
+                let Some(r) = proof::renewed(&v.file(), text) else { continue };
+                let checks = proof::check_witnesses(&r, &known);
+                let outer = String::from_utf8(proof::to_bytes(&r)).unwrap_or_default();
+                if self.standing(table, &checks, &outer, depth)?.iter().any(|t| t.at < before) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// A signing as shown, with the proof of the original it is of: a device revoked after the proven time no longer
@@ -642,6 +692,17 @@ impl Inner {
 }
 
 /// The first 16 hex digits of a key, for a name when none is known.
+/// The day from which every one of `locks` is retired by `now` (the latest of their days); `None` when one is not, or
+/// there are none to judge.
+fn retired_by(table: &onedesk_formats::algorithms::Table, locks: &[String], now: i64) -> Option<i64> {
+    let mut from: Option<i64> = None;
+    for l in locks {
+        let t = table.retired_from(l).filter(|t| *t <= now)?;
+        from = Some(from.map_or(t, |f| f.max(t)));
+    }
+    from
+}
+
 fn short(key: &str) -> String {
     key.chars().take(16).collect()
 }

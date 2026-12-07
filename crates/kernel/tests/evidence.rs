@@ -355,14 +355,70 @@ async fn a_device_revoked_after_the_proof_leaves_no_doubt_and_one_revoked_before
     }
 }
 
+/// Someone who signs with the later lock only (7-5 §9.1 second step): a person whose card lists a `test-dup` root key,
+/// and a device whose certificate lists a `test-dup` key and signs with it alone.
+struct LaterOnly {
+    key: keys::DrillSigner,
+    cert: Doc,
+    card: Card2,
+}
+impl LaterOnly {
+    fn new() -> LaterOnly {
+        let (root, first) = (Key::random(), Key::random());
+        let mut seed = [0u8; 32];
+        getrandom::fill(&mut seed).unwrap();
+        let later_root = keys::DrillSigner::root_from(&seed, "Notary");
+        getrandom::fill(&mut seed).unwrap();
+        let key = keys::DrillSigner::new(&seed, "Notary");
+        let mut c = DeviceCert { root: root.fp(), root_key: root.public_key(), device: first.fp(), name: "Notary Mac".into(), sign_key: first.public_key(), box_key: hex(&[7; 32]), since: 1_600_000_000_000, issued: 1_600_000_000_000, former_ids: vec![], ..Default::default() };
+        c.set_sign_keys(&[key.public_key()]);
+        let cert = Doc::make_also(&c, notes::DEVICE, &root, &[&later_root]).unwrap();
+        let mut b = body(1, vec![cert.clone()], vec![]);
+        b.name = "Notary".into();
+        b.set_root_keys(&[card2::RootKey { key: later_root.public_key(), since: 1 }]);
+        let card = card2::make_also(&root, &[&later_root], &b).unwrap();
+        LaterOnly { key, cert, card }
+    }
+}
+impl Sealer for LaterOnly {
+    fn device(&self) -> &Doc {
+        &self.cert
+    }
+    fn card(&self) -> &Card2 {
+        &self.card
+    }
+    fn member(&self) -> Option<(&Doc, &Card2)> {
+        None
+    }
+    fn name(&self) -> String {
+        "Notary".into()
+    }
+    fn now(&self) -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+    }
+    fn sign(&self, m: &[u8]) -> Result<String, FormatError> {
+        self.key.sign(m)
+    }
+}
+
 /// 7-5 §9.2 (D661): once the first generation is retired (here the user stops it early, from now), a signature made with
-/// it counts only with a proof from before that day; without one, `unproven`.
+/// it counts only with a proof from before that day; without one, `unproven`. Item 4 (7-0 §7.6, D800): a witness who
+/// signed with the retired lock too proves nothing by itself any more — only when a newer layer that renewed its volume
+/// is witnessed, before that day, with a lock still standing.
 #[tokio::test(flavor = "multi_thread")]
 async fn after_its_lock_is_retired_a_signature_counts_only_with_an_earlier_proof() {
+    keys::drill::enable();
     let ptmp = tempfile::tempdir().unwrap();
     let root = plugins(ptmp.path(), true);
     let colleague = side(&root, "Colleague").await;
-    for proven in [true, false] {
+    let notary = LaterOnly::new();
+    // case: (the colleague witnesses the first volume, how the volume is renewed: none / by the colleague / by the notary, status after)
+    for (case, first, renewed_by, after) in [
+        ("none", false, None, "unproven"),
+        ("colleague", true, None, "unproven"),
+        ("renewed by the colleague", true, Some("colleague"), "unproven"),
+        ("renewed by the notary", true, Some("notary"), "valid"),
+    ] {
         let a = side(&root, "Clerk").await;
         make(&a.c, "box", None, "Inbox", json!({})).await;
         let (r, d) = (Key::random(), Key::random());
@@ -376,15 +432,35 @@ async fn after_its_lock_is_retired_a_signature_counts_only_with_an_earlier_proof
         // Only this computer's own signature proves nothing here (D771): it would be `unproven` too.
         let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [digest] }])).await);
         ok(a.c.probe("test.mail", "evidence.attest", json!([v["id"]])).await);
-        if proven {
+        if first {
             colleague_signs(&a, &colleague, &v["id"]).await;
         }
-        assert_eq!(a.c.ok("original.check", json!({ "digest": digest })).await["signing"]["status"], "valid");
+        match renewed_by {
+            Some(who) => {
+                let v2 = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "renew": [v["id"]] }])).await);
+                if who == "colleague" {
+                    let info = ok(a.c.probe("test.mail", "evidence.status", json!([{ "volume": v2["id"] }])).await);
+                    let w = ok(colleague.c.probe("test.mail", "evidence.attestFor", json!([{ "hash": info["hash"], "root": info["root"] }])).await);
+                    ok(a.c.probe("test.mail", "evidence.witness", json!([v2["id"], w])).await);
+                } else {
+                    let id = a.c.ok("contact.addCard", json!({ "card": String::from_utf8(card2::to_bytes(&notary.card)).unwrap() })).await["id"].as_str().unwrap().to_string();
+                    a.c.ok("contact.setChecked", json!({ "id": id, "checked": true })).await;
+                    let info = ok(a.c.probe("test.mail", "evidence.status", json!([{ "volume": v2["id"] }])).await);
+                    let w = proof::attest(&notary, info["hash"].as_str().unwrap(), info["root"].as_str().unwrap()).unwrap();
+                    ok(a.c.probe("test.mail", "evidence.witness", json!([v2["id"], w])).await);
+                }
+            }
+            None => {}
+        }
+        let before = a.c.ok("original.check", json!({ "digest": digest })).await["signing"].clone();
+        assert_eq!(before["status"], "valid", "{case}: {before}");
+        assert_eq!(before["proof"].is_object(), first, "{case}: {before}");
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         a.c.ok("app.algorithmsTighten", json!({ "name": "ed25519", "status": "retired" })).await;
         let s = a.c.ok("original.check", json!({ "digest": digest })).await["signing"].clone();
-        assert_eq!(s["status"], if proven { "valid" } else { "unproven" }, "{s}");
-        assert!(s["retired"].as_i64().is_some(), "{s}");
+        assert_eq!(s["status"], after, "{case}: {s}");
+        assert!(s["retired"].as_i64().is_some(), "{case}: {s}");
+        assert_eq!(s["proof"].is_object(), after == "valid", "{case}: a witness on a retired lock proves no time: {s}");
     }
 }
 
@@ -429,4 +505,61 @@ async fn a_volume_renewed_with_the_drill_digest_checks_down_to_the_original() {
     let all = |_: &proof::WitnessCheck| true;
     assert_eq!(c.not_after(&all), inner.not_after(&all), "the oldest layer's time");
     assert!(c.layers[0].witnesses[0].at.unwrap() > c.not_after(&all).unwrap());
+}
+
+async fn stamp(c: &Client, p: &str) {
+    ok(c.probe("test.mail", "resources.stamp", json!([p, { "label": "Checked", "signer": "Clerk" }])).await);
+}
+
+async fn verified(c: &Client, id: &str) -> String {
+    c.ok("resource.get", json!({ "id": id })).await["stamps"][0]["verified"].as_str().unwrap_or_default().to_string()
+}
+
+/// 7-5 §9.2 (D801): a stamp's "valid" looks at the locks too. Once the first generation is retired, a stamp counts only
+/// when what it is kept as is proven from before that day — its base for a stamp put on here, the letter it came in for
+/// one a letter carried; otherwise `unproven`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stamp_counts_after_its_lock_retires_only_with_an_earlier_proof() {
+    keys::drill::enable();
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path(), true);
+    let a = side(&root, "Clerk").await;
+    let shop = side(&root, "Shop").await;
+    let to_a = know(&shop, &a).await;
+    make(&a.c, "box", None, "Inbox", json!({})).await;
+    // Two pages stamped here, two letters each carrying a stamped page.
+    let (mine_proven, mine_not) = (make(&a.c, "page", None, "Receipt 1", json!({ "text": "paid" })).await, make(&a.c, "page", None, "Receipt 2", json!({ "text": "paid" })).await);
+    stamp(&a.c, &mine_proven).await;
+    stamp(&a.c, &mine_not).await;
+    let mut copies = vec![];
+    for i in 0..2 {
+        let slip = make(&shop.c, "page", None, &format!("Slip {i}"), json!({ "text": "Paper" })).await;
+        stamp(&shop.c, &slip).await;
+        let sent = make(&shop.c, "sent", None, "Slip", json!({})).await;
+        let path = shop.out.join(format!("slip{i}.odletter")).display().to_string();
+        ok(shop.c.probe("test.mail", "letters.write", json!([sent, { "pages": [slip], "to": [to_a], "subject": "Slip", "path": path }])).await);
+        let letter = a.c.ok("letter.receive", json!({ "path": path })).await["resource"].as_str().unwrap().to_string();
+        copies.push(a.c.ok("tree.children", json!({ "tree": "resources", "parent": letter })).await["nodes"][0]["key"].as_str().unwrap().to_string());
+    }
+    for id in [&mine_proven, &mine_not, &copies[0], &copies[1]] {
+        assert_eq!(verified(&a.c, id).await, "valid");
+    }
+    // A notary (signing with the later lock, so its own time stands) witnesses a volume over the first of each.
+    let list = ok(a.c.probe("test.mail", "evidence.originals", json!([{}])).await);
+    let digest_of = |what: &str, r: &str| list.as_array().unwrap().iter().find(|o| o["what"] == what && o["ref"] == r).unwrap_or_else(|| panic!("{what} {r}: {list}"))["digest"].clone();
+    let letter_of = a.c.ok("resource.get", json!({ "id": copies[0] })).await["parentId"].as_str().unwrap().to_string();
+    let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [digest_of("stamp", &mine_proven), digest_of("letter-in", &letter_of)] }])).await);
+    let notary = LaterOnly::new();
+    let id = a.c.ok("contact.addCard", json!({ "card": String::from_utf8(card2::to_bytes(&notary.card)).unwrap() })).await["id"].as_str().unwrap().to_string();
+    a.c.ok("contact.setChecked", json!({ "id": id, "checked": true })).await;
+    let info = ok(a.c.probe("test.mail", "evidence.status", json!([{ "volume": v["id"] }])).await);
+    let w = proof::attest(&notary, info["hash"].as_str().unwrap(), info["root"].as_str().unwrap()).unwrap();
+    ok(a.c.probe("test.mail", "evidence.witness", json!([v["id"], w])).await);
+
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    a.c.ok("app.algorithmsTighten", json!({ "name": "ed25519", "status": "retired" })).await;
+    assert_eq!(verified(&a.c, &mine_proven).await, "valid", "its base proven before the day");
+    assert_eq!(verified(&a.c, &mine_not).await, "unproven");
+    assert_eq!(verified(&a.c, &copies[0]).await, "valid", "the letter it came in proven before the day");
+    assert_eq!(verified(&a.c, &copies[1]).await, "unproven");
 }
