@@ -70,7 +70,7 @@ impl Host {
             return Err(unreachable("the registry's address must be https (or this machine)"));
         }
         let url = format!("{}{}", base.trim_end_matches('/'), path);
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build().map_err(|e| unreachable(e.to_string()))?;
+        let client = onedesk_kernel::tls::http_client().timeout(TIMEOUT).build().map_err(|e| unreachable(e.to_string()))?;
         let bytes = body.unwrap_or_default();
         let mut rb = client.request(method.clone(), &url).header("content-type", "application/json");
         if let Some(client_id) = signed {

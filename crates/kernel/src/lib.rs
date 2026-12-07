@@ -56,6 +56,8 @@ mod subtree;
 #[cfg(feature = "network")]
 pub mod network;
 #[cfg(feature = "network")]
+pub mod tls;
+#[cfg(feature = "network")]
 mod ext_session;
 pub mod secrets;
 mod versions;

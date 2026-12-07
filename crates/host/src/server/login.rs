@@ -66,7 +66,7 @@ pub struct Registry {
 impl Registry {
     pub fn new(base: &str) -> Registry {
         let base = if base.is_empty() { crate::identity::DEFAULT_REGISTRY.to_string() } else { base.trim_end_matches('/').to_string() };
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(8)).build().expect("http client");
+        let client = onedesk_kernel::tls::http_client().timeout(Duration::from_secs(8)).build().expect("http client");
         Registry { base, client }
     }
 

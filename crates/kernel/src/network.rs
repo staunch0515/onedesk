@@ -641,7 +641,7 @@ impl Inner {
                 headers.retain(|(k, _, secret)| !secret && !CREDENTIAL_HEADERS.contains(&k.to_ascii_lowercase().as_str()));
             }
             origin = Some(here);
-            let client = reqwest::Client::builder()
+            let client = crate::tls::http_client()
                 // No proxy from the environment: it would bypass the pinned address and loopback check.
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
