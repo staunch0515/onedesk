@@ -84,7 +84,7 @@ impl Inner {
     pub(crate) async fn host_listing(&self, plugin: &'static Plugin, info: &CallInfo, op: &str, args: &Value) -> KResult<Value> {
         match op {
             "write" => self.listing_write(plugin, info, args).await,
-            "read" => self.listing_read(plugin, args),
+            "read" => self.listing_read(plugin, args).await,
             // Who a list may be signed in the name of: the user, and each organisation they may publish for.
             "identities" => Ok(self.listing_identities()),
             // Stage 3 (§8.6): the official release place and publisher (both may be absent).
@@ -277,7 +277,7 @@ impl Inner {
     /// 7-5 §8.2 (D660): the `algorithms.json` the list names, brought here by the plugin (`path`), offered to this
     /// computer's table: it must be the file the list names (size and SHA-256), and only the official publisher's table
     /// counts. Says what happened: `taken`, `waiting` (a loosening waits for the user), `stale`, or why not.
-    fn listing_offer_algorithms(&self, plugin: &'static Plugin, list: &releases::ReleaseList, raw: &str) -> KResult<&'static str> {
+    async fn listing_offer_algorithms(&self, plugin: &'static Plugin, list: &releases::ReleaseList, raw: &str) -> KResult<&'static str> {
         let Some(item) = list.items.iter().find_map(|i| if let Item::Algorithms(a) = i { Some(a) } else { None }) else { return Ok("none") };
         let (grants, raw) = self.files_scope_pub(plugin, raw)?;
         let path = crate::files::resolve(&grants, &raw)?;
@@ -298,7 +298,7 @@ impl Inner {
             }
         };
         if out != crate::algorithms::Offered::Stale {
-            let _ = self.algorithms_changed(&store);
+            let _ = self.algorithms_changed(&store).await;
         }
         Ok(match out {
             crate::algorithms::Offered::Taken => "taken",
@@ -307,7 +307,7 @@ impl Inner {
         })
     }
 
-    fn listing_read(&self, plugin: &'static Plugin, args: &Value) -> KResult<Value> {
+    async fn listing_read(&self, plugin: &'static Plugin, args: &Value) -> KResult<Value> {
         let o = args.get(0).cloned().unwrap_or(Value::Null);
         let raw = o.get("path").and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?;
         let (grants, raw) = self.files_scope_pub(plugin, raw)?;
@@ -325,7 +325,7 @@ impl Inner {
         let signer = self.signed_by_signing(&signing, &read.list.publisher.name);
         let mut out = json!({ "list": read.list, "signer": signer, "relation": relation });
         if let Some(a) = o.get("algorithms").and_then(Value::as_str).filter(|a| !a.is_empty()) {
-            out["algorithms"] = json!(self.listing_offer_algorithms(plugin, &read.list, a)?);
+            out["algorithms"] = json!(self.listing_offer_algorithms(plugin, &read.list, a).await?);
         }
         Ok(out)
     }

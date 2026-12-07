@@ -1251,6 +1251,8 @@
   "kernel.audit.identity.create": "ID を作成",
   "kernel.audit.identity.update": "ID を変更",
   "kernel.audit.identity.delete": "ID を削除",
+  "kernel.audit.identity.orgLaterKey": "組織に新しい鍵が付き、メンバー証明書を署名し直しました",
+  "kernel.audit.identity.laterKeyAdmitted": "デバイスに新しい鍵を登録しました",
   "kernel.error.invalid.badSignature": "署名が合いません：署名後に変更されています。",
   "kernel.error.invalid.badCard": "有効な ID カードではないか、変更されています。",
   "kernel.error.invalid.ownCard": "それはあなた自身の ID カードです。",

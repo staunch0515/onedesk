@@ -696,6 +696,21 @@ class Rotation(unittest.TestCase):
                       later)
         self.assertEqual(r.status, "unproven", r.line())
 
+    def test_a_membership_dated_after_the_organisations_later_key_needs_its_also(self):
+        # D805: rot-org-card lists test-dup from 1797100000000; the forged membership is issued after it without also
+        for name, drill, status in (("rot-org-early.odletter", True, "valid"), ("rot-org-full.odletter", True, "valid"),
+                                    ("rot-org-forged.odletter", True, "invalid"),
+                                    ("rot-org-forged.odletter", False, "valid")):  # test-dup unknown: cannot tell
+            r = self.read(read(name), "x.odletter", drill)
+            self.assertEqual(r.status, status, "%s drill=%s: %s" % (name, drill, r.line()))
+        # an earlier membership stands on the first generation alone: once it retires, the block's own later lock does
+        # not save it (§28.5 with D805); one with the whole also does
+        retired = table([item("ed25519", "retired", 1796700000000)])
+        self.read(read("rot-org-early.odletter"), "x.odletter", True, {}, [retired], 1797000000000)
+        for member_algs, status in ((["ed25519"], "unproven"), (["ed25519", "test-dup"], "valid")):
+            r = od.Result("valid", None, algs=["test-dup"], memberAlgs=member_algs)
+            self.assertEqual(od.retirement(r, 1796000000000).status, status, member_algs)
+
     def test_a_table_that_does_not_check_is_not_used(self):
         bad = json_with("rot-algorithms.json", lambda v: v["seal"].update(at=v["seal"]["at"] + 1))
         import tempfile

@@ -67,3 +67,8 @@ Python checker did not read tables; moved here once it did, D790). **Never regen
 Written once, on 2026-12-07, by `write_rotation_proof_sample` (D803): `rot-proof-renewed.odproof`, `proof-letter.odproof`
 renewed with the drill digest `test-sha256` — its whole tree made with that digest, its leaf
 `test-sha256(earlier ‖ 0x00 ‖ v1-letter.odletter)` — witnessed by a person who signs with `test-dup` only.
+
+Written once, on 2026-12-07, by `write_org_rotation_samples` (D805): `rot-org-card.odid`, an organisation's card with a
+later root key, and `rot-org-early.odletter`, `rot-org-forged.odletter`, `rot-org-full.odletter`, letters signed in its
+name with a membership issued before that key, after it without `also`, and after it with `also`. **Never regenerate
+them** (rule R7).

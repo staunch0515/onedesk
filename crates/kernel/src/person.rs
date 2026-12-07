@@ -140,6 +140,16 @@ pub struct UpgradeFile {
     pub from: Vec<(String, String)>,
 }
 
+/// D805: what [`Store::org_follow_table`] did for one organisation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgLaterKey {
+    pub name: String,
+    pub fingerprint: String,
+    pub algs: Vec<String>,
+    /// Memberships issued again with `also`.
+    pub members: usize,
+}
+
 /// A private Ed25519 key in memory (a root, or this device's signing key).
 pub struct SeedSigner {
     key: SigningKey,
@@ -545,6 +555,54 @@ impl Store {
             let later = self.later_key(alg, &cert.name)?;
             let root = self.root()?;
             out = Some(self.with_later_key(&root, p, &cert, &later.public_key())?);
+        }
+        Ok(out)
+    }
+
+    /// D805 (7-5 item 6): for each organisation whose root is here, a root key of each later signature algorithm in use
+    /// that this program knows (derived from its recovery card's seed, as a person's), its card signed again by every
+    /// root key, and each current membership it issued that is kept here issued again with the whole `also`: from the
+    /// day the card lists the key, a membership without it is refused.
+    pub fn org_follow_table(&self, in_use: &[&str]) -> IdResult<Vec<OrgLaterKey>> {
+        let mut out = Vec::new();
+        for (org, holds) in self.orgs() {
+            if !holds {
+                continue;
+            }
+            let Some(seed) = self.seed(&org_account(&org.root))? else { continue };
+            let root = SeedSigner::new(seed, org.name.clone());
+            if !same(&root.fingerprint(), &org.root) {
+                continue;
+            }
+            let mut p = org.clone();
+            let mut algs = vec![];
+            for alg in in_use.iter().filter(|a| **a != "ed25519" && keys::is_known(a)) {
+                if p.root_keys.iter().any(|k| keys::alg_of(&k.key) == *alg) {
+                    continue;
+                }
+                p.root_keys.push(RootKey { key: root.later(alg)?.public_key(), since: now() });
+                algs.push(alg.to_string());
+            }
+            if algs.is_empty() {
+                continue;
+            }
+            let later = root.later_all(&p.root_keys)?;
+            let refs: Vec<&dyn keys::Signer> = later.iter().map(|b| b.as_ref() as &dyn keys::Signer).collect();
+            let card = card2::make_also(&root, &refs, &p.body(now()))?;
+            let fresh = Person::open(&card)?;
+            let mut members = 0;
+            for (m, _) in self.memberships() {
+                if !same(&m.org, &fresh.root) || m.until.is_some_and(|u| u <= now()) || fresh.revoked_at("member", &m.id).is_some() {
+                    continue;
+                }
+                let mut m = m.clone();
+                m.issued = now();
+                let doc = Doc::make_also(&m, notes::MEMBER, &root, &refs)?;
+                self.write_atomic(&Path::new(MEMBERSHIPS).join(format!("{}.json", m.id)), &serde_json::to_vec_pretty(&doc).map_err(|e| IdError::Io(e.to_string()))?)?;
+                members += 1;
+            }
+            self.write_atomic(&Path::new(ORGS).join(format!("{}.odid", notes::compact(&fresh.root))), &card2::to_bytes(&fresh.card))?;
+            out.push(OrgLaterKey { name: fresh.name.clone(), fingerprint: fresh.root.clone(), algs, members });
         }
         Ok(out)
     }
@@ -1268,6 +1326,41 @@ mod tests {
         // A's view learns of B by merging B's card.
         a.merge_own(&joined).unwrap();
         assert_eq!(a.me().unwrap().devices.len(), 2);
+    }
+
+    /// D805 (7-5 item 6): the organisation gets the later lock too; its memberships are issued again with `also`, and
+    /// one issued after that day without `also` (what a forger with only the first generation could make) is refused.
+    #[test]
+    fn an_organisation_gets_a_later_root_key_and_its_memberships_are_issued_again() {
+        keys::drill::enable_here();
+        let (_t, a) = store();
+        a.create("Zhang", "", "Mac", None, &[]).unwrap();
+        let org = a.create_org("OneDesk").unwrap();
+        let early = seal::make_block(&a.sealer(Some(&org.root), "publish").unwrap(), b"x", true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let done = a.org_follow_table(&["ed25519", keys::DRILL_SIGN]).unwrap();
+        assert_eq!(done.len(), 1);
+        assert_eq!((done[0].algs.clone(), done[0].members), (vec![keys::DRILL_SIGN.to_string()], 1));
+        assert!(a.org_follow_table(&["ed25519", keys::DRILL_SIGN]).unwrap().is_empty(), "once");
+        let now_org = a.orgs().into_iter().next().unwrap().0;
+        assert_eq!(now_org.root_keys.len(), 1);
+        let known = |r: &str| same(r, &now_org.root).then(|| now_org.clone());
+        let member_algs = |b: &seal::SealFile| match seal::verify_block(b, b"x", "publish", &known) {
+            onedesk_formats::Signing::Valid { by: Some(by), .. } => Ok(by.member_algs.clone()),
+            onedesk_formats::Signing::Invalid { why } => Err(why),
+            other => panic!("{other:?}"),
+        };
+        let fresh = seal::make_block(&a.sealer(Some(&org.root), "publish").unwrap(), b"x", true).unwrap();
+        assert_eq!(member_algs(&fresh), Ok(vec!["ed25519".to_string(), keys::DRILL_SIGN.to_string()]));
+        // The membership from before still counts, on the first generation alone.
+        assert_eq!(member_algs(&early), Ok(vec!["ed25519".to_string()]));
+        // The same membership issued now, signed by the first generation only: refused.
+        let root = SeedSigner::new(a.seed(&org_account(&org.root)).unwrap().unwrap(), "OneDesk");
+        let mut m = notes::open_membership(fresh.member.as_ref().unwrap()).unwrap();
+        m.issued = now();
+        let mut forged = fresh.clone();
+        forged.member = Some(Doc::make(&m, notes::MEMBER, &root).unwrap());
+        assert_eq!(member_algs(&forged), Err(onedesk_formats::Reason::BadSignature));
     }
 
     #[test]

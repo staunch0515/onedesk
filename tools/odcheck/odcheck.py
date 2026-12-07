@@ -790,9 +790,21 @@ def block_v2(sig, inner, action):
         if not fp_eq(os_["fingerprint"], sig["as"]) or os_["rootKey"] != member["orgKey"]:
             raise invalid("notMember", detail="orgCard is not the org's")
         # D792: a membership's `also`, when there, must be whole (the organisation's later root keys known here)
-        _a, u = check_also(sig["member"], oc.root_keys, oc.root_keys if sig["member"].get("also") else [],
-                           (MEMBER + "\n" + sig["member"]["signed"]).encode(), "badSignature", "membership")
-        dev_unknown = dev_unknown or u
+        m_algs, u = check_also(sig["member"], oc.root_keys, oc.root_keys if sig["member"].get("also") else [],
+                               (MEMBER + "\n" + sig["member"]["signed"]).encode(), "badSignature", "membership")
+        dev_unknown = dev_unknown or u or oc.also_unknown
+        # D805: once the organisation's card lists a later root key this program knows, a membership issued on or after
+        # the day it got the first of them must carry `also`; one issued before counts without, standing on the first
+        # generation alone (`memberAlgs`), so a backdated forgery is caught when that lock retires (§28.5)
+        member_algs = ["ed25519"] + [a for a in m_algs if a != "ed25519"]
+        if not sig["member"].get("also"):
+            since = [as_int(e.get("since")) for e in os_.get("rootKeys") or []
+                     if isinstance(e, dict) and alg_of(e.get("key", "")) in sign_algs()]
+            since = [t for t in since if t is not None]
+            issued = as_int(member["issued"])
+            if since and (issued is None or issued >= min(since)):
+                raise invalid("badSignature", detail="membership issued after the organisation's later root key, "
+                                                     "without its also (D805)")
         revoked = revoked + oc.revoked + reader_revocations(sig["as"])
     elif not fp_eq(sig["as"], dev["root"]):
         raise invalid("badSignature", detail="as is not the device's root")
@@ -874,6 +886,7 @@ def block_v2(sig, inner, action):
            "alsoUnknown": bool(also_unknown or dev_unknown or c.also_unknown)}
     if member is not None:
         out["member"] = member["memberName"]
+        out["memberAlgs"] = member_algs
     return out
 
 
@@ -999,13 +1012,21 @@ def retirement(r, at):
         return r
     table = effective_table()
     now = CONTEXT["now"] if CONTEXT["now"] is not None else int(time.time() * 1000)
-    ends = []
-    for a in r.params["algs"]:
-        e = table.get(a)
-        if e is None or e["status"] != "retired" or e["since"] > now:
-            return r  # §28.5 case 3: a lock still counting signed it
-        ends.append(e["since"])
-    t = max(ends)  # §28.5 (D793): of several locks, all retired, the one retired last
+
+    def all_retired(algs):
+        ends = []
+        for a in algs:
+            e = table.get(a)
+            if e is None or e["status"] != "retired" or e["since"] > now:
+                return None  # §28.5 case 3: a lock still counting signed it
+            ends.append(e["since"])
+        return max(ends) if ends else None  # §28.5 (D793): of several locks, all retired, the one retired last
+
+    # D805: in an organisation's name the membership's locks count too: whichever set gives way first
+    ts = [t for t in (all_retired(r.params["algs"]), all_retired(r.params.get("memberAlgs") or [])) if t is not None]
+    if not ts:
+        return r
+    t = min(ts)
     proven = CONTEXT["proven"]
     if proven is not None and proven < t:
         r.notes.append("the lock (%s) was retired on %s, later than the proof (no later than %s): valid (§28.5)" % (
@@ -1185,6 +1206,8 @@ def signed_result(r, who):
     r.params["revokedLater"] = who.get("revokedLater")
     r.params["algs"] = who.get("algs")
     r.params["alsoUnknown"] = who.get("alsoUnknown")
+    if who.get("memberAlgs"):
+        r.params["memberAlgs"] = who["memberAlgs"]  # D805: the locks the membership stands on
     r.notes.extend(who.get("notes", []))
     if who.get("alsoUnknown"):
         r.notes.append("also carries a signature or key of an algorithm this program does not know (§28.2)")

@@ -2746,6 +2746,12 @@ D792：
 
 D792：身份卡里的作废单由卡自己的 `also` 担保，可以不带 `also`；单位成员证同理由单位的卡担保。带了的，必须完整（同设备证）。
 
+D805（单位的新锁，代替上一段说成员证的那半句）：单位的卡列出读的一方认识的新根钥匙时，成员证的 `issued` 不早于其中最早的那把的 `since`（单位拿到新锁的那天）的，必须带完整的 `also`，否则 `badSignature`；更早签发的不带 `also` 照认，但它只靠第一代：结果里多记成员证靠的锁（`memberAlgs`：第一代，再加 `also` 里验过的），§28.5 判断退役时这一组和签名块的锁分开算，哪一组先全部退役就从那天起。
+
+- 掌握单位根钥匙的那台在单位拿到新锁时，把它签发、存在这里的、还有效的成员证都带上 `also` 重新签发一遍，并留一行看得见的记录。
+- 只拿到第一代钥匙的伪造者可以把成员证的 `issued` 往前填，躲过上面那条。挡住它的不是日子，而是退役：第一代退役以后，这样的成员证（不论填的哪天）只在有退役以前的证明时才算，否则 `unproven`（§28.5）。
+- 样本见 §28.7 的 `rot-org-*`。
+
 **结果里多记的**
 
 验过的签名多记两样：
@@ -2871,6 +2877,8 @@ D803（整树续，代替上一段的后两句）：一卷的 `hash` 管整棵�
 | `rot-letter-new.odletter` | 第二步：只签新的 |
 | `rot-letter-stripped.odletter` | 两种都签，`also` 被撕掉 |
 | `rot-algorithms.json` | 一份演习用的现状表（样本自己的出版者签的，不是官方的；读出来应该是签名有效、四项如写） |
+| `rot-org-card.odid` | D805：带 `rootKeys`（`test-dup`，从 1797100000000 起）的单位的卡 |
+| `rot-org-early.odletter`、`rot-org-forged.odletter`、`rot-org-full.odletter` | 以这个单位的名义签的三封信，签的设备只用第一代：成员证在单位拿到新锁以前签发、没有 `also`（认演习的：有效，`memberAlgs` 只有第一代）；以后签发、没有 `also`（只拿到第一代的人能造的：认演习的 `badSignature`，只认第一代的看不出来）；以后签发、`also` 完整（有效，`memberAlgs` 两种） |
 | `rot-proof-renewed.odproof` | D803：`proof-letter.odproof` 用演习摘要 `test-sha256` 续的一层（整棵树用它算，叶子连原件 `v1-letter.odletter` 一起盖），证明人只用 `test-dup` 签；只认第一代的读成 `tooNew`（`alg`），认演习的有效、两层、时间仍是里层的 |
 
 前四份在“只认第一代”和“认 `test-dup`”时各该是什么，写在 `verify-expected.json`（认 `test-dup` 的在它的 `drill` 里，D790）和 `rot-expected.json` 里。只认第一代的程序读的结果如下：

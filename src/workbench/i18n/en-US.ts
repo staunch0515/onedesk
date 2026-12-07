@@ -1505,6 +1505,8 @@ export const enUS = {
   "kernel.audit.identity.create": "Identity made",
   "kernel.audit.identity.update": "Identity changed",
   "kernel.audit.identity.delete": "Identity deleted",
+  "kernel.audit.identity.orgLaterKey": "Organisation got its new lock; its memberships were signed again",
+  "kernel.audit.identity.laterKeyAdmitted": "Gave a device the key of the new lock",
   "kernel.error.invalid.noIdentity": "This needs an identity first (one minute): Settings → My identity.",
   "kernel.error.invalid.badSignature": "The signature does not match: it was changed after it was signed.",
   "kernel.error.invalid.badCard": "This is not a valid identity card, or it was changed.",

@@ -1251,6 +1251,8 @@
   "kernel.audit.identity.create": "建立身份",
   "kernel.audit.identity.update": "修改身份",
   "kernel.audit.identity.delete": "删除身份",
+  "kernel.audit.identity.orgLaterKey": "单位配上了新锁，成员证都重新签了",
+  "kernel.audit.identity.laterKeyAdmitted": "已给设备配上新锁的钥匙",
   "kernel.error.invalid.badSignature": "签名对不上：签名之后被改过。",
   "kernel.error.invalid.badCard": "这不是有效的身份卡，或者被改过。",
   "kernel.error.invalid.ownCard": "这是你自己的身份卡。",

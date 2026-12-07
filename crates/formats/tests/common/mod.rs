@@ -96,7 +96,13 @@ fn err(e: FormatError) -> Value {
 
 fn signing(s: &Signing) -> Value {
     match s {
-        Signing::Valid { fingerprint, by: Some(b), .. } => json!({ "status": "valid", "signer": fingerprint, "revokedLater": b.revoked_later, "algs": b.algs, "alsoUnknown": b.also_unknown }),
+        Signing::Valid { fingerprint, by: Some(b), .. } => {
+            let mut v = json!({ "status": "valid", "signer": fingerprint, "revokedLater": b.revoked_later, "algs": b.algs, "alsoUnknown": b.also_unknown });
+            if !b.member_algs.is_empty() {
+                v["memberAlgs"] = json!(b.member_algs); // D805
+            }
+            v
+        }
         Signing::Valid { fingerprint, .. } => json!({ "status": "valid", "signer": fingerprint, "revokedLater": null }),
         Signing::Unsigned => json!({ "status": "unsigned" }),
         Signing::Invalid { why } => refused(why),

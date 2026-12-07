@@ -36,3 +36,4 @@
 | `rot-expected.json` | 每份在“只认第一代”和“认 `test-dup`”时各该是什么；§28.3 的派生向量 |
 | `rot-algorithms.json` | 一份演习用的现状表（§28.4），样本自己的出版者签的：签名有效，四项如写 |
 | `rot-proof-renewed.odproof` | `proof-letter.odproof` 用演习摘要 `test-sha256` 续的一层（§26.2、§26.3 的整树续，D803）：只认第一代的读成 `tooNew`，认演习的有效、两层、时间仍是里层的 |
+| `rot-org-card.odid`、`rot-org-early.odletter`、`rot-org-forged.odletter`、`rot-org-full.odletter` | 单位的新锁（D805）：带新根钥匙的单位的卡，和以单位名义签的三封信——成员证在单位拿到新锁以前签发、以后签发没带 `also`（伪造的样子，认演习的拒绝）、以后签发带了 `also` |

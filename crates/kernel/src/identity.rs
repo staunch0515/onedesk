@@ -320,16 +320,20 @@ impl Inner {
     pub(crate) fn retire(&self, out: &mut PluginSigning, s: &onedesk_formats::Signing) {
         let onedesk_formats::Signing::Valid { by, .. } = s else { return };
         let algs: Vec<String> = by.as_ref().map(|b| b.algs.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| vec!["ed25519".to_string()]);
+        let member_algs: Vec<String> = by.as_ref().map(|b| b.member_algs.clone()).unwrap_or_default();
         let table = self.algorithms();
         let now = now_ms();
-        let mut from: Option<i64> = None;
-        for a in &algs {
-            match table.retired_from(a).filter(|t| *t <= now) {
-                Some(t) => from = Some(from.map_or(t, |f| f.max(t))),
-                None => return,
+        // The day every lock of a set is retired by (the one retired last), if all are.
+        let all_retired = |set: &[String]| -> Option<i64> {
+            let mut from: Option<i64> = None;
+            for a in set {
+                let t = table.retired_from(a).filter(|t| *t <= now)?;
+                from = Some(from.map_or(t, |f| f.max(t)));
             }
-        }
-        let Some(from) = from else { return };
+            from
+        };
+        // D805: the block's locks, and in an organisation's name the membership's: whichever gives way first.
+        let Some(from) = [all_retired(&algs), all_retired(&member_algs)].into_iter().flatten().min() else { return };
         out.retired = Some(from);
         let proven = out.proof.as_ref().is_some_and(|p| p.not_after < from);
         out.status = if proven { "valid" } else { "unproven" }.into();

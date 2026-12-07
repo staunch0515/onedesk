@@ -292,6 +292,40 @@
       ],
       "alsoUnknown": true
     },
+    "rot-org-card.odid": {
+      "status": "valid",
+      "format": 2,
+      "signer": "B7AC 3E16 F71A 4A05 B484 7BA8 DB8D 286D",
+      "kind": "org",
+      "algs": [
+        "ed25519"
+      ],
+      "alsoUnknown": true
+    },
+    "rot-org-early.odletter": {
+      "status": "valid",
+      "signer": "B7AC 3E16 F71A 4A05 B484 7BA8 DB8D 286D",
+      "memberAlgs": [
+        "ed25519"
+      ],
+      "alsoUnknown": true
+    },
+    "rot-org-forged.odletter": {
+      "status": "valid",
+      "signer": "B7AC 3E16 F71A 4A05 B484 7BA8 DB8D 286D",
+      "memberAlgs": [
+        "ed25519"
+      ],
+      "alsoUnknown": true
+    },
+    "rot-org-full.odletter": {
+      "status": "valid",
+      "signer": "B7AC 3E16 F71A 4A05 B484 7BA8 DB8D 286D",
+      "memberAlgs": [
+        "ed25519"
+      ],
+      "alsoUnknown": true
+    },
     "rot-proof-renewed.odproof": {
       "status": "tooNew",
       "what": "alg",
@@ -512,6 +546,35 @@
       "rot-letter-stripped.odletter": {
         "status": "invalid",
         "reason": "badSignature"
+      },
+      "rot-org-card.odid": {
+        "status": "valid",
+        "format": 2,
+        "kind": "org",
+        "algs": [
+          "ed25519",
+          "test-dup"
+        ],
+        "alsoUnknown": false
+      },
+      "rot-org-early.odletter": {
+        "status": "valid",
+        "memberAlgs": [
+          "ed25519"
+        ],
+        "alsoUnknown": false
+      },
+      "rot-org-forged.odletter": {
+        "status": "invalid",
+        "reason": "badSignature"
+      },
+      "rot-org-full.odletter": {
+        "status": "valid",
+        "memberAlgs": [
+          "ed25519",
+          "test-dup"
+        ],
+        "alsoUnknown": false
       },
       "rot-proof-renewed.odproof": {
         "status": "valid",

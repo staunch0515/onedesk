@@ -409,7 +409,7 @@ impl Inner {
                     }
                     store.save_alg_state(&s).map_err(id_error)?;
                 }
-                self.algorithms_changed(&store)
+                self.algorithms_changed(&store).await
             }
             method_id::ALGORITHMS_ACCEPT => {
                 {
@@ -419,7 +419,7 @@ impl Inner {
                         store.save_alg_state(&s).map_err(id_error)?;
                     }
                 }
-                self.algorithms_changed(&store)
+                self.algorithms_changed(&store).await
             }
             method_id::ALGORITHMS_OFFER => {
                 let p: AlgorithmsOfferParams = crate::kernel::parse(params)?;
@@ -428,7 +428,7 @@ impl Inner {
                     let _l = lock(&store)?;
                     self.algorithms_offer(&store, &bytes)?;
                 }
-                self.algorithms_changed(&store)
+                self.algorithms_changed(&store).await
             }
             "app.identityPairRequest" => {
                 let p = op(params)?;

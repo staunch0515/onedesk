@@ -216,6 +216,70 @@ fn write_rotation_proof_sample() {
     std::fs::write(dir().join("rot-proof-renewed.odproof"), proof::to_bytes(&proof::renewed(&r, &earlier, Some(&original)).unwrap())).unwrap();
 }
 
+/// D805 (7-5 item 6, spec §28.2): an organisation with a later root key (`test-dup`, from 1_797_100_000_000) and three
+/// letters signed in its name by a member whose device signs with the first generation only: the membership issued
+/// before that day, without `also` (`rot-org-early`); one issued after it, without `also` — what someone holding only the
+/// first generation's key could make (`rot-org-forged`); and one issued after it with the whole `also` (`rot-org-full`).
+/// Written once (`-- --ignored`), never again (R7).
+#[test]
+#[ignore = "writes tests/data once; never run again (rule R7)"]
+fn write_org_rotation_samples() {
+    use onedesk_formats::identity::Membership;
+    drill::enable();
+    let fp = |k: &dyn Signer| keys::fingerprint(&k.public_key()).unwrap();
+    let seed = random();
+    let org = Ed(ed25519_dalek::SigningKey::from_bytes(&seed));
+    let org2 = DrillSigner::root_from(&seed, "样本单位");
+    let since = 1_797_100_000_000;
+    let mut ob = CardBody { kind: "org".into(), name: "换了新锁的样本单位".into(), serial: 2, updated_at: since, ..Default::default() };
+    ob.set_root_keys(&[RootKey { key: org2.public_key(), since }]);
+    let org_card = card2::make_also(&org, &[&org2], &ob).unwrap();
+    std::fs::write(dir().join("rot-org-card.odid"), card2::to_bytes(&org_card)).unwrap();
+
+    let root = Ed(ed25519_dalek::SigningKey::from_bytes(&random()));
+    let dev = Ed(ed25519_dalek::SigningKey::from_bytes(&random()));
+    let c = DeviceCert { root: fp(&root), root_key: root.public_key(), device: fp(&dev), name: "出纳的电脑".into(), sign_key: dev.public_key(), box_key: hex(&[7; 32]), since: 1_796_000_000_000, issued: 1_796_000_000_000, ..Default::default() };
+    let cert = Doc::make(&c, notes::DEVICE, &root).unwrap();
+    let card = card2::make(&root, &CardBody { kind: "person".into(), name: "出纳".into(), serial: 1, updated_at: 1_796_000_000_000, devices: vec![cert.clone()], ..Default::default() }).unwrap();
+    let m = |issued: i64| Membership { id: hex(&random()[..16]), org: fp(&org), org_key: org.public_key(), org_name: "换了新锁的样本单位".into(), member: fp(&root), member_key: root.public_key(), member_name: "出纳".into(), title: String::new(), may: vec!["letters".into()], since: 1_796_000_000_000, until: None, issued };
+
+    struct InOrg<'a> {
+        dev: &'a Ed,
+        cert: Doc,
+        card: Card2,
+        member: (Doc, Card2),
+    }
+    impl Sealer for InOrg<'_> {
+        fn device(&self) -> &Doc {
+            &self.cert
+        }
+        fn card(&self) -> &Card2 {
+            &self.card
+        }
+        fn member(&self) -> Option<(&Doc, &Card2)> {
+            Some((&self.member.0, &self.member.1))
+        }
+        fn name(&self) -> String {
+            "出纳".into()
+        }
+        fn now(&self) -> i64 {
+            1_797_200_000_000
+        }
+        fn sign(&self, m: &[u8]) -> Result<String, FormatError> {
+            self.dev.sign(m)
+        }
+    }
+    for (name, member) in [
+        ("rot-org-early.odletter", Doc::make(&m(1_797_000_000_000), notes::MEMBER, &org).unwrap()),
+        ("rot-org-forged.odletter", Doc::make(&m(1_797_150_000_000), notes::MEMBER, &org).unwrap()),
+        ("rot-org-full.odletter", Doc::make_also(&m(1_797_150_000_000), notes::MEMBER, &org, &[&org2]).unwrap()),
+    ] {
+        let s = InOrg { dev: &dev, cert: cert.clone(), card: card.clone(), member: (member, org_card.clone()) };
+        let bytes = package::write(&letter_pkg(&format!("sample-{name}")), &[], Some(&s)).unwrap();
+        std::fs::write(dir().join(name), bytes).unwrap();
+    }
+}
+
 /* ------------------------------------------------------------------ reading, always */
 
 fn status(s: &Signing) -> Value {
