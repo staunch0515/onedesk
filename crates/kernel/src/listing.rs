@@ -44,14 +44,15 @@ fn root_of(s: &Signing) -> Option<&str> {
 
 /// How a signing's root stands to `old` (a root fingerprint the reader confirmed before): `same`, `rotated` (the card
 /// it carries says it changed keys from `old`), or `other`.
-pub(crate) fn relation_to(s: &Signing, old: &str) -> &'static str {
+/// D811: a chain counts only as `counts` says (the later root keys pinned for `old` signed it, not only retired locks).
+pub(crate) fn relation_to(s: &Signing, old: &str, counts: impl Fn(&onedesk_formats::card2::Person, &str) -> bool) -> &'static str {
     let Signing::Valid { fingerprint, by, .. } = s else { return "other" };
     if crate::identity::same(fingerprint, old) {
         return "same";
     }
     let card = by.as_ref().and_then(|b| if b.org.is_some() { b.org_card.as_ref() } else { b.card.as_ref() });
     match card.and_then(|c| onedesk_formats::card2::Person::open(c).ok()) {
-        Some(p) if p.relation(old) == onedesk_formats::card2::Relation::Rotated => "rotated",
+        Some(p) if p.relation(old) == onedesk_formats::card2::Relation::Rotated && counts(&p, old) => "rotated",
         _ => "other",
     }
 }
@@ -321,7 +322,7 @@ impl Inner {
         if let Signing::Invalid { why } = &signing {
             return Err(format_error(why.clone().into()));
         }
-        let relation = o.get("root").and_then(Value::as_str).filter(|r| !r.is_empty()).map(|r| relation_to(&signing, r));
+        let relation = o.get("root").and_then(Value::as_str).filter(|r| !r.is_empty()).map(|r| relation_to(&signing, r, |p, o| self.chain_from(p, o) == crate::identity::Chain::Counts));
         let signer = self.signed_by_signing(&signing, &read.list.publisher.name);
         let mut out = json!({ "list": read.list, "signer": signer, "relation": relation });
         if let Some(a) = o.get("algorithms").and_then(Value::as_str).filter(|a| !a.is_empty()) {

@@ -1419,6 +1419,7 @@
   "contact.rotatedYes": "確認",
   "contact.rotatedNo": "確認しない",
   "contact.replaced": "この連絡先は鍵を変更しました。新しい鍵は {fingerprint} です。",
+  "contact.rotationUnproven": "このカードは {fingerprint} の鍵を置き換えたと書いていますが、それに署名した鍵はすべて退役済みのため、何も証明しません。対面か電話で確認するまでは別の人として扱ってください。",
   "kernel.error.invalid.noIdentity": "先に ID を取得してください（1 分）：設定 → 自分の ID。",
   "kernel.error.invalid.notUpgraded": "先に「自分の ID」でアップグレードを済ませてください（2 分）。",
   "kernel.error.invalid.notJoined": "このコンピュータはまだ別のコンピュータの承認を待っています。",

@@ -1458,6 +1458,7 @@ export const enUS = {
   "contact.rotatedYes": "Confirm",
   "contact.rotatedNo": "Not now",
   "contact.replaced": "This contact changed keys; the new one is {fingerprint}.",
+  "contact.rotationUnproven": "This card says it replaces the keys of {fingerprint}, but only locks that are retired by now signed that, so it proves nothing. Treat it as someone new until you have checked with them in person or on the phone.",
   "kernel.error.invalid.notUpgraded": "Finish upgrading your identity in “My identity” first (two minutes).",
   "kernel.error.invalid.notJoined": "This computer is still waiting for another computer to agree.",
   "kernel.error.invalid.deviceRevoked": "This computer was revoked and can no longer sign.",

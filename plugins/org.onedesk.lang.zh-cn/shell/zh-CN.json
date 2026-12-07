@@ -1419,6 +1419,7 @@
   "contact.rotatedYes": "确认",
   "contact.rotatedNo": "不确认",
   "contact.replaced": "这个联系人已换钥匙，新的是 {fingerprint}。",
+  "contact.rotationUnproven": "这张卡说它换掉了 {fingerprint} 的钥匙，但签这句话的锁现在都已退役，证明不了什么。当面或电话核对以前，请把它当成另一个人。",
   "kernel.error.invalid.noIdentity": "这件事要先领一个身份（一分钟）：设置 → 我的身份。",
   "kernel.error.invalid.notUpgraded": "先在“我的身份”里完成升级（两分钟）。",
   "kernel.error.invalid.notJoined": "这台电脑还在等另一台电脑点同意。",

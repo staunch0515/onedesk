@@ -599,6 +599,7 @@ impl Inner {
         // whole book: the reader holds one of the two).
         let holder = if pkg.starter { None } else { self.holder_of(pkg)? };
 
+        let counts = |p: &onedesk_formats::card2::Person, o: &str| self.chain_from(p, o) == crate::identity::Chain::Counts;
         let refused = if !signature {
             Some("badSignature")
         } else if pkg.starter {
@@ -609,7 +610,7 @@ impl Inner {
         } else if match (&known_key, &pkg.publisher_key) {
             // Stage 2 (身-14): another root with a chain of key changes from the known one is the same publisher,
             // taken once the user confirms (`rotated` below).
-            (Some(k), Some(p)) => k != p && !rotated_from(&read.signing, k),
+            (Some(k), Some(p)) => k != p && !rotated_from(&read.signing, k, counts),
             (Some(_), None) => true,
             _ => publisher.as_ref().is_some_and(|p| p != &pkg.publisher),
         } {
@@ -630,7 +631,7 @@ impl Inner {
             None
         };
         let (current, rotated) = if pkg.starter { (None, None) } else { (current, match (&known_key, &pkg.publisher_key) {
-            (Some(k), Some(p)) if k != p && rotated_from(&read.signing, k) => Some(true),
+            (Some(k), Some(p)) if k != p && rotated_from(&read.signing, k, counts) => Some(true),
             _ => None,
         }) };
         let requires: Vec<PackageRequirement> = pkg.requires.iter().map(|r| PackageRequirement { id: r.id.clone(), version: r.version.clone(), root: r.root.clone() }).collect();
@@ -1084,10 +1085,11 @@ pub fn read_package_path(path: &str) -> KResult<ReadPackage> {
     read_package(&std::fs::read(path).map_err(|_| not_found("file"))?)
 }
 
-/// Whether a signing's carried card says its root was once `old_key`'s (a chain of key changes, 身-14).
-fn rotated_from(s: &onedesk_formats::Signing, old_key: &str) -> bool {
+/// Whether a signing's carried card says its root was once `old_key`'s (a chain of key changes, 身-14), the chain
+/// counting as `counts` says (D811: signed by the later root keys pinned for the old root, not only retired locks).
+fn rotated_from(s: &onedesk_formats::Signing, old_key: &str, counts: impl Fn(&onedesk_formats::card2::Person, &str) -> bool) -> bool {
     let onedesk_formats::Signing::Valid { by: Some(b), .. } = s else { return false };
     let Some(old) = crate::identity::fingerprint(old_key) else { return false };
     let card = if b.org.is_some() { b.org_card.as_ref() } else { b.card.as_ref() };
-    card.and_then(|c| onedesk_formats::card2::Person::open(c).ok()).is_some_and(|p| p.relation(&old) == onedesk_formats::card2::Relation::Rotated)
+    card.and_then(|c| onedesk_formats::card2::Person::open(c).ok()).is_some_and(|p| p.relation(&old) == onedesk_formats::card2::Relation::Rotated && counts(&p, &old))
 }
