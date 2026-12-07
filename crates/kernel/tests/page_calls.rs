@@ -284,3 +284,79 @@ async fn a_resource_page_shows_the_buttons_that_fit_its_state_and_only_its_own()
     let all = c.ok("page.resolve", json!({ "target": target, "context": { "params": { "view.all": "1" } } })).await;
     assert_eq!(ids(&all), ["open", "submit", "cancel", "save"], "{all}");
 }
+
+// D795: an interface called directly from a page event the person clicked may keep notes in its own storage; nothing
+// else, and nothing further down.
+const CLERK: &str = r#"
+export default { activate(host) {
+  host.actions.handle("note", async (ctx) => {
+    const tryIt = async (f) => { try { await f(); return "yes"; } catch (e) { return e.params && e.params.reason; } };
+    const wrote = await tryIt(() => ctx.host.storage.set("entry", "kept"));
+    const removed = await tryIt(() => ctx.host.storage.remove("nothing"));
+    const created = await tryIt(() => ctx.host.resources.create({ kind: "t.asker:k", name: "x" }));
+    const deeper = (await ctx.host.interfaces.call("t.deep/1", "deep", {}, { plugin: "t.deep" })).data;
+    return { data: { wrote, removed, created, deeper, kept: await ctx.host.storage.get("entry") } };
+  });
+} };
+"#;
+
+const DEEP: &str = r#"
+export default { activate(host) {
+  host.actions.handle("deep", async (ctx) => {
+    try { await ctx.host.storage.set("x", "1"); return { data: "yes" }; } catch (e) { return { data: e.params && e.params.reason }; }
+  });
+} };
+"#;
+
+const ASKER: &str = r#"
+const note = async (ctx) => JSON.stringify((await ctx.host.interfaces.call("t.clerk/1", "note", {}, { plugin: "t.clerk" })).data);
+export default { activate(host) {
+  host.pages.handle("p", {
+    async render(ctx) { return { view: [{ type: "text", id: "got", text: await note(ctx) }] }; },
+    async onEvent(ctx) { return { message: await note(ctx) }; },
+  });
+} };
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interface_called_from_a_clicked_page_event_keeps_notes_in_its_own_storage_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plugins = tmp.path().join("plugins");
+    let action = |id: &str| json!([{ "id": id, "label": id, "output": "none" }]);
+    package(&plugins, "t.deep", json!({ "implements": { "t.deep/1": { "actions": ["deep"] } }, "exports": { "actions": ["deep"] }, "contributes": { "actions": action("deep") } }), DEEP);
+    package(
+        &plugins,
+        "t.clerk",
+        json!({ "uses": ["t.deep/1"], "implements": { "t.clerk/1": { "actions": ["note"] } }, "exports": { "actions": ["note"] }, "contributes": { "actions": action("note") } }),
+        CLERK,
+    );
+    package(
+        &plugins,
+        "t.asker",
+        json!({ "uses": ["t.clerk/1"], "contributes": {
+            "kinds": [{ "id": "k", "label": "k", "icon": "box", "tree": "resources", "page": "p", "newName": "k" }],
+            "pages": [{ "id": "p" }] } }),
+        ASKER,
+    );
+    let env = open_with(tmp, &plugins, test_config());
+    let c = Client::in_proc(env.kernel.clone());
+    c.ok("hello", json!({ "protocol": PROTOCOL_VERSION })).await;
+    let id = c.ok("page.save", json!({ "target": "new:t.asker:k", "changes": { "name": "Asks" } })).await["page"]["resourceId"].as_str().unwrap().to_string();
+    let target = format!("resource:{id}");
+
+    // Drawing the page: only looking, so nothing is written.
+    let page = c.ok("page.resolve", json!({ "target": target })).await;
+    let drawn: Value = serde_json::from_str(page["view"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(drawn, json!({ "wrote": "pureCall", "removed": "pureCall", "created": "pureCall", "deeper": "pureCall", "kept": null }), "{page}");
+
+    // Clicked: the clerk keeps its note; it still creates no resource; what it calls further down stays pure.
+    let r = c.ok("page.event", json!({ "target": target, "event": "go" })).await;
+    let clicked: Value = serde_json::from_str(r["message"].as_str().unwrap()).unwrap();
+    assert_eq!(clicked, json!({ "wrote": "yes", "removed": "yes", "created": "pureCall", "deeper": "pureCall", "kept": "kept" }), "{r}");
+
+    // Drawn again afterwards: the note reads back, and looking still writes nothing.
+    let page = c.ok("page.resolve", json!({ "target": target })).await;
+    let drawn: Value = serde_json::from_str(page["view"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(drawn["kept"], "kept");
+    assert_eq!(drawn["wrote"], "pureCall");
+}

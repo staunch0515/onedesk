@@ -38,9 +38,9 @@ describe("a table with row buttons", () => {
     const onRowAction = vi.fn();
     renderInShell(mock(), <ViewNodes nodes={[table]} onRowAction={onRowAction} />);
     fireEvent.click(screen.getAllByLabelText("Up")[1]!);
-    expect(onRowAction).toHaveBeenCalledWith("up", "kb");
+    expect(onRowAction).toHaveBeenCalledWith("up", "kb", true);
     fireEvent.click(screen.getAllByLabelText("Remove")[0]!);
-    expect(onRowAction).toHaveBeenLastCalledWith("remove", "ka");
+    expect(onRowAction).toHaveBeenLastCalledWith("remove", "ka", true);
   });
 
   it("draws no buttons where nobody listens (a result tab)", () => {
@@ -130,7 +130,7 @@ describe("table rows without rowKeys, or without a target (D393)", () => {
     const node: ViewNode = { type: "table", id: "t", columns: [{ key: "n", label: "N" }], rows: [["A"], ["B"]], rowTargets: [null, null], rowActions: [{ id: "remove", label: "Remove", icon: "x" }] };
     renderInShell(kernelLikeClient(createMockClient({ fresh: true, quiet: true }), {}), <ViewNodes nodes={[node]} onRowAction={onRowAction} />);
     fireEvent.click(screen.getAllByLabelText("Remove")[1]!);
-    expect(onRowAction).toHaveBeenCalledWith("remove", "1");
+    expect(onRowAction).toHaveBeenCalledWith("remove", "1", true);
     fireEvent.doubleClick(screen.getByText("A"));
   });
   it("the action column is sized by the grid from the number of buttons, not by a pixel value", () => {

@@ -75,7 +75,7 @@ impl Inner {
             ctx["row"] = json!(row);
         }
         let resource_id = ctx["resource"]["id"].as_str().map(String::from);
-        let info = CallInfo { client, env_id: cx.env_id.clone(), resource_id, page_event: true, locale: cx.locale.clone(), ..Default::default() };
+        let info = CallInfo { client, env_id: cx.env_id.clone(), resource_id, page_event: true, clicked: true, locale: cx.locale.clone(), ..Default::default() };
         let out = self
             .call_version(plugin, "pages", &page, "onEvent", json!([ctx, p.event]), info, None, None)
             .await
