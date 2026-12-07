@@ -1518,7 +1518,7 @@ async fn an_original_goes_to_the_other_computer_and_checks_the_same_there() {
     let dir = p.ds[0].kernel().db_path().parent().unwrap().to_path_buf();
     onedesk_kernel::blobs::write_file(&dir, &h, &bytes).unwrap();
     let page = make(&p.ds[0].c, "page", "A letter", None).await;
-    let cmd = onedesk_kernel::pipeline::Command::Original { what: "letter-in".into(), rid: Some(page.clone()), blob: h.clone(), size: bytes.len() as i64, ty: onedesk_kernel::originals::TYPE.into() };
+    let cmd = onedesk_kernel::pipeline::Command::Original { what: "letter-in".into(), rid: Some(page.clone()), blob: h.clone(), size: bytes.len() as i64, ty: onedesk_kernel::originals::TYPE.into(), backed: false };
     p.ds[0].kernel().execute_for_test(onedesk_kernel::pipeline::Actor::User, cmd).await.unwrap();
     let here = p.ds[0].c.ok("original.check", json!({ "digest": h })).await;
     assert_eq!(here["signing"]["status"], "valid", "{here}");

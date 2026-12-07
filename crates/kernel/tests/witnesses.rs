@@ -177,7 +177,7 @@ async fn volume(w: &W) -> (String, String, Value) {
     let p = make(&w.c, "test.reg:page", None, "Receipt", json!({ "text": "paid" })).await;
     ok(w.c.probe("test.reg", "resources.stamp", json!([p, { "label": "Checked", "signer": "Clerk" }])).await);
     let list = ok(w.c.probe("test.reg", "evidence.originals", json!([{ "unproven": true }])).await);
-    let digest = list[0]["digest"].as_str().unwrap().to_string();
+    let digest = list.as_array().unwrap().iter().find(|o| o["what"] == "stamp").unwrap()["digest"].as_str().unwrap().to_string();
     let vol = ok(w.c.probe("test.reg", "evidence.volume", json!([{ "digests": [digest] }])).await);
     let id = vol["id"].as_str().unwrap().to_string();
     let info = ok(w.c.probe("test.reg", "evidence.status", json!([{ "volume": id }])).await);

@@ -67,6 +67,8 @@
   "leaf.package-in": "Book received",
   "leaf.journal": "Account page",
   "leaf.proof": "Earlier proof",
+  "leaf.revocation": "Revocation received",
+  "leaf.card": "Identity card received",
   "volume.more": "And {count} more.",
   "volume.signed": "Signed by this computer.",
   "export.pickFolder": "Choose a folder for this book first, then export again.",

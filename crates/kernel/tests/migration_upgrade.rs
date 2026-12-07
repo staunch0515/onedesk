@@ -891,6 +891,18 @@ async fn migration_0041_adds_an_empty_witness_list() {
     assert_rows_kept(&db, &u.want, &[], "0041");
 }
 
+/// 0042 (7-0 §6.2, D832): originals kept before are not backed; a backing is marked.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0042_marks_no_original_as_backed() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let db = u.db();
+    db.execute("INSERT INTO originals (digest, what, ref, at, blob, size, unit) VALUES ('d1', 'stamp', 'r', 1, 'd1', 10, 'u')", []).unwrap();
+    db.execute("INSERT INTO originals (digest, what, ref, at, blob, size, unit, backed) VALUES ('d2', 'stamp', 'r', 2, 'd2', 10, 'u', 1)", []).unwrap();
+    let backed: Vec<i64> = db.prepare("SELECT backed FROM originals ORDER BY digest").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(backed, vec![0, 1]);
+    assert_rows_kept(&db, &u.want, &[], "0042");
+}
+
 /* ------------------------------------------------------------------ every version, with data */
 
 /// From every published version `k`, a database holding what an app of that version could have written (only the

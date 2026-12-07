@@ -67,6 +67,8 @@
   "leaf.package-in": "收到的书",
   "leaf.journal": "账页",
   "leaf.proof": "以前的证明",
+  "leaf.revocation": "收到的作废单",
+  "leaf.card": "收到的身份卡",
   "volume.more": "还有 {count} 件。",
   "volume.signed": "这台电脑已签名。",
   "export.pickFolder": "请先给这本书选一个文件夹，再导出一次。",

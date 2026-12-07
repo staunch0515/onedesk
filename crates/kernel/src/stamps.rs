@@ -30,6 +30,13 @@ pub fn frozen_key(target: &str, section: Option<&str>, params: Option<&str>, inl
     json!([target, section.unwrap_or(""), params.map(str::trim).unwrap_or(""), inline]).to_string()
 }
 
+/// D832: what the backing of old stamps did: how many stamps got a base now, how many could not (content changed).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Backing {
+    pub backed: usize,
+    pub skipped: usize,
+}
+
 /// D487 §33 (K18): a stamp's signature: when, by which key (and the name it had), over which content.
 #[derive(Debug, Clone)]
 pub struct StampSig {
@@ -276,6 +283,40 @@ impl Inner {
             })
             .collect();
         Ok(Some(v))
+    }
+
+    /// D832 (7-0 §6.2): a backing (补底) for each signed stamp put on before originals were kept: its base, the very
+    /// bytes it would have been kept as then, kept now as an original marked as backed. Its date is the day it is kept,
+    /// never the stamp's own time, so a proof of it only shows the stamp was there by then; the stamp's own time is
+    /// unchanged. Only a stamp whose content is still what it signed can be backed (else the base cannot be written
+    /// again); a stamp whose base is kept already is left alone. Run once after the workspace opens (nothing to do the
+    /// next time), not when a stamp is read: reading writes nothing. How many were backed, and how many could not be
+    /// (their content no longer what was signed: nothing is added to them, nobody is told).
+    #[cfg(feature = "letters")]
+    pub(crate) async fn back_old_stamps(&self) -> KResult<Backing> {
+        type Raw = (String, String, String, i64, String, String);
+        let raw: Vec<Raw> = self.read(|c| {
+            let mut st = c.prepare("SELECT resource_id, label, signer, at, content_hash, seal FROM stamps WHERE seal IS NOT NULL AND content_hash IS NOT NULL ORDER BY resource_id, ts, seq")?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+            v.collect()
+        })?;
+        let mut out = Backing::default();
+        for (id, label, signer, at, hash, seal) in raw {
+            let frozen = self.read(|c| frozen_of(c, &id))?;
+            let Some(row) = self.read(|c| store::get_any(c, &id))?.filter(|r| content_hash(r, &frozen) == hash) else {
+                out.skipped += 1;
+                continue;
+            };
+            let b = base(&id, &content_value(&row, &frozen), &stamp_message(&id, &hash, &label, &signer, at), &seal);
+            let digest = crate::blobs::hash(&b);
+            let kept: bool = self.read(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM originals WHERE digest = ?1)", [&digest], |r| r.get(0)))?;
+            if kept {
+                continue;
+            }
+            self.keep_backing(&id, &b).await?;
+            out.backed += 1;
+        }
+        Ok(out)
     }
 
     pub(crate) fn stamp_log_of(&self, id: &str) -> KResult<Option<Vec<StampLogEntry>>> {

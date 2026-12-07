@@ -16,4 +16,9 @@ what: string, resource?: string, at: number, size: number,
 /**
  * The bytes are on this computer (from another one they come with the next sync).
  */
-here: boolean, };
+here: boolean, 
+/**
+ * D832: kept later than the thing it is of (a stamp's base written for a stamp put on before originals were kept,
+ * 补底): `at` is the day it was kept, and a proof of it shows only that the stamp was there by then.
+ */
+backed?: boolean, };

@@ -294,7 +294,8 @@ pub enum Command {
     /// 7-0 §6 (D600): the signed bytes of what was received or sent about `rid`, kept as the file `blob` (written
     /// already), recorded with type `ty`. Synced (aux `original`); without `rid` with the workspace unit (D622).
     #[cfg(feature = "letters")]
-    Original { what: String, rid: Option<String>, blob: String, size: i64, ty: String },
+    /// D832: `backed`: a stamp's base kept later than the stamp (补底).
+    Original { what: String, rid: Option<String>, blob: String, size: i64, ty: String, backed: bool },
     /// 7-0 §7 (D620): a volume of proofs, made here. Synced (aux `proof`).
     #[cfg(feature = "letters")]
     Volume(Box<crate::evidence::VolumeRow>),
@@ -927,7 +928,7 @@ impl Writer {
                     o
                 }
                 #[cfg(feature = "letters")]
-                Command::Original { what, rid, blob, size, ty } => cx.original(&what, rid.as_deref(), &blob, size, &ty)?,
+                Command::Original { what, rid, blob, size, ty, backed } => cx.original(&what, rid.as_deref(), &blob, size, &ty, backed)?,
                 #[cfg(feature = "letters")]
                 Command::Volume(v) => cx.volume(&v)?,
                 #[cfg(feature = "letters")]

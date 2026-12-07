@@ -865,7 +865,8 @@ fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
         "original" => {
             if let (Some(digest), Some(w)) = (s("digest"), s("what")) {
                 let at = d.get("at").and_then(Value::as_i64).unwrap_or(cx.at);
-                crate::originals::record(c, &w, s("ref").as_deref(), at, &digest, d.get("size").and_then(Value::as_i64).unwrap_or(0), &e.unit).map_err(db_err)?;
+                let backed = d.get("backed").and_then(Value::as_bool).unwrap_or(false);
+                crate::originals::record(c, &w, s("ref").as_deref(), at, &digest, d.get("size").and_then(Value::as_i64).unwrap_or(0), &e.unit, backed).map_err(db_err)?;
             }
         }
         // 7-0 §7 (D620): a volume of proofs made on another computer, or witnesses added to one.

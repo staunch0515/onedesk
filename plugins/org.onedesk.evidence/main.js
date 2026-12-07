@@ -470,7 +470,7 @@ export async function wakeAction(ctx, input) {
 
 /* ------------------------------------------------------------------ a volume's page */
 
-const LEAF_WHATS = ["letter-in", "letter-out", "reply-in", "reply-out", "proposal-in", "proposal-out", "stamp", "package-out", "package-in", "journal", "proof"];
+const LEAF_WHATS = ["letter-in", "letter-out", "reply-in", "reply-out", "proposal-in", "proposal-out", "stamp", "package-out", "package-in", "journal", "proof", "revocation", "card"];
 
 async function registerOf(ctx, res) {
   if (!res.parentId) return null;
