@@ -314,6 +314,7 @@
   "screen.blocked": "这个人被你屏蔽了",
   "screen.all": "全部都收",
   "screen.failed": "策略没有给出结果",
+  "screen.gone": "策略不在了（插件卸掉了？）：全部都收",
   "field.strategy": "收推送按哪个策略",
   "field.strategyHint": "不选就是全部都收。策略是一种页，在“新建”里找（要装匹配插件）。",
   "field.unmatchedDays": "没对上的推送留几天",

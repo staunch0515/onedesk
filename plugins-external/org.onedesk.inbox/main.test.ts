@@ -1056,6 +1056,17 @@ describe("the register: pushes and strangers (stage 6.5 §7.4, §8, D698–D701)
     // A subscription asks the same register before it fetches (`onedesk.screen/1`).
     const r = await registry(plugin).actions.screen(w.ctx(null), { call: {}, subject: "x", from: { fingerprint: "Z" } });
     expect(r.data).toEqual({ result: "unsure", why: "你没有填“年龄段”" });
+    // §17: the matching plugin uninstalled — nothing implements the strategy any more: everything is taken.
+    for (const err of [{ code: "invalid", params: { reason: "noImplementation" } }, { code: "invalid", params: { reason: "wrongInterface" } }, { code: "notFound", params: {} }]) {
+      w.host.interfaces.call = async () => {
+        throw err;
+      };
+      expect((await registry(plugin).actions.screen(w.ctx(null), { call: {}, subject: "x" })).data).toEqual({ result: "yes", why: ZH["screen.gone"] });
+    }
+    w.host.interfaces.call = async () => {
+      throw { code: "pluginTimeout", params: {} };
+    };
+    expect((await registry(plugin).actions.screen(w.ctx(null), { call: {}, subject: "x" })).data.result).toBe("unsure");
   });
 
   it("unmatched ones older than the register's days go to the recycle bin; “Block” blocks the sender and drops it", async () => {

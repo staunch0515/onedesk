@@ -97,7 +97,8 @@ export async function renderTally(ctx) {
     view.push({ type: "text", id: `q${i}`, text: `### ${i + 1}. ${b.q}\n\n${say(ctx, "tally.answered", { n: b.n })}`, format: "markdown" });
     if (b.options) view.push({ type: "table", id: `t${i}`, columns: [{ key: "option", label: say(ctx, "col.option") }, { key: "count", label: say(ctx, "col.count"), numeric: true }, { key: "share", label: say(ctx, "col.share"), numeric: true }], rows: b.options.map((o) => [o.option, o.count, pct(o.share)]) });
     else if (b.spread) {
-      view.push({ type: "text", id: `m${i}`, text: say(ctx, "tally.mean", { mean: Math.round(b.mean * 100) / 100 }) });
+      // No mean of nothing: with no score given, the table of zeros says it.
+      if (b.n > 0) view.push({ type: "text", id: `m${i}`, text: say(ctx, "tally.mean", { mean: Math.round(b.mean * 100) / 100 }) });
       view.push({ type: "table", id: `t${i}`, columns: [{ key: "score", label: say(ctx, "col.score"), numeric: true }, { key: "count", label: say(ctx, "col.count"), numeric: true }], rows: b.spread.map((x) => [x.score, x.count]) });
     } else if (b.rows) view.push({ type: "text", id: `c${i}`, text: say(ctx, "tally.comments", { n: b.rows.length }), tone: "muted" });
     else if (b.texts.length) view.push({ type: "text", id: `x${i}`, text: b.texts.map((x) => `- ${x.replace(/\n+/g, " ")}`).join("\n"), format: "markdown" });

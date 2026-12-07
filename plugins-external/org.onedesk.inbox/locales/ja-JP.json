@@ -314,6 +314,7 @@
   "screen.blocked": "この人はブロック中です",
   "screen.all": "すべて受け取る",
   "screen.failed": "方針が結果を返しませんでした",
+  "screen.gone": "方針がなくなりました（プラグインを削除？）：すべて受け取る",
   "field.strategy": "プッシュの受け取り方針",
   "field.strategyHint": "未選択ならすべて受け取ります。方針はページの一種で、「新規」から作れます（マッチングプラグイン）。",
   "field.unmatchedDays": "合わなかったプッシュの保存日数",

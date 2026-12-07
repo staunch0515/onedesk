@@ -314,6 +314,7 @@
   "screen.blocked": "you blocked this person",
   "screen.all": "taking everything",
   "screen.failed": "the strategy gave no answer",
+  "screen.gone": "the strategy is gone (its plugin removed?): taking everything",
   "field.strategy": "Strategy for pushes",
   "field.strategyHint": "None: take everything. A strategy is a page; make one with New (the matching plugin).",
   "field.unmatchedDays": "Keep unmatched pushes for (days)",

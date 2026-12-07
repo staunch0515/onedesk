@@ -27,8 +27,8 @@ async function registerFor(ctx, id) {
 
 /**
  * Screens a push (§7.4): `{ call, subject, from: { name, fingerprint, known }, via, register? }` → `{ result, why }`.
- * A blocked sender is no (§8.3); no strategy chosen is "take everything"; a strategy that fails is unsure (it is then
- * there to look at, not lost).
+ * A blocked sender is no (§8.3); no strategy chosen, or one whose plugin is gone, is "take everything"; a strategy
+ * that fails is unsure (it is then there to look at, not lost).
  */
 export async function screen(ctx, input) {
   const i = input || {};
@@ -45,9 +45,18 @@ export async function screen(ctx, input) {
     const d = (r && r.data) || {};
     const result = ["yes", "no", "unsure"].includes(d.result) ? d.result : "unsure";
     return { result, why: str(d.why) };
-  } catch {
+  } catch (e) {
+    // §17: the strategy's plugin uninstalled (or its page deleted) — as with none chosen, everything is taken.
+    if (gone(e)) return { result: "yes", why: say(ctx, "screen.gone") };
     return { result: "unsure", why: say(ctx, "screen.failed") };
   }
+}
+
+/** Whether nothing answers for the strategy any more: its page or the plugin that implements it is gone. */
+function gone(e) {
+  if (!e) return false;
+  if (e.code === "notFound") return true;
+  return e.code === "invalid" && !!e.params && (e.params.reason === "noImplementation" || e.params.reason === "wrongInterface");
 }
 
 /** `onedesk.screen/1` → `screen` (for a subscription, before it fetches). */

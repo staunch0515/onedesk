@@ -90,9 +90,10 @@ impl Inner {
         // Out: what waits here.
         type Waiting = (String, Vec<u8>);
         let waiting: Vec<Waiting> = self.read(|c| {
-            // Stage 6.5 §9.5: an anonymous reply waits until its time.
+            // Stage 6.5 §9.5: an anonymous reply waits until its time — by the kernel's clock (the system clock; D716:
+            // the interface tests move it, so an answer that waits hours can be seen to go).
             c.prepare("SELECT name, bytes FROM post_sent WHERE mailbox = ?1 AND written IS NULL AND (send_at IS NULL OR send_at <= ?2) ORDER BY at")?
-                .query_map(rusqlite::params![mailbox, now_ms()], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map(rusqlite::params![mailbox, self.cfg.clock.now()], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect()
         })?;
         for (name, bytes) in waiting {
