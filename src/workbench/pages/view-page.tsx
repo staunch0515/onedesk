@@ -442,8 +442,8 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
       setBusy(null);
     }
   };
-  /** A row button of a table (round 12): the page event goes out with the row's index; the plugin's answer is applied like any page event. */
-  const rowEvent = async (event: string, row: string) => {
+  /** A row button of a table (round 12): the page event goes out with the row's index; the plugin's answer is applied like any page event, then, for a table's row button, the page is drawn again (D796). */
+  const rowEvent = async (event: string, row: string, table = false) => {
     const now = latest.current;
     const context = { envId: now.tab.envId, draft: typedAll({ ...now.descriptor.values, ...now.draft }), params: pageParams(now.tab.params), row };
     try {
@@ -451,6 +451,9 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
       for (const [bind, value] of Object.entries(result.changes ?? {})) actions.setDraft(tab.id, bind, value, now.descriptor.values[bind]);
       if (result.message) toast({ tone: "neutral", title: tx(result.message) });
       if (result.apply) startApply(result.apply);
+      // D796: after a table's row button the page is asked for again: what it changed may live outside this resource
+      // (a list of whom to count). Not after a sequence's or a turn's event, which keeps its place on the page.
+      if (table) reloadTab();
     } catch (error) {
       actions.fail(error);
     }
@@ -773,7 +776,7 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
       {conflictBar}
       {descriptor.runId && <RunHeader runId={descriptor.runId} />}
       <Pane grow scroll={!hasFill || descriptor.view.length > 1}>
-        {descriptor.view.map((node) => (node.type === "form" ? renderForm(node) : node.type === "flow" ? renderFlow(node) : <ViewNodes key={node.id} nodes={[node]} onRowAction={(event, row) => void rowEvent(event, row)} params={tab.params} onSelectRow={setParam} onParam={setParam} onSend={sendFrom} busy={isRunning} compactTables={compactTables} />))}
+        {descriptor.view.map((node) => (node.type === "form" ? renderForm(node) : node.type === "flow" ? renderFlow(node) : <ViewNodes key={node.id} nodes={[node]} onRowAction={(event, row, table) => void rowEvent(event, row, table)} params={tab.params} onSelectRow={setParam} onParam={setParam} onSend={sendFrom} busy={isRunning} compactTables={compactTables} />))}
         {/* D470: the workspace configuration adds a parameter right here, under its parameters; no dialog. */}
         {isConfig && (
           <Pane pad="md">
