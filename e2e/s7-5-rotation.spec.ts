@@ -2,14 +2,14 @@
  * Stage 7 step 5 (docs/blueprint/stages/7-5-key-rotation.md, D660, D661) against the REAL kernel and the real inbox and
  * evidence plugins, two workspaces (the second only for the recipient's card): the “Signature methods” page lists each
  * lock and whether it is in use; the evidence register has “Renew before a lock retires (days)”. Two signed letters go
- * out; only the first is put into a volume, which a local registry postmarks at the register's next alarm (the clock is
- * moved a quarter of an hour; this computer's own signature proves no time to anyone else, D771). Then the first generation is retired (here by the kernel method the page's switch uses,
+ * out; only the first is put into a volume, which a local registry postmarks right when “Make a volume now” is clicked
+ * (D795; this computer's own signature proves no time to anyone else, D771). Then the first generation is retired (here by the kernel method the page's switch uses,
  * from now): the first letter's signature still counts — it has a proof from before — and the second says “Cannot be
  * confirmed”.
  * Screenshots (not checked in): test-results/screenshots/s7-5-*.png.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,8 +27,6 @@ let base: string;
 let outA: string;
 let reg: ChildProcess | null = null;
 let port = 0;
-let clockA = "";
-const MIN = 60_000;
 const REGISTRY = path.join(BIN, "onedesk-registry");
 
 async function freePort(): Promise<number> {
@@ -47,15 +45,13 @@ test.beforeAll(async () => {
   base = realpathSync(mkdtempSync(path.join(tmpdir(), "od-s75-")));
   // A local registry: the witness besides this computer (nothing here reaches the internet).
   port = await freePort();
-  clockA = path.join(base, "clock-a");
-  writeFileSync(clockA, "0");
   reg = spawn(REGISTRY, ["--data", path.join(base, "registry"), "--listen", `127.0.0.1:${port}`], { stdio: ["ignore", "ignore", "pipe"] });
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("onedesk-registry did not start")), 20_000);
     reg!.stderr!.on("data", (d) => String(d).includes("listening") && (clearTimeout(timer), resolve()));
     reg!.on("exit", (code) => reject(new Error(`onedesk-registry exited ${code}`)));
   });
-  a = await startHost(path.join(base, "a"), { ONEDESK_REGISTRY: `http://127.0.0.1:${port}`, ONEDESK_TEST_HOOKS: "1", ONEDESK_TEST_CLOCK_FILE: clockA });
+  a = await startHost(path.join(base, "a"), { ONEDESK_REGISTRY: `http://127.0.0.1:${port}` });
   b = await startHost(path.join(base, "b"));
   outA = path.join(base, "outA");
   mkdirSync(outA, { recursive: true });
@@ -131,12 +127,11 @@ test("two letters go out; the register puts the first into a volume and offers w
   await expect(page.getByText(/Next volume: .*, on this computer\./)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("spinbutton", { name: "Renew before a lock retires (days)" }).or(page.getByLabel("Renew before a lock retires (days)")).first()).toBeVisible({ timeout: 15_000 });
   await page.locator(".od-titlebar__actions").getByRole("button", { name: "Make a volume now", exact: true }).click();
-  await expect(page.getByText(/Made 1 volume of \d+ items\./).first()).toBeVisible({ timeout: 15_000 });
-  // The register's alarm asks the registry (a quarter of an hour later; the clock is moved): the volume is done.
-  writeFileSync(clockA, String(16 * MIN));
+  // D795: the registry is asked and answers right away (no alarm needed): the volume is done.
+  await expect(page.getByText(/Made 1 volume of \d+ items\. Witnesses: 1 of 1 asked answered\./).first()).toBeVisible({ timeout: 15_000 });
   const regView = (await rpc<{ view: { id: string; rowTargets?: (string | null)[] }[] }>(page, a, "page.resolve", { target: `resource:${await idOf(page, a, "Evidence")}`, context: { locale: "en-US", params: {} } })).view;
   const vol = regView.find((n) => n.id === "volumes")!.rowTargets![0]!;
-  await expect.poll(async () => JSON.stringify((await rpc<{ view: unknown }>(page, a, "page.resolve", { target: vol, context: { locale: "en-US", params: {} } })).view), { timeout: 60_000, intervals: [2_000] }).toMatch(/Done \(1 besides you\)\./);
+  await expect.poll(async () => JSON.stringify((await rpc<{ view: unknown }>(page, a, "page.resolve", { target: vol, context: { locale: "en-US", params: {} } })).view), { timeout: 15_000 }).toMatch(/Done \(1 besides you\)\./);
   await page.reload();
   await open(page, "Evidence");
   await page.getByLabel("Renew before a lock retires (days)").first().scrollIntoViewIfNeeded();

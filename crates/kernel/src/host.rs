@@ -176,12 +176,14 @@ impl Inner {
             // 7-0 §8.3 (D630): where the registry is.
             "network.registry",
         ];
+        // D795: what an interface called directly from a clicked page event may write besides — its own storage.
+        const CLICKED_OK: &[&str] = &["storage.set", "storage.remove"];
         // Review #7: `process.*` answers `notInRun` itself (and audits `run`), in `migrate` too;
         // so does `transfer.*` (round 8).
         let res = if info.ai && !ai_allows(method, &args) {
             // Round 19 (D450): an AI's run reads; nothing else, whatever the plugin declared.
             Err(err_p(ErrorCode::Denied, &[("reason", "aiRun"), ("method", method)]))
-        } else if info.pure && !PURE_OK.contains(&method) && !(info.page_call && PAGE_CALL_OK.contains(&method)) && !(info.arming.is_some() && method == "wake.set") && !method.starts_with("process.") && !method.starts_with("transfer.") {
+        } else if info.pure && !PURE_OK.contains(&method) && !(info.page_call && PAGE_CALL_OK.contains(&method)) && !(info.clicked && CLICKED_OK.contains(&method)) && !(info.arming.is_some() && method == "wake.set") && !method.starts_with("process.") && !method.starts_with("transfer.") {
             Err(denied("pureCall"))
         } else if !info.pure && method == "storage.readFrom" {
             Err(denied("notInMigrate"))

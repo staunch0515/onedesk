@@ -719,7 +719,7 @@ export default {
 |---|---|
 | `list(接口)` | → `[{ plugin, kind, label }]`，已启用的实现者 |
 | `resources(接口)` | → 实现者锚点资源 `[{ id, name, kind, fields }]`（不含密钥）；纯计算里也能用（D564） |
-| `call(接口, 动作, input, { resource?, plugin? })` | 接口有锚点 kind 时给资源 id（按资源的类型找实现者，`kind` 和 `kinds` 都算）；`plugin`（D487）直接指定实现者。没有实现者 `invalid/noImplementation`；资源不是该接口的 `invalid/wrongInterface`。**不在运行中**（页面、嵌入、`place` 里，D487）也能调用：对方以纯计算方式执行（只能读，写被拒 `pureCall`），5 秒内返回，结果是 `{ data }`。画页面、展开树时发起的这种调用（和它往下的调用）还可以用 `network.request`、`network.hasSession`，30 秒内返回（D564）。调用回到调用链上已有的插件时（例如连接问正在等它的连接器“怎么登录”），那一次按纯计算执行，运行中也一样；深度最多 4 层（`denied/callDepth`）。 |
+| `call(接口, 动作, input, { resource?, plugin? })` | 接口有锚点 kind 时给资源 id（按资源的类型找实现者，`kind` 和 `kinds` 都算）；`plugin`（D487）直接指定实现者。没有实现者 `invalid/noImplementation`；资源不是该接口的 `invalid/wrongInterface`。**不在运行中**（页面、嵌入、`place` 里，D487）也能调用：对方以纯计算方式执行（只能读，写被拒 `pureCall`），5 秒内返回，结果是 `{ data }`。画页面、展开树时发起的这种调用（和它往下的调用）还可以用 `network.request`、`network.hasSession`，30 秒内返回（D564）。用户在页面上点按钮、操作或表格的行按钮（页面事件 `onEvent`）时直接调的那一个实现者，还可以写它自己的存储（`storage.set`、`storage.remove`），比如记下对方的回答；别的仍不能写，它再往下调的仍是纯计算；打开、画页面时不行（D795）。调用回到调用链上已有的插件时（例如连接问正在等它的连接器“怎么登录”），那一次按纯计算执行，运行中也一样；深度最多 4 层（`denied/callDepth`）。 |
 
 **events**：`on(name, handler)`，只在 `activate` 里注册（§5.8）。
 
