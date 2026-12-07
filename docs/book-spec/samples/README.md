@@ -32,3 +32,4 @@
 | `rot-letter-stripped.odletter` | 第一步的来件，`also` 被撕掉 |
 | `rot-expected.json` | 每份在“只认第一代”和“认 `test-dup`”时各该是什么；§28.3 的派生向量 |
 | `rot-algorithms.json` | 一份演习用的现状表（§28.4），样本自己的出版者签的：签名有效，四项如写 |
+| `rot-proof-renewed.odproof` | `proof-letter.odproof` 用演习摘要 `test-sha256` 续的一层（§26.2、§26.3 的整树续，D803）：只认第一代的读成 `tooNew`，认演习的有效、两层、时间仍是里层的 |

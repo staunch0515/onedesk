@@ -8,6 +8,7 @@
 # 5. Proof records (spec §26): a changed byte of what the tree or a witness covers, or of the original, fails.
 # 6. Key rotation (spec §28): `also`, `rootKeys`, `signKeys` (V4, V4a), the drill algorithms, status tables, unproven.
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -368,7 +369,12 @@ class Proofs(unittest.TestCase):
             e = json.loads(p["earlier"])
             e["witnesses"][0]["seal"]["at"] += 1
             p["earlier"] = json.dumps(e, ensure_ascii=False)
-        self.assertFails(proof_with("proof-renewed.odproof", inner), "earlier changed", "proofMismatch")
+        # D803: a renewing leaf may be hash(earlier 0 original): it is checked against the original, given here
+        r = self.check(proof_with("proof-renewed.odproof", inner), {"originals": ["v1-letter.odletter"]})
+        self.assertEqual((r.status, r.reason), ("invalid", "proofMismatch"), r.line())
+        # without the original only the record itself is checked, and that is said
+        r = self.check(proof_with("proof-renewed.odproof", inner))
+        self.assertTrue(any("checked only with the original" in n for n in r.notes), r.notes)
 
     def test_anything_wrong_in_one_entry_is_only_that_witness(self):
         # D643: malformed, unknown kind, version-1 string seal, too-new block, unknown algorithm, wrong types
@@ -660,14 +666,25 @@ class Rotation(unittest.TestCase):
         retired = table([item("ed25519", "retired", 1796700000000)])
         later = 1797000000000
         cases = [({}, [retired], later, "unproven"),
-                 ({"proofs": ["proof-v7-before.odproof"]}, [retired], later, "valid"),
+                 # D800: its witness signed with ed25519 too, retired as well: its time no longer counts
+                 ({"proofs": ["proof-v7-before.odproof"]}, [retired], later, "unproven"),
+                 # ... unless a layer renewing it is witnessed, before that day, with a lock still counting
+                 ({"proofs": [renewed_by_later_lock(1796650000000)]}, [retired], later, "valid"),
+                 ({"proofs": [renewed_by_later_lock(1796750000000)]}, [retired], later, "unproven"),
+                 # one witnessed with the retired lock proves nothing either
+                 ({"proofs": [renewed_by_later_lock(1796650000000, later_lock=False)]}, [retired], later, "unproven"),
                  ({"proofs": ["proof-v7-after.odproof"]}, [retired], later, "unproven"),
                  ({}, [retired], 1796600000000, "valid"),  # retired from a day still to come: not yet
                  ({}, [table([item("ed25519", "verifyOnly", 1796700000000)])], later, "valid"),
                  ({}, [], later, "valid")]
         for given, tables, now, status in cases:
-            r = self.read(letter, "x.odletter", False, given, tables, now)
+            # read knowing test-dup, so a witness of the later lock checks (the letter itself is ed25519's)
+            r = self.read(letter, "x.odletter", True, given, tables, now)
             self.assertEqual(r.status, status, "%s %s: %s" % (given, now, r.line()))
+        for given, *_ in cases:
+            for path in given.get("proofs", []):
+                if os.path.isabs(path):
+                    os.unlink(path)
         # a format 1 package too (§28.5 is about every signature)
         r = self.read(read("v1-letter.odletter"), "x.odletter", False, {}, [retired], later)
         self.assertEqual(r.status, "unproven")
@@ -690,22 +707,38 @@ class Rotation(unittest.TestCase):
             self.assertEqual(od.CONTEXT["tables"], [])
 
     def test_renewal_by_another_digest(self):
-        # §28.5: the renewing layer's hash is test-sha256 = SHA-256("test-sha256" 0 content); the tree stays §26.2's
-        import hashlib
+        # §28.5: the renewing layer's hash is test-sha256 = SHA-256("test-sha256" 0 content); D803: its whole tree is
+        # made with it, and its leaf is test-sha256(earlier 0 original)
         earlier = read("proof-letter.odproof").decode("utf-8")
-        d = hashlib.sha256(b"test-sha256\x00" + earlier.encode("utf-8")).hexdigest()
-        root = od.leaf_hash(d).hex()
+        original = read("v1-letter.odletter")
+        od.DRILL["on"] = True
+        d = od.renewal_digest("test-sha256", earlier, original)
+        self.assertEqual(d, hashlib.sha256(b"test-sha256\x00" + earlier.encode("utf-8") + b"\x00" + original).hexdigest())
+        root = od.leaf_hash(d, "test-sha256").hex()
+        self.assertNotEqual(root, od.leaf_hash(d).hex(), "not a SHA-256 tree")
         seal = identity(n=7)
 
-        def record(text):
+        def record(text, leaf=d, root=root):
             return json.dumps({"format": 1, "hash": "test-sha256", "made": 1797000000000, "by": seal.root,
-                               "root": root, "leaves": [{"digest": d, "what": "proof", "ref": None}],
+                               "root": root, "leaves": [{"digest": leaf, "what": "proof", "ref": None}],
                                "witnesses": [{"kind": "sig", "seal": seal(1797000000000, text % root)}],
                                "earlier": earlier}, ensure_ascii=False).encode()
         given = {"originals": ["v1-letter.odletter"]}
         r = self.read(record("onedesk-proof/1\nroot test-sha256 %s"), "x.odproof", True, given)
-        self.assertEqual((r.status, r.params["layers"], r.params["notAfter"]), ("valid", 2, 1796600100000), r.line())
+        self.assertEqual((r.status, r.params["layers"], r.params["notAfter"], r.params["covers"]),
+                         ("valid", 2, 1796600100000, [True, True]), r.line())
         self.assertFalse(any("not valid" in n for n in r.notes), r.notes)
+        # another original under the same earlier proof: the new layer covers the original itself
+        r = self.read(record("onedesk-proof/1\nroot test-sha256 %s"), "x.odproof", True, {"originals": ["v1-reply.odletter"]})
+        self.assertEqual((r.status, r.reason), ("invalid", "proofMismatch"), r.line())
+        # the tree made with SHA-256 instead: its root does not check
+        r = self.read(record("onedesk-proof/1\nroot test-sha256 %s", root=od.leaf_hash(d).hex()), "x.odproof", True, given)
+        self.assertEqual((r.status, r.reason), ("invalid", "proofMismatch"), r.line())
+        # the form written before (the earlier proof's digest alone) still reads, covering only that proof
+        old = od.digest("test-sha256", earlier.encode("utf-8"))
+        r = self.read(record("onedesk-proof/1\nroot test-sha256 %s", leaf=old, root=od.leaf_hash(old, "test-sha256").hex()),
+                      "x.odproof", True, given)
+        self.assertEqual((r.status, r.params["covers"]), ("valid", [False, True]), r.line())
         # the witness of that layer names its digest (D794); one that wrote sha256 does not check
         r = self.read(record("onedesk-proof/1\nroot sha256 %s"), "x.odproof", True, given)
         self.assertEqual(r.status, "valid")
@@ -714,11 +747,42 @@ class Rotation(unittest.TestCase):
         r = self.read(record("onedesk-proof/1\nroot test-sha256 %s"), "x.odproof", False, given)
         self.assertEqual((r.status, r.params.get("name")), ("tooNew", "test-sha256"))
 
-
 def drill_sign(seed, message):
     """test-dup (spec §28.3): Ed25519 over `test-dup` 0x00 <message>, written `test-dup:<base64url>`."""
     pub, sig = ed25519_sign(seed, b"test-dup\x00" + message)
     return "test-dup:" + b64(pub), "test-dup:" + b64(sig)
+
+
+def later_only_seal(t, inner):
+    """A block (§12.7) of the person of `rotated()` signed at `t` by a device that signs with test-dup only (the second
+    step, §28.2): its certificate lists the test-dup key and the card's later root key signed it."""
+    card, device, vouched, _seal, _d, dev2_seed, dev_fp = rotated()
+    d = json.loads(device["signed"])
+    d["signKeys"], d["issued"] = [{"key": drill_sign(dev2_seed, b"")[0]}], 2
+    dev2 = vouched(signed("onedesk-device/1", bytes([21]) * 32, d))
+    root_fp = json.loads(card["signed"])["fingerprint"]
+    text = "onedesk-sig/2\nas %s\nat %d\ndevice %s\n%s" % (root_fp, t, dev_fp, inner)
+    return {"format": 2, "as": root_fp, "at": t, "device": dev2, "card": card,
+            "signature": drill_sign(dev2_seed, text.encode())[1]}
+
+
+def renewed_by_later_lock(t, later_lock=True):
+    """D800: proof-v7-before.odproof renewed (D803: the leaf covers the original proof-v7-letter.odletter too) by a
+    witness at `t` signing with test-dup only (or, with later_lock False, with ed25519). The path of a file holding
+    it, for --proof."""
+    import tempfile
+    earlier = read("proof-v7-before.odproof").decode("utf-8")
+    d = od.renewal_digest("sha256", earlier, read("proof-v7-letter.odletter"))
+    root = od.leaf_hash(d).hex()
+    text = "onedesk-proof/1\nroot sha256 %s" % root
+    seal = later_only_seal(t, text) if later_lock else identity(n=9)(t, text)
+    rec = json.dumps({"format": 1, "hash": "sha256", "made": t, "by": "x", "root": root,
+                      "leaves": [{"digest": d, "what": "proof", "ref": None}],
+                      "witnesses": [{"kind": "sig", "seal": seal}], "earlier": earlier}, ensure_ascii=False).encode()
+    f = tempfile.NamedTemporaryFile(suffix=".odproof", delete=False)
+    f.write(rec)
+    f.close()
+    return f.name
 
 
 def rotated(device_on_card=True, revoked=False):

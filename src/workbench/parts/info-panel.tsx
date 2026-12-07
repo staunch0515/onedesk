@@ -539,6 +539,8 @@ export function InfoPanelPart({ resourceId, side }: { resourceId: string; side?:
                     <Badge tone="success" icon="shield-check">{t("stamp.valid")}</Badge>
                   ) : s.verified === "tooNew" ? (
                     <Badge tone="warning" icon="shield-alert">{t("stamp.tooNew")}</Badge>
+                  ) : s.verified === "unproven" ? (
+                    <Badge tone="warning" icon="shield-alert">{t("stamp.unproven")}</Badge>
                   ) : s.verified === "invalid" ? (
                     <Badge tone="danger" icon="shield-x">{t("stamp.invalid")}</Badge>
                   ) : (
@@ -548,6 +550,11 @@ export function InfoPanelPart({ resourceId, side }: { resourceId: string; side?:
                 {s.signedBy && (
                   <Text size="xs" tone="muted">
                     {`${signedByText(t, s.signedBy)} · ${s.signedBy.fingerprint}`}
+                  </Text>
+                )}
+                {s.verified === "unproven" && (
+                  <Text size="xs" tone="muted">
+                    {t("stamp.unprovenHint")}
                   </Text>
                 )}
               </Pane>

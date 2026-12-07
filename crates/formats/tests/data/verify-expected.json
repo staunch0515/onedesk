@@ -66,7 +66,11 @@
         "originals": [
           "v1-letter.odletter"
         ]
-      }
+      },
+      "covers": [
+        false,
+        true
+      ]
     },
     "proof-revoked-before.odproof": {
       "status": "valid",
@@ -246,6 +250,16 @@
       ],
       "alsoUnknown": true
     },
+    "rot-proof-renewed.odproof": {
+      "status": "tooNew",
+      "what": "alg",
+      "name": "test-sha256",
+      "given": {
+        "originals": [
+          "v1-letter.odletter"
+        ]
+      }
+    },
     "signed-plugin.odplugin": {
       "status": "valid",
       "signer": "FC79 473E D564 25AA 6A38 6742 A5FF 05DA",
@@ -375,7 +389,7 @@
     }
   ],
   "drill": {
-    "note": "§28.7 (D790): the rot-* samples read by a reader that knows the drill algorithm test-dup (`test-dup:<base64url>`, Ed25519's mathematics signing `test-dup` 0x00 <message>, fingerprints as §12.2's later algorithms). Only these are read so; the other samples are read as `samples` says (the alg-* ones name test-dup with content that is no key).",
+    "note": "§28.7 (D790): the rot-* samples read by a reader that knows the drill algorithm test-dup (`test-dup:<base64url>`, Ed25519's mathematics signing `test-dup` 0x00 <message>, fingerprints as §12.2's later algorithms). Only these are read so; the other samples are read as `samples` says (the alg-* ones name test-dup with content that is no key). D803: rot-proof-renewed.odproof is a renewal with the drill digest test-sha256 (its whole tree made with it, its leaf test-sha256(earlier ‖ 0x00 ‖ original)); `covers` says, outermost layer first, whether each layer's digest covers the original itself (§26.3).",
     "samples": {
       "rot-card.odid": {
         "status": "valid",
@@ -410,6 +424,24 @@
       "rot-letter-stripped.odletter": {
         "status": "invalid",
         "reason": "badSignature"
+      },
+      "rot-proof-renewed.odproof": {
+        "status": "valid",
+        "root": "dd46bcf86af6f31dc1a8a5834656929502414894ace00679cac405ff7bd93e18",
+        "layers": 2,
+        "leaves": 1,
+        "notAfter": 1796600100000,
+        "witness": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+        "covers": [
+          true,
+          true
+        ],
+        "originals": 1,
+        "given": {
+          "originals": [
+            "v1-letter.odletter"
+          ]
+        }
       }
     }
   },

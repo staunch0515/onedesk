@@ -89,6 +89,20 @@ fn h(parts: &[&[u8]]) -> [u8; 32] {
     d.finalize().into()
 }
 
+/// The hash function of a volume's `hash` over `parts` (spec §26.2, D803: it makes the whole tree, not only the leaves'
+/// digests). `sha256` is SHA-256; the drill digest `test-sha256` is SHA-256 over `test-sha256` 0x00 first. A name not
+/// known here falls back to SHA-256: every caller has checked it with [`known_hash`] already.
+fn hh(hash: &str, parts: &[&[u8]]) -> [u8; 32] {
+    if hash == TEST_SHA256 {
+        let mut d = Sha256::new().chain_update(b"test-sha256\0");
+        for p in parts {
+            d.update(p);
+        }
+        return d.finalize().into();
+    }
+    h(parts)
+}
+
 /// The digest of an original's bytes, as a volume of `hash` takes it.
 pub fn digest(hash: &str, bytes: &[u8]) -> Result<String, FormatError> {
     match hash {
@@ -98,14 +112,35 @@ pub fn digest(hash: &str, bytes: &[u8]) -> Result<String, FormatError> {
     }
 }
 
-/// `H(0x00 ‖ digest)`.
-pub fn leaf_hash(d: &[u8]) -> [u8; 32] {
-    h(&[&[0], d])
+/// D803 (spec §26.3): the digest of a renewing layer's one leaf, written from now on: `hash(earlier ‖ 0x00 ‖ original)`,
+/// so the new digest covers the original itself too, not only the earlier proof (7-0 §7.7). A reader takes the form
+/// written before as well, `hash(earlier)` (the sample `proof-renewed.odproof`), which covers only the earlier proof.
+pub fn renewal_digest(hash: &str, earlier: &str, original: &[u8]) -> Result<String, FormatError> {
+    let mut b = Vec::with_capacity(earlier.len() + 1 + original.len());
+    b.extend_from_slice(earlier.as_bytes());
+    b.push(0);
+    b.extend_from_slice(original);
+    digest(hash, &b)
 }
 
-/// `H(0x01 ‖ left ‖ right)`.
+/// `H(0x00 ‖ digest)` (SHA-256).
+pub fn leaf_hash(d: &[u8]) -> [u8; 32] {
+    leaf_hash_with("sha256", d)
+}
+
+/// `H(0x01 ‖ left ‖ right)` (SHA-256).
 pub fn node_hash(l: &[u8; 32], r: &[u8; 32]) -> [u8; 32] {
-    h(&[&[1], l, r])
+    node_hash_with("sha256", l, r)
+}
+
+/// `H(0x00 ‖ digest)` with the volume's hash.
+pub fn leaf_hash_with(hash: &str, d: &[u8]) -> [u8; 32] {
+    hh(hash, &[&[0], d])
+}
+
+/// `H(0x01 ‖ left ‖ right)` with the volume's hash.
+pub fn node_hash_with(hash: &str, l: &[u8; 32], r: &[u8; 32]) -> [u8; 32] {
+    hh(hash, &[&[1], l, r])
 }
 
 /// The largest power of two below `n` (`n` > 1).
@@ -117,41 +152,56 @@ fn split(n: usize) -> usize {
     k
 }
 
-/// The root of the tree over `digests` (in order; at least one).
+/// The root of the SHA-256 tree over `digests` (in order; at least one).
 pub fn tree_root(digests: &[[u8; 32]]) -> [u8; 32] {
+    tree_root_with("sha256", digests)
+}
+
+/// The root of the tree over `digests` with the volume's hash.
+pub fn tree_root_with(hash: &str, digests: &[[u8; 32]]) -> [u8; 32] {
     match digests.len() {
-        0 => h(&[]),
-        1 => leaf_hash(&digests[0]),
+        0 => hh(hash, &[]),
+        1 => leaf_hash_with(hash, &digests[0]),
         n => {
             let k = split(n);
-            node_hash(&tree_root(&digests[..k]), &tree_root(&digests[k..]))
+            node_hash_with(hash, &tree_root_with(hash, &digests[..k]), &tree_root_with(hash, &digests[k..]))
         }
     }
 }
 
-/// The path from leaf `m` to the root, leaf first: each step the side the sibling is on and the sibling.
+/// The path from leaf `m` to the root, leaf first: each step the side the sibling is on and the sibling (SHA-256).
 pub fn audit_path(digests: &[[u8; 32]], m: usize) -> Vec<(char, [u8; 32])> {
+    audit_path_with("sha256", digests, m)
+}
+
+/// [`audit_path`] with the volume's hash.
+pub fn audit_path_with(hash: &str, digests: &[[u8; 32]], m: usize) -> Vec<(char, [u8; 32])> {
     let n = digests.len();
     if n <= 1 {
         return vec![];
     }
     let k = split(n);
     if m < k {
-        let mut p = audit_path(&digests[..k], m);
-        p.push(('R', tree_root(&digests[k..])));
+        let mut p = audit_path_with(hash, &digests[..k], m);
+        p.push(('R', tree_root_with(hash, &digests[k..])));
         p
     } else {
-        let mut p = audit_path(&digests[k..], m - k);
-        p.push(('L', tree_root(&digests[..k])));
+        let mut p = audit_path_with(hash, &digests[k..], m - k);
+        p.push(('L', tree_root_with(hash, &digests[..k])));
         p
     }
 }
 
-/// The root a leaf and its path lead to.
+/// The root a leaf and its path lead to (SHA-256).
 pub fn root_from_path(digest: &[u8; 32], path: &[(char, [u8; 32])]) -> [u8; 32] {
-    let mut cur = leaf_hash(digest);
+    root_from_path_with("sha256", digest, path)
+}
+
+/// [`root_from_path`] with the volume's hash.
+pub fn root_from_path_with(hash: &str, digest: &[u8; 32], path: &[(char, [u8; 32])]) -> [u8; 32] {
+    let mut cur = leaf_hash_with(hash, digest);
     for (side, x) in path {
-        cur = if *side == 'L' { node_hash(x, &cur) } else { node_hash(&cur, x) };
+        cur = if *side == 'L' { node_hash_with(hash, x, &cur) } else { node_hash_with(hash, &cur, x) };
     }
     cur
 }
@@ -182,7 +232,7 @@ pub fn volume(hash: &str, made: i64, by: &str, mut leaves: Vec<Leaf>) -> Result<
     leaves.sort_by(|a, b| a.digest.cmp(&b.digest));
     leaves.dedup_by(|a, b| a.digest == b.digest);
     let ds: Vec<[u8; 32]> = leaves.iter().map(|l| d32(&l.digest, "digest")).collect::<Result<_, _>>()?;
-    Ok(ProofFile { format: PROOF_FORMAT, hash: hash.into(), made, by: by.into(), root: hex(&tree_root(&ds)), leaves, path: None, earlier: None, witnesses: vec![] })
+    Ok(ProofFile { format: PROOF_FORMAT, hash: hash.into(), made, by: by.into(), root: hex(&tree_root_with(hash, &ds)), leaves, path: None, earlier: None, witnesses: vec![] })
 }
 
 /// The single-item proof of `digest` in a whole volume (its witnesses as they are now), or `None` when it is not in it.
@@ -192,15 +242,19 @@ pub fn single(p: &ProofFile, digest: &str) -> Option<ProofFile> {
     }
     let m = p.leaves.iter().position(|l| l.digest == digest)?;
     let ds: Vec<[u8; 32]> = p.leaves.iter().map(|l| d32(&l.digest, "digest")).collect::<Result<_, _>>().ok()?;
-    let path = audit_path(&ds, m).into_iter().map(|(s, x)| (s.to_string(), hex(&x))).collect();
+    let path = audit_path_with(&p.hash, &ds, m).into_iter().map(|(s, x)| (s.to_string(), hex(&x))).collect();
     Some(ProofFile { leaves: vec![p.leaves[m].clone()], path: Some(path), earlier: None, ..p.clone() })
 }
 
-/// The single-item proof, in a renewing volume `p`, of an earlier single-item proof (its text, unchanged): the leaf is
-/// the text's digest, `earlier` the text.
-pub fn renewed(p: &ProofFile, earlier: &str) -> Option<ProofFile> {
-    let d = digest(&p.hash, earlier.as_bytes()).ok()?;
-    let mut s = single(p, &d)?;
+/// The single-item proof, in a renewing volume `p`, of an earlier single-item proof (its text, unchanged) of `original`:
+/// the leaf is [`renewal_digest`] of the two (D803), or — a layer written before — the text's digest alone; `earlier`
+/// the text.
+pub fn renewed(p: &ProofFile, earlier: &str, original: Option<&[u8]>) -> Option<ProofFile> {
+    let both = original.and_then(|o| renewal_digest(&p.hash, earlier, o).ok()).and_then(|d| single(p, &d));
+    let mut s = match both {
+        Some(s) => s,
+        None => single(p, &digest(&p.hash, earlier.as_bytes()).ok()?)?,
+    };
     s.earlier = Some(earlier.to_string());
     Some(s)
 }
@@ -242,7 +296,7 @@ pub fn read(bytes: &[u8]) -> Result<ProofFile, FormatError> {
             if ds.windows(2).any(|w| w[0] >= w[1]) {
                 return Err(bad("leaves"));
             }
-            tree_root(&ds)
+            tree_root_with(&p.hash, &ds)
         }
         Some(path) => {
             if ds.len() != 1 {
@@ -260,7 +314,7 @@ pub fn read(bytes: &[u8]) -> Result<ProofFile, FormatError> {
                     _ => Err(bad("path")),
                 })
                 .collect::<Result<_, _>>()?;
-            root_from_path(&ds[0], &steps)
+            root_from_path_with(&p.hash, &ds[0], &steps)
         }
     };
     if got != root {
@@ -321,6 +375,9 @@ pub struct LayerCheck {
     pub by: String,
     /// The leaf's `what` (`proof` for a renewed layer).
     pub what: String,
+    /// Whether this layer's digest covers the original itself (D803): always for the innermost layer; for a renewing
+    /// one only when its leaf is `hash(earlier ‖ 0x00 ‖ original)`, not the earlier proof's digest alone.
+    pub covers_original: bool,
     pub witnesses: Vec<WitnessCheck>,
 }
 
@@ -392,19 +449,20 @@ pub fn check_item(proof: &[u8], original: &[u8], known: Known) -> Result<Checked
         if layers.len() >= MAX_LAYERS {
             return Err(Reason::TooBig.into());
         }
-        let under: &[u8] = match &cur.earlier {
-            Some(e) => e.as_bytes(),
-            None => original,
+        // D803: a renewing layer's leaf covers the earlier proof and the original together, or (written before) the
+        // earlier proof alone.
+        let ds: Vec<(String, bool)> = match &cur.earlier {
+            Some(e) => vec![(renewal_digest(&cur.hash, e, original)?, true), (digest(&cur.hash, e.as_bytes())?, false)],
+            None => vec![(digest(&cur.hash, original)?, true)],
         };
-        let d = digest(&cur.hash, under)?;
         let leaf = match &cur.path {
             Some(_) => cur.leaves[0].clone(),
-            None => cur.leaves.iter().find(|l| l.digest == d).cloned().ok_or(Reason::ProofMismatch)?,
+            None => cur.leaves.iter().find(|l| ds.iter().any(|(d, _)| *d == l.digest)).cloned().ok_or(Reason::ProofMismatch)?,
         };
-        if leaf.digest != d {
+        let Some((_, covers_original)) = ds.iter().find(|(d, _)| *d == leaf.digest) else {
             return Err(Reason::ProofMismatch.into());
-        }
-        layers.push(LayerCheck { hash: cur.hash.clone(), root: cur.root.clone(), made: cur.made, by: cur.by.clone(), what: leaf.what.clone(), witnesses: check_witnesses(&cur, known) });
+        };
+        layers.push(LayerCheck { hash: cur.hash.clone(), root: cur.root.clone(), made: cur.made, by: cur.by.clone(), what: leaf.what.clone(), covers_original: *covers_original, witnesses: check_witnesses(&cur, known) });
         match cur.earlier.take() {
             Some(e) => cur = read(e.as_bytes())?,
             None => return Ok(Checked { layers }),
@@ -539,18 +597,52 @@ mod tests {
         let v1 = vol(&dev);
         let o = &originals()[1];
         let s1 = String::from_utf8(to_bytes(&single(&v1, &digest("sha256", o).unwrap()).unwrap())).unwrap();
-        let mut v2 = volume("sha256", 9000, "ROOT", vec![Leaf { digest: digest("sha256", s1.as_bytes()).unwrap(), what: "proof".into(), reference: None }, Leaf { digest: hex(&d(3)), what: "letter-in".into(), reference: None }]).unwrap();
+        let mut v2 = volume("sha256", 9000, "ROOT", vec![Leaf { digest: renewal_digest("sha256", &s1, o).unwrap(), what: "proof".into(), reference: None }, Leaf { digest: hex(&d(3)), what: "letter-in".into(), reference: None }]).unwrap();
         let dev2 = Dev { at: 9100, ..dev };
         v2.witnesses.push(attest(&dev2, &v2.hash, &v2.root).unwrap());
-        let s2 = renewed(&v2, &s1).unwrap();
+        let s2 = renewed(&v2, &s1, Some(o)).unwrap();
         let c = check_item(&to_bytes(&s2), o, &|_: &str| None).unwrap();
-        assert_eq!(c.layers.iter().map(|l| (l.what.as_str(), l.witnesses[0].at)).collect::<Vec<_>>(), vec![("proof", Some(9100)), ("letter-in", Some(1000))]);
+        assert_eq!(c.layers.iter().map(|l| (l.what.as_str(), l.witnesses[0].at, l.covers_original)).collect::<Vec<_>>(), vec![("proof", Some(9100), true), ("letter-in", Some(1000), true)]);
+        // D803: the new layer covers the original itself: another original under the same earlier proof is refused.
+        assert_eq!(check_item(&to_bytes(&s2), b"another", &|_: &str| None).unwrap_err().reason, Reason::ProofMismatch);
+        // The form written before (the earlier proof's digest alone) still reads, covering only that proof.
+        let mut v3 = volume("sha256", 9000, "ROOT", vec![Leaf { digest: digest("sha256", s1.as_bytes()).unwrap(), what: "proof".into(), reference: None }]).unwrap();
+        v3.witnesses.push(attest(&dev2, &v3.hash, &v3.root).unwrap());
+        let s3 = renewed(&v3, &s1, Some(o)).unwrap();
+        let c3 = check_item(&to_bytes(&s3), o, &|_: &str| None).unwrap();
+        assert_eq!(c3.layers.iter().map(|l| l.covers_original).collect::<Vec<_>>(), vec![false, true]);
         // The time is the oldest layer's.
         assert_eq!(c.not_after(&|_| true), Some(1000));
         // The earlier text changed by one character: refused.
         let mut bad = s2.clone();
         bad.earlier = Some(s1.replacen("letter-in", "letter-ix", 1));
         assert_eq!(check_item(&to_bytes(&bad), o, &|_: &str| None).unwrap_err().reason, Reason::ProofMismatch);
+    }
+
+    /// D803 (spec §26.2): a volume's `hash` makes its whole tree. A `sha256` one is as before; one of the drill digest
+    /// hashes leaves and nodes with it, and a path checked with SHA-256 does not lead to its root.
+    #[test]
+    fn the_volume_s_hash_makes_the_whole_tree() {
+        crate::keys::drill::enable_here();
+        let mut ds: Vec<[u8; 32]> = (0..5).map(d).collect();
+        ds.sort();
+        assert_eq!(tree_root_with("sha256", &ds), tree_root(&ds));
+        let t = tree_root_with(TEST_SHA256, &ds);
+        assert_ne!(t, tree_root(&ds));
+        let by_hand: [u8; 32] = Sha256::new().chain_update(b"test-sha256\0").chain_update([0u8]).chain_update(ds[0]).finalize().into();
+        assert_eq!(leaf_hash_with(TEST_SHA256, &ds[0]), by_hand);
+        for m in 0..5 {
+            let p = audit_path_with(TEST_SHA256, &ds, m);
+            assert_eq!(root_from_path_with(TEST_SHA256, &ds[m], &p), t);
+            assert_ne!(root_from_path(&ds[m], &p), t);
+        }
+        let leaves: Vec<Leaf> = ds.iter().map(|x| Leaf { digest: hex(x), what: "x".into(), reference: None }).collect();
+        let v = volume(TEST_SHA256, 1, "ROOT", leaves).unwrap();
+        assert_eq!(v.root, hex(&t));
+        let one = single(&v, &hex(&ds[2])).unwrap();
+        assert!(read(&to_bytes(&one)).is_ok());
+        assert!(read(&to_bytes(&v)).is_ok());
+        crate::keys::drill::disable_here();
     }
 
     #[test]

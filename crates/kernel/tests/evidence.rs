@@ -435,22 +435,19 @@ async fn after_its_lock_is_retired_a_signature_counts_only_with_an_earlier_proof
         if first {
             colleague_signs(&a, &colleague, &v["id"]).await;
         }
-        match renewed_by {
-            Some(who) => {
-                let v2 = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "renew": [v["id"]] }])).await);
-                if who == "colleague" {
-                    let info = ok(a.c.probe("test.mail", "evidence.status", json!([{ "volume": v2["id"] }])).await);
-                    let w = ok(colleague.c.probe("test.mail", "evidence.attestFor", json!([{ "hash": info["hash"], "root": info["root"] }])).await);
-                    ok(a.c.probe("test.mail", "evidence.witness", json!([v2["id"], w])).await);
-                } else {
-                    let id = a.c.ok("contact.addCard", json!({ "card": String::from_utf8(card2::to_bytes(&notary.card)).unwrap() })).await["id"].as_str().unwrap().to_string();
-                    a.c.ok("contact.setChecked", json!({ "id": id, "checked": true })).await;
-                    let info = ok(a.c.probe("test.mail", "evidence.status", json!([{ "volume": v2["id"] }])).await);
-                    let w = proof::attest(&notary, info["hash"].as_str().unwrap(), info["root"].as_str().unwrap()).unwrap();
-                    ok(a.c.probe("test.mail", "evidence.witness", json!([v2["id"], w])).await);
-                }
+        if let Some(who) = renewed_by {
+            let v2 = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "renew": [v["id"]] }])).await);
+            if who == "colleague" {
+                let info = ok(a.c.probe("test.mail", "evidence.status", json!([{ "volume": v2["id"] }])).await);
+                let w = ok(colleague.c.probe("test.mail", "evidence.attestFor", json!([{ "hash": info["hash"], "root": info["root"] }])).await);
+                ok(a.c.probe("test.mail", "evidence.witness", json!([v2["id"], w])).await);
+            } else {
+                let id = a.c.ok("contact.addCard", json!({ "card": String::from_utf8(card2::to_bytes(&notary.card)).unwrap() })).await["id"].as_str().unwrap().to_string();
+                a.c.ok("contact.setChecked", json!({ "id": id, "checked": true })).await;
+                let info = ok(a.c.probe("test.mail", "evidence.status", json!([{ "volume": v2["id"] }])).await);
+                let w = proof::attest(&notary, info["hash"].as_str().unwrap(), info["root"].as_str().unwrap()).unwrap();
+                ok(a.c.probe("test.mail", "evidence.witness", json!([v2["id"], w])).await);
             }
-            None => {}
         }
         let before = a.c.ok("original.check", json!({ "digest": digest })).await["signing"].clone();
         assert_eq!(before["status"], "valid", "{case}: {before}");
@@ -501,6 +498,10 @@ async fn a_volume_renewed_with_the_drill_digest_checks_down_to_the_original() {
     let c = proof::check_item(&outer, &bytes, &|_: &str| None).unwrap();
     assert_eq!(c.layers.iter().map(|l| l.hash.as_str()).collect::<Vec<_>>(), ["test-sha256", "sha256"]);
     assert_eq!(c.layers[0].what, "proof");
+    assert!(c.layers[0].covers_original, "D803: the new digest covers the original too");
+    // D803: only renewals take another digest; a first layer is SHA-256's.
+    let e = a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [digest], "hash": "test-sha256" }])).await;
+    assert_eq!(reason(&e), "invalid/renewOnly", "{e}");
     let inner = proof::check_item(&std::fs::read(proofs[0].as_str().unwrap()).unwrap(), &bytes, &|_: &str| None).unwrap();
     let all = |_: &proof::WitnessCheck| true;
     assert_eq!(c.not_after(&all), inner.not_after(&all), "the oldest layer's time");

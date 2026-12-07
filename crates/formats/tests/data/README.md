@@ -58,3 +58,6 @@ by hand), with the drill algorithm `test-dup` (spec §28.7, D657–D660): `rot-c
 `rot-letter-new.odletter`, `rot-letter-stripped.odletter`, the derivation vectors in `rot-expected.json`, and
 `rot-algorithms.json`, a status table signed by a sample publisher (first written into a folder of its own while the
 Python checker did not read tables; moved here once it did, D790). **Never regenerate them** (rule R7).
+Written once, on 2026-12-07, by `write_rotation_proof_sample` (D803): `rot-proof-renewed.odproof`, `proof-letter.odproof`
+renewed with the drill digest `test-sha256` — its whole tree made with that digest, its leaf
+`test-sha256(earlier ‖ 0x00 ‖ v1-letter.odletter)` — witnessed by a person who signs with `test-dup` only.

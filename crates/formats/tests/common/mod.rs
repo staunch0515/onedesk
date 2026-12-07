@@ -200,7 +200,9 @@ fn proof_record(bytes: &[u8], g: &Given) -> Value {
             Some(Signing::Valid { fingerprint, .. }) => Some(fingerprint.clone()),
             _ => None,
         });
-        let v = json!({ "status": "valid", "root": c.layers[0].root, "layers": c.layers.len(), "leaves": p.leaves.len(), "notAfter": t, "witness": witness });
+        // D803: whether each layer's digest covers the original itself, outermost first.
+        let covers: Vec<bool> = c.layers.iter().map(|l| l.covers_original).collect();
+        let v = json!({ "status": "valid", "root": c.layers[0].root, "layers": c.layers.len(), "leaves": p.leaves.len(), "notAfter": t, "witness": witness, "covers": covers });
         match &seen {
             Some(s) => assert_eq!(s, &v, "{o}: another original of the same record gave another answer"),
             None => seen = Some(v),

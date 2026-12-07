@@ -165,6 +165,57 @@ fn write_rotation_samples() {
     std::fs::write(dir().join("rot-expected.json"), serde_json::to_vec_pretty(&exp).unwrap()).unwrap();
 }
 
+/// D803 (spec §26.2, §26.3, §28.5): a renewal with the drill digest `test-sha256` written the way renewals are written
+/// from now on: its tree made with that digest, its leaf `test-sha256(earlier ‖ 0x00 ‖ original)` over
+/// `proof-letter.odproof` and its original `v1-letter.odletter`, witnessed by a person who signs with the later lock
+/// only. Written once (`-- --ignored`), never again (R7).
+#[test]
+#[ignore = "writes tests/data once; never run again (rule R7)"]
+fn write_rotation_proof_sample() {
+    use onedesk_formats::proof::{self, Leaf};
+    drill::enable();
+    let seed = random();
+    let root = Ed(ed25519_dalek::SigningKey::from_bytes(&seed));
+    let root2 = DrillSigner::root_from(&seed, "样本");
+    let dev = Ed(ed25519_dalek::SigningKey::from_bytes(&random()));
+    let dev2 = DrillSigner::new(&random(), "公证处的电脑");
+    let fp = |k: &dyn Signer| keys::fingerprint(&k.public_key()).unwrap();
+    let mut c = DeviceCert { root: fp(&root), root_key: root.public_key(), device: fp(&dev), name: "公证处的电脑".into(), sign_key: dev.public_key(), box_key: hex(&[7; 32]), since: 1_796_900_000_000, issued: 1_796_900_000_000, ..Default::default() };
+    c.set_sign_keys(&[dev2.public_key()]);
+    let cert = Doc::make_also(&c, notes::DEVICE, &root, &[&root2]).unwrap();
+    let mut b = CardBody { kind: "person".into(), name: "只用新锁的公证处".into(), serial: 1, updated_at: 1_796_900_000_000, devices: vec![cert.clone()], ..Default::default() };
+    b.set_root_keys(&[RootKey { key: root2.public_key(), since: 1_796_900_000_000 }]);
+    let card = card2::make_also(&root, &[&root2], &b).unwrap();
+    struct At<'a>(Dev<'a>);
+    impl Sealer for At<'_> {
+        fn device(&self) -> &Doc {
+            self.0.device()
+        }
+        fn card(&self) -> &Card2 {
+            self.0.card()
+        }
+        fn member(&self) -> Option<(&Doc, &Card2)> {
+            None
+        }
+        fn name(&self) -> String {
+            "只用新锁的公证处".into()
+        }
+        fn now(&self) -> i64 {
+            1_797_000_100_000
+        }
+        fn sign(&self, m: &[u8]) -> Result<String, FormatError> {
+            self.0.sign(m)
+        }
+    }
+    let sealer = At(Dev { dev: &dev, dev2: &dev2, cert, card, step: 2 });
+    let earlier = String::from_utf8(data("proof-letter.odproof")).unwrap();
+    let original = data("v1-letter.odletter");
+    let leaf = Leaf { digest: proof::renewal_digest(proof::TEST_SHA256, &earlier, &original).unwrap(), what: "proof".into(), reference: Some(proof::digest("sha256", &original).unwrap()) };
+    let mut r = proof::volume(proof::TEST_SHA256, 1_797_000_000_000, &fp(&root), vec![leaf]).unwrap();
+    r.witnesses.push(proof::attest(&sealer, &r.hash, &r.root).unwrap());
+    std::fs::write(dir().join("rot-proof-renewed.odproof"), proof::to_bytes(&proof::renewed(&r, &earlier, Some(&original)).unwrap())).unwrap();
+}
+
 /* ------------------------------------------------------------------ reading, always */
 
 fn status(s: &Signing) -> Value {

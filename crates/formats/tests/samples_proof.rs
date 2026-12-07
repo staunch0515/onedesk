@@ -178,7 +178,7 @@ fn write_proof_samples() {
     let earlier = String::from_utf8(letter).unwrap();
     let mut r = proof::volume("sha256", 1_796_900_000_000, &w_root.fp(), vec![leaf(earlier.as_bytes(), "proof", Some(&proof::digest("sha256", &data("v1-letter.odletter")).unwrap())), leaf(&journal, "journal", None)]).unwrap();
     r.witnesses.push(proof::attest(&witness(1_796_900_100_000), &r.hash, &r.root).unwrap());
-    write("proof-renewed.odproof", &proof::to_bytes(&proof::renewed(&r, &earlier).unwrap()));
+    write("proof-renewed.odproof", &proof::to_bytes(&proof::renewed(&r, &earlier, None).unwrap()));
 
     let exp = json!({
         "witness": { "card": "proof-witness.odid", "root": w_root.fp() },
