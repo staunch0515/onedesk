@@ -280,7 +280,23 @@ impl Inner {
             }
             // Stage 6 (D591): who this workspace signs as — the name of its identity, the one its stamps and letters are
             // signed with (null before one is made). A page offers it as the signer when nothing else is given.
-            "me" => Ok(self.person().map(|p| json!({ "name": p.name })).unwrap_or(Value::Null)),
+            // Stage 6.5 §7.2 (D713): with the organisations this person is a member of now (root and name, as their
+            // card shows them anyway), for a strategy matching calls by organisation on this computer.
+            "me" => Ok(self
+                .person()
+                .map(|p| {
+                    let now = now_ms();
+                    let orgs: Vec<Value> = self
+                        .person_store()
+                        .map(|s| s.memberships())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|(m, _)| m.since <= now && m.until.is_none_or(|u| u > now))
+                        .map(|(m, _)| json!({ "root": m.org, "name": m.org_name }))
+                        .collect();
+                    json!({ "name": p.name, "orgs": orgs })
+                })
+                .unwrap_or(Value::Null)),
             "contacts" => {
                 let rows = self.read(|c| store::of_kind(c, store::KIND_CONTACT))?;
                 Ok(Value::Array(

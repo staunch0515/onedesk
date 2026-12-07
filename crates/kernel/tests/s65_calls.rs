@@ -165,6 +165,12 @@ async fn a_call_goes_into_the_release_place_is_listed_and_taken_by_a_reader() {
     b.c.ok("contact.block", json!({ "id": pubc, "blocked": true })).await;
     let r = b.c.probe("test.mail", "letters.receive", json!([{ "path": copy.display().to_string(), "publisher": a_root }])).await;
     assert_eq!(reason(&r), "blocked", "{r}");
+    // The contacts say so; and who this workspace is, with the organisations it is a member of (none here, D713).
+    let contacts = b.c.probe("test.mail", "letters.contacts", json!([])).await["ok"].clone();
+    assert!(contacts.as_array().unwrap().iter().any(|c| c["id"] == pubc && c["blocked"] == true), "{contacts}");
+    let me = b.c.probe("test.mail", "letters.me", json!([])).await["ok"].clone();
+    assert_eq!(me["orgs"], json!([]), "{me}");
+    assert!(me["name"].is_string(), "{me}");
 }
 
 fn crate_same(a: &str, b: &str) -> bool {
