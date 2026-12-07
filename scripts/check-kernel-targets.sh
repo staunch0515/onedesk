@@ -1,7 +1,7 @@
 #!/bin/sh
 # Stage 4 §16.4 (核-5): the kernel builds with only its core, for Linux and for iOS.
 #  - core only: compile and run its tests;
-#  - Linux: `server` with `network` (rustls, D538), plus the worker and the main process (the web version's host
+#  - Linux: `server` with `network` (rustls, D538, D820; its tests too), plus the worker and the main process (the web version's host
 #    runs them there), with zig as the C compiler; skipped with a note when zig or the Rust target is missing;
 #  - iOS: `phone`; needs Xcode, skipped with a note without it.
 set -e
@@ -20,7 +20,7 @@ elif ! rustup target list --installed 2>/dev/null | grep -qx "$LINUX"; then
 else
   echo "== Linux（server，带 network）"
   export CC_x86_64_unknown_linux_gnu="$PWD/scripts/zig-cc-linux.sh" AR_x86_64_unknown_linux_gnu="$PWD/scripts/zig-ar.sh"
-  cargo check -p onedesk-kernel --target "$LINUX" --no-default-features --features server,collate
+  cargo check -p onedesk-kernel --target "$LINUX" --no-default-features --features server,collate --all-targets
   echo "== Linux：工作进程和主进程（网页版的主机）"
   cargo check -p onedesk-worker -p onedesk-host --target "$LINUX" --all-targets
 fi

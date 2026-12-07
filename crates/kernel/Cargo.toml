@@ -32,6 +32,12 @@ bytes = { version = "1", optional = true }
 # D487 §15 (K-j): sorting by language (pinyin for Chinese); Unicode-3.0, like the ICU4X parts already in the tree.
 icu_collator = { version = "2", optional = true }
 icu_locale_core = { version = "2", optional = true }
+# host.network (D307): rustls with the `ring` back end on every system (D820; Linux since D538: OpenSSL does not
+# cross-build from a Mac); certificates checked by the system (`rustls-platform-verifier`: Security.framework on Apple
+# systems, the system's root certificates elsewhere). One client setting per process, `tls::client_config()`.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
+rustls-platform-verifier = { version = "0.7", optional = true }
 
 # macOS only: the keychain and the Finder Trash. On other systems (Linux, the web version's host, D526) the
 # kernel builds without them: secrets fall back to memory and `files.trash` answers `trashUnavailable`.
@@ -39,15 +45,6 @@ icu_locale_core = { version = "2", optional = true }
 # QuickJS's headers with Xcode's clang (`bindgen`). Only the iOS build has these build-time packages.
 [target.'cfg(target_os = "ios")'.dependencies]
 rquickjs = { workspace = true, features = ["bindgen"] }
-
-# host.network (D307): on Apple systems the system's TLS (native-tls → Security.framework). Elsewhere (Linux, the web
-# version's host) rustls with the `ring` back end and the system's root certificates (D538): OpenSSL does not
-# cross-build from a Mac and is one more system library to patch.
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["native-tls"], optional = true }
-
-[target.'cfg(not(any(target_os = "macos", target_os = "ios")))'.dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"], optional = true }
 
 # Stage 4.5 §7.2 (D538): shutting a worker of a multi-person host into its person's folder (MIT/Apache-2.0).
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -76,7 +73,7 @@ identity = []
 packages = ["identity", "files"]
 letters = ["identity", "packages"]
 listing = ["identity", "packages"]
-network = ["dep:reqwest", "dep:http-body", "dep:bytes"]
+network = ["dep:reqwest", "dep:http-body", "dep:bytes", "dep:rustls", "dep:rustls-platform-verifier"]
 files = []
 process = []
 plugin-dev = ["identity"]
@@ -96,4 +93,8 @@ drill = ["onedesk-formats/drill"]
 
 [dev-dependencies]
 tempfile.workspace = true
+# D820: the TLS tests make a self-signed root and a `localhost` certificate in memory and serve them on this machine.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+time = "0.3"
 onedesk-formats = { workspace = true, features = ["drill"] }
