@@ -125,6 +125,7 @@ export type * from "./ParamRenameParams";
 export type * from "./ParamSetParams";
 export type * from "./ParamType";
 export type * from "./ParamsResolveParams";
+export type * from "./PendingRootKey";
 export type * from "./PersonInfo";
 export type * from "./PluginConfirmParams";
 export type * from "./PluginDependency";

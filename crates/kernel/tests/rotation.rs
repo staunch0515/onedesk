@@ -89,7 +89,19 @@ async fn after_the_first_generation_retires_a_new_key_is_not_pinned_by_itself() 
     li.ok("app.algorithmsTighten", json!({ "name": "ed25519", "status": "retired" })).await;
     let genuine = DrillSigner::root_from(&SEED, "Zhang");
     li.ok("contact.addCard", json!({ "card": card("Zhang", 2, Some(&genuine)) })).await;
-    assert_eq!(li.ok("resource.get", json!({ "id": id })).await["body"]["rootKeys"], Value::Null);
+    let body = li.ok("resource.get", json!({ "id": id })).await["body"].clone();
+    assert_eq!(body["rootKeys"], Value::Null);
+    // D808: it waits on the contact, its fingerprint to read aloud; a card with it again adds nothing.
+    let fp = keys::fingerprint(&genuine.public_key()).unwrap();
+    assert_eq!(body["rootKeysPending"], json!([{ "key": genuine.public_key(), "fingerprint": fp }]));
+    li.ok("contact.addCard", json!({ "card": card("Zhang", 3, Some(&genuine)) })).await;
+    assert_eq!(li.ok("resource.get", json!({ "id": id })).await["body"]["rootKeysPending"].as_array().unwrap().len(), 1);
+    // Checked with Zhang, the user accepts it: pinned, no longer waiting; a card without it is refused from now on.
+    li.ok("contact.acceptRootKeys", json!({ "id": id })).await;
+    let body = li.ok("resource.get", json!({ "id": id })).await["body"].clone();
+    assert_eq!((body["rootKeys"].clone(), body["rootKeysPending"].clone()), (json!([genuine.public_key()]), Value::Null));
+    let e = li.call("contact.addCard", json!({ "card": card("Boss", 9, None) })).await.unwrap_err();
+    assert_eq!(code(&e), "invalid/rootKeyMissing");
 }
 
 /* ------------------------------------------------------------------ 7-5 §8: the algorithm status table */

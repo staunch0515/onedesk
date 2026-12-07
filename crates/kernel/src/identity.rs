@@ -36,7 +36,7 @@ pub fn among<'a>(list: impl IntoIterator<Item = &'a String>, fp: &str) -> bool {
     list.into_iter().any(|x| same(x, fp))
 }
 
-pub const METHODS: &[&str] = &[method5::IDENTITY_GET, method5::CONTACT_IMPORT_CARD, method5::CONTACT_SET_CHECKED, method5::CONTACT_EXPORT_CARD, method5::CONTACT_CONFIRM_ROTATION, method5::CONTACT_ADD_CARD, method5::CONTACT_CLEAR_ROOT_KEYS];
+pub const METHODS: &[&str] = &[method5::IDENTITY_GET, method5::CONTACT_IMPORT_CARD, method5::CONTACT_SET_CHECKED, method5::CONTACT_EXPORT_CARD, method5::CONTACT_CONFIRM_ROTATION, method5::CONTACT_ADD_CARD, method5::CONTACT_CLEAR_ROOT_KEYS, method5::CONTACT_ACCEPT_ROOT_KEYS];
 
 /// The reason an identity error is shown with.
 pub fn id_error(e: IdError) -> ProtocolError {
@@ -399,6 +399,24 @@ impl Inner {
                 self.execute(Actor::User, Command::Update { id: row.id, changes, basis: None, overwrite: vec![] }).await?;
                 Ok(Value::Null)
             }
+            method5::CONTACT_ACCEPT_ROOT_KEYS => {
+                // D808 (7-5 §7): only the user, having checked them with the contact, accepts later root keys.
+                let p: ContactIdParams = crate::kernel::parse(params)?;
+                let row = self.contact_row(&p.id)?;
+                let waiting = pending_root_keys(&row);
+                if waiting.is_empty() {
+                    return Ok(Value::Null);
+                }
+                let mut pins = pinned_root_keys(&row);
+                for w in waiting {
+                    if !pins.contains(&w.key) {
+                        pins.push(w.key);
+                    }
+                }
+                let body = [("rootKeys".to_string(), json!(pins)), ("rootKeysPending".to_string(), Value::Null)].into_iter().collect();
+                self.execute(Actor::User, Command::Update { id: row.id, changes: Changes { body, ..Default::default() }, basis: None, overwrite: vec![] }).await?;
+                Ok(Value::Null)
+            }
             method5::CONTACT_EXPORT_CARD => {
                 let p: ContactCardParams = crate::kernel::parse(params)?;
                 let row = self.contact_row(&p.id)?;
@@ -460,13 +478,29 @@ impl Inner {
         // seen for the first time proves nothing by the first generation's signature: the person checks it (7-5 §7).
         let first_retired = self.algorithms().status_at("ed25519", now_ms()) == Some(onedesk_formats::algorithms::Status::Retired);
         let mut pins = pinned.clone();
+        // D808: one seen first after that waits on the contact for the user to accept, its fingerprint shown.
+        let waiting = row.as_ref().map(pending_root_keys).unwrap_or_default();
+        let mut pending = waiting.clone();
         for k in &p.root_keys {
-            if !first_retired && onedesk_formats::keys::is_known(onedesk_formats::keys::alg_of(&k.key)) && !pins.contains(&k.key) {
+            if !onedesk_formats::keys::is_known(onedesk_formats::keys::alg_of(&k.key)) || pins.contains(&k.key) {
+                continue;
+            }
+            if !first_retired {
                 pins.push(k.key.clone());
+            } else if !pending.iter().any(|w| w.key == k.key) {
+                pending.push(PendingRootKey { key: k.key.clone(), fingerprint: fingerprint(&k.key).unwrap_or_default() });
             }
         }
+        pending.retain(|w| !pins.contains(&w.key));
+        let mut body = JsonMap::new();
         if pins != pinned {
-            let changes = Changes { body: [("rootKeys".to_string(), json!(pins))].into_iter().collect(), ..Default::default() };
+            body.insert("rootKeys".to_string(), json!(pins));
+        }
+        if pending != waiting {
+            body.insert("rootKeysPending".to_string(), if pending.is_empty() { Value::Null } else { json!(pending) });
+        }
+        if !body.is_empty() {
+            let changes = Changes { body, ..Default::default() };
             self.execute(Actor::Core, Command::Update { id: out.id.clone(), changes, basis: None, overwrite: vec![] }).await?;
         }
         self.keep_revocations(Some(&out.id), &merged).await?;
@@ -551,6 +585,11 @@ impl Inner {
 /// 7-5 §7: the later root keys a contact has pinned (`rootKeys` in its body).
 pub fn pinned_root_keys(row: &Row) -> Vec<String> {
     row.body.get("rootKeys").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+}
+
+/// D808: the later root keys waiting on a contact for the user to accept (`rootKeysPending` in its body).
+pub fn pending_root_keys(row: &Row) -> Vec<PendingRootKey> {
+    row.body.get("rootKeysPending").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
 }
 
 /// A contact's kept card, as a person (format 2 only).
