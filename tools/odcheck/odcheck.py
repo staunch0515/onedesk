@@ -723,6 +723,7 @@ def card_v2(obj, reason="badCard"):
             _a, u = check_also(r, root_keys, root_keys if r.get("also") else [], (REVOKE + "\n" + r["signed"]).encode(),
                                reason, "revocation")
             unknown = unknown or u
+            rv["_signed"] = r["signed"]  # D804: the revocation as an original is its signed text
             revoked.append(rv)
         rotations = [rotation(p) for p in s["previous"]]
         olds = {fp_norm(p["old"]) for p in rotations}
@@ -789,9 +790,21 @@ def block_v2(sig, inner, action):
         if not fp_eq(os_["fingerprint"], sig["as"]) or os_["rootKey"] != member["orgKey"]:
             raise invalid("notMember", detail="orgCard is not the org's")
         # D792: a membership's `also`, when there, must be whole (the organisation's later root keys known here)
-        _a, u = check_also(sig["member"], oc.root_keys, oc.root_keys if sig["member"].get("also") else [],
-                           (MEMBER + "\n" + sig["member"]["signed"]).encode(), "badSignature", "membership")
-        dev_unknown = dev_unknown or u
+        m_algs, u = check_also(sig["member"], oc.root_keys, oc.root_keys if sig["member"].get("also") else [],
+                               (MEMBER + "\n" + sig["member"]["signed"]).encode(), "badSignature", "membership")
+        dev_unknown = dev_unknown or u or oc.also_unknown
+        # D805: once the organisation's card lists a later root key this program knows, a membership issued on or after
+        # the day it got the first of them must carry `also`; one issued before counts without, standing on the first
+        # generation alone (`memberAlgs`), so a backdated forgery is caught when that lock retires (§28.5)
+        member_algs = ["ed25519"] + [a for a in m_algs if a != "ed25519"]
+        if not sig["member"].get("also"):
+            since = [as_int(e.get("since")) for e in os_.get("rootKeys") or []
+                     if isinstance(e, dict) and alg_of(e.get("key", "")) in sign_algs()]
+            since = [t for t in since if t is not None]
+            issued = as_int(member["issued"])
+            if since and (issued is None or issued >= min(since)):
+                raise invalid("badSignature", detail="membership issued after the organisation's later root key, "
+                                                     "without its also (D805)")
         revoked = revoked + oc.revoked + reader_revocations(sig["as"])
     elif not fp_eq(sig["as"], dev["root"]):
         raise invalid("badSignature", detail="as is not the device's root")
@@ -839,6 +852,18 @@ def block_v2(sig, inner, action):
             r_at = as_int(rv["at"])
             if r_at is None or r_at <= at:
                 raise invalid("revokedDevice", device=rv["id"])
+            # D804: with proofs given, a revocation counts from the earlier of its `at` and the time they give its
+            # signed text (a revocation dated ahead of when it was made cannot clear what came between)
+            if CONTEXT["proven"] is not None and isinstance(rv.get("_signed"), str):
+                saved = CONTEXT["proven"]
+                try:
+                    r_proven, _n = proven_for(rv["_signed"].encode("utf-8"))
+                finally:
+                    CONTEXT["proven"] = saved
+                if r_proven is not None and r_proven < r_at:
+                    notes.append("the %s's revocation says %s, but a proof shows it existed no later than %s (D804)"
+                                 % (rv["target"], when(r_at), when(r_proven)))
+                    r_at = r_proven
             later.setdefault(rv["target"], []).append(r_at)
     revoked_later = None
     for target in sorted(later):
@@ -849,6 +874,10 @@ def block_v2(sig, inner, action):
             notes.append("%s was revoked later, but a proof shows the signed thing existed no later than %s, before "
                          "the revocation (§26.6)" % (target, when(proven)))
             revoked_later = bool(revoked_later)
+        elif proven is not None:
+            notes.append("%s was revoked later; a proof shows the signed thing existed no later than %s, not before "
+                         "the revocation (§26.6)" % (target, when(proven)))
+            revoked_later = True
         else:
             notes.append("%s was revoked later; the signing time cannot be proven" % target)
             revoked_later = True
@@ -857,6 +886,7 @@ def block_v2(sig, inner, action):
            "alsoUnknown": bool(also_unknown or dev_unknown or c.also_unknown)}
     if member is not None:
         out["member"] = member["memberName"]
+        out["memberAlgs"] = member_algs
     return out
 
 
@@ -982,13 +1012,21 @@ def retirement(r, at):
         return r
     table = effective_table()
     now = CONTEXT["now"] if CONTEXT["now"] is not None else int(time.time() * 1000)
-    ends = []
-    for a in r.params["algs"]:
-        e = table.get(a)
-        if e is None or e["status"] != "retired" or e["since"] > now:
-            return r  # §28.5 case 3: a lock still counting signed it
-        ends.append(e["since"])
-    t = max(ends)  # §28.5 (D793): of several locks, all retired, the one retired last
+
+    def all_retired(algs):
+        ends = []
+        for a in algs:
+            e = table.get(a)
+            if e is None or e["status"] != "retired" or e["since"] > now:
+                return None  # §28.5 case 3: a lock still counting signed it
+            ends.append(e["since"])
+        return max(ends) if ends else None  # §28.5 (D793): of several locks, all retired, the one retired last
+
+    # D805: in an organisation's name the membership's locks count too: whichever set gives way first
+    ts = [t for t in (all_retired(r.params["algs"]), all_retired(r.params.get("memberAlgs") or [])) if t is not None]
+    if not ts:
+        return r
+    t = min(ts)
     proven = CONTEXT["proven"]
     if proven is not None and proven < t:
         r.notes.append("the lock (%s) was retired on %s, later than the proof (no later than %s): valid (§28.5)" % (
@@ -1168,6 +1206,8 @@ def signed_result(r, who):
     r.params["revokedLater"] = who.get("revokedLater")
     r.params["algs"] = who.get("algs")
     r.params["alsoUnknown"] = who.get("alsoUnknown")
+    if who.get("memberAlgs"):
+        r.params["memberAlgs"] = who["memberAlgs"]  # D805: the locks the membership stands on
     r.notes.extend(who.get("notes", []))
     if who.get("alsoUnknown"):
         r.notes.append("also carries a signature or key of an algorithm this program does not know (§28.2)")
@@ -1360,30 +1400,42 @@ def proof_hashes():
     return {"sha256", DRILL_HASH} if DRILL["on"] else {"sha256"}
 
 
-def digest(hash_, data):
-    """A layer's digest of what is under it: an original's bytes, or the full text of `earlier` (§26.3). The drill
-    digest is SHA-256("test-sha256" 0 bytes) (§28.5). The tree itself (§26.2) stays SHA-256 in this version (D794)."""
+def hh(hash_, data):
+    """§26.2 (D803): the hash function a layer's `hash` names, as bytes. The drill digest is SHA-256("test-sha256" 0
+    bytes) (§28.5)."""
     if hash_ == DRILL_HASH:
-        return hashlib.sha256(DRILL_HASH.encode() + b"\x00" + data).hexdigest()
-    return sha256_hex(data)
+        return hashlib.sha256(DRILL_HASH.encode() + b"\x00" + data).digest()
+    return hashlib.sha256(data).digest()
 
 
-def leaf_hash(digest):
-    return hashlib.sha256(b"\x00" + bytes.fromhex(digest)).digest()
+def digest(hash_, data):
+    """A layer's digest of what is under it: an original's bytes, or the full text of `earlier` (§26.3)."""
+    return hh(hash_, data).hex()
 
 
-def node_hash(left, right):
-    return hashlib.sha256(b"\x01" + left + right).digest()
+def renewal_digest(hash_, earlier, original):
+    """§26.3 (D803): a renewing layer's leaf written from D803 on: hash(earlier ‖ 0x00 ‖ original), so the new digest
+    covers the original too. The form written before, hash(earlier), is read as well."""
+    return digest(hash_, earlier.encode("utf-8") + b"\x00" + original)
 
 
-def tree_root(hashes):
+def leaf_hash(digest, hash_="sha256"):
+    """§26.2: the layer's hash over 0x00 ‖ the digest's 32 bytes (D803: the whole tree uses the layer's hash)."""
+    return hh(hash_, b"\x00" + bytes.fromhex(digest))
+
+
+def node_hash(left, right, hash_="sha256"):
+    return hh(hash_, b"\x01" + left + right)
+
+
+def tree_root(hashes, hash_="sha256"):
     """§26.2, RFC 6962 §2.1: split at the largest power of two smaller than n."""
     if len(hashes) == 1:
         return hashes[0]
     k = 1
     while k * 2 < len(hashes):
         k *= 2
-    return node_hash(tree_root(hashes[:k]), tree_root(hashes[k:]))
+    return node_hash(tree_root(hashes[:k], hash_), tree_root(hashes[k:], hash_), hash_)
 
 
 def proof_witness(i, w, root, hash_="sha256"):
@@ -1422,7 +1474,7 @@ def proof_witness(i, w, root, hash_="sha256"):
     note = None
     if who.get("revokedLater"):
         note = "witness %d (%s): this witness's device was revoked later" % (i, who["signer"])
-    return (who["signer"], who["at"]), note
+    return (who["signer"], who["at"], who.get("algs") or ["ed25519"]), note
 
 
 def proof_layers(data, depth=0):
@@ -1463,20 +1515,21 @@ def proof_layers(data, depth=0):
             raise invalid("badProof", detail="a single-item proof has one leaf and a path")
         if len(path) > PATH_MAX:
             raise too_big(path=len(path), limit=PATH_MAX)
-        h = leaf_hash(digests[0])
+        h = leaf_hash(digests[0], hash_)
         for step in path:
             if (not isinstance(step, list) or len(step) != 2 or step[0] not in ("L", "R")
                     or not is_digest(step[1])):
                 raise invalid("badProof", detail="path step")
             sib = bytes.fromhex(step[1])
-            h = node_hash(sib, h) if step[0] == "L" else node_hash(h, sib)
+            h = node_hash(sib, h, hash_) if step[0] == "L" else node_hash(h, sib, hash_)
     else:
         if any(a >= b for a, b in zip(digests, digests[1:])):
             raise invalid("badProof", detail="leaves not in order or repeated (§26.2)")
-        h = tree_root([leaf_hash(d) for d in digests])
+        h = tree_root([leaf_hash(d, hash_) for d in digests], hash_)
     if h.hex() != root:
         raise invalid("proofMismatch", layer=depth, detail="the leaves do not make the root")
-    layer = {"root": root, "leaves": digests, "what": [leaf["what"] for leaf in leaves], "notes": [], "hash": hash_}
+    layer = {"root": root, "leaves": digests, "what": [leaf["what"] for leaf in leaves], "notes": [], "hash": hash_,
+             "covers": True}
     # §26.5 steps 3-4
     if not isinstance(obj["witnesses"], list):
         raise invalid("badProof", detail="witnesses")
@@ -1491,9 +1544,10 @@ def proof_layers(data, depth=0):
         if trust is not None and fp_norm(got[0]) not in trust:
             layer["notes"].append("witness %d (%s) checks but is not one the reader accepts (--trust)" % (i, got[0]))
             continue
-        accepted.append((got[1], got[0]))
+        accepted.append((got[1], got[0], got[2]))
     accepted.sort()
-    layer["time"], layer["by"] = accepted[0] if accepted else (None, None)
+    layer["accepted"] = accepted
+    layer["time"], layer["by"] = accepted[0][:2] if accepted else (None, None)
     layers = [layer]
     # §26.5 step 2
     if "earlier" in obj:
@@ -1504,14 +1558,61 @@ def proof_layers(data, depth=0):
             raise invalid("badProof", detail="earlier is not a string")
         if len(leaves) != 1 or leaves[0]["what"] != "proof":
             raise invalid("badProof", detail="a renewal has one leaf of what proof")
-        # §28.5: a renewal's `hash` may be another digest; it is the one `earlier` is taken by
-        if digest(hash_, earlier.encode("utf-8")) != digests[0]:
-            raise invalid("proofMismatch", layer=depth, detail="earlier is not the leaf's digest")
+        # §28.5: a renewal's `hash` may be another digest; it is the one `earlier` is taken by. D803: the leaf is
+        # hash(earlier ‖ 0 ‖ original), checked once the original is known (bind), or — written before — hash(earlier)
+        layer["earlier"] = earlier
+        layer["covers"] = digest(hash_, earlier.encode("utf-8")) != digests[0]
         inner = proof_layers(earlier, depth + 1)
         if len(inner[0]["leaves"]) != 1:
             raise invalid("badProof", detail="earlier is not a single-item proof")
         layers.extend(inner)
+    if depth == 0:
+        settle(layers)
     return layers
+
+
+def retired_since(algs):
+    """§28.5: the day from which every one of `algs` is retired by the reader's now (the latest of their days), or None
+    when one of them still counts (or there are none to judge)."""
+    if not algs:
+        return None
+    table = effective_table()
+    now = CONTEXT["now"] if CONTEXT["now"] is not None else int(time.time() * 1000)
+    ends = []
+    for a in algs:
+        e = table.get(a)
+        if e is None or e["status"] != "retired" or e["since"] > now:
+            return None
+        ends.append(e["since"])
+    return max(ends)
+
+
+def settle(layers):
+    """§28.5 (D800, 7-0 §7.6): a witness whose own locks are all retired (from T on) gives its time only when the layer
+    over it (the one that renewed this layer, outermost first) is proven earlier than T; that layer is judged the same
+    way, from the outermost down. Sets each layer's time and witness from the witnesses that stand."""
+    outer = None
+    for n, layer in enumerate(layers):
+        standing = []
+        for t, fp, algs in layer["accepted"]:
+            since = retired_since(algs)
+            if since is not None and not (outer is not None and outer < since):
+                layer["notes"].append("layer %d: witness %s signed with %s, retired from %s, and no layer over it is "
+                                      "proven earlier: its time does not count (§28.5)" % (n, fp, ", ".join(algs), when(since)))
+                continue
+            standing.append((t, fp))
+        layer["time"], layer["by"] = standing[0] if standing else (None, None)
+        outer = layer["time"]
+
+
+def bind(layers, original):
+    """§26.5 step 2 (D803) for one original: the innermost leaf is its digest, and each renewing layer written the new
+    way has hash(earlier ‖ 0 ‖ original) for its leaf. Raises proofMismatch otherwise."""
+    if digest(layers[-1]["hash"], original) not in layers[-1]["leaves"]:
+        raise invalid("proofMismatch", detail="not a leaf of this proof")
+    for n, layer in enumerate(layers[:-1]):
+        if layer["covers"] and renewal_digest(layer["hash"], layer["earlier"], original) != layer["leaves"][0]:
+            raise invalid("proofMismatch", layer=n, detail="the leaf is neither hash(earlier) nor hash(earlier 0 original)")
 
 
 def proof_time(layers):
@@ -1527,12 +1628,17 @@ def check_proof(data):
     # §26.5 step 2: the innermost leaf is the original (for a whole volume, one of its leaves)
     matched = 0
     for name, data in CONTEXT["originals"]:
-        if digest(inner["hash"], data) not in inner["leaves"]:
-            raise invalid("proofMismatch", original=os.path.basename(name), detail="not a leaf of this proof")
+        try:
+            bind(layers, data)
+        except Result as r:
+            r.params["original"] = os.path.basename(name)
+            raise
         matched += 1
     t, by = proof_time(layers)
+    # D803: whether each layer's digest covers the original itself, outermost first (known once an original is given)
+    covers = [layer["covers"] for layer in layers] if matched else None
     r = Result("valid", None, root=layers[0]["root"], layers=len(layers), leaves=len(layers[0]["leaves"]),
-               notAfter=t, witness=by, originals=matched or None)
+               notAfter=t, witness=by, originals=matched or None, covers=covers)
     for n, layer in enumerate(layers):
         r.notes.extend(layer["notes"])
         if len(layers) > 1:
@@ -1544,6 +1650,8 @@ def check_proof(data):
         r.notes.append("proven to exist no later than %s (witness: %s)" % (when(t), by))
     if not matched:
         r.notes.append("no original given (--original): only the record itself was checked")
+        if any(layer["covers"] for layer in layers[:-1]):
+            r.notes.append("a renewing layer covers the original too (§26.3): it is checked only with the original")
     return r
 
 
@@ -1556,7 +1664,9 @@ def proven_for(original):
         except Result as r:
             notes.append("proof %s: %s" % (os.path.basename(name), r.line()))
             continue
-        if digest(layers[-1]["hash"], original) not in layers[-1]["leaves"]:
+        try:
+            bind(layers, original)
+        except Result:
             notes.append("proof %s is not a proof of this file" % os.path.basename(name))
             continue
         t, _by = proof_time(layers)
@@ -1638,7 +1748,7 @@ SAMPLES = os.path.join(REPO, "crates", "formats", "tests", "data")
 # proof-expected.json and proof-journal.json: data of the proof samples (spec §26.8), not files this program checks
 # (the journal summary is an original, checked through the proof of the volume).
 NOT_SAMPLES = ("README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json",
-               "proof-expected.json", "proof-journal.json", "proof-witness-expected.json",
+               "proof-expected.json", "proof-journal.json", "proof-ahead-revocation.json", "proof-witness-expected.json",
                "rot-expected.json")
 
 

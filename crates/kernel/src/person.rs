@@ -140,6 +140,16 @@ pub struct UpgradeFile {
     pub from: Vec<(String, String)>,
 }
 
+/// D805: what [`Store::org_follow_table`] did for one organisation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgLaterKey {
+    pub name: String,
+    pub fingerprint: String,
+    pub algs: Vec<String>,
+    /// Memberships issued again with `also`.
+    pub members: usize,
+}
+
 /// A private Ed25519 key in memory (a root, or this device's signing key).
 pub struct SeedSigner {
     key: SigningKey,
@@ -522,9 +532,7 @@ impl Store {
         let mut c = cert.clone();
         c.set_sign_keys(&ks);
         c.issued = now();
-        let later = root.later_all(&p.root_keys)?;
-        let refs: Vec<&dyn keys::Signer> = later.iter().map(|b| b.as_ref() as &dyn keys::Signer).collect();
-        let doc = Doc::make_also(&c, notes::DEVICE, root, &refs)?;
+        let doc = self.sign_cert(root, &p.root_keys, &c)?;
         p.devices.insert(c.device.clone(), (notes::open_device(&doc)?, doc));
         self.resign(root, &p)
     }
@@ -547,6 +555,54 @@ impl Store {
             let later = self.later_key(alg, &cert.name)?;
             let root = self.root()?;
             out = Some(self.with_later_key(&root, p, &cert, &later.public_key())?);
+        }
+        Ok(out)
+    }
+
+    /// D805 (7-5 item 6): for each organisation whose root is here, a root key of each later signature algorithm in use
+    /// that this program knows (derived from its recovery card's seed, as a person's), its card signed again by every
+    /// root key, and each current membership it issued that is kept here issued again with the whole `also`: from the
+    /// day the card lists the key, a membership without it is refused.
+    pub fn org_follow_table(&self, in_use: &[&str]) -> IdResult<Vec<OrgLaterKey>> {
+        let mut out = Vec::new();
+        for (org, holds) in self.orgs() {
+            if !holds {
+                continue;
+            }
+            let Some(seed) = self.seed(&org_account(&org.root))? else { continue };
+            let root = SeedSigner::new(seed, org.name.clone());
+            if !same(&root.fingerprint(), &org.root) {
+                continue;
+            }
+            let mut p = org.clone();
+            let mut algs = vec![];
+            for alg in in_use.iter().filter(|a| **a != "ed25519" && keys::is_known(a)) {
+                if p.root_keys.iter().any(|k| keys::alg_of(&k.key) == *alg) {
+                    continue;
+                }
+                p.root_keys.push(RootKey { key: root.later(alg)?.public_key(), since: now() });
+                algs.push(alg.to_string());
+            }
+            if algs.is_empty() {
+                continue;
+            }
+            let later = root.later_all(&p.root_keys)?;
+            let refs: Vec<&dyn keys::Signer> = later.iter().map(|b| b.as_ref() as &dyn keys::Signer).collect();
+            let card = card2::make_also(&root, &refs, &p.body(now()))?;
+            let fresh = Person::open(&card)?;
+            let mut members = 0;
+            for (m, _) in self.memberships() {
+                if !same(&m.org, &fresh.root) || m.until.is_some_and(|u| u <= now()) || fresh.revoked_at("member", &m.id).is_some() {
+                    continue;
+                }
+                let mut m = m.clone();
+                m.issued = now();
+                let doc = Doc::make_also(&m, notes::MEMBER, &root, &refs)?;
+                self.write_atomic(&Path::new(MEMBERSHIPS).join(format!("{}.json", m.id)), &serde_json::to_vec_pretty(&doc).map_err(|e| IdError::Io(e.to_string()))?)?;
+                members += 1;
+            }
+            self.write_atomic(&Path::new(ORGS).join(format!("{}.odid", notes::compact(&fresh.root))), &card2::to_bytes(&fresh.card))?;
+            out.push(OrgLaterKey { name: fresh.name.clone(), fingerprint: fresh.root.clone(), algs, members });
         }
         Ok(out)
     }
@@ -651,7 +707,19 @@ impl Store {
         self.new_device(name)
     }
 
-    fn cert_for(&self, root: &SeedSigner, root_fp: &str, name: &str, sign_key: &str, box_key: &str, since: i64) -> IdResult<Doc> {
+    /// A device certificate signed by the root and, when the person has later root keys (`root_keys`), by each of them
+    /// in `also` (D802): it stands on its own then, not only through the card that lists it (spec §28.2, D792).
+    fn sign_cert(&self, root: &SeedSigner, root_keys: &[RootKey], c: &DeviceCert) -> IdResult<Doc> {
+        let later = root.later_all(root_keys)?;
+        if later.is_empty() {
+            return Ok(Doc::make(c, notes::DEVICE, root)?);
+        }
+        let refs: Vec<&dyn keys::Signer> = later.iter().map(|b| b.as_ref() as &dyn keys::Signer).collect();
+        Ok(Doc::make_also(c, notes::DEVICE, root, &refs)?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cert_for(&self, root: &SeedSigner, root_fp: &str, root_keys: &[RootKey], name: &str, sign_key: &str, box_key: &str, since: i64) -> IdResult<Doc> {
         let c = DeviceCert {
             root: root_fp.to_string(),
             root_key: keys::Signer::public_key(root),
@@ -663,7 +731,7 @@ impl Store {
             issued: now(),
             former_ids: vec![], ..Default::default()
         };
-        Ok(Doc::make(&c, notes::DEVICE, root)?)
+        self.sign_cert(root, root_keys, &c)
     }
 
     /// Signs the merged view again (serial one more) and stores it.
@@ -700,7 +768,7 @@ impl Store {
             previous.push(Doc::make(&r, notes::ROTATE, &o)?);
         }
         let mut d = self.device_or_new(device_name)?;
-        let cert = self.cert_for(&root, &fp, &d.name, &d.sign_key, &d.box_key, now())?;
+        let cert = self.cert_for(&root, &fp, &[], &d.name, &d.sign_key, &d.box_key, now())?;
         self.set_seed(ROOT_ACCOUNT, &seed)?;
         let body = CardBody { kind: "person".into(), name, org, root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices: vec![cert], revoked: vec![], previous, member_of: vec![], ..Default::default() };
         let p = Person::open(&card2::make(&root, &body)?)?;
@@ -755,7 +823,7 @@ impl Store {
         }
         let root = self.root()?;
         let mut p = self.me().ok_or(IdError::NoPerson)?;
-        let cert = self.cert_for(&root, &p.root, &req.name, &req.sign_key, &req.box_key, now())?;
+        let cert = self.cert_for(&root, &p.root, &p.root_keys, &req.name, &req.sign_key, &req.box_key, now())?;
         let c = notes::open_device(&cert)?;
         p.devices.insert(c.device.clone(), (c, cert));
         self.resign(&root, &p)
@@ -845,7 +913,7 @@ impl Store {
         let root = SeedSigner::new(seed, base.name.clone());
         let mut d = self.device_or_new(device_name)?;
         if !base.devices.contains_key(&d.device) {
-            let cert = self.cert_for(&root, &fp, &d.name, &d.sign_key, &d.box_key, now())?;
+            let cert = self.cert_for(&root, &fp, &base.root_keys, &d.name, &d.sign_key, &d.box_key, now())?;
             let c = notes::open_device(&cert)?;
             base.devices.insert(c.device.clone(), (c, cert));
         }
@@ -896,7 +964,11 @@ impl Store {
         let root = self.root()?;
         let mut p = self.me().ok_or(IdError::NoPerson)?;
         let (cert, _) = p.devices.values().find(|(c, _)| notes::compact(&c.device) == notes::compact(device)).cloned().ok_or(IdError::NotFound)?;
-        let doc = self.cert_for(&root, &p.root, name, &cert.sign_key, &cert.box_key, cert.since)?;
+        // Its later keys, and whatever else it holds, stay (D802): only the name and the date it was issued change.
+        let mut c = cert.clone();
+        c.name = clean_name(name, true)?;
+        c.issued = now();
+        let doc = self.sign_cert(&root, &p.root_keys, &c)?;
         let c = notes::open_device(&doc)?;
         p.devices.insert(c.device.clone(), (c, doc));
         let out = self.resign(&root, &p)?;
@@ -952,7 +1024,7 @@ impl Store {
             if p.revoked_at("device", &c.device).is_some() {
                 continue;
             }
-            devices.push(self.cert_for(&new, &nfp, &c.name, &c.sign_key, &c.box_key, c.since)?);
+            devices.push(self.cert_for(&new, &nfp, &[], &c.name, &c.sign_key, &c.box_key, c.since)?);
         }
         let body = CardBody { kind: p.kind.clone(), name: p.name.clone(), org: p.org.clone(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices, revoked: vec![], previous, member_of: vec![], ..Default::default() };
         let fresh = Person::open(&card2::make(&new, &body)?)?;
@@ -1181,6 +1253,46 @@ mod tests {
         assert_eq!(d.recovery_join(&code, Some(&p), false, "Mac D").unwrap_err().reason(), "tooNew");
     }
 
+    /// The moment after a device is paired and before its card reaches everyone (todo, D792 → D802). The kernel signs
+    /// nothing in it: a device signs only once it holds a card listing it. But a reader may still keep only the card
+    /// from before, and a stamp's block carries no card: the new device's certificate is then not covered by the card's
+    /// `also`, so it carries the later roots' own signatures and stands alone. Renaming a device keeps its later key.
+    #[test]
+    fn a_device_paired_after_a_later_root_key_has_a_certificate_that_stands_alone() {
+        keys::drill::enable_here();
+        let (_t, a) = store();
+        a.create("Zhang", "", "Mac A", None, &[]).unwrap();
+        let before = a.add_root_key(keys::DRILL_SIGN).unwrap();
+        let (_t2, b) = store();
+        let (req, check) = b.pair_request("K7Q2M4XH", "Mac B").unwrap();
+        assert!(b.sealer(None, "stamp").is_err(), "nothing is signed before the card comes");
+        let after = a.admit(&req, &check).unwrap();
+        let bdev = b.device_file().unwrap().device;
+        let (cert, doc) = after.devices.get(&bdev).cloned().unwrap();
+        assert_eq!(doc.also.len(), 1, "signed by the later root too");
+        assert!(!notes::check_device_also(&cert, &doc, &[after.root_keys[0].key.clone()]).unwrap());
+        b.join_with_card(&after).unwrap();
+
+        // A reader who keeps the card from before, the block carrying no card (as a stamp's): good.
+        let kept = |r: &str| same(r, &before.root).then(|| before.clone());
+        let block = seal::make_block(&b.sealer(None, "stamp").unwrap(), b"x", false).unwrap();
+        assert!(matches!(seal::verify_block(&block, b"x", "stamp", &kept), onedesk_formats::Signing::Valid { .. }));
+        // Without the later root's signature on the certificate it would be refused (D792): what this guards.
+        let mut bare = block.clone();
+        bare.device.also.clear();
+        assert!(matches!(seal::verify_block(&bare, b"x", "stamp", &kept), onedesk_formats::Signing::Invalid { why: onedesk_formats::Reason::BadSignature }));
+
+        // B gets a later key of its own; renaming B keeps it, still signed by every root.
+        let with = a.admit_later_key(&b.later_key_request(keys::DRILL_SIGN).unwrap()).unwrap();
+        let key = with.devices.get(&bdev).unwrap().0.sign_keys().unwrap();
+        assert_eq!(key.len(), 1);
+        let renamed = a.rename_device(&bdev, "Mac B2").unwrap();
+        let (c, d) = renamed.devices.get(&bdev).cloned().unwrap();
+        assert_eq!((c.name.as_str(), c.sign_keys().unwrap()), ("Mac B2", key));
+        assert!(notes::check_device_also(&c, &d, &[renamed.root_keys[0].key.clone()]).is_ok());
+        assert_eq!(d.also.len(), 1);
+    }
+
     #[test]
     fn recovery_and_upgrade() {
         let (_t, a) = store();
@@ -1214,6 +1326,41 @@ mod tests {
         // A's view learns of B by merging B's card.
         a.merge_own(&joined).unwrap();
         assert_eq!(a.me().unwrap().devices.len(), 2);
+    }
+
+    /// D805 (7-5 item 6): the organisation gets the later lock too; its memberships are issued again with `also`, and
+    /// one issued after that day without `also` (what a forger with only the first generation could make) is refused.
+    #[test]
+    fn an_organisation_gets_a_later_root_key_and_its_memberships_are_issued_again() {
+        keys::drill::enable_here();
+        let (_t, a) = store();
+        a.create("Zhang", "", "Mac", None, &[]).unwrap();
+        let org = a.create_org("OneDesk").unwrap();
+        let early = seal::make_block(&a.sealer(Some(&org.root), "publish").unwrap(), b"x", true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let done = a.org_follow_table(&["ed25519", keys::DRILL_SIGN]).unwrap();
+        assert_eq!(done.len(), 1);
+        assert_eq!((done[0].algs.clone(), done[0].members), (vec![keys::DRILL_SIGN.to_string()], 1));
+        assert!(a.org_follow_table(&["ed25519", keys::DRILL_SIGN]).unwrap().is_empty(), "once");
+        let now_org = a.orgs().into_iter().next().unwrap().0;
+        assert_eq!(now_org.root_keys.len(), 1);
+        let known = |r: &str| same(r, &now_org.root).then(|| now_org.clone());
+        let member_algs = |b: &seal::SealFile| match seal::verify_block(b, b"x", "publish", &known) {
+            onedesk_formats::Signing::Valid { by: Some(by), .. } => Ok(by.member_algs.clone()),
+            onedesk_formats::Signing::Invalid { why } => Err(why),
+            other => panic!("{other:?}"),
+        };
+        let fresh = seal::make_block(&a.sealer(Some(&org.root), "publish").unwrap(), b"x", true).unwrap();
+        assert_eq!(member_algs(&fresh), Ok(vec!["ed25519".to_string(), keys::DRILL_SIGN.to_string()]));
+        // The membership from before still counts, on the first generation alone.
+        assert_eq!(member_algs(&early), Ok(vec!["ed25519".to_string()]));
+        // The same membership issued now, signed by the first generation only: refused.
+        let root = SeedSigner::new(a.seed(&org_account(&org.root)).unwrap().unwrap(), "OneDesk");
+        let mut m = notes::open_membership(fresh.member.as_ref().unwrap()).unwrap();
+        m.issued = now();
+        let mut forged = fresh.clone();
+        forged.member = Some(Doc::make(&m, notes::MEMBER, &root).unwrap());
+        assert_eq!(member_algs(&forged), Err(onedesk_formats::Reason::BadSignature));
     }
 
     #[test]

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Badge, Banner, Button, Checkbox, Dialog, DropdownMenu, FormField, IconButton, Input, LoadingState, Pane, Section, Select, Switch, Table, Text, type MenuEntry, type TableColumn } from "../../design";
 import { useI18n } from "../i18n";
 import type { PageDescriptor, Resource } from "../protocol";
-import type { AppIdentity, DeviceInfo, LoginRequest, RecoveryCard, SignedBy } from "../protocol/generated";
+import type { AppIdentity, DeviceInfo, LoginRequest, PendingRootKey, RecoveryCard, SignedBy } from "../protocol/generated";
 import { useQuery, useWorkbench } from "../state/context";
 import type { TabState } from "../state/store";
 import { Frame } from "../parts/frame";
@@ -1029,6 +1029,9 @@ export function ContactPage({ tab, descriptor }: { tab: TabState; descriptor: Pa
   const checked = body.checked === true;
   const rootKeys = Array.isArray(body.rootKeys) ? body.rootKeys.filter((k): k is string => typeof k === "string") : [];
   const forget = () => client.contact?.clearRootKeys?.(id).then(() => q.reload(), actions.fail);
+  // D808 (7-5 §7): later root keys seen first after the first generation retired wait until the user checked them.
+  const pending = Array.isArray(body.rootKeysPending) ? body.rootKeysPending.filter((k): k is PendingRootKey => typeof k?.key === "string" && typeof k?.fingerprint === "string") : [];
+  const accept = () => client.contact?.acceptRootKeys?.(id).then(() => q.reload(), actions.fail);
   const fp = String(body.fingerprint ?? "");
   const set = (on: boolean) => client.contact?.setChecked(id, on).then(() => q.reload(), actions.fail);
   return (
@@ -1072,6 +1075,22 @@ export function ContactPage({ tab, descriptor }: { tab: TabState; descriptor: Pa
                     {client.contact?.clearRootKeys && (
                       <Pane direction="row">
                         <Button onClick={() => setForgetting(true)}>{t("contact.rootKeysForget")}</Button>
+                      </Pane>
+                    )}
+                  </Pane>
+                </FormField>
+              )}
+              {pending.length > 0 && (
+                <FormField label={t("contact.rootKeysPending")} description={t("contact.rootKeysPendingHint", { name: r.name })}>
+                  <Pane gap="xs">
+                    {pending.map((k) => (
+                      <Text key={k.key} size="lg" mono>
+                        {k.fingerprint}
+                      </Text>
+                    ))}
+                    {client.contact?.acceptRootKeys && (
+                      <Pane direction="row">
+                        <Button onClick={() => void accept()}>{t("contact.rootKeysAccept")}</Button>
                       </Pane>
                     )}
                   </Pane>

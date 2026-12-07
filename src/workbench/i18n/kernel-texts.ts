@@ -442,6 +442,8 @@ export const AUDIT_OPERATIONS: Table = {
   "identity.create": "kernel.audit.identity.create",
   "identity.update": "kernel.audit.identity.update",
   "identity.delete": "kernel.audit.identity.delete",
+  "identity.orgLaterKey": "kernel.audit.identity.orgLaterKey",
+  "identity.laterKeyAdmitted": "kernel.audit.identity.laterKeyAdmitted",
   "letter.send": "kernel.audit.letter.send",
   "letter.receive": "kernel.audit.letter.receive",
   "letter.reply": "kernel.audit.letter.reply",

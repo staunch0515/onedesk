@@ -343,6 +343,11 @@ impl Person {
         self.revoked.values().filter(|(r, _)| r.target == target && identity::compact(&r.id) == identity::compact(id)).map(|(r, _)| r.at).min()
     }
 
+    /// The revocations of `id` (as `target`), with their notes (D804: a revocation is kept as an original by its signed text).
+    pub fn revocations(&self, target: &str, id: &str) -> Vec<&(Revocation, Doc)> {
+        self.revoked.values().filter(|(r, _)| r.target == target && identity::compact(&r.id) == identity::compact(id)).collect()
+    }
+
     /// Whether the merged notes are all in `card` (nothing to sign again).
     pub fn is_whole(&self) -> bool {
         match Person::open(&self.card) {

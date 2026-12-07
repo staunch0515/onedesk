@@ -49,6 +49,12 @@ layer more, `earlier`); `proof-v7-before.odproof` and `proof-v7-after.odproof`, 
 witnessed before and after its revocation (`proof-v7-card.odid`). `proof-expected.json` holds the roots, times and V7
 results a reader must find (spec §26).
 
+Written once, on 2026-12-07, by `write_revocation_proof_samples` (D804): `proof-ahead-letter.odletter`, signed by a
+device whose revocation (`proof-ahead-card.odid`) is dated ahead of when it was made; `proof-ahead-revocation.json`, that
+revocation's signed text (an original, `what: revocation`); `proof-ahead-revocation.odproof` and
+`proof-ahead-letter.odproof`, their proofs (the revocation's earlier). The answers are `with` cases of
+`verify-expected.json`.
+
 **Never regenerate them** (rule R7). A copy is in `docs/book-spec/samples/` for readers of the spec.
 
 # Samples of changing locks (stage 7, step 5)
@@ -58,3 +64,11 @@ by hand), with the drill algorithm `test-dup` (spec §28.7, D657–D660): `rot-c
 `rot-letter-new.odletter`, `rot-letter-stripped.odletter`, the derivation vectors in `rot-expected.json`, and
 `rot-algorithms.json`, a status table signed by a sample publisher (first written into a folder of its own while the
 Python checker did not read tables; moved here once it did, D790). **Never regenerate them** (rule R7).
+Written once, on 2026-12-07, by `write_rotation_proof_sample` (D803): `rot-proof-renewed.odproof`, `proof-letter.odproof`
+renewed with the drill digest `test-sha256` — its whole tree made with that digest, its leaf
+`test-sha256(earlier ‖ 0x00 ‖ v1-letter.odletter)` — witnessed by a person who signs with `test-dup` only.
+
+Written once, on 2026-12-07, by `write_org_rotation_samples` (D805): `rot-org-card.odid`, an organisation's card with a
+later root key, and `rot-org-early.odletter`, `rot-org-forged.odletter`, `rot-org-full.odletter`, letters signed in its
+name with a membership issued before that key, after it without `also`, and after it with `also`. **Never regenerate
+them** (rule R7).

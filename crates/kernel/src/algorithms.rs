@@ -121,6 +121,20 @@ impl AlgState {
         true
     }
 
+    /// D807 (7-5 §8.4, item 2): the user's own tightening made on another of their computers: the stricter of the two,
+    /// lock by lock. `false`: nothing changed.
+    pub fn take_own(&mut self, other: &Table, at: i64) -> bool {
+        let mut m = alg::strictest(&[&self.mine, other]);
+        m.issued = self.mine.issued;
+        if m == self.mine {
+            return false;
+        }
+        let before = self.in_force();
+        self.mine = m;
+        self.record(&before, at);
+        true
+    }
+
     /// The user stops a lock early (7-5 §8.5): only ever stricter than the table in force. `false`: not stricter.
     pub fn tighten(&mut self, name: &str, status: Status, since: i64) -> bool {
         let now = self.in_force();
@@ -168,10 +182,18 @@ impl Inner {
     }
 
     /// A table changed here: the page and everyone watching the identity are told.
-    pub(crate) fn algorithms_changed(&self, store: &Store) -> KResult<serde_json::Value> {
+    pub(crate) async fn algorithms_changed(&self, store: &Store) -> KResult<serde_json::Value> {
         // 7-5 §9.1 first step: a later lock in use gets its root key and this device's key (on the custodian).
         let t = store.alg_state().in_force();
-        store.follow_table(&t.in_use(alg::Kind::Sign, now_ms())).map_err(crate::identity::id_error)?;
+        let in_use = t.in_use(alg::Kind::Sign, now_ms());
+        store.follow_table(&in_use).map_err(crate::identity::id_error)?;
+        // D805: each organisation whose root is here gets it too, and its memberships are issued again with `also`; a
+        // line in the activity says so.
+        let orgs = store.org_follow_table(&in_use).map_err(crate::identity::id_error)?;
+        for o in orgs {
+            let summary = serde_json::json!({ "org": o.fingerprint, "algs": o.algs, "members": o.members });
+            let _ = self.execute(crate::pipeline::Actor::Core, crate::pipeline::Command::Audit { op: "identity.orgLaterKey".into(), object: o.name, summary }).await;
+        }
         if let Ok(a) = self.app_identity() {
             self.emit_identity_changed(&a);
         }

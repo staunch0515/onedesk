@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::card2::{Card2, Person};
+use crate::card2::{self, Card2, Person};
 use crate::doc::{self, Also, Doc};
 use crate::error::{FormatError, Reason};
 use crate::identity::{self, DeviceCert, Membership};
@@ -62,6 +62,10 @@ pub struct By {
     pub algs: Vec<String>,
     /// Some key the device certificate or the card lists is of an algorithm not known here (passed over, 7-0 §4.5).
     pub also_unknown: bool,
+    /// D805: in an organisation's name, the locks the membership stands on (the organisation's first generation, then
+    /// its later root keys that signed in the membership's `also`). Empty otherwise. When all of them are retired the
+    /// signing is unproven without an earlier proof, whatever signed the block itself.
+    pub member_algs: Vec<String>,
 }
 
 /// What a device needs to sign: its key, its certificate, its person's latest card and, to sign in an organisation's
@@ -208,10 +212,27 @@ pub fn verify_block(s: &SealFile, content: &[u8], action: &str, known: Known) ->
         return invalid(Reason::BadSignature);
     }
     // D792: a membership's `also`, when there, must be whole: every later root key of the organisation known here.
-    if let (Some(m), Some(org)) = (&s.member, &org_view) {
+    // D805: once the organisation's card lists a later root key this reader knows, a membership issued on or after the
+    // day it got the first of them must carry `also`; one issued before still counts without, standing on the first
+    // generation alone (`member_algs`), so when that lock retires it needs an earlier proof. A forger who broke the first
+    // generation and dates a membership back is caught by that retirement, not by the date.
+    let mut member_algs = vec![];
+    let mut member_unknown = false;
+    if let (Some(m), Some(mm)) = (&s.member, &member) {
+        member_algs.push("ed25519".to_string());
+        member_unknown = org_view.as_ref().is_some_and(|o| o.also_unknown);
+        let org_keys: Vec<&card2::RootKey> = org_view.as_ref().map(|o| o.root_keys.iter().collect()).unwrap_or_default();
         if !m.also.is_empty() {
-            let keys: Vec<String> = org.root_keys.iter().map(|k| k.key.clone()).collect();
-            if doc::check_also(&doc::message_of(identity::MEMBER, &m.signed), &keys, &m.also, None).is_err() {
+            let keys: Vec<String> = org_keys.iter().map(|k| k.key.clone()).collect();
+            match doc::check_also(&doc::message_of(identity::MEMBER, &m.signed), &keys, &m.also, None) {
+                Ok(seen) => {
+                    member_unknown |= seen.unknown;
+                    member_algs.extend(seen.algs.into_iter().filter(|a| a != "ed25519"));
+                }
+                Err(_) => return invalid(Reason::BadSignature),
+            }
+        } else if let Some(since) = org_keys.iter().filter(|k| crate::keys::is_known(crate::keys::alg_of(&k.key))).map(|k| k.since).min() {
+            if mm.issued >= since {
                 return invalid(Reason::BadSignature);
             }
         }
@@ -263,7 +284,8 @@ pub fn verify_block(s: &SealFile, content: &[u8], action: &str, known: Known) ->
             card: s.card.clone(),
             org_card: s.org_card.clone(),
             algs,
-            also_unknown: seen.unknown || cert_unknown || person.as_ref().is_some_and(|p| p.also_unknown),
+            also_unknown: seen.unknown || cert_unknown || member_unknown || person.as_ref().is_some_and(|p| p.also_unknown),
+            member_algs,
         })),
     }
 }
@@ -321,14 +343,23 @@ pub fn recheck(signing: &Signing, known: Known) -> Signing {
 /// revoker says it was not to be trusted from), it was signed while the device was still trusted: the mark goes. The
 /// revocations counted are those the reader keeps (`known`) and those the block carried.
 pub fn proven_before(signing: &Signing, not_after: i64, known: Known) -> Signing {
+    proven_before_with(signing, not_after, known, &|_| None)
+}
+
+/// D804: as `proven_before`, a revocation counting from the earlier of its own `at` and the time a proof gives its
+/// signed text (`proven`, by that text) — a revocation dated later than it was made cannot clear what came between.
+pub fn proven_before_with(signing: &Signing, not_after: i64, known: Known, proven: &dyn Fn(&str) -> Option<i64>) -> Signing {
     let Signing::Valid { by: Some(b), .. } = signing else { return signing.clone() };
     if !b.revoked_later {
         return signing.clone();
     }
     let view = |root: &str, carried: Option<&Card2>| person_of(root, carried, known).ok().flatten();
-    let mut revs: Vec<i64> = view(&b.person, b.card.as_ref()).and_then(|p| p.revoked_at("device", &b.device)).into_iter().collect();
+    let when = |p: Option<Person>, target: &str, id: &str| -> Vec<i64> {
+        p.map(|p| p.revocations(target, id).into_iter().map(|(r, d)| proven(&d.signed).map_or(r.at, |t| t.min(r.at))).collect()).unwrap_or_default()
+    };
+    let mut revs = when(view(&b.person, b.card.as_ref()), "device", &b.device);
     if let (Some(org), Some(id)) = (&b.org, &b.member_id) {
-        revs.extend(view(org, b.org_card.as_ref()).and_then(|p| p.revoked_at("member", id)));
+        revs.extend(when(view(org, b.org_card.as_ref()), "member", id));
     }
     let mut out = signing.clone();
     if revs.iter().all(|at| not_after < *at) {

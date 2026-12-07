@@ -320,10 +320,15 @@ impl Inner {
             }
             method_id::DEVICE_REVOKE => {
                 let p = op(params)?;
-                {
+                let me = {
                     let _l = lock(&store)?;
-                    store.revoke(&need(&p.device, "device")?, p.at.unwrap_or_else(now_ms), p.reason.as_deref().unwrap_or("lost"), p.code.as_deref()).map_err(id_error)?;
-                }
+                    store.revoke(&need(&p.device, "device")?, p.at.unwrap_or_else(now_ms), p.reason.as_deref().unwrap_or("lost"), p.code.as_deref()).map_err(id_error)?
+                };
+                // D804: the revocation is kept, so that a volume proves when it was made.
+                #[cfg(feature = "letters")]
+                self.keep_revocations(None, &me).await?;
+                #[cfg(not(feature = "letters"))]
+                let _ = me;
                 changed(self)
             }
             method_id::DEVICE_RENAME => {
@@ -407,7 +412,7 @@ impl Inner {
                     }
                     store.save_alg_state(&s).map_err(id_error)?;
                 }
-                self.algorithms_changed(&store)
+                self.algorithms_changed(&store).await
             }
             method_id::ALGORITHMS_ACCEPT => {
                 {
@@ -417,7 +422,7 @@ impl Inner {
                         store.save_alg_state(&s).map_err(id_error)?;
                     }
                 }
-                self.algorithms_changed(&store)
+                self.algorithms_changed(&store).await
             }
             method_id::ALGORITHMS_OFFER => {
                 let p: AlgorithmsOfferParams = crate::kernel::parse(params)?;
@@ -426,7 +431,7 @@ impl Inner {
                     let _l = lock(&store)?;
                     self.algorithms_offer(&store, &bytes)?;
                 }
-                self.algorithms_changed(&store)
+                self.algorithms_changed(&store).await
             }
             "app.identityPairRequest" => {
                 let p = op(params)?;

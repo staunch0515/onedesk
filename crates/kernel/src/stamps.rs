@@ -117,6 +117,29 @@ fn verdict(ok: bool, signing: &onedesk_formats::Signing) -> &'static str {
 }
 
 impl Inner {
+    /// 7-5 §9.2 (D801): a stamp whose signature checks, once every lock it is made with is retired by now: `unproven`
+    /// unless its original (`digest`, the bytes when here) is proven to have been there before that day. Otherwise
+    /// `valid`.
+    #[cfg_attr(not(feature = "letters"), allow(unused_variables))]
+    fn valid_or_unproven(&self, signing: &onedesk_formats::Signing, digest: Option<&str>, bytes: Option<&[u8]>) -> &'static str {
+        if self.plugin_signing(signing).status != "unproven" {
+            return "valid";
+        }
+        #[cfg(feature = "letters")]
+        if let Some(d) = digest {
+            if self.signing_with_proof(signing, d, bytes).is_ok_and(|s| s.status == "valid") {
+                return "valid";
+            }
+        }
+        "unproven"
+    }
+
+    /// Whether the first generation (Ed25519) is retired by now: a stamp of format 1 (the root's bare signature, before
+    /// stage 2) has no original to be proven by, so it is then `unproven` (spec §28.5, D793 ⑥, D801).
+    fn first_generation_retired(&self) -> bool {
+        self.algorithms().retired_from("ed25519").is_some_and(|t| t <= now_ms())
+    }
+
     pub(crate) fn stamped(&self, id: &str) -> KResult<bool> {
         self.read(|c| is_stamped(c, id))
     }
@@ -136,10 +159,9 @@ impl Inner {
             };
         }
         // D487 §33: each signature checked against the content as it is now.
-        let now = match self.read(|c| store::get_any(c, id))? {
-            Some(row) => Some(content_hash(&row, &self.read(|c| frozen_of(c, id))?)),
-            None => None,
-        };
+        let frozen = self.read(|c| frozen_of(c, id))?;
+        let row = self.read(|c| store::get_any(c, id))?;
+        let now = row.as_ref().map(|r| content_hash(r, &frozen));
         let v = raw
             .into_iter()
             .map(|(label, signer, at, key, name, hash, sig, seal)| {
@@ -155,11 +177,19 @@ impl Inner {
                         };
                         let ok = matches!(signing, onedesk_formats::Signing::Valid { .. }) && signing.public_key() == Some(key.as_str());
                         let by = self.signed_by_signing(&signing, name.as_deref().unwrap_or("")).unwrap_or_else(|| self.signed_by(&key, name.as_deref().unwrap_or("")));
-                        (verdict(ok, &signing), Some(by))
+                        let v = match (verdict(ok, &signing), &row) {
+                            // Its base, kept as an original when it was put on (D622): the content is what was signed.
+                            ("valid", Some(r)) => {
+                                let b = base(id, &content_value(r, &frozen), &msg, seal.as_deref().unwrap_or_default());
+                                self.valid_or_unproven(&signing, Some(&crate::blobs::hash(&b)), Some(&b))
+                            }
+                            (v, _) => v,
+                        };
+                        (v, Some(by))
                     }
                     (Some(key), Some(hash), Some(sig)) => {
                         let ok = now.as_deref() == Some(hash.as_str()) && crate::identity::verify(&key, stamp_message(id, &hash, &label, &signer, at).as_bytes(), &sig);
-                        (if ok { "valid" } else { "invalid" }, Some(self.signed_by(&key, name.as_deref().unwrap_or(""))))
+                        (if !ok { "invalid" } else if self.first_generation_retired() { "unproven" } else { "valid" }, Some(self.signed_by(&key, name.as_deref().unwrap_or(""))))
                     }
                     _ => ("unsigned", None),
                 };
@@ -210,6 +240,9 @@ impl Inner {
             return Ok(None);
         }
         let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(String::from);
+        let letter_in: Option<String> = self.read(|c| {
+            c.query_row("SELECT digest FROM originals WHERE ref = ?1 AND what = ?2 ORDER BY at LIMIT 1", rusqlite::params![root, crate::originals::LETTER_IN], |r| r.get(0)).optional()
+        })?;
         let v = carried
             .into_iter()
             .map(|st| {
@@ -224,11 +257,15 @@ impl Inner {
                             Some(b) => {
                                 let signing = onedesk_formats::seal::verify_block(&b, msg.as_bytes(), "stamp", &|r: &str| self.known_person(r));
                                 let ok = now == hash && matches!(signing, onedesk_formats::Signing::Valid { .. }) && signing.public_key() == Some(key.as_str());
-                                verdict(ok, &signing)
+                                match verdict(ok, &signing) {
+                                    // The letter it came in is its original here (D801).
+                                    "valid" => self.valid_or_unproven(&signing, letter_in.as_deref(), None),
+                                    v => v,
+                                }
                             }
                             None => {
                                 let ok = now == hash && s(st, "signature").is_some_and(|sig| crate::identity::verify(&key, msg.as_bytes(), &sig));
-                                if ok { "valid" } else { "invalid" }
+                                if !ok { "invalid" } else if self.first_generation_retired() { "unproven" } else { "valid" }
                             }
                         };
                         (v, Some(self.signed_by(&key, &name)))

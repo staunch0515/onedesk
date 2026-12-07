@@ -382,6 +382,8 @@ export interface ProtocolClient {
     exportCard(id: string, path: string): Promise<void>;
     /** 7-5 §7: forgets the later root keys pinned for a contact (the user's only). */
     clearRootKeys?(id: string): Promise<void>;
+    /** D808 (7-5 §7): accepts the later root keys waiting on a contact, once the user checked them with the contact. */
+    acceptRootKeys?(id: string): Promise<void>;
   };
 
   /** Stage 4 §18: how big the workspace is, tidying the history, the yearly audit archive; absent in the demo. */

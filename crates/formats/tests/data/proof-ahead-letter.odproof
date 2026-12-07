@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "hash": "sha256",
+  "made": 1797600000000,
+  "by": "96C5 85EA 2660 06FF 2B3E 86F9 218E C0DC",
+  "leaves": [
+    {
+      "digest": "51abcbd34ac4247c676c6ea5f03f9d3d44fb3cf1ebc059c5dfd2c347d39fdd8e",
+      "what": "letter-in",
+      "ref": "letter-3"
+    }
+  ],
+  "root": "4b1e9b3cfa2faf509bacb89d36c434a445365345eb973299671fe1262a69840c",
+  "witnesses": [
+    {
+      "kind": "sig",
+      "seal": {
+        "as": "96C5 85EA 2660 06FF 2B3E 86F9 218E C0DC",
+        "at": 1797600100000,
+        "card": {
+          "format": 2,
+          "signature": "e54df464a50caf03d1dfbf1e81aee330392a58e43a2e2097f69297922e97d3e501651d37ba19bd203b6c6656a2e5f4630610108f9fc6e16cb0826d55a93a7c0b",
+          "signed": "{\"kind\":\"person\",\"name\":\"另一位证明人\",\"org\":\"\",\"rootKey\":\"1ed294f1ab7bbf7d538f414a886a450a52e0f2c0340227f333c06d991da1a1d3\",\"fingerprint\":\"96C5 85EA 2660 06FF 2B3E 86F9 218E C0DC\",\"serial\":1,\"updatedAt\":1796000000001,\"devices\":[{\"signed\":\"{\\\"root\\\":\\\"96C5 85EA 2660 06FF 2B3E 86F9 218E C0DC\\\",\\\"rootKey\\\":\\\"1ed294f1ab7bbf7d538f414a886a450a52e0f2c0340227f333c06d991da1a1d3\\\",\\\"device\\\":\\\"BD4D 2601 6F14 01E9 C89F 297C 2065 4E6D\\\",\\\"name\\\":\\\"存证的电脑\\\",\\\"signKey\\\":\\\"7b74074e285552850a2e95f5e5f7db257a7554d2953cb8a2cea63babcf9691b7\\\",\\\"boxKey\\\":\\\"0707070707070707070707070707070707070707070707070707070707070707\\\",\\\"since\\\":1796000000000,\\\"issued\\\":1796000000000}\",\"signature\":\"c261dee939279942bbacc74cb0a1081835eba841fe89f7e71199183ca1513fb6c2983e8c1d1b82da955919faafee3030105c9886fe1dea408ac2111b86f0f406\"}],\"revoked\":[],\"previous\":[]}"
+        },
+        "device": {
+          "signature": "c261dee939279942bbacc74cb0a1081835eba841fe89f7e71199183ca1513fb6c2983e8c1d1b82da955919faafee3030105c9886fe1dea408ac2111b86f0f406",
+          "signed": "{\"root\":\"96C5 85EA 2660 06FF 2B3E 86F9 218E C0DC\",\"rootKey\":\"1ed294f1ab7bbf7d538f414a886a450a52e0f2c0340227f333c06d991da1a1d3\",\"device\":\"BD4D 2601 6F14 01E9 C89F 297C 2065 4E6D\",\"name\":\"存证的电脑\",\"signKey\":\"7b74074e285552850a2e95f5e5f7db257a7554d2953cb8a2cea63babcf9691b7\",\"boxKey\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"since\":1796000000000,\"issued\":1796000000000}"
+        },
+        "format": 2,
+        "publisher": "样本",
+        "signature": "9e893d9a9a8ba5f2129a83aacdce906ad900a29d5f45ebb8cf97302ecb0a48f71bbe06a5d9b966a8cb2c3429009f9f53f16a7821210095d1f49facde06da3709"
+      }
+    }
+  ]
+}

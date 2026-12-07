@@ -940,6 +940,17 @@ async fn first_with_box() -> (Person, Device, PathBuf, String, String, String, t
     (p, a, folder, plugin, kind, page, tmp)
 }
 
+/// Rounds only when the test asks: the kernel's own round (every 30 s, auto on) could take a file in `pair/` first on a
+/// busy machine, and the test's round would then have nothing to say.
+async fn by_hand_only(ds: &[&Device]) {
+    for d in ds {
+        let id: String = d.db().query_row("SELECT value FROM meta WHERE key = 'sync.box'", [], |r| r.get(0)).unwrap();
+        d.c.ok("page.save", json!({ "target": format!("resource:{id}"), "changes": { "body.auto": false } })).await;
+        let auto: Option<bool> = d.db().query_row("SELECT json_extract(body, '$.auto') FROM resources WHERE id = ?1", [&id], |r| r.get(0)).unwrap();
+        assert_eq!(auto, Some(false));
+    }
+}
+
 /// The second computer, logged in already: joins through the box (asking again while its keys are on their way).
 async fn join_through(p: &Person, a: &Device, c: Device, kind: &str) -> Device {
     let r = c.c.ok("sync.join", json!({ "kind": kind })).await;
@@ -1017,6 +1028,99 @@ async fn with_the_recovery_card_a_new_computer_logs_itself_in_and_the_first_take
     b.kernel().sync_now().await.unwrap();
     let left: Vec<String> = std::fs::read_dir(folder.join("pair")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with("0000")).collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// D806 (7-5 item 1): with the later lock in use, a computer that does not hold the root asks for its key of it through
+/// the box by itself; the computer holding the root checks the request on its next round, signs the certificate again
+/// and answers with the card, leaving a line in the activity and a notice; the asking computer takes the card in. A
+/// request it cannot check is set aside with a notice, not dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_gets_its_key_of_the_new_lock_through_the_box() {
+    use onedesk_formats::algorithms::{self as alg, Entry, Kind, Status};
+    onedesk_formats::keys::drill::enable();
+    let (mut p, a, folder, plugin, kind, _page, _tmp) = first_with_box().await;
+    let b = p.bare_device().await;
+    b.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
+    b.c.ok("sync.pairRecover", json!({ "kind": kind, "code": p.recovery_code(), "deviceName": "Laptop" })).await;
+    let b = join_through(&p, &a, b, &kind).await;
+    by_hand_only(&[&a, &b]).await;
+    let id_a = people(&a.env.tmp.path().join("identity"), &a.kernel().secrets_for_test());
+    let id_b = people(&b.env.tmp.path().join("identity"), p.secrets.last().unwrap());
+    // The table: test-dup in use, on both; the computer holding the root takes it up.
+    let mut table = alg::builtin();
+    table.issued = 1;
+    table.items.push(Entry { name: "test-dup".into(), kind: Kind::Sign, status: Status::InUse, since: 0 });
+    for id in [&id_a, &id_b] {
+        let mut st = id.alg_state();
+        st.official = Some(table.clone());
+        id.save_alg_state(&st).unwrap();
+    }
+    id_a.follow_table(&["ed25519", "test-dup"]).unwrap();
+    let bdev = id_b.device_file().unwrap().device;
+    let dir = folder.join("pair");
+    let at = |suffix: &str| dir.join(format!("{}{suffix}", onedesk_formats::identity::compact(&bdev)));
+    let later_keys = |id: &People| id.me().unwrap().devices.get(&bdev).unwrap().0.sign_keys().unwrap();
+    assert!(later_keys(&id_a).is_empty());
+
+    // The laptop asks by itself.
+    b.kernel().sync_now().await.unwrap();
+    assert!(at("-later").exists());
+    // The first takes it up on its round: the answer is there, the request gone, a line in the activity.
+    let r = a.kernel().sync_now().await.unwrap();
+    assert!(r.to_string().contains("laterKeyAdmitted"), "{r}");
+    assert!(at("-later-answer").exists() && !at("-later").exists());
+    assert_eq!(later_keys(&id_a).len(), 1);
+    let lines: i64 = a.db().query_row("SELECT COUNT(*) FROM audit WHERE op = 'identity.laterKeyAdmitted' AND object = 'Laptop'", [], |r| r.get(0)).unwrap();
+    assert_eq!(lines, 1);
+    // The laptop takes the card in, and asks no more.
+    b.kernel().sync_now().await.unwrap();
+    assert!(!at("-later-answer").exists() && !at("-later").exists());
+    assert_eq!(later_keys(&id_b), later_keys(&id_a));
+    b.kernel().sync_now().await.unwrap();
+    assert!(!at("-later").exists(), "nothing more to ask");
+
+    // A request of a device that is not this person's: set aside, said in a notice.
+    std::fs::write(dir.join("0000000000000000-later"), b"{}").unwrap();
+    let r = a.kernel().sync_now().await.unwrap();
+    assert!(r.to_string().contains("laterKeyAside"), "{r}");
+    assert!(dir.join("0000000000000000-later-aside").exists() && !dir.join("0000000000000000-later").exists());
+}
+
+/// D807 (7-5 item 2): the user stops a lock early on one computer; the other takes the stricter table on its next round
+/// (sealed to the person's computers, signed by the one that wrote it). A copy not signed by one of this person's
+/// computers is not taken, and said in a notice.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_lock_early_on_one_computer_reaches_the_other() {
+    use onedesk_formats::algorithms::Status;
+    let (mut p, a, folder, plugin, kind, _page, _tmp) = first_with_box().await;
+    let b = p.bare_device().await;
+    b.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
+    b.c.ok("sync.pairRecover", json!({ "kind": kind, "code": p.recovery_code(), "deviceName": "Laptop" })).await;
+    let b = join_through(&p, &a, b, &kind).await;
+    by_hand_only(&[&a, &b]).await;
+    let id_a = people(&a.env.tmp.path().join("identity"), &a.kernel().secrets_for_test());
+    let id_b = people(&b.env.tmp.path().join("identity"), p.secrets.last().unwrap());
+    // The laptop logged itself in with the recovery code: it learns of the first computer from the person's card.
+    id_b.merge_own(&id_a.me().unwrap()).unwrap();
+    let status = |id: &People| id.alg_state().in_force().get("sha256").map(|e| (e.status, e.since));
+    assert_eq!(status(&id_b).map(|x| x.0), Some(Status::InUse));
+    let mut st = id_a.alg_state();
+    assert!(st.tighten("sha256", Status::VerifyOnly, 1_900_000_000_000));
+    id_a.save_alg_state(&st).unwrap();
+    a.kernel().sync_now().await.unwrap();
+    let adev = onedesk_formats::identity::compact(&id_a.device_file().unwrap().device);
+    let file = folder.join("pair").join(format!("{adev}-algorithms"));
+    assert!(file.exists());
+    assert!(!String::from_utf8_lossy(&std::fs::read(&file).unwrap()).contains("verifyOnly"), "sealed");
+    let r = b.kernel().sync_now().await.unwrap();
+    assert!(r.to_string().contains("ownTableTaken"), "{r}");
+    assert_eq!(status(&id_b), Some((Status::VerifyOnly, 1_900_000_000_000)));
+    // The same copy under the name of a computer that is not this person's: not taken, said once.
+    std::fs::copy(&file, folder.join("pair").join("0000000000000000-algorithms")).unwrap();
+    let r = b.kernel().sync_now().await.unwrap();
+    assert!(r.to_string().contains("ownTableIgnored"), "{r}");
+    let r = b.kernel().sync_now().await.unwrap();
+    assert!(!r.to_string().contains("ownTableIgnored"), "once: {r}");
 }
 
 /// Three copies change at random and do rounds at random through a cloudy box (late files, litter); a fourth joins

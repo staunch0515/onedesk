@@ -134,4 +134,20 @@ describe("a contact (D487 §33)", () => {
     await waitFor(() => expect(clearRootKeys).toHaveBeenCalledWith("c1"));
     await waitFor(() => expect(screen.queryByText("test-dup:AAAA")).toBeNull());
   });
+
+  it("shows a new key waiting to be checked, by its fingerprint, and accepts it with one button (D808)", async () => {
+    const PFP = "1389 1DE2 F1F3 4889 30AB C6F8 71E8 99E2";
+    let rootKeysPending: { key: string; fingerprint: string }[] | undefined = [{ key: "test-dup:AAAA", fingerprint: PFP }];
+    const res = () => ({ id: "c1", kind: "core:contact", kindLabel: "core:contact", icon: "id-card", tree: "contacts", parentId: null, description: "", tags: [], location: [], state: "ok", origin: "original", rev: 1, name: "Teacher Zhang", body: { fingerprint: FP, checked: true, source: "card", card: {}, ...(rootKeysPending ? { rootKeysPending } : {}) } });
+    const acceptRootKeys = vi.fn(async () => void (rootKeysPending = undefined));
+    const mock = createMockClient({ fresh: true, quiet: true });
+    const client = kernelLikeClient(mock, { contact: { importCard: vi.fn(), addCard: vi.fn(), confirmRotation: vi.fn(), setChecked: vi.fn(), exportCard: vi.fn(), acceptRootKeys }, resource: { ...mock.resource, get: async () => res() as never } });
+    const descriptor = { target: "resource:c1", title: "Teacher Zhang", icon: "id-card", found: true, state: "ok", breadcrumb: [], page: "contact", view: [], actions: [], resultTabs: [], usesEnv: false, hasInfo: true, readOnly: true, recompute: false, values: {}, autosave: false, resourceId: "c1" } as unknown as PageDescriptor;
+    renderInShell(client, <ContactPage tab={{ ...tab, target: "resource:c1" }} descriptor={descriptor} />);
+    expect(await screen.findByText(PFP)).toBeTruthy();
+    expect(screen.getByText(/before accepting it/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Accept this key" }));
+    await waitFor(() => expect(acceptRootKeys).toHaveBeenCalledWith("c1"));
+    await waitFor(() => expect(screen.queryByText(PFP)).toBeNull());
+  });
 });

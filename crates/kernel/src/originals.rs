@@ -28,7 +28,10 @@ pub const PACKAGE_IN: &str = "package-in";
 pub const JOURNAL: &str = "journal";
 /// 7-0 §7.7 (D661): an earlier single-item proof, kept when a renewing volume takes it (its text, unchanged).
 pub const PROOF: &str = "proof";
-pub const WHATS: [&str; 11] = [LETTER_IN, LETTER_OUT, REPLY_IN, REPLY_OUT, PROPOSAL_IN, PROPOSAL_OUT, STAMP, PACKAGE_OUT, PACKAGE_IN, JOURNAL, PROOF];
+/// D804: a revocation (of a device or a member) as it came on a card — its signed text, unchanged — so that a volume can
+/// prove when it existed: the V7 exception counts from the earlier of its date and that time.
+pub const REVOCATION: &str = "revocation";
+pub const WHATS: [&str; 12] = [LETTER_IN, LETTER_OUT, REPLY_IN, REPLY_OUT, PROPOSAL_IN, PROPOSAL_OUT, STAMP, PACKAGE_OUT, PACKAGE_IN, JOURNAL, PROOF, REVOCATION];
 
 /// The type its file is recorded with: a letter file (a zip).
 pub const TYPE: &str = "application/vnd.onedesk.letter+zip";
@@ -38,7 +41,7 @@ pub const TYPE_PACKAGE: &str = "application/vnd.onedesk.package+zip";
 /// The file name ending an original of `what` is written out with (7-0 §7.8 export).
 pub fn extension(what: &str) -> &'static str {
     match what {
-        STAMP | JOURNAL => "json",
+        STAMP | JOURNAL | REVOCATION => "json",
         PROOF => "odproof",
         PACKAGE_OUT | PACKAGE_IN => "odpack",
         _ => "odletter",
@@ -57,6 +60,19 @@ impl Inner {
         crate::blobs::write_file(&self.ws.dir, &blob, bytes).map_err(internal)?;
         self.execute(actor, Command::Original { what: what.into(), rid: rid.map(String::from), blob: blob.clone(), size: bytes.len() as i64, ty: ty.into() }).await?;
         Ok(blob)
+    }
+
+    /// D804: keeps each revocation on `p`'s card not yet kept, as an original about `rid` (a contact; none for one's own).
+    pub(crate) async fn keep_revocations(&self, rid: Option<&str>, p: &onedesk_formats::card2::Person) -> KResult<()> {
+        for (_, doc) in p.revoked.values() {
+            let bytes = doc.signed.as_bytes();
+            let digest = crate::blobs::hash(bytes);
+            let kept: bool = self.read(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM originals WHERE digest = ?1)", [&digest], |r| r.get(0)))?;
+            if !kept {
+                self.keep_original_as(Actor::Core, REVOCATION, rid, bytes, "application/json").await?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) async fn handle_originals(&self, m: &str, params: Value) -> KResult<Value> {

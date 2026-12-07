@@ -17,6 +17,9 @@
 | `proof-revoked-later.odproof`、`proof-revoked-before.odproof` | 同一个证明人在它的设备作废之前、之后签的两份单件证明（没有 `path`）；作废单在 `proof-witness-revoked.odid` 里，按读者存着这张卡来查：之前签的照算并标“后来作废了”，之后签的不算（D643 ⑧） |
 | `proof-witness-expected.json` | 上面三份该查出的树根、证明时间、每个证明人算不算和原因 |
 | `proof-expected.json` | 每份证明该查出的树根、证明时间（毫秒）、V7 是否该标“后来作废” |
+| `proof-ahead-letter.odletter`、`proof-ahead-card.odid` | 一封信，和签它的设备的作废单：作废单写的日子比它真正写下的时候晚（D804） |
+| `proof-ahead-revocation.json`、`proof-ahead-revocation.odproof` | 这张作废单签的文字（原件 `revocation`）和它的证明，证明时间早于信的证明 |
+| `proof-ahead-letter.odproof` | 信的证明。只带它：不标“后来作废了”；连作废单的证明一起带：照常标（答案在 `verify-expected.json` 的 `with`） |
 
 把任何一份原件改一个字节，它的证明就应该查不过（`proofMismatch`）。
 
@@ -32,3 +35,5 @@
 | `rot-letter-stripped.odletter` | 第一步的来件，`also` 被撕掉 |
 | `rot-expected.json` | 每份在“只认第一代”和“认 `test-dup`”时各该是什么；§28.3 的派生向量 |
 | `rot-algorithms.json` | 一份演习用的现状表（§28.4），样本自己的出版者签的：签名有效，四项如写 |
+| `rot-proof-renewed.odproof` | `proof-letter.odproof` 用演习摘要 `test-sha256` 续的一层（§26.2、§26.3 的整树续，D803）：只认第一代的读成 `tooNew`，认演习的有效、两层、时间仍是里层的 |
+| `rot-org-card.odid`、`rot-org-early.odletter`、`rot-org-forged.odletter`、`rot-org-full.odletter` | 单位的新锁（D805）：带新根钥匙的单位的卡，和以单位名义签的三封信——成员证在单位拿到新锁以前签发、以后签发没带 `also`（伪造的样子，认演习的拒绝）、以后签发带了 `also` |

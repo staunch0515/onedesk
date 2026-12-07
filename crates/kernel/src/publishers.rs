@@ -169,6 +169,9 @@ pub struct StoredBy {
     pub algs: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub also_unknown: bool,
+    /// D805: in an organisation's name, the locks the membership stands on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_algs: Vec<String>,
 }
 
 impl From<&Signing> for StoredSigning {
@@ -192,6 +195,7 @@ impl From<&Signing> for StoredSigning {
                     revoked_later: b.revoked_later,
                     algs: b.algs.clone(),
                     also_unknown: b.also_unknown,
+                    member_algs: b.member_algs.clone(),
                 }),
                 ..Default::default()
             },
@@ -233,6 +237,7 @@ impl StoredSigning {
                         org_card: None,
                         algs: b.algs.clone(),
                         also_unknown: b.also_unknown,
+                        member_algs: b.member_algs.clone(),
                     })
                 }),
             },
@@ -474,6 +479,7 @@ mod tests {
             org_card: None,
             algs: vec![],
             also_unknown: false,
+            member_algs: vec![],
         };
         let s = Signing::Valid { public_key: new.public_key(), fingerprint: new.fingerprint(), name: "Zhang".into(), by: Some(Box::new(by)) };
         let r = rec(&old.fingerprint());

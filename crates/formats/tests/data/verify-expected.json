@@ -26,6 +26,48 @@
       "what": "alg",
       "name": "test-dup"
     },
+    "proof-ahead-card.odid": {
+      "status": "valid",
+      "format": 2,
+      "signer": "CC3A 8AD8 7866 32AC A664 3789 776F 78EA",
+      "devices": 1,
+      "revoked": 1,
+      "previous": 0
+    },
+    "proof-ahead-letter.odletter": {
+      "status": "valid",
+      "format": 2,
+      "signer": "CC3A 8AD8 7866 32AC A664 3789 776F 78EA",
+      "variant": "letter"
+    },
+    "proof-ahead-letter.odproof": {
+      "status": "valid",
+      "root": "4b1e9b3cfa2faf509bacb89d36c434a445365345eb973299671fe1262a69840c",
+      "layers": 1,
+      "leaves": 1,
+      "notAfter": 1797600100000,
+      "witness": "96C5 85EA 2660 06FF 2B3E 86F9 218E C0DC",
+      "originals": 1,
+      "given": {
+        "originals": [
+          "proof-ahead-letter.odletter"
+        ]
+      }
+    },
+    "proof-ahead-revocation.odproof": {
+      "status": "valid",
+      "root": "5647b08db95be11e32107296689c62e4c5329d3f0fe863c205c3eedfcbe1bd06",
+      "layers": 1,
+      "leaves": 1,
+      "notAfter": 1797500100000,
+      "witness": "96C5 85EA 2660 06FF 2B3E 86F9 218E C0DC",
+      "originals": 1,
+      "given": {
+        "originals": [
+          "proof-ahead-revocation.json"
+        ]
+      }
+    },
     "proof-bad-witness.odproof": {
       "status": "valid",
       "root": "dc200c7e1ba2cde92f9261e2a2742ca3ce7d7193708711d95cedae6b1f0af21e",
@@ -66,7 +108,11 @@
         "originals": [
           "v1-letter.odletter"
         ]
-      }
+      },
+      "covers": [
+        false,
+        true
+      ]
     },
     "proof-revoked-before.odproof": {
       "status": "valid",
@@ -246,6 +292,50 @@
       ],
       "alsoUnknown": true
     },
+    "rot-org-card.odid": {
+      "status": "valid",
+      "format": 2,
+      "signer": "B7AC 3E16 F71A 4A05 B484 7BA8 DB8D 286D",
+      "kind": "org",
+      "algs": [
+        "ed25519"
+      ],
+      "alsoUnknown": true
+    },
+    "rot-org-early.odletter": {
+      "status": "valid",
+      "signer": "B7AC 3E16 F71A 4A05 B484 7BA8 DB8D 286D",
+      "memberAlgs": [
+        "ed25519"
+      ],
+      "alsoUnknown": true
+    },
+    "rot-org-forged.odletter": {
+      "status": "valid",
+      "signer": "B7AC 3E16 F71A 4A05 B484 7BA8 DB8D 286D",
+      "memberAlgs": [
+        "ed25519"
+      ],
+      "alsoUnknown": true
+    },
+    "rot-org-full.odletter": {
+      "status": "valid",
+      "signer": "B7AC 3E16 F71A 4A05 B484 7BA8 DB8D 286D",
+      "memberAlgs": [
+        "ed25519"
+      ],
+      "alsoUnknown": true
+    },
+    "rot-proof-renewed.odproof": {
+      "status": "tooNew",
+      "what": "alg",
+      "name": "test-sha256",
+      "given": {
+        "originals": [
+          "v1-letter.odletter"
+        ]
+      }
+    },
     "signed-plugin.odplugin": {
       "status": "valid",
       "signer": "FC79 473E D564 25AA 6A38 6742 A5FF 05DA",
@@ -372,10 +462,56 @@
         "revokedLater": true
       },
       "why": "§26.6: proven only no later than 1796800100000, after the revocation"
+    },
+    {
+      "file": "proof-ahead-letter.odletter",
+      "given": {
+        "cards": [
+          "proof-ahead-card.odid"
+        ]
+      },
+      "expect": {
+        "status": "valid",
+        "revokedLater": true
+      },
+      "why": "§12.7 V7: the reader's card revokes the device (from 1798000000000) after `at` (1797300000000)"
+    },
+    {
+      "file": "proof-ahead-letter.odletter",
+      "given": {
+        "cards": [
+          "proof-ahead-card.odid"
+        ],
+        "proofs": [
+          "proof-ahead-letter.odproof"
+        ]
+      },
+      "expect": {
+        "status": "valid",
+        "revokedLater": false
+      },
+      "why": "§26.6: proven no later than 1797600100000, before the date the revocation gives (1798000000000); nothing proves when the revocation was made"
+    },
+    {
+      "file": "proof-ahead-letter.odletter",
+      "given": {
+        "cards": [
+          "proof-ahead-card.odid"
+        ],
+        "proofs": [
+          "proof-ahead-letter.odproof",
+          "proof-ahead-revocation.odproof"
+        ]
+      },
+      "expect": {
+        "status": "valid",
+        "revokedLater": true
+      },
+      "why": "§26.6 D804: the revocation's own text is proven no later than 1797500100000; it counts from then, before the letter's proof (1797600100000), not from the later date it gives"
     }
   ],
   "drill": {
-    "note": "§28.7 (D790): the rot-* samples read by a reader that knows the drill algorithm test-dup (`test-dup:<base64url>`, Ed25519's mathematics signing `test-dup` 0x00 <message>, fingerprints as §12.2's later algorithms). Only these are read so; the other samples are read as `samples` says (the alg-* ones name test-dup with content that is no key).",
+    "note": "§28.7 (D790): the rot-* samples read by a reader that knows the drill algorithm test-dup (`test-dup:<base64url>`, Ed25519's mathematics signing `test-dup` 0x00 <message>, fingerprints as §12.2's later algorithms). Only these are read so; the other samples are read as `samples` says (the alg-* ones name test-dup with content that is no key). D803: rot-proof-renewed.odproof is a renewal with the drill digest test-sha256 (its whole tree made with it, its leaf test-sha256(earlier ‖ 0x00 ‖ original)); `covers` says, outermost layer first, whether each layer's digest covers the original itself (§26.3).",
     "samples": {
       "rot-card.odid": {
         "status": "valid",
@@ -410,6 +546,53 @@
       "rot-letter-stripped.odletter": {
         "status": "invalid",
         "reason": "badSignature"
+      },
+      "rot-org-card.odid": {
+        "status": "valid",
+        "format": 2,
+        "kind": "org",
+        "algs": [
+          "ed25519",
+          "test-dup"
+        ],
+        "alsoUnknown": false
+      },
+      "rot-org-early.odletter": {
+        "status": "valid",
+        "memberAlgs": [
+          "ed25519"
+        ],
+        "alsoUnknown": false
+      },
+      "rot-org-forged.odletter": {
+        "status": "invalid",
+        "reason": "badSignature"
+      },
+      "rot-org-full.odletter": {
+        "status": "valid",
+        "memberAlgs": [
+          "ed25519",
+          "test-dup"
+        ],
+        "alsoUnknown": false
+      },
+      "rot-proof-renewed.odproof": {
+        "status": "valid",
+        "root": "dd46bcf86af6f31dc1a8a5834656929502414894ace00679cac405ff7bd93e18",
+        "layers": 2,
+        "leaves": 1,
+        "notAfter": 1796600100000,
+        "witness": "5FE3 BE41 A8C2 8D78 62DB A0D1 3DBD 2675",
+        "covers": [
+          true,
+          true
+        ],
+        "originals": 1,
+        "given": {
+          "originals": [
+            "v1-letter.odletter"
+          ]
+        }
       }
     }
   },

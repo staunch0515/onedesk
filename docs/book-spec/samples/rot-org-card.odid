@@ -1,0 +1,11 @@
+{
+  "format": 2,
+  "signed": "{\"kind\":\"org\",\"name\":\"换了新锁的样本单位\",\"org\":\"\",\"rootKey\":\"228f0009880edb74c15d7606b633fec7c9b5ac665f0dd9ddfed109a5a701a394\",\"fingerprint\":\"B7AC 3E16 F71A 4A05 B484 7BA8 DB8D 286D\",\"serial\":2,\"updatedAt\":1797100000000,\"devices\":[],\"revoked\":[],\"previous\":[],\"rootKeys\":[{\"key\":\"test-dup:WALvmVP3a2pIuWVQIks1KD-tr1YccZsXf6yWnqtjppo\",\"since\":1797100000000}]}",
+  "signature": "a4751874b8016af7d4ce3ef2d1cb876e3644836b19eabebf19d509fb19e09e8af59ea1887486966f84750c533f76d7765d3dd2ec101ae4f559cfbcd03cff790e",
+  "also": [
+    {
+      "key": "test-dup:WALvmVP3a2pIuWVQIks1KD-tr1YccZsXf6yWnqtjppo",
+      "signature": "test-dup:Q4DOk8YDetoUGSKD8XlgaH38m8XxhBTaK8AWYLpYCD6HrlvU4UBeYJwueo_z_6he1YYmmpTRiAHkFNXc5tFvDQ"
+    }
+  ]
+}

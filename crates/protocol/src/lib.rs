@@ -2499,6 +2499,10 @@ pub mod method5 {
     /// 7-5 §7 (D659): `ContactIdParams` → `null`: the user forgets the later root keys a contact has pinned (the next
     /// card pins those it has again).
     pub const CONTACT_CLEAR_ROOT_KEYS: &str = "contact.clearRootKeys";
+    /// D808 (7-5 §7, item 7): `ContactIdParams` → `null`: the user, having checked them with the contact in person or on
+    /// the phone, accepts the later root keys waiting on the contact (`rootKeysPending` in its body, each a
+    /// `PendingRootKey`): they are pinned (`rootKeys`) and no longer wait. The user's only.
+    pub const CONTACT_ACCEPT_ROOT_KEYS: &str = "contact.acceptRootKeys";
     /// D487 §33 (K18): `ContactCardParams` → `null`: writes a contact's identity card.
     pub const CONTACT_EXPORT_CARD: &str = "contact.exportCard";
     /// D484 §16: `BlobPutParams` → `BlobInfo`: stores a file (an image) by its content. The user's only (never a plugin).
@@ -2753,7 +2757,8 @@ pub struct StampInfo {
     pub signer: String,
     pub at: i64,
     /// D487 §33 (K18): `valid` (signed, and the content is what was signed), `invalid`, `unsigned`; `tooNew`: signed in a
-    /// way this OneDesk does not know yet (7-0 §4.5, D599).
+    /// way this OneDesk does not know yet (7-0 §4.5, D599); `unproven`: signed right, but every lock it is made with is
+    /// retired and nothing proves it was there before that day (spec §28.5, D801).
     pub verified: Option<String>,
     pub signed_by: Option<SignedBy>,
 }
@@ -2877,6 +2882,18 @@ pub struct AlgorithmsOfferParams {
 #[ts(export)]
 pub struct ContactIdParams {
     pub id: String,
+}
+
+/// D808 (7-5 §7): a later root key seen on a contact's card for the first time after the first generation retired: it
+/// proves nothing by that generation's signature, so it waits (`rootKeysPending` in the contact's body) until the user
+/// has checked its fingerprint with the contact and accepts it (`contact.acceptRootKeys`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PendingRootKey {
+    pub key: String,
+    /// The key's fingerprint, in groups of four, to read aloud.
+    pub fingerprint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -4546,7 +4563,8 @@ pub struct OriginalListParams {
 pub struct OriginalInfo {
     /// The SHA-256 of the bytes (lower-case hex).
     pub digest: String,
-    /// `letter-in`, `letter-out`, `reply-in`, `reply-out`, `proposal-in`, `proposal-out`.
+    /// `letter-in`, `letter-out`, `reply-in`, `reply-out`, `proposal-in`, `proposal-out`, `stamp`, `package-out`,
+    /// `package-in`, `journal`, `proof`, `revocation` (D804: a revocation's signed text, as its card brought it).
     pub what: String,
     pub resource: Option<String>,
     pub at: i64,

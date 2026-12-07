@@ -178,7 +178,7 @@ fn write_proof_samples() {
     let earlier = String::from_utf8(letter).unwrap();
     let mut r = proof::volume("sha256", 1_796_900_000_000, &w_root.fp(), vec![leaf(earlier.as_bytes(), "proof", Some(&proof::digest("sha256", &data("v1-letter.odletter")).unwrap())), leaf(&journal, "journal", None)]).unwrap();
     r.witnesses.push(proof::attest(&witness(1_796_900_100_000), &r.hash, &r.root).unwrap());
-    write("proof-renewed.odproof", &proof::to_bytes(&proof::renewed(&r, &earlier).unwrap()));
+    write("proof-renewed.odproof", &proof::to_bytes(&proof::renewed(&r, &earlier, None).unwrap()));
 
     let exp = json!({
         "witness": { "card": "proof-witness.odid", "root": w_root.fp() },
@@ -247,6 +247,41 @@ fn write_witness_samples() {
             "before": { "file": "proof-revoked-before.odproof", "root": before.root, "witnessAt": 1_797_200_100_000i64, "notAfter": null, "why": "revokedDevice" } },
     });
     write("proof-witness-expected.json", &serde_json::to_vec_pretty(&exp).unwrap());
+}
+
+/// D804 (7-5 item 8): a revocation dated ahead of when it was made. Its signed text is an original of its own
+/// (`proof-ahead-revocation.json`); a proof of it counts it from that time, not from the later date it gives. Written
+/// once, beside the samples above.
+#[test]
+#[ignore = "writes tests/data once; never run again (rule R7)"]
+fn write_revocation_proof_samples() {
+    let w_root = Key::random();
+    let w_dev = Key::random();
+    let w_cert = cert(&w_root, &w_dev, "存证的电脑");
+    let w_card = card2::make(&w_root, &body("另一位证明人", 1, vec![w_cert.clone()], vec![])).unwrap();
+    let witness = |at: i64| Dev { key: &w_dev, cert: w_cert.clone(), card: w_card.clone(), at };
+
+    let s_root = Key::random();
+    let s_dev = Key::random();
+    let s_cert = cert(&s_root, &s_dev, "开票的电脑");
+    let s_card = card2::make(&s_root, &body("开票人", 1, vec![s_cert.clone()], vec![])).unwrap();
+    let letter = package::write(&letter_pkg(), &[], Some(&Dev { key: &s_dev, cert: s_cert.clone(), card: s_card, at: 1_797_300_000_000 })).unwrap();
+    write("proof-ahead-letter.odletter", &letter);
+    // Made (and proven) at 1_797_500_100_000 at the latest, it says the device is revoked from 1_798_000_000_000.
+    let rev = Doc::make(&Revocation { root: s_root.fp(), root_key: s_root.public_key(), target: "device".into(), id: s_dev.fp(), at: 1_798_000_000_000, reason: "lost".into(), issued: 1_797_400_000_000 }, notes::REVOKE, &s_root).unwrap();
+    write("proof-ahead-revocation.json", rev.signed.as_bytes());
+    let s_card2 = card2::make(&s_root, &body("开票人", 2, vec![s_cert], vec![rev.clone()])).unwrap();
+    write("proof-ahead-card.odid", &card2::to_bytes(&s_card2));
+
+    let one = |made: i64, at: i64, l: Leaf| {
+        let mut v = proof::volume("sha256", made, &w_root.fp(), vec![l]).unwrap();
+        v.witnesses.push(proof::attest(&witness(at), &v.hash, &v.root).unwrap());
+        v
+    };
+    let r = one(1_797_500_000_000, 1_797_500_100_000, leaf(rev.signed.as_bytes(), "revocation", None));
+    write("proof-ahead-revocation.odproof", &proof::to_bytes(&r));
+    let l = one(1_797_600_000_000, 1_797_600_100_000, leaf(&letter, "letter-in", Some("letter-3")));
+    write("proof-ahead-letter.odproof", &proof::to_bytes(&l));
 }
 
 /* ------------------------------------------------------------------ reading, always */
