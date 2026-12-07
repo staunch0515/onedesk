@@ -325,7 +325,10 @@ impl Inner {
                     store.revoke(&need(&p.device, "device")?, p.at.unwrap_or_else(now_ms), p.reason.as_deref().unwrap_or("lost"), p.code.as_deref()).map_err(id_error)?
                 };
                 // D804: the revocation is kept, so that a volume proves when it was made.
+                #[cfg(feature = "letters")]
                 self.keep_revocations(None, &me).await?;
+                #[cfg(not(feature = "letters"))]
+                let _ = me;
                 changed(self)
             }
             method_id::DEVICE_RENAME => {

@@ -4,8 +4,10 @@
  * lock and whether it is in use; the evidence register has “Renew before a lock retires (days)”. Two signed letters go
  * out; only the first is put into a volume, which a local registry postmarks at the register's next alarm (the clock is
  * moved a quarter of an hour; this computer's own signature proves no time to anyone else, D771). Then the first generation is retired (here by the kernel method the page's switch uses,
- * from now): the first letter's signature still counts — it has a proof from before — and the second says “Cannot be
- * confirmed”.
+ * from now). D800 (7-5 item 4): the registry postmarked with that same lock, so its time no longer proves anything by
+ * itself either — both letters say “Cannot be confirmed”. (A proof renewed before
+ * that day by a witness of a lock still in use keeps a letter counting: the kernel test
+ * `after_its_lock_is_retired_a_signature_counts_only_with_an_earlier_proof`.)
  * Screenshots (not checked in): test-results/screenshots/s7-5-*.png.
  */
 import { spawn, type ChildProcess } from "node:child_process";
@@ -146,7 +148,7 @@ test("two letters go out; the register puts the first into a volume and offers w
   await send(page, "After", 2);
 });
 
-test("the first generation retired: the proven letter still counts, the other cannot be confirmed", async ({ page }) => {
+test("the first generation retired: neither letter can be confirmed, the registry's postmark used that lock too", async ({ page }) => {
   await openKernel(page, a);
   await rpc(page, a, "app.algorithmsTighten", { name: "ed25519", status: "retired" });
   await page.reload();
@@ -157,9 +159,9 @@ test("the first generation retired: the proven letter still counts, the other ca
 
   await open(page, "Before");
   await info(page).getByRole("button", { name: "Check" }).first().click();
-  await expect(info(page).getByText(/Proven to exist no later than/).first()).toBeVisible({ timeout: 15_000 });
-  await expect(info(page).getByText("Cannot be confirmed")).toHaveCount(0);
-  await shot(page, "4-proven-still-counts");
+  // D800: the postmark is of the retired lock as well, and nothing renewed it before that day.
+  await expect(info(page).getByText("Cannot be confirmed").first()).toBeVisible({ timeout: 15_000 });
+  await shot(page, "4-postmark-of-the-retired-lock");
 
   await open(page, "After");
   await info(page).getByRole("button", { name: "Check" }).first().click();
