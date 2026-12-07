@@ -312,7 +312,7 @@ fn letter(name: &str) -> PackageFile {
         letter: Some(LetterMeta { id: format!("letter-{name}"), subject: name.into(), ..Default::default() }),
         requires: vec![],
         starter: false,
-        changed: None,
+        changed: None, targets: Default::default(),
     }
 }
 

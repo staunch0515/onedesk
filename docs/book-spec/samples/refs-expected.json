@@ -1,0 +1,87 @@
+{
+  "field": "body.text",
+  "note": "Where each reference in the body of “Reading the clock” (refs-b.odpack) points after each step (spec §9.3.1). The steps run in order in one workspace that has nothing else. `null`: waits (shown broken, with `away`, what refs-b.odpack's `targets` says). “Hours” connects by name inside the copy of “Units” (step 2: its id is not there); “Days” never takes the namesake in “Clock” unless the reader's switch is on (step 3).",
+  "root": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+  "source": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+  "steps": [
+    {
+      "away": {
+        "Days": {
+          "name": "Days",
+          "title": "Calendar 日历"
+        },
+        "Hours": {
+          "edition": 1,
+          "name": "Hours",
+          "publisherName": "Sample Publisher 样本",
+          "title": "Units 单位"
+        },
+        "Minutes": {
+          "edition": 1,
+          "name": "Minutes",
+          "publisherName": "Sample Publisher 样本",
+          "title": "Units 单位"
+        },
+        "Seconds": {
+          "edition": 1,
+          "name": "Seconds",
+          "publisherName": "Sample Publisher 样本",
+          "title": "Units 单位"
+        }
+      },
+      "do": "import",
+      "file": "refs-b.odpack",
+      "refs": {
+        "Days": null,
+        "Hands": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "Hours": null,
+        "Minutes": null,
+        "Seconds": null
+      },
+      "unmatched": [
+        {
+          "count": 1,
+          "title": "Calendar 日历"
+        },
+        {
+          "count": 3,
+          "publisherName": "Sample Publisher 样本",
+          "title": "Units 单位"
+        }
+      ]
+    },
+    {
+      "do": "import",
+      "file": "refs-a.odpack",
+      "refs": {
+        "Days": null,
+        "Hands": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "Hours": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+        "Minutes": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+        "Seconds": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      }
+    },
+    {
+      "do": "guess",
+      "guess": true,
+      "refs": {
+        "Days": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+        "Hands": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "Hours": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+        "Minutes": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+        "Seconds": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      }
+    },
+    {
+      "do": "guess",
+      "guess": false,
+      "refs": {
+        "Days": null,
+        "Hands": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "Hours": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+        "Minutes": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+        "Seconds": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      }
+    }
+  ]
+}

@@ -156,7 +156,9 @@ export interface ProtocolClient {
     /** D487 §21: what a resource package (`.odpack`) holds and whether it can be imported; changes nothing. */
     packageInspect?(path: string): Promise<PackageInfo>;
     /** D487 §21: imports a package as a read-only copy (or brings the copy up to date). */
-    packageImport?(path: string, acceptRoot?: string): Promise<PackageImportResult>;
+    packageImport?(path: string, acceptRoot?: string, guess?: boolean): Promise<PackageImportResult>;
+    /** D824: whether an import's references that cannot be found are looked up by name anywhere (off by default). */
+    packageSetGuess?(root: string, guess: boolean): Promise<void>;
   };
 
   refs: {

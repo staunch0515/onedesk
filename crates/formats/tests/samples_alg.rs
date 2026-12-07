@@ -129,7 +129,7 @@ fn letter_pkg() -> PackageFile {
         letter: Some(LetterMeta { id: "sample-alg-letter".into(), subject: "出库单 CK-001".into(), ..Default::default() }),
         requires: vec![],
         starter: false,
-        changed: None,
+        changed: None, targets: Default::default(),
     }
 }
 

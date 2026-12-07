@@ -3,4 +3,9 @@
 /**
  * D487 §21 (K9): where a read-only copy came from.
  */
-export type CopyInfo = { title: string, publisherName: string, edition: number, printing: number, variant: string, };
+export type CopyInfo = { title: string, publisherName: string, edition: number, printing: number, variant: string, 
+/**
+ * D824: the import this resource came with, when its package said where its references point; `guess` is its
+ * switch (references that cannot be found looked up by name anywhere).
+ */
+linksRoot?: string, guess?: boolean, };

@@ -854,7 +854,12 @@ impl Inner {
             .into_iter()
             .map(|r| {
                 let to = r.target.filter(|t| self.read(|c| store::is_ai_visible(c, &t.id)).unwrap_or(false)).map(|t| json!({ "id": t.id, "name": t.name }));
-                json!({ "text": r.text, "field": r.field, "to": to, "embed": r.embed == Some(true) })
+                // D826: a reference that waits for a book not here says what it points to (the package's description).
+                let mut v = json!({ "text": r.text, "field": r.field, "to": to, "embed": r.embed == Some(true) });
+                if let Some(a) = r.away {
+                    v["away"] = json!({ "name": a.name, "title": a.title, "publisher": a.publisher_name, "edition": a.edition });
+                }
+                v
             })
             .collect();
         let location = self.resource(&row).map(|r| r.location).unwrap_or_default();

@@ -162,7 +162,8 @@ impl Inner {
                 Ok(((n > 1).then_some(n as u32), stale.then_some(true), place))
             })?;
             let (call, params) = call_of(&r.text, embed);
-            out.push(RefInfo { source: self.named(&src), field: r.field, text: r.text, target, state, field_label, embed, section, ambiguous, stale, place, call, params });
+            let away = if state == RefState::Missing { self.read(|c| away_of(c, &src, &r.field, &r.text))? } else { None };
+            out.push(RefInfo { source: self.named(&src), field: r.field, text: r.text, target, state, field_label, embed, section, ambiguous, stale, place, call, params, away });
         }
         Ok(out)
     }
@@ -176,7 +177,7 @@ impl Inner {
             let field_label = self.field_label(&s, &r.field);
             let (embed, section) = mark_of(&s, &r, Some(&me.name));
             let (call, params) = call_of(&r.text, embed);
-            out.push(RefInfo { source: self.named(&s), field: r.field, text: r.text, target: Some(self.named(&me)), state, field_label, embed, section, ambiguous: None, stale: None, place: None, call, params });
+            out.push(RefInfo { source: self.named(&s), field: r.field, text: r.text, target: Some(self.named(&me)), state, field_label, embed, section, ambiguous: None, stale: None, place: None, call, params, away: None });
         }
         Ok(out)
     }
@@ -186,4 +187,34 @@ impl Inner {
         let rule = self.rules.read().unwrap().get(&r.kind).cloned();
         self.read(|c| crate::refs::display(c, rule.as_ref(), r))
     }
+}
+
+/// D826: what a broken reference pointed to, as its package described it — the id the package named for a `[[text]]`
+/// (or the id a single-reference field holds), and that target's description. `None` when no package said.
+pub(crate) fn away_of(c: &rusqlite::Connection, source: &Row, field: &str, text: &str) -> rusqlite::Result<Option<RefAway>> {
+    let from_body = field.strip_prefix("body.").and_then(|k| source.body.get(k)).and_then(crate::refs::ref_id).map(String::from);
+    let id = match from_body {
+        Some(id) => Some(id),
+        None => crate::pack_links::want(c, &source.id, text)?,
+    };
+    let Some(id) = id else { return Ok(None) };
+    let t = crate::pack_links::target(c, &id)?;
+    Ok(match t {
+        Some(t) => {
+            let place = t.place.unwrap_or_default();
+            Some(RefAway {
+                name: t.name,
+                title: Some(place.title).filter(|x| !x.is_empty()),
+                publisher_name: place.publisher_name.filter(|x| !x.is_empty()),
+                edition: place.edition,
+            })
+        }
+        // An older package named the id but did not describe it: the name written is all there is.
+        None if from_body_is_none(field, source) => Some(RefAway { name: crate::refs::parse(text).name, title: None, publisher_name: None, edition: None }),
+        None => None,
+    })
+}
+
+fn from_body_is_none(field: &str, source: &Row) -> bool {
+    field.strip_prefix("body.").and_then(|k| source.body.get(k)).and_then(crate::refs::ref_id).is_none()
 }

@@ -11,8 +11,8 @@ when, the check number and what was signed. The file never leaves the device. It
 
 | | |
 |---|---|
-| SHA-256 | `af0e5275667715814b0794ebda79228ee91a15aaea6a3f867b03e9dc0f74d95b` |
-| Size | 78374 bytes |
+| SHA-256 | `8236a321af791051b23fa5cd587176b8600fdc17cb9929982586449960b643de` |
+| Size | 80246 bytes |
 
 The bytes are the same on every build of the same sources, so the SHA-256 above can be checked: `shasum -a 256 onedesk-check.html`.
 

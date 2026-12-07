@@ -903,6 +903,24 @@ async fn migration_0042_marks_no_original_as_backed() {
     assert_rows_kept(&db, &u.want, &[], "0042");
 }
 
+/// 0043 (D825): a 1.1.0 workspace gets empty tables of what packages said their references point to; its references
+/// stay as they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0043_adds_empty_package_link_tables() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let db = u.db();
+    assert_eq!((count(&db, "pack_links"), count(&db, "pack_targets"), count(&db, "pack_roots")), (0, 0, 0));
+    db.execute("INSERT INTO pack_links (resource_id, text, target_id, root) VALUES ('s', '甲', 't', 'r')", []).unwrap();
+    assert!(db.execute("INSERT INTO pack_links (resource_id, text, target_id, root) VALUES ('s', '甲', 't2', 'r')", []).is_err(), "one target per text of a row");
+    let plan: String = db.query_row("EXPLAIN QUERY PLAN SELECT resource_id FROM pack_links WHERE target_id = 't'", [], |r| r.get(3)).unwrap();
+    assert!(plan.contains("INDEX"), "{plan}");
+    db.execute("INSERT INTO pack_roots (root) VALUES ('r')", []).unwrap();
+    let guess: i64 = db.query_row("SELECT guess FROM pack_roots WHERE root = 'r'", [], |r| r.get(0)).unwrap();
+    assert_eq!(guess, 0, "not looked up by name unless the reader says so");
+    db.execute("INSERT INTO pack_targets (id, name) VALUES ('t', '秒的认识')", []).unwrap();
+    assert_rows_kept(&db, &u.want, &[], "0043");
+}
+
 /* ------------------------------------------------------------------ every version, with data */
 
 /// From every published version `k`, a database holding what an app of that version could have written (only the

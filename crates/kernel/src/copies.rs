@@ -78,17 +78,30 @@ impl crate::kernel::Inner {
     pub(crate) fn copy_of_row(&self, r: &Row) -> crate::util::KResult<Option<onedesk_protocol::CopyInfo>> {
         #[cfg(feature = "packages")]
         if r.origin == ORIGIN_COPY {
-            return self.copy_info(r.origin_ref.as_deref());
+            return Ok(self.copy_info(r.origin_ref.as_deref())?.map(|c| self.with_links(c, r)));
         }
         let _ = r;
         Ok(None)
+    }
+
+    /// D824: the import's switch, when `r` came with a package that said where its references point.
+    #[cfg(feature = "packages")]
+    fn with_links(&self, mut info: onedesk_protocol::CopyInfo, r: &Row) -> onedesk_protocol::CopyInfo {
+        if let Ok(Some((root, guess))) = self.read(|c| match crate::pack_links::root_of(c, r)? {
+            Some(root) => Ok(Some((root.clone(), crate::pack_links::guess(c, &root)?))),
+            None => Ok(None),
+        }) {
+            info.links_root = Some(root);
+            info.guess = Some(guess);
+        }
+        info
     }
 
     /// Where a starter came from, when the packages module is there.
     pub(crate) fn starter_of_row(&self, r: &Row) -> Option<onedesk_protocol::CopyInfo> {
         #[cfg(feature = "packages")]
         if r.origin == store::ORIGIN_STARTER {
-            return self.starter_info(r.origin_ref.as_deref());
+            return self.starter_info(r.origin_ref.as_deref()).map(|c| self.with_links(c, r));
         }
         let _ = r;
         None

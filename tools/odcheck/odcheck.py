@@ -1112,6 +1112,7 @@ def check_package(data, kind):
     if is_letter and not isinstance(pkg.get("letter"), dict):
         raise invalid("badPackage", detail="no letter object")
     check_resources(pkg)
+    check_targets(pkg)
     # §9.4: blobs
     blob_ids = []
     for name, body in entries.items():
@@ -1150,6 +1151,32 @@ def check_package(data, kind):
                           "letters" if is_letter else "publish")
     r = Result("valid", None, format=2, signer=who["signer"], signerName=who.get("name"), **info)
     return signed_result(r, who)
+
+
+MAX_TARGETS = 500000
+MAX_TARGET_TEXT = 1000
+
+
+def check_targets(pkg):
+    """§9.2 `targets`: what each target outside the package is (its name, its book). Only read, not followed."""
+    t = pkg.get("targets", {})
+    if not isinstance(t, dict):
+        raise invalid("schema", what="targets")
+    if len(t) > MAX_TARGETS:
+        raise too_big(targets=len(t), limit=MAX_TARGETS)
+
+    def text(v, empty_ok=True):
+        return isinstance(v, str) and (empty_ok or v != "") and len(_code_points(v)) <= MAX_TARGET_TEXT
+
+    for key, x in t.items():
+        ok = text(key, False) and isinstance(x, dict) and text(x.get("name"))
+        place = x.get("in") if isinstance(x, dict) else None
+        if ok and place is not None:
+            ok = (isinstance(place, dict) and text(place.get("root"), False) and text(place.get("title"))
+                  and all(place.get(k) is None or text(place[k]) for k in ("publisher", "publisherName"))
+                  and (place.get("edition") is None or as_int(place["edition"]) is not None))
+        if not ok:
+            raise invalid("schema", what="targets")
 
 
 def check_resources(pkg):
@@ -1749,7 +1776,7 @@ SAMPLES = os.path.join(REPO, "crates", "formats", "tests", "data")
 # (the journal summary is an original, checked through the proof of the volume).
 NOT_SAMPLES = ("README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json",
                "proof-expected.json", "proof-journal.json", "proof-ahead-revocation.json", "proof-witness-expected.json",
-               "rot-expected.json")
+               "rot-expected.json", "refs-expected.json")
 
 
 def give(given, base=""):

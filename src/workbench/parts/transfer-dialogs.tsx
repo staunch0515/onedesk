@@ -136,6 +136,8 @@ export function TransferDialogs() {
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [knowRotated, setKnowRotated] = useState(false);
+  // D824: the import dialog's choice for references that cannot be found (off: they wait, never a namesake).
+  const [guess, setGuess] = useState(false);
 
   // Stage 3 (§8.1): an import a plugin asked for is answered when its dialog ends — imported, failed or cancelled.
   const answerRequest = (outcome: "installed" | "declined" | "failed", extra: { root?: string; reason?: string } = {}) => {
@@ -148,6 +150,7 @@ export function TransferDialogs() {
     answerRequest("declined");
     store.set({ transfer: null, exportCsv: null });
     setPath("");
+    setGuess(false);
   };
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
@@ -316,7 +319,7 @@ export function TransferDialogs() {
                   if (transfer?.stage !== "package-preview" || !client.workspace.packageImport) return;
                   let result;
                   try {
-                    result = await client.workspace.packageImport(transfer.path, transfer.info.rotated ? transfer.info.publisherIdentity?.fingerprint : undefined);
+                    result = await client.workspace.packageImport(transfer.path, transfer.info.rotated ? transfer.info.publisherIdentity?.fingerprint : undefined, transfer.info.unmatched ? guess : undefined);
                   } catch (e) {
                     answerRequest("failed", { reason: kernelErrorCode(e)?.params.reason ?? kernelErrorCode(e)?.code ?? "internal" });
                     throw e;
@@ -348,6 +351,15 @@ export function TransferDialogs() {
             {pkg.missing && pkg.missing.length > 0 && (
               <Banner tone="warning" title={t("package.missing")}>
                 <Text size="sm">{pkg.missing.map((m) => `${m.id} ${m.version}`).join(", ")}</Text>
+              </Banner>
+            )}
+            {/* D826: references to pages that are neither in it nor here wait for them; the reader may have them looked up by name. */}
+            {pkg.unmatched && pkg.unmatched.length > 0 && (
+              <Banner tone="info" title={t("package.unmatched", { count: pkg.unmatched.reduce((n, u) => n + u.count, 0) })}>
+                {pkg.unmatched.map((u, i) => (
+                  <Text key={`${u.title ?? ""}-${i}`} size="sm">{u.title ? t(u.publisherName ? "package.unmatchedIn" : "package.unmatchedInTitle", { title: u.title, publisher: u.publisherName ?? "", count: u.count }) : t("package.unmatchedUnknown", { count: u.count })}</Text>
+                ))}
+                <Checkbox checked={guess} onCheckedChange={setGuess} label={t("package.guess")} />
               </Banner>
             )}
             {/* Stage 2 (身-14): the publisher changed keys, with a proof from the old one. */}

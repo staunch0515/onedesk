@@ -8,7 +8,8 @@
     "proof-*": "spec §26 (D643): the tree of §26.2 from the leaves (or the leaf and `path`) must give `root`; each layer of `earlier` must be its leaf's digest; the `sig` witness (§26.4) is checked as a format 2 signature block over `onedesk-proof/1\\nroot sha256 <root>` for `attest`; `notAfter` is the earliest witness of the innermost layer (§26.5). `given` is what the reader brings: the originals (each must be a leaf of the innermost layer), proofs, cards it keeps (§12.7 V6). The values agree with proof-expected.json",
     "proof-witness": "D643 ⑥⑦⑧ / D644: proof-bad-witness adds two witnesses that do not check (an earlier `at` written into a valid seal; a version-1 string seal): each is dropped alone and the record stays valid; proof-revoked-later/-before were signed by a witness whose device proof-witness-revoked.odid revokes between them: with that card given, the earlier one counts (noted revoked later), the later one gives no time. The values agree with proof-witness-expected.json",
     "rot-*": "spec §28 (D657): a person with a second root key of the drill algorithm test-dup. `samples` is the reading of a reader that knows only the first generation: the card and the first step's letters are valid and marked alsoUnknown (rootKeys, signKeys and `also` hold keys it does not know, §28.2), the second step's letter (signed only by the new key) says tooNew (what: alg), the stripped letter is valid to such a reader on purpose (it cannot see what it does not know). `drill.samples` is the reading with test-dup known (D790): `algs` are the locks that signed, `signature`'s first, then `also`'s (§28.2); the stripped letter fails V4a. A card's `algs` start with its first-generation root key's lock too (D791). The same as rot-expected.json",
-    "rot-algorithms.json": "spec §28.4 (D660, D790): an algorithm status table signed by a sample publisher (not an official one): the seal (format 2, purpose publish, over `onedesk-algorithms/1\\n<SHA-256 hex of signed>`) is valid; `items` as written. Whose table counts (the official release place's publisher) is the reader's to know; a checker shows who signed"
+    "rot-algorithms.json": "spec §28.4 (D660, D790): an algorithm status table signed by a sample publisher (not an official one): the seal (format 2, purpose publish, over `onedesk-algorithms/1\\n<SHA-256 hex of signed>`) is valid; `items` as written. Whose table counts (the official release place's publisher) is the reader's to know; a checker shows who signed",
+    "refs-*": "spec §9.2, §9.3.1 (D828): two unsigned format 2 packages; refs-b carries `links` and `targets` (read and checked, never followed). Where each reference points after importing them is in refs-expected.json, for a reader that imports (not a checker)"
   },
   "samples": {
     "alg-card.odid": {
@@ -415,6 +416,16 @@
       "format": 2,
       "signer": "C4C8 1AC2 0576 A05E 1105 7822 B0D1 92CC",
       "variant": "student"
+    },
+    "refs-a.odpack": {
+      "status": "unsigned",
+      "format": 2,
+      "variant": "teacher"
+    },
+    "refs-b.odpack": {
+      "status": "unsigned",
+      "format": 2,
+      "variant": "teacher"
     }
   },
   "with": [

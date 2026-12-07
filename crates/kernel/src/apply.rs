@@ -661,6 +661,8 @@ fn create(cx: &Tx<'_>, id: &str, body: &Map<String, Value>, ts: &str, item: Opti
         }
     }
     cx.refs_after(&row, None)?;
+    // D823: references a package said point to this id (waiting for it) connect now.
+    cx.wake_links(&row)?;
     cx.revision(&row, "sync", &["*".to_string()])?;
     Ok(())
 }
@@ -711,6 +713,7 @@ fn purge(cx: &Tx<'_>, unit: &str, ts: &str, ids: &[String], t: &mut Touched) -> 
             for q in [
                 "DELETE FROM refs WHERE source_id = ?1",
                 "UPDATE refs SET target_id = NULL WHERE target_id = ?1",
+                "DELETE FROM pack_links WHERE resource_id = ?1",
                 "DELETE FROM blob_uses WHERE resource_id = ?1",
                 "DELETE FROM search WHERE rowid = (SELECT rowid FROM resources WHERE id = ?1)",
                 "DELETE FROM resources WHERE id = ?1",
@@ -875,6 +878,31 @@ fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
         // 7-0 §8.4 (D631): whom the person takes as a witness, changed on another computer.
         #[cfg(feature = "letters")]
         "trust" => crate::evidence::apply_trust(c, &d).map_err(db_err)?,
+        // D825: what a package said a row's references point to (an import or a new printing on another computer); the
+        // row's references are worked out again from it.
+        "links" => {
+            if let (Some(id), Some(root)) = (rid, s("root")) {
+                let links: std::collections::BTreeMap<String, String> = serde_json::from_value(d.get("links").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+                let targets: std::collections::BTreeMap<String, onedesk_formats::package::PackTarget> = serde_json::from_value(d.get("targets").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+                crate::pack_links::put_links(c, id, &root, &links).map_err(db_err)?;
+                crate::pack_links::put_targets(c, &targets).map_err(db_err)?;
+                c.execute("INSERT INTO pack_roots (root, guess) VALUES (?1, 0) ON CONFLICT(root) DO NOTHING", [&root]).map_err(db_err)?;
+                if let Some(row) = store::get_any(c, id).map_err(db_err)? {
+                    cx.refs_after(&row, None)?;
+                }
+            }
+        }
+        // D824: the reader's switch for an import, changed on another computer.
+        "linkGuess" => {
+            if let Some(root) = rid {
+                crate::pack_links::set_guess(c, root, d.get("guess").and_then(Value::as_bool).unwrap_or(false)).map_err(db_err)?;
+                for id in crate::pack_links::rows_of_root(c, root).map_err(db_err)? {
+                    if let Some(row) = store::get_any(c, &id).map_err(db_err)? {
+                        cx.refs_after(&row, None)?;
+                    }
+                }
+            }
+        }
         // Copies, sealed fields, letters, replies and files in use are kept as they came; their tables are filled
         // from them in stage 5 (which brings the files and packages they refer to).
         _ => {}

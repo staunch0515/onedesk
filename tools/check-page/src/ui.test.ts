@@ -80,6 +80,27 @@ describe("the result", () => {
     expect(root.textContent).toContain("12.50");
   });
 
+  it("what a letter refers to and does not carry is listed as its package describes it (D822)", async () => {
+    const targets = {
+      t1: { name: "Rates", in: { root: "b1", title: "Tax", publisherName: "Lee", edition: 2 } },
+      t2: { name: "Days", in: { root: "c1", title: "Calendar" } },
+      t3: { name: "Hours" },
+    };
+    const text = (await shown(pdfWith(letter({ person: key("p"), device: key("d"), targets })))).textContent ?? "";
+    expect(text).toContain("It refers to these, which it does not carry");
+    expect(text).toContain("“Rates” in “Tax” from Lee, edition 2");
+    expect(text).toContain("“Days” in “Calendar”");
+    expect(text).toContain("“Hours”");
+    expect((await shown(pdfWith(letter({ person: key("p"), device: key("d") })))).textContent).not.toContain("does not carry");
+  });
+
+  it("a description out of bounds is refused, as the format library refuses it", async () => {
+    const bad = await check(pdfWith(letter({ person: key("p"), device: key("d"), targets: { t1: { name: "x", in: { root: "" } } } })));
+    expect(bad.ok).toBe(false);
+    const long = await check(pdfWith(letter({ person: key("p"), device: key("d"), targets: { t1: { name: "x".repeat(1001) } } })));
+    expect(long.ok).toBe(false);
+  });
+
   it("the online lookup button only when a registry is set", async () => {
     expect((await shown(read("good.pdf"))).textContent).not.toContain("Look it up online");
     expect((await shown(read("good.pdf"), { registry: true })).textContent).toContain("Look it up online");

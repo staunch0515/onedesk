@@ -903,6 +903,43 @@
 - **D810**（todo“换根没有新根钥匙”，换根新锁会话 2026-12-07）**换根（身-13）时新锁跟着走**：`Store::rotate` 原来做的新卡没有 `rootKeys`，设备证按第一代的钥匙重做、丢了 `signKeys`，换钥声明只由旧根的第一代签。换根以后指纹变了，新卡进的是一个新联系人，所以并不会碰到 `rootKeyMissing`；真正的问题是：新联系人什么也钉不住（这人丢了新锁），设备的新签名钥匙没了，换钥声明也没按 §28.2“签的人有新根钥匙就加 `also`”签。改成：①旧卡 `rootKeys` 里的每种算法，新根都由**新的**恢复卡派生一把（§28.3，`since` 是换根的时候），卡由所有根钥匙签；②每张没作废的设备证原样复制（`signKeys`、`boxKeys` 和不认识的键都留着），签发者换成新根，由第一代和所有新根钥匙签（同 D802 的 `sign_cert`）；③换钥声明由旧根的第一代签、旧根的每一把新根钥匙在 `also` 里签。不改格式。测试：`person.rs` 的 `a_new_root_keeps_the_later_locks`；`tests/rotation.rs` 的 `after_a_root_change_the_pins_line_up_again`（李钉住张的新钥匙，张换根，李收到新卡：新联系人，问一次，新根的新钥匙马上钉住；只有第一代签的新根的卡被拒）。
 - **D811**（同上，主会话 2026-12-07 定 A 加“退役的锁”那条；规范 §28.2 只加）**换钥声明要钉住的新钥匙也签**：原来读的一方只用旧根的第一代验换钥声明，只攻破了第一代的伪造者可以签一份“换钥”到自己的根，联系人就被问“某某换了钥匙，有旧钥匙的证明”，钉住挡不住。现在：①格式库 `Person::rotations_from(旧根)` 给出卡上从这个旧根来的每份换钥声明和签它的锁（第一代，再加 `also` 里验得过的）；②内核 `Inner::chain_from`：旧根的联系人钉住的新根钥匙必须都在里面，否则 `Missing`；都在、但签的锁按这台的现状表和时钟全都退役了是 `Retired`；否则 `Counts`。③联系人（`contact_person`）：卡上有一条 `Missing` 的链就拒绝整张卡（`rootKeyMissing`，界面文字照旧）；新联系人只在 `Counts` 时问“换了钥匙”；`Retired` 时不问，新联系人正文记 `rotationUnproven: <旧指纹>`，联系人页黄条说明“签这句话的锁都已退役，证明不了什么，核对以前当成另一个人”（`contact.rotationUnproven`，三种语言，受保护的文字）。④出版者的换钥链（`listing.rs` 的 `relation_to`、`packages.rs` 的 `rotated_from`）只在 `Counts` 时算“换了钥匙”，否则当作别的出版者；钉住的取那个出版者的联系人（没有就是不钉）。自己的设备（`person.rs` 合并自己的卡、主进程登录）不用：它们有恢复卡。odcheck 没有通讯录，不改。测试：`tests/rotation.rs` 的 `a_key_change_without_the_pinned_later_keys_is_refused`（没有 `also`、换成伪造者自己的钥匙：都拒，不建联系人；带钉住的那把签的：问）、`a_key_change_signed_only_with_retired_locks_asks_nothing`；外壳 `identity-page.test.tsx` 一条。
 
+## 包里的引用（2026-12-07，D821–D829，用户和主会话确认）
+
+设计在 `docs/blueprint/stages/3-package-references.md`。用户 2026-12-07 确认整份设计（含 §1 的开关），§8 的协议字段主会话同日同意（规则 10）。
+
+- **D821**（设计 §0、§2）资源包里的引用同时带“索书号”和“著录”：`links`（D521）保留，另加包外目标的著录 `targets`。接的时候先认编号，再在同一本里认名字；都不行就等，不找替身（原-8：参考文献和图书馆的做法）。
+- **D822**（§4.1、§7）`package.json` 第 2 版加可选键 `targets`：键是包外目标的编号，值是 `{ name, in: { root, title, publisher?, publisherName?, edition? } }`。包外目标来自 `links` 和 `type: "ref"` 字段，`targets` 只记包外的，用到的才记。读包时检查：每个文字最长 1000 字（`MAX_TARGET_TEXT`），最多 500000 个（`MAX_TARGETS`），空的名字、空的根拒绝（`Schema("targets")`、`TooBig`）。发行时从工作区查著录（副本按 `copies` 表，样本按它的 `origin_ref`，自己的按最上层）。新印次照旧包已有的著录补全。样本重编号时，`links` 跟着改，`targets` 不动（指的是包外的）。来件写包时，`links` 的值换成信里页的编号，带上 `targets`。
+- **D823**（§4.2、§4.5）接引用的四步，导入、同步、重建都走 `refs::update` → `pack_links::resolve`：①编号，目标在、能被引用；②同一本的另一个样子（副本的根、样本的原根、来件的根，或这一行所在的最上层）里按名字；③读者打开开关时在整个工作区按名字；④都不行就等着：目标空、`ever` 记上。资源有了的时候（新建、导入、同步来、从回收站恢复，`connect_name` 旁边的 `wake_links`），按编号或按名字把等着它的重算一遍。等着的不被后来同名的接替。副本的新印次按新包替换这一份的记录。
+- **D824**（§1、§4.4）开关“在这个工作区里按名字找”（找不到原来那一页时）：每一份导入一个，缺省关。导入框里第一次选（只在有接不上的时候出现），以后在那一份根的信息面板（“引用”一栏）上改。只由读者打开，包里不能带。改开关走写入管线（`Command::LinkGuess`，审计 `package.linkGuess`，只读工作区拒绝），重算这一份所有的行。
+- **D825**（§4.3）包里的引用记录存下来并同步。新迁移 `0043_pack_links.sql`：`pack_links(resource_id, text, target_id, root)`、`pack_targets(id, name, place)`、`pack_roots(root, guess)`，三张都是同步类（`sync_classes`）。升级测试 `migration_0043_adds_empty_package_link_tables`；带数据的样本库从 0043 起每张表多一行。流水 `aux` 加 `links`（`{ root, links, targets }`，每一行一条）和 `linkGuess`（`{ root, guess }`）。别的电脑收到后存表并重算。`refs::seed` 去掉。彻底删除时连 `pack_links` 一起删。已知的限制：在别的电脑上，样本的第②步认不出原根（`origin` 不同步），所以要等编号或开关。
+- **D826**（§5、§8，规则 10）协议：
+  - `RefInfo.away`（`{ name, title?, publisherName?, edition? }`，断开且有著录时给）。
+  - `PackageInfo.unmatched`（`[{ title?, publisherName?, count }]`，按书归在一起）。
+  - `PackagePathParams.guess`（导入时的开关，缺省关）。
+  - `CopyInfo.linksRoot`、`CopyInfo.guess`（副本和样本的“来自哪里”上）。
+  - 新方法 `package.setGuess`（`PackageSetGuessParams { root, guess }`）。
+
+  外壳：断开的引用（信息面板的提示）、嵌入、算式的说明都显示著录；存编号的字段断开时显示著录里的名字，不显示编号。导入框列出接不上的、带开关；信息面板有开关。AI 读资源（`read`）时，引用多 `away`。宿主接口不加。功能插件不改；语言插件只加界面文字（中文 0.1.19、日文 0.1.34，主会话同意）。核对页（`tools/check-page`）读得出并列出来件的 `targets`，按同样的界限拒绝；odcheck 同样检查。
+- **D827**（§4.6）旧包不拒绝：只有 `links`、没有 `targets` 的，按编号再等（只显示名字）；什么都没有的按名字接（和以前一样）。
+- **D828**（§7）公开规范 `docs/book-spec/book-spec.md` 改了这些地方：
+  - 改正 §7.1 和 §9.3 的矛盾；
+  - §9.2 加 `targets`；
+  - §9.3 改写；
+  - 新的 §9.3.1 接的顺序；
+  - §10.4 新印次；
+  - §13 来件带 `links`、`targets`；
+  - §20.2 加 `aux` 的 `links`、`linkGuess`；
+  - 附录。
+
+  样本 `refs-a.odpack`、`refs-b.odpack`、`refs-expected.json` 由测试生成和核对。核对页显示 `targets`。
+- **D829**（§9、§10）测试：
+  - `packages.rs`：等着、不接替身；样本里按名字；新印次和旧包；著录的上限。
+  - `sync_box.rs`：两台电脑接得一样、开关同步、重开后重建一样。
+  - `letters.rs`：来件的引用指向信里的页，别的等着。
+  - 外壳单元测试：导入框、信息面板开关、著录文字。
+
+  开发不碰阶段 5 试用。带 0043 的包在试用结束后再打。
+
 ## 收到的身份卡留原件、旧签章补底（2026-12-07，D830–D834）
 
 - **D830**（todo 阶段 7 第 3 步遗留，主会话 2026-12-07 定）**收到的身份卡留原件**（7-0 §6.2、规范 §26.1）：新原件 `card`，字节是收到的那张卡写成单个文件（第 2 版 `card2::to_bytes`，第 1 版 `card::to_bytes`），文件 `.odid`，挂在那个联系人下。在 `contact.importCard`、`contact.addCard`（第 1、2 版）和 `contact_person`（经来件、书带来的卡 `learn_from`、信箱、登记处查到的）留；留的是**进来的那张卡**，不是合并后的样子。按摘要查，同样的字节不再留（同一张卡从文件、从文字、从信里来都是一份）；卡更新了（序号新的）另留一份。同步到自己别的电脑的走原来的附属记录 `original`。“核对原件”对卡：读得出、根钥匙的签名对就是有效（`Signing::Valid`，签的人是卡的根）。测试：`evidence.rs` 的 `a_card_that_comes_in_is_kept_once_per_version`。

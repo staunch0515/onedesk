@@ -72,3 +72,13 @@ Written once, on 2026-12-07, by `write_org_rotation_samples` (D805): `rot-org-ca
 later root key, and `rot-org-early.odletter`, `rot-org-forged.odletter`, `rot-org-full.odletter`, letters signed in its
 name with a membership issued before that key, after it without `also`, and after it with `also`. **Never regenerate
 them** (rule R7).
+
+# Samples of references across packages (D828)
+
+Written once, on 2026-12-07, by `tests/samples_refs.rs` (`write_reference_samples`, run by hand): two unsigned
+packages, `refs-a.odpack` (“Units”: Seconds, Minutes, Hours) and `refs-b.odpack` (“Clock”: a page whose `[[…]]` point
+into “Units”, into a book in neither package, and to a page of its own, with `links` and the `targets` describing
+what is outside it; “Hours” is linked by an id another printing of “Units” no longer has), and `refs-expected.json`:
+where each reference points after importing b, then a, then with the reader's switch on and off (spec §9.3.1). The
+kernel's `tests/packages.rs` (`the_reference_samples_connect_as_the_spec_says`) holds the kernel to it. **Never
+regenerate them** (rule R7).
