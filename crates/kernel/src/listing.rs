@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use crate::kernel::Inner;
 use crate::manifest::Plugin;
-use crate::packages::user_acting;
+use crate::packages::user_acting_through;
 use crate::pipeline::Command;
 use crate::sandbox::CallInfo;
 use crate::util::*;
@@ -97,7 +97,8 @@ impl Inner {
         if !plugin.manifest.requires.packages_listing() {
             return Err(denied("notRequested"));
         }
-        if !user_acting(info) {
+        // D714: also when the user's click reached here through another plugin (inbox → release `refresh`).
+        if !user_acting_through(info) {
             return Err(denied("notInteractive"));
         }
         let o = args.get(0).cloned().unwrap_or(Value::Null);

@@ -332,5 +332,12 @@
   "unmatched.no": "合いませんでした：{why}",
   "unmatched.unsure": "不明：{why}",
   "col.code": "確認コード",
-  "col.why": "理由"
+  "col.why": "理由",
+  "via.listing": "自分の発行所「{name}」",
+  "via.listingGone": "選んだ発行所がもうありません。「経由」を選び直してください。",
+  "via.listingOnlyCall": "発行所に置けるのは、宛先なしで募集票を付けた発信だけです。",
+  "via.listingGrant": "収受簿はまだ発行所のフォルダ {folder} に書けません。開いた画面でそれを選んで（一度だけ）、もう一度送ってください。",
+  "sent.hintListing": "送ると発行所「{name}」に置き、発行リストを作り直します。購読者それぞれの方針で受け取るかが決まります。",
+  "sent.listed": "発行所「{name}」に置きました。発行リスト第 {serial} 号。",
+  "sent.listedNotMade": "ファイルは発行所「{name}」（{path}）に書きましたが、発行リストを作り直せませんでした（{reason}）。発行目録で発行リストを作成してください。"
 }

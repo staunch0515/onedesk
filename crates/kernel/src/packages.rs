@@ -134,6 +134,13 @@ pub(crate) fn user_acting(info: &CallInfo) -> bool {
     !info.pure && !info.event && !info.ai && info.callers.is_empty() && (info.page_event || info.run_id.is_some())
 }
 
+/// Stage 6.5 (D714): the same, but another plugin may be in between — a plugin the user's own click called through
+/// `interfaces.call` in the same run (the inbox's “send via my release place” asking the release plugin to `refresh`).
+/// Still no AI client, no event handler and no scheduled run.
+pub(crate) fn user_acting_through(info: &CallInfo) -> bool {
+    !info.pure && !info.event && !info.ai && !info.scheduled && (info.page_event || info.run_id.is_some())
+}
+
 /// Stage 3: what each `[[name]]` of `id` points to now (name → id), for a package to carry.
 fn links_of(c: &Connection, id: &str) -> rusqlite::Result<std::collections::BTreeMap<String, String>> {
     let mut st = c.prepare_cached("SELECT text, target_id FROM refs WHERE source_id = ?1 AND target_id IS NOT NULL")?;

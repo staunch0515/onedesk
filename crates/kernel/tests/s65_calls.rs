@@ -31,6 +31,11 @@ export default {
       catch (e) { out = { error: e.code || String(e), params: e.params || {} }; }
       return { output: { type: "text", text: JSON.stringify(out) } };
     });
+    // D714: a release list made again at another plugin's asking (`test.release/1`).
+    host.actions.handle("refresh", async (ctx, input) => {
+      try { return { output: { type: "none" }, data: { ok: await ctx.host.listing.write({ folder: input.folder, title: "我的发行处" }) } }; }
+      catch (e) { return { output: { type: "none" }, data: { error: e.code || String(e), params: e.params || {} } }; }
+    });
     for (const name of ["letter.received", "letter.replied", "letter.reply"]) {
       host.events.on(name, async (ctx, e) => {
         const seen = JSON.parse((await ctx.host.storage.get("events")) || "[]");
@@ -38,6 +43,19 @@ export default {
         await ctx.host.storage.set("events", JSON.stringify(seen));
       });
     }
+  },
+};
+"#;
+
+const RELAY: &str = r#"
+const ask = async (ctx, folder) => {
+  try { const r = await ctx.host.interfaces.call("test.release/1", "refresh", { folder }); return r && r.data; }
+  catch (e) { return { error: e.code || String(e), params: e.params || {} }; }
+};
+export default {
+  activate(host) {
+    host.commands.handle("probe", async (ctx, context) => [{ type: "copy", text: JSON.stringify(await ask(ctx, context.args.folder)) }]);
+    host.actions.handle("go", async (ctx, input) => ({ output: { type: "text", text: JSON.stringify(await ask(ctx, input.folder)) } }));
   },
 };
 "#;
@@ -58,10 +76,20 @@ pub fn plugins(dir: &Path) -> PathBuf {
                       k("page", json!({ "fields": { "text": { "type": "longtext" } } }))],
             "events": ["letter.received", "letter.replied", "letter.reply"],
             "commands": [{ "id": "probe", "label": "probe", "icon": "box" }],
-            "actions": [{ "id": "act", "label": "act", "output": "text" }]
-        } });
+            "actions": [{ "id": "act", "label": "act", "output": "text" }, { "id": "refresh", "label": "refresh", "output": "none" }]
+        },
+        "exports": { "actions": ["refresh"] },
+        "implements": { "test.release/1": { "actions": ["refresh"] } } });
     std::fs::write(pkg.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
     std::fs::write(pkg.join("main.js"), MAIN).unwrap();
+    // Another plugin that asks it to (the inbox's "send via my release place", generically).
+    let relay = root.join("test.relay").join("0.1.0");
+    std::fs::create_dir_all(&relay).unwrap();
+    let m = json!({ "id": "test.relay", "version": "0.1.0", "apiVersion": "2", "name": "n", "icon": "box", "main": "main.js",
+        "uses": ["test.release/1"],
+        "contributes": { "commands": [{ "id": "probe", "label": "probe", "icon": "box" }], "actions": [{ "id": "go", "label": "go", "output": "text" }] } });
+    std::fs::write(relay.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    std::fs::write(relay.join("main.js"), RELAY).unwrap();
     root
 }
 
@@ -221,4 +249,34 @@ async fn the_rules_of_a_call_are_held_when_it_is_sent() {
     assert_eq!(again, key);
     // The listing skips a letter whose call holds a list (written by hand into the place).
     let _ = a.env.path();
+}
+
+/// D714: the user's click in one plugin may have another make a release list (the inbox puts a call into a release
+/// place and has its list made again, in one click); outside a run (a page drawing, a command) it still may not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_list_is_made_through_another_plugin_only_in_a_run_the_user_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = plugins(dir.path());
+    let a = side(&root, "Publisher").await;
+    let place = a.out.join("place");
+    std::fs::create_dir_all(&place).unwrap();
+    let folder = place.display().to_string();
+    // Not in a run: the callee only computes, and may not sign a list.
+    let probe = a.c.ok("command.execute", json!({ "id": "test.relay:probe", "context": { "args": { "folder": folder } } })).await;
+    let out: Value = serde_json::from_str(probe[0]["text"].as_str().unwrap_or_else(|| panic!("{probe}"))).unwrap();
+    assert_eq!(out["error"], "denied", "{out}");
+    assert!(!place.join("releases.json").exists());
+    // In a run the user started: made.
+    let run = a.c.ok("run.start", json!({ "action": "test.relay:go", "target": "core:none", "tabId": "t", "input": { "folder": folder } })).await;
+    let mut got = Value::Null;
+    for _ in 0..500 {
+        let r = a.c.ok("run.get", json!({ "id": run })).await;
+        if r["status"] != "running" {
+            got = serde_json::from_str(r["output"]["text"].as_str().unwrap_or_else(|| panic!("{r}"))).unwrap();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(got["ok"]["serial"], json!(1), "{got}");
+    assert!(place.join("releases.json").exists());
 }

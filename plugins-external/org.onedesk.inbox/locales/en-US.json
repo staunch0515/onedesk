@@ -332,5 +332,12 @@
   "unmatched.no": "Did not match: {why}",
   "unmatched.unsure": "Unsure: {why}",
   "col.code": "Check code",
-  "col.why": "Why"
+  "col.why": "Why",
+  "via.listing": "My release place “{name}”",
+  "via.listingGone": "The release place chosen is gone: choose “Send through” again.",
+  "via.listingOnlyCall": "Only a letter to anyone with a call slip can go into a release place.",
+  "via.listingGrant": "The inbox cannot write to the release place's folder {folder} yet: choose it in the window that opens (once), then send again.",
+  "sent.hintListing": "Sending puts it in the release place “{name}” and makes its list again; each subscriber's strategy decides whether they take it.",
+  "sent.listed": "Put in the release place “{name}”; release list no. {serial}.",
+  "sent.listedNotMade": "The file is in the release place “{name}” ({path}), but its list could not be made again ({reason}): open the listing and make the release list."
 }

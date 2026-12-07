@@ -148,7 +148,7 @@ describe("the manifest (D487 §35)", () => {
   it("seven kinds; the register of letters received takes letters; three languages", () => {
     expect(manifest.contributes.kinds.map((x: any) => x.id)).toEqual(["inbox", "letter", "voucher", "outbox", "sent", "routing", "call"]);
     expect(manifest.contributes.kinds[0].letters).toBe(true);
-    expect(manifest.uses).toEqual(["onedesk.letter/1", "onedesk.match/1"]);
+    expect(manifest.uses).toEqual(["onedesk.letter/1", "onedesk.match/1", "onedesk.release/1"]);
     expect(manifest.implements["onedesk.screen/1"]).toEqual({ actions: ["screen"] });
     for (const f of ["en-US", "ja-JP"]) expect(Object.keys(locale(f)).sort(), f).toEqual(Object.keys(ZH).sort());
   });
@@ -907,6 +907,40 @@ describe("a call (stage 6.5 §6, D695)", () => {
       throw Object.assign(new Error("invalid"), { params: { reason: "callList" } });
     };
     expect((await actions.send(w4.ctx("s"), {})).failed.message).toBe(ZH["call.bad.callList"]);
+  });
+
+  it("“via my release place”: offered for a call to anyone; written into its folder, then the list is made again (D714)", async () => {
+    const callRoles = { ...roles, cs: { call: (i: any) => ({ call: callOf(slip, { to: i.to, contacts, due: i.due, mailbox: i.mailbox }) }) } };
+    const w = world([["cs", k("call"), "征集单", null, slip], ["s", k("sent"), "调查", null, { subject: "居家办公调查", due: "2026-12-31", to: [], pages: [{ page: "p1" }, { page: "cs" }], via: "listing:L1" }]], {}, callRoles);
+    const asked: any[] = [];
+    const inner = w.host.interfaces.call;
+    w.host.interfaces.call = async (i: string, action: string, input: any, o?: { resource: string }) => {
+      if (i !== "onedesk.release/1") return inner(i, action, input, o as any);
+      asked.push([action, o?.resource ?? null]);
+      return action === "listings" ? { data: { listings: [{ id: "L1", name: "我的发行处", folder: "/out/rel" }] } } : { data: { serial: 7, items: 3, skipped: [] } };
+    };
+    const { pages, actions } = registry(plugin);
+    const v = await pages.sent.render(w.ctx("s"));
+    const via = v.view[0].fields.find((f: any) => f.name === "via");
+    expect(via.options.map((o: any) => o.value)).toEqual(["listing:L1", "file"]);
+    expect(v.view.find((n: any) => n.id === "hint").text).toBe(ZH["sent.hintListing"].replace("{name}", "我的发行处"));
+    const r = await actions.send(w.ctx("s"), {});
+    expect(r.failed).toBeUndefined();
+    expect(w.written[0].route.file).toMatch(/^\/out\/rel\/居家办公调查/);
+    expect(w.written[0]).toMatchObject({ to: [], call: { who: { kind: "anyone" } } });
+    expect(asked).toEqual([["listings", null], ["listings", null], ["refresh", "L1"]]);
+    expect(r.output.text).toBe(ZH["sent.listed"].replace("{name}", "我的发行处").replace("{serial}", "7"));
+    // Not with recipients; a folder not granted to the inbox: it asks for it first.
+    const w2 = world([["cs", k("call"), "征集单", null, slip], ["s", k("sent"), "调查", null, { subject: "调查", to: [{ who: "c1" }], pages: [{ page: "p1" }, { page: "cs" }], via: "listing:L1" }]], {}, callRoles);
+    w2.host.interfaces.call = w.host.interfaces.call;
+    expect((await actions.send(w2.ctx("s"), {})).failed.message).toBe(ZH["via.listingOnlyCall"]);
+    const w3 = world([["cs", k("call"), "征集单", null, slip], ["s", k("sent"), "调查", null, { subject: "调查", to: [], pages: [{ page: "p1" }, { page: "cs" }], via: "listing:L1" }]], {}, callRoles);
+    w3.host.interfaces.call = async (i: string, action: string, input: any, o?: any) => (i === "onedesk.release/1" ? { data: { listings: [{ id: "L1", name: "我的发行处", folder: "/elsewhere/rel" }] } } : inner(i, action, input, o));
+    let granted = 0;
+    (w3.host.files as any).addRoot = async () => void granted++;
+    expect((await actions.send(w3.ctx("s"), {})).failed.message).toBe(ZH["via.listingGrant"].replace("{folder}", "/elsewhere/rel"));
+    expect(granted).toBe(1);
+    expect(w3.written).toEqual([]);
   });
 
   it("sent: how many came back, signed and anonymous, ballots given and used; an anonymous one says only its ballot", async () => {

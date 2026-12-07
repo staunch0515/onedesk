@@ -2,7 +2,7 @@
 // pages and what is asked of each (each page's role says what it can be asked); "Send…" writes the signed letter file;
 // once sent it is fixed, and shows who has answered and what came back.
 
-import { bodyNow, day, failed, folderOf, freePath, full, IFACE, mailboxesOf, mailboxFor, NONE, safeName, say, str, tasksOf, viaField, whoText } from "./common.js";
+import { bodyNow, day, failed, folderOf, freePath, full, IFACE, listingFor, listingsOf, mailboxesOf, mailboxFor, NONE, RELEASE, safeName, say, str, tasksOf, viaField, whoText } from "./common.js";
 import { KEEP, keepOf } from "./keep.js";
 import { numberOf } from "./numbers.js";
 import { routeStatus, sendStep, slipOf, standing, statusTable } from "./routing.js";
@@ -52,11 +52,15 @@ export async function renderSent(ctx) {
   // (Not with a slip: each person's answer is what comes back.)
   if (!slip) view[0].fields.push({ name: "receipt", label: say(ctx, "field.receipt"), kind: "boolean", bind: "body.receipt" });
   const boxes = await mailboxesOf(ctx);
-  const via = viaField(ctx, boxes, "body.via");
+  // Stage 6.5 §6.4: a call to anyone may go into one of this workspace's release places.
+  const toAnyone = !rows(body.to).some((r) => r.who);
+  const places = called.slip && !slip && toAnyone ? await listingsOf(ctx) : [];
+  const via = viaField(ctx, boxes, "body.via", places);
   if (via) view[0].fields.push(via);
+  const place = listingFor(body.via, places);
   const box = mailboxFor(str(body.via), boxes);
-  const hint = slip ? (box ? "routing.sendHintMailbox" : "routing.sendHint") : !rows(body.to).some((r) => r.who) ? "sent.anyone" : box ? "sent.hintMailbox" : "sent.hint";
-  view.push({ type: "text", id: "hint", text: say(ctx, hint, { name: box ? str(box.name) : "" }), tone: "muted" });
+  const hint = place ? "sent.hintListing" : slip ? (box ? "routing.sendHintMailbox" : "routing.sendHint") : toAnyone ? "sent.anyone" : box ? "sent.hintMailbox" : "sent.hint";
+  view.push({ type: "text", id: "hint", text: say(ctx, hint, { name: place ? str(place.name) : box ? str(box.name) : "" }), tone: "muted" });
   // Not sent yet: nothing to send on (D576). A letter to anyone may also go as a readable letter (D598).
   return { view, actions: slip || rows(body.to).some((r) => r.who) ? ["send", "save"] : ["send", "readable", "save"] };
 }
@@ -165,6 +169,12 @@ export async function sendAction(ctx) {
   }
   const to = rows(b.to).map((r) => r.who).filter(Boolean);
   const boxes = await mailboxesOf(ctx);
+  // Stage 6.5 §6.4: into a release place — only a call to anyone (a list is read by anyone).
+  const place = str(b.via).startsWith("listing:") ? listingFor(b.via, await listingsOf(ctx)) : null;
+  if (str(b.via).startsWith("listing:")) {
+    if (!place) return failed(ctx, "via.listingGone");
+    if (!called.slip || to.length > 0) return failed(ctx, "via.listingOnlyCall");
+  }
   // Through a mailbox when the letter is for someone and one is set up (stage 6 §6.3); else a file to hand over.
   const box = to.length > 0 ? mailboxFor(str(b.via), boxes) : null;
   // The call its slip makes (the kernel checks it and signs it in); answers come back through the mailbox chosen.
@@ -180,7 +190,14 @@ export async function sendAction(ctx) {
     if (!call) return failed(ctx, "call.cannotMake");
   }
   let route;
-  if (box) route = { post: box.id };
+  if (place) {
+    // The inbox writes into the place's folder itself (the kernel signs it): that folder must be granted to it too.
+    if (!(await covers(ctx, place.folder))) {
+      await ctx.host.files.addRoot().catch(() => {});
+      return failed(ctx, "via.listingGrant", { folder: place.folder });
+    }
+    route = { file: await freePath(ctx, place.folder, safeName(b.subject), ".odletter") };
+  } else if (box) route = { post: box.id };
   else {
     const folder = await folderOf(ctx);
     if (!folder) return failed(ctx, "sent.pickFolder");
@@ -195,9 +212,15 @@ export async function sendAction(ctx) {
     if (e && e.params && e.params.reason === "noCard") return failed(ctx, "sent.noCard", { name: e.params.name || "" });
     throw e;
   }
-  const where = box ? say(ctx, "via.mailbox", { name: str(box.name) }) : w.path;
+  const where = place ? say(ctx, "via.listing", { name: str(place.name) }) : box ? say(ctx, "via.mailbox", { name: str(box.name) }) : w.path;
   await ctx.host.resources.update(res.id, { "body.sentAt": Date.now(), "body.file": where });
   await ctx.host.resources.stamp(res.id, { label: say(ctx, "stamp.sent"), signer: "" });
+  if (place) {
+    // The same click has the release list made again (the release plugin's `refresh`), so readers see it.
+    const made = await refresh(ctx, place);
+    const text = made.error ? say(ctx, "sent.listedNotMade", { name: str(place.name), path: w.path, reason: made.error }) : say(ctx, "sent.listed", { name: str(place.name), serial: made.serial });
+    return { output: { type: "text", text }, summary: { message: say(ctx, "sent.done") } };
+  }
   const text = box ? say(ctx, "sent.posted", { name: str(box.name) }) : say(ctx, "sent.wrote", { path: w.path });
   return { output: { type: "text", text }, summary: { message: say(ctx, "sent.done") } };
 }
@@ -285,3 +308,24 @@ async function sendRouted(ctx, res, { slip, others }) {
 
 export const SENT = full("sent");
 export { NONE };
+
+/** Whether `folder` is one of the folders granted to this plugin, or inside one. */
+async function covers(ctx, folder) {
+  const roots = (await ctx.host.files.roots().catch(() => [])) || [];
+  const f = str(folder).replace(/\/+$/, "");
+  return roots.some((r) => {
+    const p = str(r && r.path).replace(/\/+$/, "");
+    return !!p && (f === p || f.startsWith(`${p}/`));
+  });
+}
+
+/** Has the release plugin make the place's list again: `{ serial }` or `{ error }`. */
+async function refresh(ctx, place) {
+  try {
+    const r = await ctx.host.interfaces.call(RELEASE, "refresh", {}, { resource: place.id });
+    const d = (r && r.data) || {};
+    return d.error ? { error: str(d.error) } : { serial: d.serial };
+  } catch (e) {
+    return { error: str((e && e.params && e.params.reason) || (e && e.code) || "failed") };
+  }
+}

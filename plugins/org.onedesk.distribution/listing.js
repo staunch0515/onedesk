@@ -41,7 +41,7 @@ async function filesIn(ctx, folder) {
   if (!folder) return [];
   try {
     const page = await ctx.host.files.list(folder, { limit: 500 });
-    return page.entries.filter((e) => !e.dir && !e.name.startsWith(".") && /\.(odpack|odplugin)$/i.test(e.name)).map((e) => e.name).sort();
+    return page.entries.filter((e) => !e.dir && !e.name.startsWith(".") && /\.(odpack|odplugin|odletter)$/i.test(e.name)).map((e) => e.name).sort();
   } catch {
     return [];
   }
@@ -94,17 +94,19 @@ export async function renderListing(ctx) {
   // What is in the folder (the kernel decides what goes into the list when it is made).
   const files = await filesIn(ctx, b.folder);
   const gone = new Set(withdrawnOf(b).map((w) => w.file));
-  if (files.length) {
+  const packs = files.filter((f) => !/\.odletter$/i.test(f));
+  if (packs.length) {
     view.push({ type: "text", id: "filesTitle", text: `### ${tr(ctx, "listing.files")}`, format: "markdown" });
     view.push({
       type: "table",
       id: "files",
       columns: [{ key: "file", label: tr(ctx, "col.file") }, { key: "state", label: tr(ctx, "col.status") }],
-      rows: files.map((f) => [clean(f, MAX_NAME), gone.has(f) ? tr(ctx, "listing.withdrawn") : tr(ctx, "listing.offered")]),
-      rowKeys: files,
+      rows: packs.map((f) => [clean(f, MAX_NAME), gone.has(f) ? tr(ctx, "listing.withdrawn") : tr(ctx, "listing.offered")]),
+      rowKeys: packs,
       rowActions: [{ id: "withdraw", label: ctx.t("action.withdraw"), icon: "undo-2" }],
     });
   }
+  view.push(...(await callsTable(ctx, b, files, gone)));
   const items = itemsOf(b);
   if (items.length) {
     view.push({ type: "text", id: "itemsTitle", text: `### ${tr(ctx, "listing.alone")}`, format: "markdown" });
@@ -228,20 +230,79 @@ export async function listingEvent(ctx, event) {
   throw new Error(`unknown event ${event}`);
 }
 
-/** The "make the release list" run. */
-export async function generateAction(ctx) {
-  const res = ctx.resource;
+/**
+ * Stage 6.5 §6.4: the calls in the folder (letters to anyone asking for answers, `.odletter`), with what the last list
+ * made of them — subject and date from the list, else just the file; withdrawn as any file is ("…" → withdraw).
+ */
+async function callsTable(ctx, b, files, gone) {
+  const letters = files.filter((f) => /\.odletter$/i.test(f));
+  if (letters.length === 0) return [];
+  const listed = {};
+  try {
+    const r = await ctx.host.listing.read({ path: `${b.folder}/releases.json` });
+    for (const i of (r && r.list && r.list.items) || []) if (i && i.type === "letter" && typeof i.file === "string") listed[i.file] = i;
+  } catch {
+    // no list yet: the files alone
+  }
+  return [
+    { type: "text", id: "callsTitle", text: `### ${tr(ctx, "listing.calls")}`, format: "markdown" },
+    {
+      type: "table",
+      id: "calls",
+      columns: [{ key: "subject", label: tr(ctx, "col.subject") }, { key: "due", label: tr(ctx, "col.due") }, { key: "state", label: tr(ctx, "col.status") }],
+      rows: letters.map((f) => {
+        const i = listed[f];
+        const state = gone.has(f) ? tr(ctx, "listing.withdrawn") : i ? tr(ctx, "listing.offered") : tr(ctx, "listing.notListed");
+        return [clean(i ? i.subject : f, MAX_NAME), clean((i && i.due) || "", 40) || "—", state];
+      }),
+      rowKeys: letters,
+      rowActions: [{ id: "withdraw", label: ctx.t("action.withdraw"), icon: "undo-2" }],
+    },
+  ];
+}
+
+/** Has the kernel make the list of a listing resource: `{ r }` or `{ reason }`; the result is kept on the resource. */
+async function makeList(ctx, res) {
   const b = bodyOf(res);
-  if (!b.folder) return { output: { type: "text", text: tr(ctx, "listing.chooseFolder") }, failed: { message: tr(ctx, "listing.chooseFolder") } };
+  if (!b.folder) return { reason: "noFolder" };
   const app = typeof b.appVersion === "string" && b.appVersion.trim() ? { version: b.appVersion.trim(), platform: "macos", minOS: "11.3", ...(typeof b.appPage === "string" && b.appPage.trim() ? { page: b.appPage.trim() } : {}) } : undefined;
   let r;
   try {
     r = await ctx.host.listing.write({ folder: b.folder, title: clean(b.title || res.name, 200), description: clean(b.description || "", 4000), as: b.as && b.as !== ME ? b.as : "", withdrawn: withdrawnOf(b), serial: Number(b.serial) || 0, ...(app ? { app } : {}) });
   } catch (e) {
-    const reason = (e && e.params && e.params.reason) || (e && e.code) || "";
-    const text = tr(ctx, "message.failed", { reason });
-    return { output: { type: "text", text }, failed: { message: text } };
+    return { reason: (e && e.params && e.params.reason) || (e && e.code) || "" };
   }
   await ctx.host.resources.update(res.id, { "body.serial": r.serial, "body.result": { serial: r.serial, items: r.items, skipped: r.skipped, at: Date.now() } });
-  return { output: { type: "text", text: tr(ctx, "listing.made", { serial: r.serial, items: r.items, at: stamp(Date.now()) }) } };
+  return { r };
+}
+
+/** The "make the release list" run. */
+export async function generateAction(ctx) {
+  const out = await makeList(ctx, ctx.resource);
+  if (out.reason === "noFolder") return { output: { type: "text", text: tr(ctx, "listing.chooseFolder") }, failed: { message: tr(ctx, "listing.chooseFolder") } };
+  if (!out.r) {
+    const text = tr(ctx, "message.failed", { reason: out.reason });
+    return { output: { type: "text", text }, failed: { message: text } };
+  }
+  return { output: { type: "text", text: tr(ctx, "listing.made", { serial: out.r.serial, items: out.r.items, at: stamp(Date.now()) }) } };
+}
+
+/**
+ * `onedesk.release/1` → `listings` (stage 6.5 §6.4, D714): this workspace's listings that have a folder, for the inbox's
+ * "send via my release place": `{ listings: [{ id, name, folder }] }`.
+ */
+export async function listingsAction(ctx) {
+  const all = (await ctx.host.resources.list({ kind: "listing" })) || [];
+  const listings = all.filter((r) => r && !r.deleted && bodyOf(r).folder).map((r) => ({ id: r.id, name: clean(bodyOf(r).title || r.name, MAX_NAME), folder: String(bodyOf(r).folder) }));
+  return { output: { type: "none" }, data: { listings } };
+}
+
+/**
+ * `onedesk.release/1` → `refresh` on a listing: the list made again (the inbox, right after it put a call in the
+ * folder, in the same click). `{ serial, items, skipped }`, or `{ error }` when it could not be made.
+ */
+export async function refreshAction(ctx) {
+  const out = await makeList(ctx, ctx.resource);
+  if (!out.r) return { output: { type: "none" }, data: { error: out.reason || "failed" } };
+  return { output: { type: "none" }, data: { serial: out.r.serial, items: out.r.items, skipped: out.r.skipped || [] } };
 }
