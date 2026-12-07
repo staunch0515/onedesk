@@ -8,6 +8,7 @@
 //! post.json                                   {"format":1,"kind":"onedesk-post"}, in the clear
 //! cards/<root>.odid                           each person's own card (only that person replaces it)
 //! to/<recipient root>/<sender root>-<random>.odletter   written by the sender, never changed; removed by the sender
+//! to/<recipient root>/anon-<random>.odletter            an anonymous reply (stage 6.5 §9.5): the same, unnamed
 //! took/<root>                                 the names that person has taken (only that person replaces it)
 //! ```
 //!
@@ -47,6 +48,13 @@ pub fn slot(root: &str) -> String {
 /// A new letter's name in `to`'s slot, from `from`.
 pub fn letter_path(to: &str, from: &str) -> String {
     format!("{}{}-{}.odletter", slot(to), compact(from), new_id())
+}
+
+/// Stage 6.5 §9.5 (D702): an anonymous reply's name in `to`'s slot: `anon-<random>`, nothing of who wrote it.
+pub const ANON: &str = "anon";
+
+pub fn anon_path(to: &str) -> String {
+    format!("{}{ANON}-{}.odletter", slot(to), new_id())
 }
 
 fn plain(s: &str) -> bool {

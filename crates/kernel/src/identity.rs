@@ -36,7 +36,7 @@ pub fn among<'a>(list: impl IntoIterator<Item = &'a String>, fp: &str) -> bool {
     list.into_iter().any(|x| same(x, fp))
 }
 
-pub const METHODS: &[&str] = &[method5::IDENTITY_GET, method5::CONTACT_IMPORT_CARD, method5::CONTACT_SET_CHECKED, method5::CONTACT_EXPORT_CARD, method5::CONTACT_CONFIRM_ROTATION, method5::CONTACT_ADD_CARD, method5::CONTACT_CLEAR_ROOT_KEYS, method5::CONTACT_ACCEPT_ROOT_KEYS];
+pub const METHODS: &[&str] = &[method5::IDENTITY_GET, method5::CONTACT_IMPORT_CARD, method5::CONTACT_SET_CHECKED, method5::CONTACT_EXPORT_CARD, method5::CONTACT_CONFIRM_ROTATION, method5::CONTACT_ADD_CARD, method5::CONTACT_CLEAR_ROOT_KEYS, method5::CONTACT_ACCEPT_ROOT_KEYS, method5::CONTACT_BLOCK];
 
 /// The reason an identity error is shown with.
 pub fn id_error(e: IdError) -> ProtocolError {
@@ -388,6 +388,14 @@ impl Inner {
                 let p: ContactCheckedParams = crate::kernel::parse(params)?;
                 let row = self.contact_row(&p.id)?;
                 let changes = Changes { body: [("checked".to_string(), json!(p.checked))].into_iter().collect(), ..Default::default() };
+                self.execute(Actor::User, Command::Update { id: row.id, changes, basis: None, overwrite: vec![] }).await?;
+                Ok(Value::Null)
+            }
+            method5::CONTACT_BLOCK => {
+                // Stage 6.5 §8.3 (D700): only the user blocks; a stranger's letters waiting are forgotten at the next round.
+                let p: ContactBlockParams = crate::kernel::parse(params)?;
+                let row = self.contact_row(&p.id)?;
+                let changes = Changes { body: [("blocked".to_string(), if p.blocked { json!(true) } else { Value::Null })].into_iter().collect(), ..Default::default() };
                 self.execute(Actor::User, Command::Update { id: row.id, changes, basis: None, overwrite: vec![] }).await?;
                 Ok(Value::Null)
             }

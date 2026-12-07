@@ -1,4 +1,4 @@
-//! Stage 6.5 §6.3 (D695, spec §28): a call's public part, `letter.call` — whom it is for, who may answer, how, by when,
+//! Stage 6.5 §6.3 (D695, spec §29): a call's public part, `letter.call` — whom it is for, who may answer, how, by when,
 //! where the answers go — and the two other things a letter of 6.5 carries: an anonymous reply's one-time key
 //! (`letter.anonymous`, D702) and a ballot (`letter.ballot`, D703).
 //!

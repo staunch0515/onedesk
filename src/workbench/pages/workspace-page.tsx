@@ -10,6 +10,7 @@ import { SyncSection } from "../parts/sync-section";
 import { PostSection } from "../parts/post-section";
 import { ReadableSection } from "../parts/readable-letter";
 import { ProposalsSection } from "../parts/proposing";
+import { StrangersSection } from "../parts/strangers-section";
 
 export const WORKSPACE_TARGET = "shell:workspace";
 /** Stage 4 §0.1: past these the page suggests tidying the history. */
@@ -45,6 +46,7 @@ export function WorkspacePage({ tab }: { tab: TabState }) {
       <Pane grow scroll pad="md" gap="md">
         <SyncSection />
         <PostSection />
+        <StrangersSection />
         <ProposalsSection />
         <ReadableSection />
         {(loosen.data ?? []).length > 0 && (

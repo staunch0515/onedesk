@@ -274,12 +274,19 @@ pub fn write(pkg: &PackageFile, blobs: &[(String, Vec<u8>)], signer: Option<&dyn
 
 /// Stage 6.5 §9.4 (D702): an anonymous reply, signed by a one-time key directly (`signature.json` format 1, whose
 /// name is empty): no device, no card, nothing that says who.
-pub fn write_anonymous(pkg: &PackageFile, one_time: &dyn crate::keys::Signer) -> Result<Vec<u8>, FormatError> {
+pub fn write_anonymous(pkg: &PackageFile, blobs: &[(String, Vec<u8>)], one_time: &dyn crate::keys::Signer) -> Result<Vec<u8>, FormatError> {
     let mut p = pkg.clone();
     p.format = WRITE_FORMAT;
     p.publisher_key = None;
+    p.publisher_name = String::new();
     p.signature = None;
     let mut entries = vec![Entry::new(PACKAGE_JSON, serde_json::to_vec(&p).map_err(bad_json)?)];
+    let mut seen = HashSet::new();
+    for (h, b) in blobs {
+        if seen.insert(h.clone()) {
+            entries.push(Entry::new(format!("blobs/{h}"), b.clone()));
+        }
+    }
     let files: Vec<(&str, &[u8])> = entries.iter().map(|e| (e.name.as_str(), e.data.as_slice())).collect();
     let msg = sigfile::entries_message(DOMAIN, &[], &files);
     entries.push(Entry::new(SIGFILE, sigfile::make(one_time, msg.as_bytes())?));

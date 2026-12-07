@@ -228,9 +228,11 @@ pub struct Requires {
     /// Stage 3: resource packages beyond the plugin's own kinds and release lists (each a permission of its own).
     #[serde(default)]
     pub packages: Option<PackagesReq>,
-    /// Stage 6 §8.3 (D574): `host.letters.file` — put what it fetched into the user's register of letters received.
+    /// Stage 6 §8.3 (D574): `host.letters.file` — put what it fetched into the user's register of letters received
+    /// (`true`, or `{ "file": true }`). Stage 6.5 §7.5 (D696): `{ "receive": true }` — hand a signed letter to anyone it
+    /// fetched (a call from a release place) to the kernel to take (`host.letters.receive`).
     #[serde(default)]
-    pub letters: bool,
+    pub letters: LettersReq,
     /// Stage 6 §12.4 (D583): `host.resources.snapshot` — read the raw rows of the one subtree the user chose on the
     /// plugin's page (a reference field of the resource being run), in a run.
     #[serde(default)]
@@ -310,7 +312,7 @@ pub const PROGRAM_SYSTEM: &str = "system";
 pub const PROGRAM_PLUGIN: &str = "plugin";
 
 /// Round 6 (D335): the events a plugin can subscribe to.
-pub const EVENTS: &[&str] = &["resource.changed", "run.ended", "letter.received", "letter.replied", "letter.reply"];
+pub const EVENTS: &[&str] = &["resource.changed", "run.ended", "letter.received", "letter.replied", "letter.reply", "letter.ballot"];
 
 /// Round 16 (X13): what the manifest's `activation` may name; each is also an event its handler
 /// registers for with `host.events.on`.
@@ -737,6 +739,38 @@ pub const PERM_RUNS: &str = "runs";
 pub const PERM_CODE: &str = "code";
 /// Stage 6 §8.3 (D574): the permission id of `requires.letters: true`.
 pub const PERM_LETTERS: &str = "letters";
+/// Stage 6.5 (D696): the permission id of `requires.letters: { receive: true }`.
+pub const PERM_LETTERS_RECEIVE: &str = "letters.receive";
+
+/// `requires.letters`: `true` (as stage 6: filing) or `{ file?, receive? }`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LettersReq {
+    pub file: bool,
+    pub receive: bool,
+}
+
+impl<'de> Deserialize<'de> for LettersReq {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Obj {
+            #[serde(default)]
+            file: bool,
+            #[serde(default)]
+            receive: bool,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Either {
+            B(bool),
+            O(Obj),
+        }
+        Ok(match Either::deserialize(d).map_err(|_| serde::de::Error::custom("letters: expected true, false or { file, receive }"))? {
+            Either::B(b) => LettersReq { file: b, receive: false },
+            Either::O(o) => LettersReq { file: o.file, receive: o.receive },
+        })
+    }
+}
 /// Stage 6 §12.4 (D583): the permission id of `requires.snapshot: true`.
 pub const PERM_SNAPSHOT: &str = "snapshot";
 /// 7-0 §7.8 (D621): the permission id of `requires.evidence: true`.
@@ -796,8 +830,11 @@ pub fn permission_atoms(m: &Manifest) -> BTreeSet<String> {
     if r.code {
         a.insert(PERM_CODE.to_string());
     }
-    if r.letters {
+    if r.letters.file {
         a.insert(PERM_LETTERS.to_string());
+    }
+    if r.letters.receive {
+        a.insert(PERM_LETTERS_RECEIVE.to_string());
     }
     if r.snapshot {
         a.insert(PERM_SNAPSHOT.to_string());

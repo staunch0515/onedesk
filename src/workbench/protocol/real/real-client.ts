@@ -225,6 +225,7 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       exportCard: async (id, path) => void (await call("contact.exportCard", { id, path })),
       clearRootKeys: async (id) => void (await call("contact.clearRootKeys", { id })),
       acceptRootKeys: async (id) => void (await call("contact.acceptRootKeys", { id })),
+      block: async (id, blocked) => void (await call("contact.block", { id, blocked })),
     },
     proposal: {
       get: (id) => call<ProposalView>("proposal.get", { id }),

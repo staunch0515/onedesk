@@ -720,7 +720,7 @@ impl Kernel {
     /// Stage 6 §6.4: one round with a mailbox.
     #[cfg(feature = "post")]
     pub async fn post_round(&self, store: &dyn crate::sync::BoxStore, mailbox: &str) -> KResult<Value> {
-        Ok(self.inner.post_round(store, mailbox).await?.json())
+        Ok(Box::pin(self.inner.post_round(store, mailbox)).await?.json())
     }
 
     /// Stage 6 §6.5: the cards in a mailbox of people not in the contacts.
@@ -1046,7 +1046,7 @@ impl Inner {
                 }
                 #[cfg(feature = "letters")]
                 if crate::letters::METHODS.contains(&m) {
-                    return self.handle_letters(m, params).await;
+                    return Box::pin(self.handle_letters(m, params)).await;
                 }
                 if crate::identity::METHODS.contains(&m) {
                     return self.handle_identity(m, params).await;

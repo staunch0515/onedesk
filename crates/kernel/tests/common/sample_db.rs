@@ -339,12 +339,29 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         )
         .unwrap();
     }
+    if k >= 43 && !rows_in(&conn, "letters_pending") {
+        // 0043 (stage 6.5 §15.1): a stranger's letter waiting; a ballot given and one used; one asked for here; an
+        // anonymous reply waiting for its time.
+        conn.execute(
+            "INSERT INTO letters_pending (id, mailbox, from_root, from_key, from_name, card, subject, tasks, at, bytes) VALUES ('p1', ?1, 'cccc', 'cc11', 'Zhang San', NULL, '居家办公情况调查', 1, 1796000008000, X'504b0304')",
+            [s.item_refund.as_str()],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO ballots_issued (letter, person, at) VALUES ('L1', 'bbbb', 1796000009000)", []).unwrap();
+        conn.execute("INSERT INTO ballots_used (letter, mark, at) VALUES ('L1', 'a3f9c0de', 1796000010000)", []).unwrap();
+        conn.execute("INSERT INTO ballot_mine (letter, state, at, sig, refused, pending) VALUES ('L2', 'asked', 1796000011000, NULL, NULL, '{}')", []).unwrap();
+        conn.execute(
+            "INSERT INTO post_sent (mailbox, name, recipient, recipient_name, letter, bytes, at, send_at) VALUES (?1, 'to/bbbb/anon-0c1d2e.odletter', 'bbbb', 'Li Ming', 'L3', X'00', 1796000012000, 1796000099000)",
+            [s.item_refund.as_str()],
+        )
+        .unwrap();
+    }
     if k >= 41 && !rows_in(&conn, "witness_trust") {
         // 0041 (7-0 §8.4): a time-stamp service the person's register asked, and a checked contact taken off the list.
         conn.execute("INSERT INTO witness_trust (key, kind, name, trusted, at) VALUES ('5d41402abc4b2a76b9719d911017c592ae2c7f1e3b8d0f6a4c5e7b9d1f3a5c7e', 'rfc3161', 'FreeTSA', 1, 1796000005000)", []).unwrap();
         conn.execute("INSERT INTO witness_trust (key, kind, name, trusted, at) VALUES ('AAAA BBBB CCCC DDDD EEEE FFFF 0000 2222', 'sig', 'Li Ming', 0, 1796000006000)", []).unwrap();
     }
-    if k >= 35 && !rows_in(&conn, "post_sent") {
+    if k >= 35 && !rows_in(&conn, "post_seen") {
         // 0035 (stage 6 §6.7): a letter through a mailbox written and not taken yet; one taken from this person's slot.
         conn.execute(
             "INSERT INTO post_sent (mailbox, name, recipient, recipient_name, letter, bytes, at, written, taken, warned) VALUES (?1, 'to/bbbb/aaaa-0a1b2c.odletter', 'bbbb', 'Li Ming', 'L1', NULL, 1796000000000, 1796000001000, NULL, NULL)",

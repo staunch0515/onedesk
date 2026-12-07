@@ -1034,6 +1034,8 @@ export function ContactPage({ tab, descriptor }: { tab: TabState; descriptor: Pa
   const accept = () => client.contact?.acceptRootKeys?.(id).then(() => q.reload(), actions.fail);
   const fp = String(body.fingerprint ?? "");
   const set = (on: boolean) => client.contact?.setChecked(id, on).then(() => q.reload(), actions.fail);
+  const blocked = body.blocked === true;
+  const block = (on: boolean) => client.contact?.block?.(id, on).then(() => q.reload(), actions.fail);
   return (
     <Frame tab={tab} descriptor={descriptor}>
       <Pane grow scroll pad="lg" gap="lg" width="form">
@@ -1045,6 +1047,7 @@ export function ContactPage({ tab, descriptor }: { tab: TabState; descriptor: Pa
               <Pane direction="row" gap="xs" align="center">
                 <Text weight="semibold">{r.name}</Text>
                 {checked ? <Badge tone="success" icon="badge-check">{t("contact.checked")}</Badge> : <Badge tone="warning">{t("contact.unchecked")}</Badge>}
+                {blocked && <Badge tone="danger">{t("contact.blocked")}</Badge>}
               </Pane>
             }
             description={String(body.org ?? "")}
@@ -1097,6 +1100,7 @@ export function ContactPage({ tab, descriptor }: { tab: TabState; descriptor: Pa
                 </FormField>
               )}
               <Switch checked={checked} label={t("contact.checkedSwitch")} description={t("contact.checkedHint")} onCheckedChange={(on) => (on ? setAsking(true) : void set(false))} />
+              {client.contact?.block && <Switch checked={blocked} label={t("contact.blockSwitch")} description={t("contact.blockHint")} onCheckedChange={(on) => void block(on)} />}
               {Boolean(body.card) && (
                 <Pane direction="row">
                   <Button icon="download" onClick={() => save.ask(`${r.name}.odid`, (p) => void client.contact?.exportCard(id, p).catch(actions.fail))}>

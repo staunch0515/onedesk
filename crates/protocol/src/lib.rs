@@ -2503,6 +2503,9 @@ pub mod method5 {
     /// the phone, accepts the later root keys waiting on the contact (`rootKeysPending` in its body, each a
     /// `PendingRootKey`): they are pinned (`rootKeys`) and no longer wait. The user's only.
     pub const CONTACT_ACCEPT_ROOT_KEYS: &str = "contact.acceptRootKeys";
+    /// Stage 6.5 §8.3 (D700): `ContactBlockParams` → `null`: the user blocks a contact (nothing of theirs is taken
+    /// any more: letters, replies, proposals, pushes) or unblocks them. The user's only.
+    pub const CONTACT_BLOCK: &str = "contact.block";
     /// D487 §33 (K18): `ContactCardParams` → `null`: writes a contact's identity card.
     pub const CONTACT_EXPORT_CARD: &str = "contact.exportCard";
     /// D484 §16: `BlobPutParams` → `BlobInfo`: stores a file (an image) by its content. The user's only (never a plugin).
@@ -2882,6 +2885,15 @@ pub struct AlgorithmsOfferParams {
 #[ts(export)]
 pub struct ContactIdParams {
     pub id: String,
+}
+
+/// Stage 6.5 §8.3 (D700): a contact blocked (`blocked`) or no longer.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ContactBlockParams {
+    pub id: String,
+    pub blocked: bool,
 }
 
 /// D808 (7-5 §7): a later root key seen on a contact's card for the first time after the first generation retired: it

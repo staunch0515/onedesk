@@ -875,6 +875,13 @@ fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
         // 7-0 §8.4 (D631): whom the person takes as a witness, changed on another computer.
         #[cfg(feature = "letters")]
         "trust" => crate::evidence::apply_trust(c, &d).map_err(db_err)?,
+        // Stage 6.5 §9.3 (D711): a ballot given or used on another computer: known here too.
+        #[cfg(feature = "letters")]
+        "ballot" => {
+            if let Some(letter) = s("letter") {
+                crate::ballots::record(c, &letter, s("person").as_deref(), s("mark").as_deref(), d.get("at").and_then(Value::as_i64).unwrap_or(cx.at)).map_err(db_err)?;
+            }
+        }
         // Copies, sealed fields, letters, replies and files in use are kept as they came; their tables are filled
         // from them in stage 5 (which brings the files and packages they refer to).
         _ => {}

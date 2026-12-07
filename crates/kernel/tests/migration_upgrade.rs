@@ -903,6 +903,23 @@ async fn migration_0042_marks_no_original_as_backed() {
     assert_rows_kept(&db, &u.want, &[], "0042");
 }
 
+/// 0043 (stage 6.5 §15.1): the strangers' waiting letters and the ballots start empty; a letter waiting to go has no
+/// time to wait for unless one is set.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0043_adds_the_matching_tables_empty() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let db = u.db();
+    for t in ["letters_pending", "ballots_issued", "ballots_used", "ballot_mine"] {
+        assert_eq!(count(&db, t), 0, "{t}");
+    }
+    db.execute("INSERT INTO post_sent (mailbox, name, recipient, recipient_name, letter, at) VALUES ('m', 'n', 'r', 'R', 'l', 1)", []).unwrap();
+    let at: Option<i64> = db.query_row("SELECT send_at FROM post_sent WHERE name = 'n'", [], |r| r.get(0)).unwrap();
+    assert_eq!(at, None);
+    db.execute("INSERT INTO ballots_used (letter, mark, at) VALUES ('l', 'm1', 1)", []).unwrap();
+    assert!(db.execute("INSERT INTO ballots_used (letter, mark, at) VALUES ('l', 'm1', 2)", []).is_err(), "a mark once per call");
+    assert_rows_kept(&db, &u.want, &[], "0043");
+}
+
 /* ------------------------------------------------------------------ every version, with data */
 
 /// From every published version `k`, a database holding what an app of that version could have written (only the

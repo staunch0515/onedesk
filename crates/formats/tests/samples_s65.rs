@@ -177,7 +177,7 @@ fn write_s65_samples() {
     std::fs::write(dir().join("releases.json"), releases::write(&s, &list).unwrap()).unwrap();
     // An anonymous reply to it (open: no ballot).
     let one = Key::random();
-    std::fs::write(dir().join("anonymous-reply.odletter"), package::write_anonymous(&anonymous_reply("sample-call", &one, None), &one).unwrap()).unwrap();
+    std::fs::write(dir().join("anonymous-reply.odletter"), package::write_anonymous(&anonymous_reply("sample-call", &one, None), &[], &one).unwrap()).unwrap();
     // A call that takes one answer each, and an anonymous answer with its ballot.
     let (pk, sk) = ballot::generate().unwrap();
     let ballot_call = package::write(&call_letter(the_call(Some(&pk)), "sample-ballot-call"), &[], Some(&s)).unwrap();
@@ -186,7 +186,7 @@ fn write_s65_samples() {
     let (ask, kept) = ballot::ask(&pk, "sample-ballot-call", &one.public_key()).unwrap();
     let sig = ballot::finish(&pk, "sample-ballot-call", &one.public_key(), &kept, &ballot::issue(&sk, &ask).unwrap()).unwrap();
     let pkg = anonymous_reply("sample-ballot-call", &one, Some(Ballot::Use { key: one.public_key(), sig: sig.clone() }.json()));
-    std::fs::write(dir().join("ballot-reply.odletter"), package::write_anonymous(&pkg, &one).unwrap()).unwrap();
+    std::fs::write(dir().join("ballot-reply.odletter"), package::write_anonymous(&pkg, &[], &one).unwrap()).unwrap();
     let e = json!({
         "note": "Written once on 2026-12-08 by samples_s65.rs (write_s65_samples). Never regenerate (rule R7).",
         "publisher": root.fp(),
@@ -249,7 +249,7 @@ fn an_anonymous_reply_is_signed_by_its_one_time_key_and_breaks_on_any_byte() {
     assert!(matches!(r.signing, Signing::Valid { ref public_key, by: None, .. } if *public_key == key));
     // Made again now: the same rules.
     let one = Key::random();
-    let bytes = package::write_anonymous(&anonymous_reply("L", &one, None), &one).unwrap();
+    let bytes = package::write_anonymous(&anonymous_reply("L", &one, None), &[], &one).unwrap();
     let mut entries = zip::read(&bytes, &package::LIMITS).unwrap();
     let pj = entries.iter_mut().find(|x| x.name == "package.json").unwrap();
     pj.data = String::from_utf8(pj.data.clone()).unwrap().replacen("1-2", "3-4", 1).into_bytes();

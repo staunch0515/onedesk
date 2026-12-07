@@ -28,6 +28,7 @@ export type * from "./ConfigSetParams";
 export type * from "./ConfirmChoice";
 export type * from "./ConfirmLoosenParams";
 export type * from "./ConnectionState";
+export type * from "./ContactBlockParams";
 export type * from "./ContactCardParams";
 export type * from "./ContactCheckedParams";
 export type * from "./ContactIdParams";
