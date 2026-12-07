@@ -723,6 +723,7 @@ def card_v2(obj, reason="badCard"):
             _a, u = check_also(r, root_keys, root_keys if r.get("also") else [], (REVOKE + "\n" + r["signed"]).encode(),
                                reason, "revocation")
             unknown = unknown or u
+            rv["_signed"] = r["signed"]  # D804: the revocation as an original is its signed text
             revoked.append(rv)
         rotations = [rotation(p) for p in s["previous"]]
         olds = {fp_norm(p["old"]) for p in rotations}
@@ -839,6 +840,18 @@ def block_v2(sig, inner, action):
             r_at = as_int(rv["at"])
             if r_at is None or r_at <= at:
                 raise invalid("revokedDevice", device=rv["id"])
+            # D804: with proofs given, a revocation counts from the earlier of its `at` and the time they give its
+            # signed text (a revocation dated ahead of when it was made cannot clear what came between)
+            if CONTEXT["proven"] is not None and isinstance(rv.get("_signed"), str):
+                saved = CONTEXT["proven"]
+                try:
+                    r_proven, _n = proven_for(rv["_signed"].encode("utf-8"))
+                finally:
+                    CONTEXT["proven"] = saved
+                if r_proven is not None and r_proven < r_at:
+                    notes.append("the %s's revocation says %s, but a proof shows it existed no later than %s (D804)"
+                                 % (rv["target"], when(r_at), when(r_proven)))
+                    r_at = r_proven
             later.setdefault(rv["target"], []).append(r_at)
     revoked_later = None
     for target in sorted(later):
@@ -849,6 +862,10 @@ def block_v2(sig, inner, action):
             notes.append("%s was revoked later, but a proof shows the signed thing existed no later than %s, before "
                          "the revocation (§26.6)" % (target, when(proven)))
             revoked_later = bool(revoked_later)
+        elif proven is not None:
+            notes.append("%s was revoked later; a proof shows the signed thing existed no later than %s, not before "
+                         "the revocation (§26.6)" % (target, when(proven)))
+            revoked_later = True
         else:
             notes.append("%s was revoked later; the signing time cannot be proven" % target)
             revoked_later = True
@@ -1708,7 +1725,7 @@ SAMPLES = os.path.join(REPO, "crates", "formats", "tests", "data")
 # proof-expected.json and proof-journal.json: data of the proof samples (spec §26.8), not files this program checks
 # (the journal summary is an original, checked through the proof of the volume).
 NOT_SAMPLES = ("README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json",
-               "proof-expected.json", "proof-journal.json", "proof-witness-expected.json",
+               "proof-expected.json", "proof-journal.json", "proof-ahead-revocation.json", "proof-witness-expected.json",
                "rot-expected.json")
 
 

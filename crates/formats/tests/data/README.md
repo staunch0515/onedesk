@@ -49,6 +49,12 @@ layer more, `earlier`); `proof-v7-before.odproof` and `proof-v7-after.odproof`, 
 witnessed before and after its revocation (`proof-v7-card.odid`). `proof-expected.json` holds the roots, times and V7
 results a reader must find (spec §26).
 
+Written once, on 2026-12-07, by `write_revocation_proof_samples` (D804): `proof-ahead-letter.odletter`, signed by a
+device whose revocation (`proof-ahead-card.odid`) is dated ahead of when it was made; `proof-ahead-revocation.json`, that
+revocation's signed text (an original, `what: revocation`); `proof-ahead-revocation.odproof` and
+`proof-ahead-letter.odproof`, their proofs (the revocation's earlier). The answers are `with` cases of
+`verify-expected.json`.
+
 **Never regenerate them** (rule R7). A copy is in `docs/book-spec/samples/` for readers of the spec.
 
 # Samples of changing locks (stage 7, step 5)

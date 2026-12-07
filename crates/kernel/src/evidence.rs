@@ -337,7 +337,11 @@ impl Inner {
     pub(crate) fn signing_with_proof(&self, signing: &Signing, digest: &str, bytes: Option<&[u8]>) -> KResult<onedesk_protocol::PluginSigning> {
         let proof = self.proof_of(digest, bytes)?;
         let s = match &proof {
-            Some(p) => onedesk_formats::seal::proven_before(signing, p.not_after, &|root: &str| self.known_person(root)),
+            // D804: a revocation counts from the earlier of its date and when a volume here proves its signed text.
+            Some(p) => onedesk_formats::seal::proven_before_with(signing, p.not_after, &|root: &str| self.known_person(root), &|text: &str| {
+                let d = crate::blobs::hash(text.as_bytes());
+                self.proof_of(&d, Some(text.as_bytes())).ok().flatten().map(|p| p.not_after)
+            }),
             None => signing.clone(),
         };
         let mut out = self.plugin_signing(&s);

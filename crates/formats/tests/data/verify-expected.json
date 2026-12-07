@@ -26,6 +26,48 @@
       "what": "alg",
       "name": "test-dup"
     },
+    "proof-ahead-card.odid": {
+      "status": "valid",
+      "format": 2,
+      "signer": "CC3A 8AD8 7866 32AC A664 3789 776F 78EA",
+      "devices": 1,
+      "revoked": 1,
+      "previous": 0
+    },
+    "proof-ahead-letter.odletter": {
+      "status": "valid",
+      "format": 2,
+      "signer": "CC3A 8AD8 7866 32AC A664 3789 776F 78EA",
+      "variant": "letter"
+    },
+    "proof-ahead-letter.odproof": {
+      "status": "valid",
+      "root": "4b1e9b3cfa2faf509bacb89d36c434a445365345eb973299671fe1262a69840c",
+      "layers": 1,
+      "leaves": 1,
+      "notAfter": 1797600100000,
+      "witness": "96C5 85EA 2660 06FF 2B3E 86F9 218E C0DC",
+      "originals": 1,
+      "given": {
+        "originals": [
+          "proof-ahead-letter.odletter"
+        ]
+      }
+    },
+    "proof-ahead-revocation.odproof": {
+      "status": "valid",
+      "root": "5647b08db95be11e32107296689c62e4c5329d3f0fe863c205c3eedfcbe1bd06",
+      "layers": 1,
+      "leaves": 1,
+      "notAfter": 1797500100000,
+      "witness": "96C5 85EA 2660 06FF 2B3E 86F9 218E C0DC",
+      "originals": 1,
+      "given": {
+        "originals": [
+          "proof-ahead-revocation.json"
+        ]
+      }
+    },
     "proof-bad-witness.odproof": {
       "status": "valid",
       "root": "dc200c7e1ba2cde92f9261e2a2742ca3ce7d7193708711d95cedae6b1f0af21e",
@@ -386,6 +428,52 @@
         "revokedLater": true
       },
       "why": "§26.6: proven only no later than 1796800100000, after the revocation"
+    },
+    {
+      "file": "proof-ahead-letter.odletter",
+      "given": {
+        "cards": [
+          "proof-ahead-card.odid"
+        ]
+      },
+      "expect": {
+        "status": "valid",
+        "revokedLater": true
+      },
+      "why": "§12.7 V7: the reader's card revokes the device (from 1798000000000) after `at` (1797300000000)"
+    },
+    {
+      "file": "proof-ahead-letter.odletter",
+      "given": {
+        "cards": [
+          "proof-ahead-card.odid"
+        ],
+        "proofs": [
+          "proof-ahead-letter.odproof"
+        ]
+      },
+      "expect": {
+        "status": "valid",
+        "revokedLater": false
+      },
+      "why": "§26.6: proven no later than 1797600100000, before the date the revocation gives (1798000000000); nothing proves when the revocation was made"
+    },
+    {
+      "file": "proof-ahead-letter.odletter",
+      "given": {
+        "cards": [
+          "proof-ahead-card.odid"
+        ],
+        "proofs": [
+          "proof-ahead-letter.odproof",
+          "proof-ahead-revocation.odproof"
+        ]
+      },
+      "expect": {
+        "status": "valid",
+        "revokedLater": true
+      },
+      "why": "§26.6 D804: the revocation's own text is proven no later than 1797500100000; it counts from then, before the letter's proof (1797600100000), not from the later date it gives"
     }
   ],
   "drill": {

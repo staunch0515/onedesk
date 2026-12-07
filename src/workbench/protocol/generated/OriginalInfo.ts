@@ -9,7 +9,8 @@ export type OriginalInfo = {
  */
 digest: string, 
 /**
- * `letter-in`, `letter-out`, `reply-in`, `reply-out`, `proposal-in`, `proposal-out`.
+ * `letter-in`, `letter-out`, `reply-in`, `reply-out`, `proposal-in`, `proposal-out`, `stamp`, `package-out`,
+ * `package-in`, `journal`, `proof`, `revocation` (D804: a revocation's signed text, as its card brought it).
  */
 what: string, resource?: string, at: number, size: number, 
 /**

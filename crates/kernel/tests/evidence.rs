@@ -355,6 +355,55 @@ async fn a_device_revoked_after_the_proof_leaves_no_doubt_and_one_revoked_before
     }
 }
 
+/// D804 (7-5 item 8): a revocation is kept as an original when its card comes in; once a volume proves it, it counts from
+/// the earlier of its own date and that time. A revocation dated a day ahead, proven before the letter's proof, still
+/// marks the letter: the date it gives cannot clear what came between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revocation_dated_ahead_counts_from_when_it_was_proven() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path(), true);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let colleague = side(&root, "Colleague").await;
+    let a = side(&root, "Clerk").await;
+    make(&a.c, "box", None, "Inbox", json!({})).await;
+    let (r, d) = (Key::random(), Key::random());
+    let cert = Doc::make(&DeviceCert { root: r.fp(), root_key: r.public_key(), device: d.fp(), name: "Old Mac".into(), sign_key: d.public_key(), box_key: hex(&[7; 32]), since: 1_600_000_000_000, issued: 1_600_000_000_000, former_ids: vec![], ..Default::default() }, notes::DEVICE, &r).unwrap();
+    let card = card2::make(&r, &body(1, vec![cert.clone()], vec![])).unwrap();
+    let mut digests = vec![];
+    for name in ["early", "late"] {
+        let bytes = package::write(&letter(name), &[], Some(&Dev { key: &d, cert: cert.clone(), card: card.clone() })).unwrap();
+        let path = a.out.join(format!("{name}.odletter"));
+        std::fs::write(&path, &bytes).unwrap();
+        a.c.ok("letter.receive", json!({ "path": path.display().to_string() })).await;
+        digests.push(onedesk_formats::keys::sha256_hex(&bytes));
+    }
+    let rev = Doc::make(&Revocation { root: r.fp(), root_key: r.public_key(), target: "device".into(), id: d.fp(), at: now + 86_400_000, reason: "lost".into(), issued: now }, notes::REVOKE, &r).unwrap();
+    let rev_digest = onedesk_formats::keys::sha256_hex(rev.signed.as_bytes());
+    let later = card2::make(&r, &body(2, vec![cert], vec![rev])).unwrap();
+    let cp = a.out.join("ahead.odid");
+    std::fs::write(&cp, card2::to_bytes(&later)).unwrap();
+    a.c.ok("contact.importCard", json!({ "path": cp.display().to_string() })).await;
+    // The revocation is kept as an original of its own.
+    let kept = a.c.ok("original.list", json!({})).await;
+    assert!(kept.as_array().unwrap().iter().any(|o| o["digest"] == rev_digest && o["what"] == "revocation"), "{kept}");
+    // Proven in turn: the early letter, then the revocation, then the late letter.
+    for ds in [vec![digests[0].clone()], vec![rev_digest], vec![digests[1].clone()]] {
+        let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": ds }])).await);
+        ok(a.c.probe("test.mail", "evidence.attest", json!([v["id"]])).await);
+        colleague_signs(&a, &colleague, &v["id"]).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let mark = |d: &str| {
+        let (a, d) = (&a, d.to_string());
+        async move { a.c.ok("original.check", json!({ "digest": d })).await["signing"].clone() }
+    };
+    let s = mark(&digests[0]).await;
+    assert_eq!((s["status"].as_str(), s["mark"].as_str()), (Some("valid"), None), "early: {s}");
+    // By its date (tomorrow) the late letter's proof is before the revocation; by when it was proven, it is after.
+    let s = mark(&digests[1]).await;
+    assert_eq!((s["status"].as_str(), s["mark"].as_str()), (Some("valid"), Some("revokedLater")), "late: {s}");
+}
+
 /// Someone who signs with the later lock only (7-5 §9.1 second step): a person whose card lists a `test-dup` root key,
 /// and a device whose certificate lists a `test-dup` key and signs with it alone.
 struct LaterOnly {

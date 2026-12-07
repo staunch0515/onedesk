@@ -1236,6 +1236,7 @@
   "original.stamp": "签章时的原样",
   "original.package-out": "印出时的原样",
   "original.package-in": "收到时的原样",
+  "original.revocation": "收到的作废单",
   "original.proven": "有证明：不晚于 {when} 已经存在（证明人：{by}）",
   "original.sep": "、",
   "stamp.valid": "签名有效",

@@ -84,6 +84,7 @@ const ORIGINAL_WHAT: Record<string, MessageKey> = {
   stamp: "original.stamp",
   "package-out": "original.package-out",
   "package-in": "original.package-in",
+  revocation: "original.revocation",
 };
 
 /** 7-0 §6 (D600): the signed originals of what this resource received or sent, each checked again on request. */

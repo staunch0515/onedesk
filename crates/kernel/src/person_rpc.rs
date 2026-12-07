@@ -320,10 +320,12 @@ impl Inner {
             }
             method_id::DEVICE_REVOKE => {
                 let p = op(params)?;
-                {
+                let me = {
                     let _l = lock(&store)?;
-                    store.revoke(&need(&p.device, "device")?, p.at.unwrap_or_else(now_ms), p.reason.as_deref().unwrap_or("lost"), p.code.as_deref()).map_err(id_error)?;
-                }
+                    store.revoke(&need(&p.device, "device")?, p.at.unwrap_or_else(now_ms), p.reason.as_deref().unwrap_or("lost"), p.code.as_deref()).map_err(id_error)?
+                };
+                // D804: the revocation is kept, so that a volume proves when it was made.
+                self.keep_revocations(None, &me).await?;
                 changed(self)
             }
             method_id::DEVICE_RENAME => {

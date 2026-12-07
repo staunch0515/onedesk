@@ -2515,6 +2515,7 @@ OneDesk 把对同步内容的每一次修改记成一条**流水**（阶段 4，
 | `package-out`、`package-in` | 这里印出的、收到的签过名的资源包，原样 | `.odpack` |
 | `stamp` | 签章的底：`{"format":1,"resource":<资源编号>,"content":<盖章时的内容>,"message":<签的文字>,"seal":<签名块的文字>}`，键按字母排序、不留空白（§1.3） | `.json` |
 | `journal` | 账页摘要：这台设备写到某个单元的流水的第几条、那一条的摘要：`{"hash","n","unit","writer"}`，同样排序 | `.json` |
+| `revocation` | D804：一张作废单（设备的或成员证的）签的文字（`signed`，原样，UTF-8），从收到的卡里取出 | `.json` |
 
 - 原件**不得**改动、不得因为资源删除或清空回收站而删除。
 - 同步时原件是附属记录 `original`（§20.2），文件按摘要和页用的文件一样同步。
@@ -2587,6 +2588,8 @@ D643：`seal` 必须是第 2 版的签名块（JSON 对象）。第 1 版的（�
 
 D643：以单位名义签的，成员证在 `at` 之后作废（§12.7 V7，D642）也适用这个例外：证明时间早于这张成员证每一张作废单的 `at`，就不标。“这份东西有证明记录”是说：原件（这份东西原样的字节）的 SHA-256 是这份证明最里一层的一片叶子；作废单从读者手上的卡里来（V6）。
 
+D804：作废单写的 `at` 是签它的人自己填的，可以填得比真正写下它的时候晚。所以作废单本身也可以有证明记录：它签的文字（`signed`）作为原件 `revocation`（§26.1）。读者手上有这张作废单的证明时，这张作废单从“它的 `at`”和“它的证明时间”两者中**较早**的那个算起；没有，照旧按 `at`。例外只会因此更严，不会更松：一张往后填日子的作废单，只要它自己被证明得更早，就不能让夹在中间的签名免掉“后来作废了”这句。样本见 §26.8 的 `proof-ahead-*`。
+
 ### 26.7 同步
 
 整卷的证明记录作为附属记录 `proof` 同步（§20.2）：
@@ -2597,6 +2600,8 @@ D643：以单位名义签的，成员证在 `at` 之后作废（§12.7 V7，D642
 ### 26.8 样本
 
 `crates/formats/tests/data/` 里、抄在 `docs/book-spec/samples/` 下（只写一次，不再重新生成）：`proof-volume.odproof`（一卷五件：两封信、一个资源包、一封后来作废了设备的信、一页账页）、`proof-letter.odproof`（其中一件的单件证明）、`proof-renewed.odproof`（它的续证）、`proof-v7-before.odproof` 和 `proof-v7-after.odproof`（作废之前、之后的证明）、证明人和作废设备的身份卡，以及 `proof-expected.json`：每份证明该查出的树根、证明时间和 V7 的结果。原件 `v1-letter.odletter`、`v1-reply.odletter`、`v2-student.odpack` 是阶段 1、2 的样本。
+
+D804：`proof-ahead-letter.odletter`（一封信，签于 1797300000000）、`proof-ahead-card.odid`（签信设备的作废单写着从 1798000000000 起作废）、`proof-ahead-revocation.json`（这张作废单签的文字，原件 `revocation`）、`proof-ahead-revocation.odproof`（它的证明，1797500100000）、`proof-ahead-letter.odproof`（信的证明，1797600100000）。只带卡和信的证明：不标“后来作废了”（按作废单写的日子）；再带作废单的证明：照常标（作废单证明得比信的证明早）。答案在 `verify-expected.json` 的 `with`。
 
 ---
 

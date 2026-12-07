@@ -465,6 +465,7 @@ impl Inner {
             let changes = Changes { body: [("rootKeys".to_string(), json!(pins))].into_iter().collect(), ..Default::default() };
             self.execute(Actor::Core, Command::Update { id: out.id.clone(), changes, basis: None, overwrite: vec![] }).await?;
         }
+        self.keep_revocations(Some(&out.id), &merged).await?;
         if out.created {
             // Someone already here who changed keys to this one (身-14 second row): ask once.
             for old_root in merged.previous_roots() {

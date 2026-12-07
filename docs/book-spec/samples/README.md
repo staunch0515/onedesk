@@ -17,6 +17,9 @@
 | `proof-revoked-later.odproof`、`proof-revoked-before.odproof` | 同一个证明人在它的设备作废之前、之后签的两份单件证明（没有 `path`）；作废单在 `proof-witness-revoked.odid` 里，按读者存着这张卡来查：之前签的照算并标“后来作废了”，之后签的不算（D643 ⑧） |
 | `proof-witness-expected.json` | 上面三份该查出的树根、证明时间、每个证明人算不算和原因 |
 | `proof-expected.json` | 每份证明该查出的树根、证明时间（毫秒）、V7 是否该标“后来作废” |
+| `proof-ahead-letter.odletter`、`proof-ahead-card.odid` | 一封信，和签它的设备的作废单：作废单写的日子比它真正写下的时候晚（D804） |
+| `proof-ahead-revocation.json`、`proof-ahead-revocation.odproof` | 这张作废单签的文字（原件 `revocation`）和它的证明，证明时间早于信的证明 |
+| `proof-ahead-letter.odproof` | 信的证明。只带它：不标“后来作废了”；连作废单的证明一起带：照常标（答案在 `verify-expected.json` 的 `with`） |
 
 把任何一份原件改一个字节，它的证明就应该查不过（`proofMismatch`）。
 

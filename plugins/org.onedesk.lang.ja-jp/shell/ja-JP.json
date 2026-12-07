@@ -1235,6 +1235,7 @@
   "kernel.error.invalid.unknownWitness": "このバージョンの OneDesk ではこの種類の署名を確かめられません。",
   "original.stamp": "押印時のまま",
   "original.package-out": "印刷時のまま",
+  "original.revocation": "受け取った失効通知",
   "original.package-in": "受け取ったまま",
   "original.proven": "証明あり：{when} までには存在（証明者：{by}）",
   "original.sep": "、",

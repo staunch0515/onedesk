@@ -35,7 +35,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[("samples", &["v1-", "signed-plugin."])
 
 /// The files in `tests/data` that are not samples (as `tools/odcheck` leaves them out): the answers, and what the
 /// samples were made from. Folders hold samples with answers of their own (`readable/`, `tsa/`).
-pub const NOT_SAMPLES: &[&str] = &["README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json", "proof-expected.json", "proof-journal.json", "proof-witness-expected.json", "rot-expected.json"];
+pub const NOT_SAMPLES: &[&str] = &["README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json", "proof-expected.json", "proof-journal.json", "proof-ahead-revocation.json", "proof-witness-expected.json", "rot-expected.json"];
 
 pub fn group_of(name: &str) -> Vec<&'static str> {
     GROUPS.iter().filter(|(_, starts)| starts.iter().any(|s| name.starts_with(s))).map(|(g, _)| *g).collect()
@@ -128,8 +128,10 @@ fn pkg(bytes: &[u8], g: &Given) -> Value {
     let mut s = seal::recheck(&r.signing, &known);
     // §26.6: the earliest time the proofs the reader brings give this file.
     let proven = g.proofs.iter().filter_map(|p| proof::check_item(&data(p), bytes, &known).ok()?.not_after(&|_| true)).min();
+    // D804: a revocation counts from the earlier of its date and the time the proofs the reader brings give its text.
+    let rev_proven = |text: &str| g.proofs.iter().filter_map(|p| proof::check_item(&data(p), text.as_bytes(), &known).ok()?.not_after(&|_| true)).min();
     if let Some(t) = proven {
-        s = seal::proven_before(&s, t, &known);
+        s = seal::proven_before_with(&s, t, &known, &rev_proven);
     }
     merge(signing(&s), json!({ "format": r.format, "variant": r.pkg.variant }))
 }

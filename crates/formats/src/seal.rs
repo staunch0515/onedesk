@@ -321,14 +321,23 @@ pub fn recheck(signing: &Signing, known: Known) -> Signing {
 /// revoker says it was not to be trusted from), it was signed while the device was still trusted: the mark goes. The
 /// revocations counted are those the reader keeps (`known`) and those the block carried.
 pub fn proven_before(signing: &Signing, not_after: i64, known: Known) -> Signing {
+    proven_before_with(signing, not_after, known, &|_| None)
+}
+
+/// D804: as `proven_before`, a revocation counting from the earlier of its own `at` and the time a proof gives its
+/// signed text (`proven`, by that text) — a revocation dated later than it was made cannot clear what came between.
+pub fn proven_before_with(signing: &Signing, not_after: i64, known: Known, proven: &dyn Fn(&str) -> Option<i64>) -> Signing {
     let Signing::Valid { by: Some(b), .. } = signing else { return signing.clone() };
     if !b.revoked_later {
         return signing.clone();
     }
     let view = |root: &str, carried: Option<&Card2>| person_of(root, carried, known).ok().flatten();
-    let mut revs: Vec<i64> = view(&b.person, b.card.as_ref()).and_then(|p| p.revoked_at("device", &b.device)).into_iter().collect();
+    let when = |p: Option<Person>, target: &str, id: &str| -> Vec<i64> {
+        p.map(|p| p.revocations(target, id).into_iter().map(|(r, d)| proven(&d.signed).map_or(r.at, |t| t.min(r.at))).collect()).unwrap_or_default()
+    };
+    let mut revs = when(view(&b.person, b.card.as_ref()), "device", &b.device);
     if let (Some(org), Some(id)) = (&b.org, &b.member_id) {
-        revs.extend(view(org, b.org_card.as_ref()).and_then(|p| p.revoked_at("member", id)));
+        revs.extend(when(view(org, b.org_card.as_ref()), "member", id));
     }
     let mut out = signing.clone();
     if revs.iter().all(|at| not_after < *at) {
