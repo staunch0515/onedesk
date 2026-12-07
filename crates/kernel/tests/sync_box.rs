@@ -940,6 +940,17 @@ async fn first_with_box() -> (Person, Device, PathBuf, String, String, String, t
     (p, a, folder, plugin, kind, page, tmp)
 }
 
+/// Rounds only when the test asks: the kernel's own round (every 30 s, auto on) could take a file in `pair/` first on a
+/// busy machine, and the test's round would then have nothing to say.
+async fn by_hand_only(ds: &[&Device]) {
+    for d in ds {
+        let id: String = d.db().query_row("SELECT value FROM meta WHERE key = 'sync.box'", [], |r| r.get(0)).unwrap();
+        d.c.ok("page.save", json!({ "target": format!("resource:{id}"), "changes": { "body.auto": false } })).await;
+        let auto: Option<bool> = d.db().query_row("SELECT json_extract(body, '$.auto') FROM resources WHERE id = ?1", [&id], |r| r.get(0)).unwrap();
+        assert_eq!(auto, Some(false));
+    }
+}
+
 /// The second computer, logged in already: joins through the box (asking again while its keys are on their way).
 async fn join_through(p: &Person, a: &Device, c: Device, kind: &str) -> Device {
     let r = c.c.ok("sync.join", json!({ "kind": kind })).await;
@@ -1032,6 +1043,7 @@ async fn a_computer_gets_its_key_of_the_new_lock_through_the_box() {
     b.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
     b.c.ok("sync.pairRecover", json!({ "kind": kind, "code": p.recovery_code(), "deviceName": "Laptop" })).await;
     let b = join_through(&p, &a, b, &kind).await;
+    by_hand_only(&[&a, &b]).await;
     let id_a = people(&a.env.tmp.path().join("identity"), &a.kernel().secrets_for_test());
     let id_b = people(&b.env.tmp.path().join("identity"), p.secrets.last().unwrap());
     // The table: test-dup in use, on both; the computer holding the root takes it up.
@@ -1085,6 +1097,7 @@ async fn stopping_a_lock_early_on_one_computer_reaches_the_other() {
     b.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
     b.c.ok("sync.pairRecover", json!({ "kind": kind, "code": p.recovery_code(), "deviceName": "Laptop" })).await;
     let b = join_through(&p, &a, b, &kind).await;
+    by_hand_only(&[&a, &b]).await;
     let id_a = people(&a.env.tmp.path().join("identity"), &a.kernel().secrets_for_test());
     let id_b = people(&b.env.tmp.path().join("identity"), p.secrets.last().unwrap());
     // The laptop logged itself in with the recovery code: it learns of the first computer from the person's card.
