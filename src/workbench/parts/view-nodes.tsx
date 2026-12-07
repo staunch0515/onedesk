@@ -63,7 +63,8 @@ export function ViewNodes({
   compactTables,
 }: {
   nodes: ViewNode[];
-  onRowAction?: (event: string, row: string) => void;
+  /** `table` is set for a table's row button (D796: the page is drawn again after it), not for a sequence's or a turn's. */
+  onRowAction?: (event: string, row: string, table?: boolean) => void;
   /** The tab's page parameters: a table's `selectParam` (D474) holds the key of its selected row. */
   params?: Record<string, string>;
   /** Clicking a row of a table with `selectParam` sets that parameter to the row's key. */
@@ -128,7 +129,7 @@ export function ViewNodes({
                         label={tx(a.label)}
                         onClick={(e) => {
                           e.stopPropagation();
-                          onRowAction?.(a.id, row.key);
+                          onRowAction?.(a.id, row.key, true);
                         }}
                         onDoubleClick={(e) => e.stopPropagation()}
                       />

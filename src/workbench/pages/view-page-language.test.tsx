@@ -37,6 +37,8 @@ describe("a table row button on a plugin page (D393)", () => {
     fireEvent.click(screen.getAllByLabelText("Move up")[1]!);
     await waitFor(() => expect(event).toHaveBeenCalled());
     expect(event.mock.calls[0]).toEqual(["resource:r1", "up", expect.objectContaining({ row: "kb" })]);
+    // D796: the page is asked for again after the row's event (what it changed may live outside the resource).
+    await waitFor(() => expect(store.get().tabs.find((x) => x.id === "t1")?.reload).toBe(1));
   });
 });
 

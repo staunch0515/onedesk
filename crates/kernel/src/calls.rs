@@ -117,6 +117,8 @@ impl Inner {
             env_id: info.env_id.clone(),
             pure: true,
             page_call,
+            // D795: only the callee the clicked event calls itself (`info` not pure) may keep notes in its own storage.
+            clicked: info.clicked && !info.pure,
             resource_id: resource.as_ref().map(|r| r.id.clone()),
             callers,
             ai: info.ai,

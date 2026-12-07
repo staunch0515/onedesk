@@ -214,21 +214,14 @@ test("back online: a quarter of an hour later the register asks again by itself;
   await expect(page.getByRole("row", { name: /Registry postmark/ })).toBeVisible();
   await shot(page, "3-done");
   // D772: a witness taken off and put back right from the volume's page (the same list as the register's).
-  // (A row button does not redraw the page: it is opened again to see the row's new state.)
+  // D796: a row button draws the page again, so the row's new state shows without opening it again.
   const row = () => page.getByRole("row", { name: /Registry postmark/ });
-  const again = async () => {
-    await page.reload();
-    await open(page, "Evidence");
-    await openNewestVolume(page, a, "Evidence", vol);
-  };
   await row().getByRole("button", { name: "Count / don't count" }).click();
   await expect(page.getByText(/no longer counts as a witness\./).first()).toBeVisible({ timeout: 15_000 });
-  await again();
   await expect(row()).toContainText("Valid, not from someone known", { timeout: 15_000 });
   await shot(page, "3b-not-counted");
   await row().getByRole("button", { name: "Count / don't count" }).click();
   await expect(page.getByText(/counts as a witness again\./).first()).toBeVisible({ timeout: 15_000 });
-  await again();
   await expect(row()).toContainText("Valid, counted", { timeout: 15_000 });
 });
 

@@ -358,11 +358,19 @@ test("第五步：发一份要签的文书，对方审签、回件", async ({ pa
   await shot(page, "signed");
   await openNode(page, "采购申请会签");
   await action(page, "回件…").click();
+  // D798: 回件 saves, then writes the reply in a run; the mailbox is looked at once that run has put it there (looked at
+  // before, under load, the reply stayed here until the next automatic look, after the 30 s below).
+  await expect(page.getByText(/回件已放进信箱/).first()).toBeVisible({ timeout: 30_000 });
   await shot(page, "sign-replied");
   await look(page, b);
 
   await openZh(page, a);
-  await look(page, a);
+  // The reply may still be on its way (the other computer's look and this one's are separate): look until it is here.
+  const doc = `resource:${await idOf(page, a, "采购申请")}`;
+  await expect.poll(async () => {
+    await look(page, a);
+    return JSON.stringify((await rpc<{ view: unknown }>(page, a, "page.resolve", { target: doc, context: { locale: "zh-CN", params: {} } })).view);
+  }, { timeout: 30_000, intervals: [1_000] }).toMatch(/李明：同意.*签名有效/);
   await page.reload();
   await openNode(page, "采购申请会签");
   await shot(page, "sign-back");

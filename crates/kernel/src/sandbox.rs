@@ -160,6 +160,11 @@ pub struct CallInfo {
     /// `interfaces.call`, `runs.call`) passes it on, so what the callee says is in the caller's language; where no
     /// page or run gave one (an event handler), the workspace's `ui.language`.
     pub locale: Option<String>,
+    /// D795: the person clicked a page's button, action or row button (`page.event`; never opening, drawing or
+    /// refreshing a page, nor an embed's action). Passed one level down: an interface called directly from that event
+    /// computes as any pure call but may keep notes in its own storage (`storage.set`, `storage.remove`) — as a notary's
+    /// clerk writes the entry in their own book when you ask in person. Calls it makes further down are pure.
+    pub clicked: bool,
 }
 
 /// The only capability a plugin has. One instance per plugin version.
