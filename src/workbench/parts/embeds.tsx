@@ -5,6 +5,7 @@ import type { EmbedResult, RefInfo, ViewField, ViewNode } from "../protocol";
 import { useQuery, useUi, useWorkbench } from "../state/context";
 import { useOpenHere, ViewNodes } from "./view-nodes";
 import { BlobScope, useBlobUrl, useImageLabels } from "./blobs";
+import { awayText } from "./ref-away";
 
 /**
  * D481 (docs/redesign/embed-book.md §3): `![[name]]` / `![[name#section]]` in Markdown shows the other resource's
@@ -70,7 +71,7 @@ export function RefMarkdown({ source, headingShift, refLabels, ...place }: Place
       const ref = refOf(refs, text);
       const target = ref?.state === "ok" ? ref.target : undefined;
       const params = paramsOf(text);
-      if (!target || !client.refs.embed) return { text: text.replace(/^=\s*/, "").split("|")[0]!.trim(), error: true, title: t("embed.missing") };
+      if (!target || !client.refs.embed) return { text: text.replace(/^=\s*/, "").split("|")[0]!.trim(), error: true, title: ref?.away ? awayText(t, ref) : t("embed.missing") };
       const title = params ? `${target.name}（${params}）` : target.name;
       const e = await client.refs.embed({ id: target.id, params, inline: true, envId, within });
       if (e.badParams) return { text: t("call.badParams"), error: true, title };
@@ -115,7 +116,8 @@ export function Embed({ text, refs, envId, depth, chain }: Place & { text: strin
     [shown, target?.id, section, envId, params, within],
     target ? [`resource:${target.id}`] : [],
   );
-  if (!target) return <EmbedBlock title={text} icon="unlink" broken note={t("embed.missing")} />;
+  // D826: one that came in a package says what it points to and where that is.
+  if (!target) return <EmbedBlock title={text} icon="unlink" broken note={ref?.away ? awayText(t, ref) : t("embed.missing")} />;
   // D487 §17: a call says its parameters after the name.
   const withParams = (name: string) => (params ? `${name}（${params}）` : name);
   const title = withParams(section ? `${target.name} › ${section}` : target.name);

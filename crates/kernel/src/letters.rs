@@ -134,6 +134,8 @@ pub struct LetterPlan {
     pub sealed: Vec<crate::packages::SealedEntry>,
     /// Local page id → id as sent.
     pub pages: HashMap<String, String>,
+    /// D822: what the letter says of targets outside it.
+    pub targets: std::collections::BTreeMap<String, onedesk_formats::package::PackTarget>,
 }
 
 impl Tx<'_> {
@@ -204,6 +206,8 @@ impl Tx<'_> {
             }
             pending = rest;
         }
+        // D825: what the letter says its references point to, kept for the letter.
+        self.keep_links(&plan.root, &plan.rows, &plan.targets, &HashMap::new())?;
         for row in &rows_out {
             self.refs_after(row, None)?;
             self.connect_name(row)?;
@@ -562,7 +566,7 @@ impl Inner {
             None => None,
         };
         // Withheld fields as a student's edition has them, fingerprinted for the ids the letter gives.
-        let mut held = PackageFile { format: onedesk_formats::package::WRITE_FORMAT, publisher: String::new(), publisher_name: String::new(), root: root_row.id.clone(), title: String::new(), edition: 1, printing: 1, variant: "letter".into(), published_at: 0, resources, sealed: vec![], publisher_key: None, signature: None, letter: None, requires: vec![], starter: false, changed: None };
+        let mut held = PackageFile { format: onedesk_formats::package::WRITE_FORMAT, publisher: String::new(), publisher_name: String::new(), root: root_row.id.clone(), title: String::new(), edition: 1, printing: 1, variant: "letter".into(), published_at: 0, resources, sealed: vec![], publisher_key: None, signature: None, letter: None, requires: vec![], starter: false, changed: None, targets: Default::default() };
         let lid = id.clone();
         self.withhold_as(&mut held, &HashMap::new(), &move |x: &str| local_id(&lid, x)).await;
         let (resources, sealed) = (held.resources, held.sealed);
@@ -571,7 +575,13 @@ impl Inner {
         let page_map: std::collections::BTreeMap<String, String> = resources.iter().skip(1).map(|r| (map[&r.id].clone(), r.id.clone())).collect();
         let resources: Vec<PackRow> = resources
             .into_iter()
-            .map(|r| PackRow { id: map[&r.id].clone(), parent: r.parent.as_ref().map(|p| map.get(p).cloned().unwrap_or_else(|| p.clone())), ..r })
+            .map(|r| PackRow {
+                id: map[&r.id].clone(),
+                parent: r.parent.as_ref().map(|p| map.get(p).cloned().unwrap_or_else(|| p.clone())),
+                // D822: a reference to a page of the letter points to its id in the letter.
+                links: r.links.iter().map(|(t, x)| (t.clone(), map.get(x).cloned().unwrap_or_else(|| x.clone()))).collect(),
+                ..r
+            })
             .collect();
         // Stage 6 §7.2–§7.3 (D573): what to keep of which page, readable without its plugin; the stamps as issued here.
         let mut kept = Vec::new();
@@ -614,8 +624,12 @@ impl Inner {
             letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map, kept, receipt, stamps, proposal: None, chain }),
             requires: vec![],
             starter: false,
-            changed: None,
+            changed: None, targets: Default::default(),
         };
+        // D822: the targets outside the letter, described as this workspace has them.
+        let mut pkg = pkg;
+        let none = PackageFile { resources: vec![], targets: Default::default(), ..pkg.clone() };
+        pkg.targets = self.read(|c| crate::packages::targets_of(c, &pkg, &none))?;
         Ok((pkg, blobs))
     }
 
@@ -650,7 +664,7 @@ impl Inner {
             letter: Some(LetterMeta { id: new_id(), subject: letter.subject.clone(), in_reply_to: Some(letter.id.clone()), reply: Some(reply), ..Default::default() }),
             requires: vec![],
             starter: false,
-            changed: None,
+            changed: None, targets: Default::default(),
         };
         Ok((pkg, vec![]))
     }
@@ -986,7 +1000,7 @@ impl Inner {
         if meta.chain.is_some() {
             meta.chain = Some(self.chain_view(&meta, &pages).await);
         }
-        let plan = LetterPlan { meta: meta.clone(), from_key: key.clone(), from_name: pkg.publisher_name.clone(), parent: parent.clone(), rows, root: root.clone(), versions, blobs: infos, sealed: sealed.clone(), pages };
+        let plan = LetterPlan { meta: meta.clone(), from_key: key.clone(), from_name: pkg.publisher_name.clone(), parent: parent.clone(), rows, root: root.clone(), versions, blobs: infos, sealed: sealed.clone(), pages, targets: pkg.targets.clone() };
         self.execute(Actor::User, Command::ReceiveLetter(Box::new(plan))).await?;
         self.keep_original(Actor::User, crate::originals::LETTER_IN, &root, &original).await?;
         for s in &sealed {

@@ -1099,3 +1099,209 @@ async fn a_snapshot_leaves_out_a_copy_kept_in_ones_own_shelf() {
     let no = read(json!([root])).await;
     assert_eq!(no["params"]["reason"], "notChosen", "{no}");
 }
+
+/* ------------------------------------------------------------------ references across packages (D821–D827) */
+
+/// The target `[[…]]` of `source` points to here (`None`: broken).
+fn target_of(s: &Side, source: &str) -> Option<String> {
+    db(s).query_row("SELECT target_id FROM refs WHERE source_id = ?1 AND field = 'body.text'", [source], |r| r.get(0)).unwrap()
+}
+
+/// The publisher's two books: “Tables” (a page “Units”) and “Drill” (a page “Intro” saying `see [[Units]]`), each
+/// published: (Tables root, Units, Drill root, Intro).
+async fn two_books(t: &Side, starter: bool) -> (String, String, String, String) {
+    let tables = create(&t.c, "test.pub:shelf", None, json!({ "name": "Tables" })).await;
+    let units = create(&t.c, "test.pub:q", Some(&tables), json!({ "name": "Units", "body.answer": "1" })).await;
+    let drill = create(&t.c, "test.pub:shelf", None, json!({ "name": "Drill" })).await;
+    let intro = create(&t.c, "test.pub:page", Some(&drill), json!({ "name": "Intro", "body.text": "see [[Units]]" })).await;
+    assert_eq!(target_of(t, &intro), Some(units.clone()));
+    publish(t, "publish", &tables, json!({ "edition": 1, "printing": 1, "variant": "teacher", "starter": starter, "path": file(t, "tables.odpack") })).await;
+    publish(t, "publish", &drill, json!({ "edition": 1, "printing": 1, "variant": "teacher", "path": file(t, "drill.odpack") })).await;
+    (tables, units, drill, intro)
+}
+
+/// D822–D826: a reference to a page in another book travels with what that page is (its name, the book, the
+/// publisher); the reader's copy never takes a namesake for it unless the reader says so, shows what it waits for, and
+/// connects by id when that book comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reference_to_another_book_waits_for_it_and_never_takes_a_namesake() {
+    let (t, s, _p) = two().await;
+    let (tables, units, drill, intro) = two_books(&t, false).await;
+    // The package describes the target outside it like a citation.
+    let pkg = onedesk_kernel::packages::read_package(&std::fs::read(t.out.join("drill.odpack")).unwrap()).unwrap().pkg;
+    assert_eq!(pkg.resources.iter().find(|r| r.id == intro).unwrap().links.get("Units"), Some(&units));
+    let d = pkg.targets.get(&units).expect("described");
+    let place = d.place.clone().unwrap();
+    assert_eq!((d.name.as_str(), place.root.as_str(), place.title.as_str()), ("Units", tables.as_str(), "Tables"), "{d:?}");
+    // The reader has a page of that name of their own: not what the book means.
+    let namesake = create(&s.c, "test.pub:q", None, json!({ "name": "Units" })).await;
+    let info = s.c.ok("package.inspect", json!({ "path": file(&t, "drill.odpack") })).await;
+    assert_eq!(info["unmatched"], json!([{ "title": "Tables", "count": 1 }]), "{info}");
+    s.c.ok("package.import", json!({ "path": file(&t, "drill.odpack") })).await;
+    assert_eq!(target_of(&s, &intro), None, "waits; never the namesake");
+    let out = s.c.ok("refs.outgoing", json!({ "id": intro })).await;
+    assert_eq!((out[0]["state"].clone(), out[0]["away"].clone()), (json!("missing"), json!({ "name": "Units", "title": "Tables" })), "{out}");
+    // The reader's switch: by name anywhere, then off again.
+    let res = s.c.ok("resource.get", json!({ "id": intro })).await;
+    assert_eq!((res["copy"]["linksRoot"].clone(), res["copy"]["guess"].clone()), (json!(drill), json!(false)), "{res}");
+    s.c.ok("package.setGuess", json!({ "root": drill, "guess": true })).await;
+    assert_eq!(target_of(&s, &intro), Some(namesake.clone()));
+    s.c.ok("package.setGuess", json!({ "root": drill, "guess": false })).await;
+    assert_eq!(target_of(&s, &intro), None);
+    // A namesake made later does not connect it either.
+    create(&s.c, "test.pub:q", None, json!({ "name": "Units" })).await;
+    assert_eq!(target_of(&s, &intro), None);
+    // The book comes: connected by id.
+    s.c.ok("package.import", json!({ "path": file(&t, "tables.odpack") })).await;
+    assert_eq!(target_of(&s, &intro), Some(units.clone()));
+    let info = s.c.ok("package.inspect", json!({ "path": file(&t, "drill.odpack") })).await;
+    assert!(info["unmatched"].is_null(), "{info}");
+    // Deleted for good and imported again: waits, then connects again.
+    s.c.ok("resource.delete", json!({ "id": tables })).await;
+    s.c.ok("resource.purge", json!({ "id": tables })).await;
+    assert_eq!(target_of(&s, &intro), None);
+    s.c.ok("package.import", json!({ "path": file(&t, "tables.odpack") })).await;
+    assert_eq!(target_of(&s, &intro), Some(units));
+    // The references built again from nothing (as a migration may ask) come out the same.
+    let n: i64 = db(&s).query_row("SELECT count(*) FROM pack_links", [], |r| r.get(0)).unwrap();
+    assert!(n >= 1);
+}
+
+/// D823 step 2: the book the reference points into is here as a starter (ids of its own): it connects by name inside
+/// that starter, not to a namesake elsewhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reference_into_a_book_held_as_a_starter_connects_by_name_inside_it() {
+    let (t, s, _p) = two().await;
+    let (_, units, _, intro) = two_books(&t, true).await;
+    create(&s.c, "test.pub:q", None, json!({ "name": "Units" })).await;
+    let mine = s.c.ok("package.import", json!({ "path": file(&t, "tables.odpack") })).await["root"].as_str().unwrap().to_string();
+    let their_units: String = db(&s).query_row("SELECT id FROM resources WHERE parent_id = ?1 AND name = 'Units'", [&mine], |r| r.get(0)).unwrap();
+    assert_ne!(their_units, units);
+    let info = s.c.ok("package.inspect", json!({ "path": file(&t, "drill.odpack") })).await;
+    assert!(info["unmatched"].is_null(), "{info}");
+    s.c.ok("package.import", json!({ "path": file(&t, "drill.odpack") })).await;
+    assert_eq!(target_of(&s, &intro), Some(their_units));
+}
+
+/// D823: a new printing is what a copy rests on — a reference it now points elsewhere follows, though the text is the
+/// same; D827: an older package that says nothing of its references goes by name, as it always did.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_printing_moves_a_reference_and_an_old_package_goes_by_name() {
+    let (t, _r, _p) = two().await;
+    let (_, units, drill, intro) = two_books(&t, false).await;
+    // The publisher's next printing points the same text at a page of the book itself.
+    let own = create(&t.c, "test.pub:q", Some(&drill), json!({ "name": "Units", "body.answer": "2" })).await;
+    publish(&t, "publish", &drill, json!({ "edition": 2, "printing": 1, "variant": "teacher", "path": file(&t, "drill2.odpack") })).await;
+    rewrite(&file(&t, "drill2.odpack"), &file(&t, "drill2-moved.odpack"), |p| {
+        for r in p.resources.iter_mut().filter(|r| r.id == intro) {
+            r.links.insert("Units".into(), own.clone());
+        }
+        p.targets.clear();
+    }, Sign::Drop);
+    // The rewritten printing is unsigned, so it updates only a copy that came unsigned too.
+    rewrite(&file(&t, "drill.odpack"), &file(&t, "drill-unsigned.odpack"), |_| {}, Sign::Drop);
+    let (_x3, s3, _p3) = two().await;
+    s3.c.ok("package.import", json!({ "path": file(&t, "tables.odpack") })).await;
+    s3.c.ok("package.import", json!({ "path": file(&t, "drill-unsigned.odpack") })).await;
+    assert_eq!(target_of(&s3, &intro), Some(units.clone()));
+    s3.c.ok("package.import", json!({ "path": file(&t, "drill2-moved.odpack") })).await;
+    assert_eq!(target_of(&s3, &intro), Some(own), "the new printing's link holds, the text unchanged");
+    // An old package (no links at all): by name, as before.
+    rewrite(&file(&t, "drill.odpack"), &file(&t, "drill-old.odpack"), |p| {
+        for r in p.resources.iter_mut() {
+            r.links.clear();
+        }
+        p.targets.clear();
+    }, Sign::Drop);
+    let (_x4, s4, _p4) = two().await;
+    let namesake = create(&s4.c, "test.pub:q", None, json!({ "name": "Units" })).await;
+    let info = s4.c.ok("package.inspect", json!({ "path": file(&t, "drill-old.odpack") })).await;
+    assert!(info["unmatched"].is_null(), "{info}");
+    s4.c.ok("package.import", json!({ "path": file(&t, "drill-old.odpack") })).await;
+    assert_eq!(target_of(&s4, &intro), Some(namesake));
+    // A package with links but no descriptions (D521 to D822): waits, showing only the name.
+    rewrite(&file(&t, "drill.odpack"), &file(&t, "drill-links.odpack"), |p| p.targets.clear(), Sign::Drop);
+    let (_x5, s5, _p5) = two().await;
+    create(&s5.c, "test.pub:q", None, json!({ "name": "Units" })).await;
+    let info = s5.c.ok("package.inspect", json!({ "path": file(&t, "drill-links.odpack") })).await;
+    assert_eq!(info["unmatched"], json!([{ "count": 1 }]), "{info}");
+    s5.c.ok("package.import", json!({ "path": file(&t, "drill-links.odpack") })).await;
+    assert_eq!(target_of(&s5, &intro), None);
+    let out = s5.c.ok("refs.outgoing", json!({ "id": intro })).await;
+    assert_eq!(out[0]["away"], json!({ "name": "Units" }), "{out}");
+}
+
+/// D822: a package's description of its targets is checked like the rest of it; a name in it is only text.
+#[tokio::test(flavor = "multi_thread")]
+async fn targets_out_of_bounds_are_refused_and_a_target_that_cannot_be_referred_to_is_not() {
+    let (t, s, _p) = two().await;
+    let (_, units, _, intro) = two_books(&t, false).await;
+    rewrite(&file(&t, "drill.odpack"), &file(&t, "drill-long.odpack"), |p| {
+        p.targets.get_mut(&units).unwrap().name = "x".repeat(onedesk_formats::package::MAX_TARGET_TEXT + 1);
+    }, Sign::Drop);
+    assert!(s.c.call("package.inspect", json!({ "path": file(&t, "drill-long.odpack") })).await.is_err());
+    // A link to something here that cannot be referred to (the workspace's own environment) does not connect.
+    let env: String = db(&s).query_row("SELECT id FROM resources WHERE kind = 'core:env' LIMIT 1", [], |r| r.get(0)).unwrap();
+    rewrite(&file(&t, "drill.odpack"), &file(&t, "drill-env.odpack"), |p| {
+        for r in p.resources.iter_mut().filter(|r| r.id == intro) {
+            r.links.insert("Units".into(), env.clone());
+        }
+        p.targets.clear();
+    }, Sign::Drop);
+    s.c.ok("package.import", json!({ "path": file(&t, "drill-env.odpack") })).await;
+    assert_eq!(target_of(&s, &intro), None);
+}
+
+/// D828: the public spec's samples `refs-a.odpack` and `refs-b.odpack`, imported in the order `refs-expected.json`
+/// gives, point where it says after every step (spec §9.3.1); the switch on and off again too.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reference_samples_connect_as_the_spec_says() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    write_pkg(
+        &root,
+        "test.sample",
+        json!({ "requires": { "resources": true } }),
+        json!({ "kinds": [
+            { "id": "shelf", "label": "shelf", "icon": "box", "tree": "resources", "draggable": true, "accepts": ["*"] },
+            { "id": "page", "label": "page", "icon": "box", "tree": "resources", "draggable": true, "fields": { "text": { "type": "longtext", "refs": true } } }
+        ], "commands": [{ "id": "probe", "label": "probe", "icon": "box" }] }),
+        "export default { activate(host) { host.commands.handle(\"probe\", probe); } };",
+    );
+    let s = side(tempfile::tempdir().unwrap(), &root).await;
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../formats/tests/data");
+    let e: Value = serde_json::from_slice(&std::fs::read(samples.join("refs-expected.json")).unwrap()).unwrap();
+    let (source, field) = (e["source"].as_str().unwrap(), e["field"].as_str().unwrap());
+    for (i, step) in e["steps"].as_array().unwrap().iter().enumerate() {
+        match step["do"].as_str().unwrap() {
+            "import" => {
+                let path = samples.join(step["file"].as_str().unwrap()).display().to_string();
+                if let Some(u) = step.get("unmatched") {
+                    let info = s.c.ok("package.inspect", json!({ "path": path })).await;
+                    assert_eq!(&info["unmatched"], u, "step {i}: {info}");
+                }
+                s.c.ok("package.import", json!({ "path": path })).await;
+            }
+            "guess" => {
+                s.c.ok("package.setGuess", json!({ "root": e["root"], "guess": step["guess"] })).await;
+            }
+            other => panic!("{other}"),
+        }
+        let got: serde_json::Map<String, Value> = db(&s)
+            .prepare("SELECT text, target_id FROM refs WHERE source_id = ?1 AND field = ?2")
+            .unwrap()
+            .query_map([source, field], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
+            .unwrap()
+            .map(|r| r.map(|(t, id)| (t, id.map_or(Value::Null, Value::String))))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(Value::Object(got), step["refs"], "step {i}");
+        if let Some(away) = step.get("away").and_then(Value::as_object) {
+            let out = s.c.ok("refs.outgoing", json!({ "id": source })).await;
+            for r in out.as_array().unwrap() {
+                let want = away.get(r["text"].as_str().unwrap()).cloned().unwrap_or(Value::Null);
+                assert_eq!(r["away"], want, "step {i}: {r}");
+            }
+        }
+    }
+}

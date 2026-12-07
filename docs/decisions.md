@@ -898,6 +898,43 @@
 - **D809**（跟着 D800）界面测试 `e2e/s7-5-rotation.spec.ts` 最后一条原来认为“退役以前有证明的那封信照样有效”。那份证明只有本地登记处的邮戳，登记处用的也是第一代的锁；按 D800 它退役以后单独不再证明什么，所以两封信都是“无法确认”。测试改成这样，并写明“退役以前由还在用的锁的证明人续过的仍然有效”由内核测试 `after_its_lock_is_retired_a_signature_counts_only_with_an_earlier_proof` 管。
 - **D820**（todo“Linux 检查不带 `network`”，阶段 4 第 9 步 D535 留下的；主会话 2026-12-07 交办）**所有系统都用同一套 TLS：rustls + `ring`，证书由系统自己核对**。①查的结果：D538 起 Linux 上已经没有 OpenSSL（`cargo tree -i openssl-sys` 对 x86_64 和 aarch64 的 Linux 都是空的），`scripts/check-kernel-targets.sh` 也已经带着 `network` 编 Linux；那条 todo 只是没划掉。主机程序（网页版、阶段 7 的服务器）自己做 HTTPS 用的也是 rustls + `ring`（D538），放在代理后面时由代理做。②还剩的问题：Mac 和 iOS 上请求外部地址走 `native-tls`，底下是苹果的 SecureTransport——苹果 2019 年起不再维护它，只到 TLS 1.2，以后也不会有抗量子的密钥交换；而 Linux 那一套（服务器要用的）在 Mac 上从来没被测试跑过，只编译过。③定：Mac、iOS 也换成 rustls + `ring`，三处发请求的地方（内核 `host.network` 等、主进程的身份登记处和网页版登录）共用一份进程里只建一次的设置（`onedesk_kernel::tls::client_config()`，`reqwest` 用 `rustls-tls-manual-roots` + `use_preconfigured_tls`）。证书核对交给系统：新依赖 `rustls-platform-verifier` 0.7（MIT / Apache-2.0）——在 Mac、iOS 上调用系统的 Security.framework 判断（钥匙串里用户、单位（MDM）加的根证书和不信任设置照旧算数，和原来一样），在 Linux 上读系统的根证书（`rustls-native-certs`）用 `rustls-webpki` 判断，和 D538 一样。它在 Mac、iOS、Linux 上带进来的包（`security-framework` 3、`core-foundation` 0.10、`rustls-native-certs`、`rustls-webpki`）原来就在 Cargo.lock 里。Cargo.lock 会把各个平台的依赖都列上，所以也多了只在安卓（`jni`、`rustls-platform-verifier-android` 等，MIT / Apache-2.0）和 wasm（`webpki-root-certs`，CDLA-Permissive-2.0）上才编的包；我们的四个编译目标（Mac、iOS、x86_64 和 aarch64 的 Linux）都不编它们（`cargo tree --target …` 查过），名单外的许可证不进任何产物。OpenSSL、`native-tls` 从 Cargo.lock 里没了。顺带修了一处慢：原来每次请求都新建客户端，Linux 上每次都要把系统根证书全读一遍，现在只读一次。④替代：Mac 上留着 `native-tls`（能用，但见②）；`webpki-roots` 自带根证书（CDLA-Permissive-2.0，不在名单，也不认单位自己的根证书）；`rustls-native-certs` 在 Mac 上直接读钥匙串（不认 iOS，不查吊销，不如交给系统判断）；`aws-lc-rs` 后端（今天就有 X25519MLKEM768 抗量子密钥交换，但 `aws-lc-sys` 含 OpenSSL 许可证的部分，不在名单，交叉编译还要 cmake 和 C 工具链）。⑤往后二十年：rustls 的加密后端是插上去的（`CryptoProvider`），以后有许可合格的抗量子密钥交换（`ring` 加上 ML-KEM，或者用 RustCrypto 的 `ml-kem`（MIT / Apache-2.0）配 `ring` 的 X25519 自己拼一个混合组），只改 `tls.rs` 一处；系统的证书核对会跟着系统更新。⑥测试只用本机：新开发依赖 `rcgen` 0.14（MIT / Apache-2.0，关了默认的 `pem`，带进来 `yasna`（MIT / Apache-2.0），其余原来就在锁文件里；锁文件里还多了它可选的 `x509-parser` 一组（MIT / Apache-2.0），没打开，不编；原来就在锁文件里的 `tokio-rustls`、`time` 也做开发依赖），测试时在内存里造一张自签名的根证书和 `localhost` 的证书，起一个本机 TLS 服务；`crates/kernel/src/tls.rs` 的测试：加上这张根证书能连上、读到回答；只用系统的根证书连不上（不认识签发者）；证书上的名字不对连不上。不连任何外部地址。
 
+## 包里的引用（2026-12-07，D821–D829，用户和主会话确认）
+
+设计在 `docs/blueprint/stages/3-package-references.md`。用户 2026-12-07 确认整份设计（含 §1 的开关），§8 的协议字段主会话同日同意（规则 10）。
+
+- **D821**（设计 §0、§2）资源包里的引用同时带“索书号”和“著录”：`links`（D521）保留，另加包外目标的著录 `targets`。接的时候先认编号，再在同一本里认名字；都不行就等，不找替身（原-8：参考文献和图书馆的做法）。
+- **D822**（§4.1、§7）`package.json` 第 2 版加可选键 `targets`：键是包外目标的编号，值是 `{ name, in: { root, title, publisher?, publisherName?, edition? } }`。包外目标来自 `links` 和 `type: "ref"` 字段，`targets` 只记包外的，用到的才记。读包时检查：每个文字最长 1000 字（`MAX_TARGET_TEXT`），最多 500000 个（`MAX_TARGETS`），空的名字、空的根拒绝（`Schema("targets")`、`TooBig`）。发行时从工作区查著录（副本按 `copies` 表，样本按它的 `origin_ref`，自己的按最上层）。新印次照旧包已有的著录补全。样本重编号时，`links` 跟着改，`targets` 不动（指的是包外的）。来件写包时，`links` 的值换成信里页的编号，带上 `targets`。
+- **D823**（§4.2、§4.5）接引用的四步，导入、同步、重建都走 `refs::update` → `pack_links::resolve`：①编号，目标在、能被引用；②同一本的另一个样子（副本的根、样本的原根、来件的根，或这一行所在的最上层）里按名字；③读者打开开关时在整个工作区按名字；④都不行就等着：目标空、`ever` 记上。资源有了的时候（新建、导入、同步来、从回收站恢复，`connect_name` 旁边的 `wake_links`），按编号或按名字把等着它的重算一遍。等着的不被后来同名的接替。副本的新印次按新包替换这一份的记录。
+- **D824**（§1、§4.4）开关“在这个工作区里按名字找”（找不到原来那一页时）：每一份导入一个，缺省关。导入框里第一次选（只在有接不上的时候出现），以后在那一份根的信息面板（“引用”一栏）上改。只由读者打开，包里不能带。改开关走写入管线（`Command::LinkGuess`，审计 `package.linkGuess`，只读工作区拒绝），重算这一份所有的行。
+- **D825**（§4.3）包里的引用记录存下来并同步。新迁移 `0043_pack_links.sql`：`pack_links(resource_id, text, target_id, root)`、`pack_targets(id, name, place)`、`pack_roots(root, guess)`，三张都是同步类（`sync_classes`）。升级测试 `migration_0043_adds_empty_package_link_tables`；带数据的样本库从 0043 起每张表多一行。流水 `aux` 加 `links`（`{ root, links, targets }`，每一行一条）和 `linkGuess`（`{ root, guess }`）。别的电脑收到后存表并重算。`refs::seed` 去掉。彻底删除时连 `pack_links` 一起删。已知的限制：在别的电脑上，样本的第②步认不出原根（`origin` 不同步），所以要等编号或开关。
+- **D826**（§5、§8，规则 10）协议：
+  - `RefInfo.away`（`{ name, title?, publisherName?, edition? }`，断开且有著录时给）。
+  - `PackageInfo.unmatched`（`[{ title?, publisherName?, count }]`，按书归在一起）。
+  - `PackagePathParams.guess`（导入时的开关，缺省关）。
+  - `CopyInfo.linksRoot`、`CopyInfo.guess`（副本和样本的“来自哪里”上）。
+  - 新方法 `package.setGuess`（`PackageSetGuessParams { root, guess }`）。
+
+  外壳：断开的引用（信息面板的提示）、嵌入、算式的说明都显示著录；存编号的字段断开时显示著录里的名字，不显示编号。导入框列出接不上的、带开关；信息面板有开关。AI 读资源（`read`）时，引用多 `away`。宿主接口不加。功能插件不改；语言插件只加界面文字（中文 0.1.19、日文 0.1.34，主会话同意）。核对页（`tools/check-page`）读得出并列出来件的 `targets`，按同样的界限拒绝；odcheck 同样检查。
+- **D827**（§4.6）旧包不拒绝：只有 `links`、没有 `targets` 的，按编号再等（只显示名字）；什么都没有的按名字接（和以前一样）。
+- **D828**（§7）公开规范 `docs/book-spec/book-spec.md` 改了这些地方：
+  - 改正 §7.1 和 §9.3 的矛盾；
+  - §9.2 加 `targets`；
+  - §9.3 改写；
+  - 新的 §9.3.1 接的顺序；
+  - §10.4 新印次；
+  - §13 来件带 `links`、`targets`；
+  - §20.2 加 `aux` 的 `links`、`linkGuess`；
+  - 附录。
+
+  样本 `refs-a.odpack`、`refs-b.odpack`、`refs-expected.json` 由测试生成和核对。核对页显示 `targets`。
+- **D829**（§9、§10）测试：
+  - `packages.rs`：等着、不接替身；样本里按名字；新印次和旧包；著录的上限。
+  - `sync_box.rs`：两台电脑接得一样、开关同步、重开后重建一样。
+  - `letters.rs`：来件的引用指向信里的页，别的等着。
+  - 外壳单元测试：导入框、信息面板开关、著录文字。
+
+  开发不碰阶段 5 试用。带 0043 的包在试用结束后再打。
+
 ## 收到的身份卡留原件、旧签章补底（2026-12-07，D830–D834）
 
 - **D830**（todo 阶段 7 第 3 步遗留，主会话 2026-12-07 定）**收到的身份卡留原件**（7-0 §6.2、规范 §26.1）：新原件 `card`，字节是收到的那张卡写成单个文件（第 2 版 `card2::to_bytes`，第 1 版 `card::to_bytes`），文件 `.odid`，挂在那个联系人下。在 `contact.importCard`、`contact.addCard`（第 1、2 版）和 `contact_person`（经来件、书带来的卡 `learn_from`、信箱、登记处查到的）留；留的是**进来的那张卡**，不是合并后的样子。按摘要查，同样的字节不再留（同一张卡从文件、从文字、从信里来都是一份）；卡更新了（序号新的）另留一份。同步到自己别的电脑的走原来的附属记录 `original`。“核对原件”对卡：读得出、根钥匙的签名对就是有效（`Signing::Valid`，签的人是卡的根）。测试：`evidence.rs` 的 `a_card_that_comes_in_is_kept_once_per_version`。

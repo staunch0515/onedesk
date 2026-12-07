@@ -249,6 +249,28 @@ class Decisions642(unittest.TestCase):
         self.assertEqual(od.check_bytes(zip_of(plugin), "x.odplugin").status, "tooBig")
 
 
+class Targets(unittest.TestCase):
+    """§9.2: `targets` is read (and checked), never followed."""
+
+    def pkg_with(self, targets):
+        entries = entries_of("refs-b.odpack")
+        pkg = json.loads(entries["package.json"])
+        pkg["targets"] = targets
+        return od.check_bytes(zip_of(dict(entries, **{"package.json": json.dumps(pkg).encode()})), "x.odpack")
+
+    def test_the_sample_reads(self):
+        pkg = json.loads(entries_of("refs-b.odpack")["package.json"])
+        self.assertTrue(pkg["targets"])
+        self.assertEqual(self.pkg_with(pkg["targets"]).status, "unsigned")
+
+    def test_an_empty_root_or_a_long_name_is_refused(self):
+        r = self.pkg_with({"x": {"name": "a", "in": {"root": "", "title": "t"}}})
+        self.assertEqual((r.status, r.reason), ("invalid", "schema"))
+        r = self.pkg_with({"x": {"name": "a" * 1001}})
+        self.assertEqual((r.status, r.reason), ("invalid", "schema"))
+        self.assertEqual(self.pkg_with({"x": {"name": "a" * 1000}}).status, "unsigned")
+
+
 PROOFS = ["proof-letter.odproof", "proof-renewed.odproof", "proof-v7-after.odproof", "proof-v7-before.odproof",
           "proof-volume.odproof"]
 

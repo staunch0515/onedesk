@@ -56,7 +56,8 @@ fn plugins(dir: &Path) -> PathBuf {
         "requires": { "resources": true, "files": true },
         "contributes": {
             "kinds": [k("box", json!({ "letters": true })), k("sent", json!({})), k("letter", json!({})),
-                      k("page", json!({ "fields": { "text": { "type": "longtext" } } }))],
+                      k("page", json!({ "fields": { "text": { "type": "longtext" } } })),
+                      k("doc", json!({ "fields": { "text": { "type": "longtext", "refs": true } } }))],
             "events": ["letter.received", "letter.replied", "letter.reply"],
             "commands": [{ "id": "probe", "label": "probe", "icon": "box" }],
             "actions": [{ "id": "call", "label": "call", "output": "text" }]
@@ -638,4 +639,34 @@ async fn a_readable_letter_is_laid_out_by_the_window_embedded_checked_and_taken_
     assert_eq!(out["params"]["reason"], "notReadable", "{out}");
     let e = a.c.probe("test.mail", "letters.write", args).await;
     assert_eq!(reason(&e), "notInRun", "{e}");
+}
+
+/// D822, D825: a letter's references go with it — to a page sent along, the page as the letter has it; to one left
+/// behind, waiting and saying what it was, never a namesake of the recipient's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_letters_references_point_to_its_own_pages_and_wait_for_the_rest() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    let a = side(&root, "Teacher").await;
+    let b = side(&root, "Student").await;
+    let to_b = know(&a, &b).await;
+    let quiz = make(&a.c, "page", None, "Quiz", json!({ "text": "2+2" })).await;
+    make(&a.c, "doc", None, "Rules", json!({ "text": "no phones" })).await;
+    let notes = make(&a.c, "doc", None, "Notes", json!({ "text": "see [[Quiz]] and [[Rules]]" })).await;
+    let sent = make(&a.c, "sent", None, "Homework 2", json!({})).await;
+    let path = a.out.join("hw2.odletter").display().to_string();
+    let w = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [quiz, notes], "to": [to_b], "subject": "Homework 2", "rootKind": "letter", "path": path }])).await;
+    assert!(w["ok"]["letter"].is_string(), "{w}");
+    make(&b.c, "box", None, "Inbox", json!({})).await;
+    let namesake = make(&b.c, "doc", None, "Rules", json!({ "text": "mine" })).await;
+    let letter = b.c.ok("letter.receive", json!({ "path": path })).await["resource"].as_str().unwrap().to_string();
+    let kids = b.c.ok("tree.children", json!({ "tree": "resources", "parent": letter })).await;
+    let id_of = |name: &str| kids["nodes"].as_array().unwrap().iter().find(|n| n["label"] == name).unwrap()["key"].as_str().unwrap().to_string();
+    let (their_quiz, their_notes) = (id_of("Quiz"), id_of("Notes"));
+    let out = b.c.ok("refs.outgoing", json!({ "id": their_notes })).await;
+    let by = |text: &str| out.as_array().unwrap().iter().find(|r| r["text"] == text).unwrap().clone();
+    assert_eq!(by("Quiz")["target"]["id"], json!(their_quiz), "{out}");
+    let rules = by("Rules");
+    assert_eq!((rules["state"].clone(), rules["away"]["name"].clone(), rules["away"]["title"].clone()), (json!("missing"), json!("Rules"), json!("Rules")), "{out}");
+    assert_ne!(rules["target"]["id"], json!(namesake));
 }

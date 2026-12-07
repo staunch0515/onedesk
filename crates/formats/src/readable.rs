@@ -792,7 +792,7 @@ pub(crate) mod tests {
             letter: Some(LetterMeta { id: "l".into(), subject: "Issue note CK-003".into(), to, ..Default::default() }),
             requires: vec![],
             starter: false,
-            changed: None,
+            changed: None, targets: Default::default(),
         };
         package::write(&p, &[], Some(&s)).unwrap()
     }
@@ -1020,7 +1020,7 @@ pub(crate) mod tests {
             letter: Some(LetterMeta { id: "sample-readable-1".into(), subject: "Issue note CK-003".into(), kept: vec![kept], ..Default::default() }),
             requires: vec![],
             starter: false,
-            changed: None,
+            changed: None, targets: Default::default(),
         };
         package::write(&p, &[], Some(&s)).unwrap()
     }

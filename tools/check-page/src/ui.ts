@@ -3,6 +3,7 @@
  * as HTML (the Markdown of `kept` is shown as plain text, line breaks and table pipes kept).
  */
 import type { CheckResult, Checked } from "./check";
+import type { Target } from "./verify";
 import { fill, LANGS, type Lang, type Words } from "./i18n";
 import type { Seen } from "./seen";
 
@@ -159,6 +160,15 @@ function passed(r: Checked, m: Extract<Model, { kind: "result" }>, w: Words, s: 
   }
   if (r.kept.length === 0) {
     content.append(r.pages.length ? el("p", undefined, w.noKept, el("ul", undefined, ...r.pages.map((p) => el("li", undefined, p)))) : el("p", undefined, w.noPages));
+  }
+  // D822: what it refers to and does not carry, as the package describes it (only shown, never followed).
+  if (r.elsewhere.length) {
+    const item = (t: Target) => {
+      if (!t.title) return fill(w.elsewhereName, { name: t.name });
+      const book = t.publisherName ? fill(w.elsewhereBookBy, { title: t.title, publisher: t.publisherName }) : fill(w.elsewhereBook, { title: t.title });
+      return fill(t.edition !== null ? w.elsewhereEdition : w.elsewhereIn, { name: t.name, book, edition: t.edition ?? 0 });
+    };
+    content.append(el("p", undefined, w.elsewhere, el("ul", undefined, ...r.elsewhere.map((t) => el("li", undefined, item(t))))));
   }
 
   const notes = el("section", "od-notes", el("p", "od-small", !r.block ? w.oldSignature : s.registry ? w.offlineNoteLookup : w.offlineNote));

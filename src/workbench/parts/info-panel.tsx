@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useActorLabel } from "./actor-label";
+import { awayText } from "./ref-away";
 import { Badge, Button, Dialog, DiffView, IconButton, InfoField, InfoPanel, Input, LoadingState, Pane, Popover, Select, Switch, Text, Textarea, Tooltip, useToast } from "../../design";
 import type { HistoryEntry, InheritedEnv, PageDescriptor, RefInfo } from "../protocol";
 import type { ResourceAt, SigningProof, StampLogEntry } from "../protocol/generated";
@@ -270,7 +271,7 @@ function RefRow({ info, side, seq }: { info: RefInfo; side: "outgoing" | "incomi
         </Tooltip>
       )}
       {info.state === "missing" && (
-        <Tooltip content={t("refs.missingHint", { text: info.text })}>
+        <Tooltip content={awayText(t, info)}>
           <span tabIndex={0}>
             <Badge tone="danger" icon="unlink">{t("refs.missing")}</Badge>
           </span>
@@ -312,6 +313,32 @@ function RefRow({ info, side, seq }: { info: RefInfo; side: "outgoing" | "incomi
       )}
       {fieldLabel && <Text size="xs" tone="muted">{t("refs.field", { field: tx(fieldLabel) })}</Text>}
     </Pane>
+  );
+}
+
+/** D824: the switch of the import this resource came with — references that cannot be found are looked up by name anywhere. */
+function GuessField({ root, guess, disabled }: { root: string; guess: boolean; disabled: boolean }) {
+  const { client, actions } = useWorkbench();
+  const { t } = useI18n();
+  const [on, setOn] = useState(guess);
+  useEffect(() => setOn(guess), [guess]);
+  if (!client.workspace.packageSetGuess) return null;
+  return (
+    <InfoField label={t("info.links")}>
+      <Switch
+        checked={on}
+        disabled={disabled}
+        label={t("package.guess")}
+        description={t("info.guessHint")}
+        onCheckedChange={(next) => {
+          setOn(next);
+          client.workspace.packageSetGuess!(root, next).catch((e: unknown) => {
+            setOn(!next);
+            actions.fail(e);
+          });
+        }}
+      />
+    </InfoField>
   );
 }
 
@@ -525,6 +552,10 @@ export function InfoPanelPart({ resourceId, side }: { resourceId: string; side?:
           </Text>
         </InfoField>
       )}
+      {(() => {
+        const from = res.copy ?? res.starter;
+        return from?.linksRoot ? <GuessField root={from.linksRoot} guess={Boolean(from.guess)} disabled={res.deleted} /> : null;
+      })()}
       {res.stampLog && res.stampLog.length > 0 && (
         <InfoField label={t("info.stamps")}>
           <Pane gap="xs">

@@ -1,9 +1,9 @@
 # 资源包里的引用：导入以后还指向原来那一页（详细设计）
 
-> 状态：**待用户确认**。确认以前不写代码。
+> 状态：**用户已确认（2026-12-07）**，§1 按推荐（缺省不按名字猜，显示断开；每一份导入一个“按名字找”的开关）；§8 的协议字段主会话同日同意（规则 10）。
 > 来由：`docs/handoff/todo.md`“阶段 3：发行和订阅”一节第 3 条：“引用不随资源包走：包里只有正文的文字，导入后按名称重新找，可能断或者指错。发行之前定：包里带上引用的目标编号。”（这一条是 2026-11-27 写的。）
 > 依据：第一章原-5 到原-11、原-16、原-18、原-21、原-25、原-32 到原-36；[阶段 3 设计](3-distribution.md) §8.2、§8.5、§16；[阶段 5 设计](5-multi-device.md)（同步的流水和 `aux`）；公开规范 `docs/book-spec/book-spec.md` §7.1、§9.2、§9.3、§10.4、§13、§20.2；决定 D322、D323、D330、D482、D521；代码 `crates/formats/src/package.rs`（`PackRow.links`）、`crates/kernel/src/packages.rs`（`links_of`、`renumber`、导入）、`crates/kernel/src/refs.rs`（`seed`、`update`、`connect_name`）、`crates/kernel/src/apply.rs`、`crates/kernel/src/letters.rs`、`crates/protocol/src/lib.rs`（`RefInfo`、`RefState`）。
-> 决定编号：**D821 到 D829（提议）**，用户确认后由主会话写进 `docs/decisions.md`。开发中新定的另要编号。
+> 决定编号：**D821 到 D829**，已写进 `docs/decisions.md`。
 
 ---
 
@@ -224,7 +224,7 @@
 1. `RefInfo` 加可选的 `away: { name, title?, publisherName?, edition? }`：`state` 是 `missing` 且有著录时给。
 2. `PackageInfo`（导入前看的）加 `unmatched: [{ title?, publisherName?, count }]`：包外目标读者这里没有的，按那一本归在一起。
 3. 导入确认的回答加 `guess: bool`（缺省 `false`）。
-4. `CopyInfo`（以及样本、来件根上“来自哪里”）加 `guess: bool`；新方法 `packages.setGuess({ root, guess })`，走写入管线。
+4. `CopyInfo`（以及样本、来件根上“来自哪里”）加 `guess: bool`；新方法 `package.setGuess({ root, guess })`（和 `package.import` 同一组名字），走写入管线；`CopyInfo` 还带 `linksRoot`（那一份导入的根），开关按它改。
 
 **外壳**：§5 的文字和导入框那一行、信息面板的开关。没有新组件，只用设计系统现有的。
 
@@ -290,14 +290,14 @@
 
 ---
 
-## 12. 提议的决定
+## 12. 决定（用户和主会话 2026-12-07 确认）
 
 - **D821**（本设计 §0、§2）资源包里的引用同时带“索书号”和“著录”：`links`（D521）保留，另加包外目标的著录 `targets`；接的时候先认编号，再在同一本里认名字，都不行就等，不找替身（原-8：参考文献和图书馆的做法）。
 - **D822**（§4.1、§7）`package.json` 第 2 版加可选键 `targets`（键是包外目标的编号；`name`、`in: { root, title, publisher?, publisherName?, edition? }`），包外目标来自 `links` 和 `type: "ref"` 字段；样本重编号不动它；来件、回件、修改意见写包时也带 `links`、`targets`。
 - **D823**（§4.2、§4.5）导入时接的四步：编号 → 同一本的另一个样子（副本的根、样本的原根）里按名字 → 读者打开开关时按名字 → 等着；等着的按编号自动接上，不被后来同名的接替；副本的新印次按新包替换记录。
 - **D824**（§1、§4.4）开关“找不到原来那一页时按名字在我这里找”：每一份导入一个，缺省关；导入框里第一次选，以后在那一份根的信息面板上改；只由读者打开，包里不能带。
 - **D825**（§4.3）包里的引用记录存下来并同步：新迁移 `0043`（`pack_links`、`pack_targets`、`pack_roots`），流水 `aux` 加 `links`、`linkGuess`；`refs::seed` 去掉，导入、同步、引用表重建走同一条 `refs::update`。
-- **D826**（§5、§8）协议：`RefInfo.away`、`PackageInfo.unmatched`、导入回答的 `guess`、`CopyInfo.guess`、`packages.setGuess`；断开的引用、嵌入、存编号的字段显示著录；AI 经 MCP 读到同样的著录。
+- **D826**（§5、§8）协议：`RefInfo.away`、`PackageInfo.unmatched`、导入回答的 `guess`、`CopyInfo.guess`、`package.setGuess`；断开的引用、嵌入、存编号的字段显示著录；AI 经 MCP 读到同样的著录。
 - **D827**（§4.6）旧包不拒绝：只有 `links` 的按编号再等（只显示名字），什么都没有的按名字（今天的做法）。
 - **D828**（§7）公开规范：改正 §7.1 和 §9.3 的矛盾；§9.2、§9.3、新 §9.3.1、§10.4、§13、§20.2、附录；样本 `refs-a/b.odpack` 和 `refs-expected.json`，核对页显示 `targets`。
 - **D829**（§9、§10）测试清单和开发先后；开发不碰阶段 5 试用，带新迁移的包在试用结束后再打。

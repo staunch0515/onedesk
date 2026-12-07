@@ -114,7 +114,7 @@ fn letter_pkg() -> PackageFile {
         letter: Some(LetterMeta { id: "sample-proof-letter".into(), subject: "入库单 RK-007".into(), ..Default::default() }),
         requires: vec![],
         starter: false,
-        changed: None,
+        changed: None, targets: Default::default(),
     }
 }
 

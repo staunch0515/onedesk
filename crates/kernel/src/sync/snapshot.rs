@@ -564,6 +564,8 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
     for r in &ordered {
         if let Some(now) = store::get_any(c, &r.id).map_err(db)? {
             cx.refs_after(&now, None)?;
+            // D823: rows elsewhere whose package said they point here.
+            cx.wake_links(&now)?;
         }
     }
     // The snapshot's own writes are no entries of this copy's.

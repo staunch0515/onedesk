@@ -405,40 +405,13 @@ pub fn ref_id(v: &Value) -> Option<&str> {
     v.get("ref").and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
-/// Stage 3: a package's `links` (what each `[[name]]` pointed to where it was published) as the references of `row`,
-/// for the targets that are here; `update` then keeps them instead of finding the names again. Fields that already
-/// have references (an update of a copy) are left as they are.
-pub fn seed(conn: &Connection, rule: &KindRule, row: &Row, links: &std::collections::BTreeMap<String, String>) -> rusqlite::Result<()> {
-    if links.is_empty() {
-        return Ok(());
-    }
-    let have = rows_of(conn, &row.id)?;
-    for key in &rule.text_refs {
-        let field = format!("body.{key}");
-        if have.iter().any(|r| r.field == field) {
-            continue;
-        }
-        let text = row.body.get(key).and_then(Value::as_str).unwrap_or_default();
-        let mut rows = Vec::new();
-        for (i, m) in marks(text).into_iter().enumerate() {
-            let Some(t) = links.get(&m.text) else { continue };
-            if store::get_any(conn, t)?.is_some_and(|r| referenceable(&r)) {
-                rows.push(RefRow { field: field.clone(), seq: i as i64, text: m.text, target: Some(t.clone()), ever: true });
-            }
-        }
-        if !rows.is_empty() {
-            replace(conn, &row.id, &field, &rows)?;
-        }
-    }
-    Ok(())
-}
-
 /// Recomputes the references of `row` in the fields that `changed` lists (`None` = all declared).
 /// A `[[text]]` that was there before with a target that still exists keeps that target (references
 /// are by id, D323); others are resolved by name. Returns every target id before and after.
 pub fn update(conn: &Connection, rule: &KindRule, row: &Row, changed: Option<&[String]>) -> rusqlite::Result<BTreeSet<String>> {
     let mut touched = BTreeSet::new();
     let wanted = |f: &str| changed.is_none_or(|c| c.iter().any(|x| x == f || x == "body"));
+    let wants = crate::pack_links::wants_of(conn, &row.id)?;
     for key in &rule.text_refs {
         let field = format!("body.{key}");
         if !wanted(&field) {
@@ -468,6 +441,14 @@ pub fn update(conn: &Connection, rule: &KindRule, row: &Row, changed: Option<&[S
         let text = row.body.get(key).and_then(Value::as_str).unwrap_or_default();
         let mut rows = Vec::new();
         for (i, m) in marks(text).into_iter().enumerate() {
+            // D823: a mark its package said where it points goes by that (id, same copy, the reader's switch), never by
+            // what it pointed at before: the package is what it rests on, and a switch turned off disconnects it.
+            if let Some(w) = wants.get(&m.text) {
+                let target = crate::pack_links::resolve(conn, w, &m.text, row)?;
+                touched.extend(target.clone());
+                rows.push(RefRow { field: field.clone(), seq: i as i64, text: m.text, target, ever: true });
+                continue;
+            }
             let target = match keep.get(&m.text) {
                 Some(t) => Some(t.clone()),
                 None => match kept_by_name(conn, &by_name, &m.text)? {
@@ -494,7 +475,11 @@ pub fn update(conn: &Connection, rule: &KindRule, row: &Row, changed: Option<&[S
         let mut rows = Vec::new();
         if let Some(id) = row.body.get(key).and_then(ref_id) {
             let target = store::get_any(conn, id)?.filter(referenceable);
-            let text = target.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| id.to_string());
+            // D826: a target not here shows the name its package gave it, not the id.
+            let text = match &target {
+                Some(t) => t.name.clone(),
+                None => crate::pack_links::target(conn, id)?.map(|t| t.name).filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string()),
+            };
             touched.extend(target.as_ref().map(|t| t.id.clone()));
             rows.push(RefRow { field: field.clone(), seq: 0, text, target: target.map(|t| t.id), ever: true });
         }
@@ -645,7 +630,11 @@ pub fn import_rows(conn: &Connection, rule: &KindRule, row: &Row, hints: &[RefRo
         let mut rows = Vec::new();
         if let Some(id) = row.body.get(key).and_then(ref_id) {
             let target = store::get_any(conn, id)?.filter(referenceable);
-            let text = target.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| id.to_string());
+            // D826: a target not here shows the name its package gave it, not the id.
+            let text = match &target {
+                Some(t) => t.name.clone(),
+                None => crate::pack_links::target(conn, id)?.map(|t| t.name).filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string()),
+            };
             touched.extend(target.as_ref().map(|t| t.id.clone()));
             rows.push(RefRow { field: field.clone(), seq: 0, text, target: target.map(|t| t.id), ever: true });
         } else if let Some((_, text)) = lost.iter().find(|(f, _)| *f == field) {

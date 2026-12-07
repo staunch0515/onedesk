@@ -7,4 +7,8 @@ export type PackagePathParams = { path: string,
 /**
  * Stage 2 (身-14): the publisher's new root the user agreed to (a key change with a proof).
  */
-acceptRoot?: string, };
+acceptRoot?: string, 
+/**
+ * D824: the references that cannot be found are looked up by name anywhere (the import dialog's choice; default no).
+ */
+guess?: boolean, };

@@ -147,7 +147,22 @@ describe("resource packages (D487 §21)", () => {
     expect(screen.getByText("Student's edition")).toBeTruthy();
     expect(screen.getByText("It comes in as a read-only copy: you can read and use it, not change it.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Import" }));
-    await waitFor(() => expect(importFn).toHaveBeenCalledWith("/p/science.odpack", undefined));
+    await waitFor(() => expect(importFn).toHaveBeenCalledWith("/p/science.odpack", undefined, undefined));
+  });
+
+  it("says which references wait for books not here, and imports with the guess switch the user chose (D823)", async () => {
+    const unmatched = [
+      { title: "Tax", publisherName: "Lee", count: 2 },
+      { count: 1 },
+    ];
+    const { importFn, store, client } = pkgSetup(info({ unmatched }), async () => "/p/science.odpack");
+    await act(async () => startPackageImport(client, store, { fail: () => undefined }));
+    expect(await screen.findByText("3 reference(s) in it point to things you do not have here yet. They connect when those come.")).toBeTruthy();
+    expect(screen.getByText("2 into “Tax” (Lee)")).toBeTruthy();
+    expect(screen.getByText("1 into something it does not name")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Also look for them by name anywhere in this workspace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
+    await waitFor(() => expect(importFn).toHaveBeenCalledWith("/p/science.odpack", undefined, true));
   });
 
   it("an update says what is there now; a refusal says why and imports nothing", async () => {

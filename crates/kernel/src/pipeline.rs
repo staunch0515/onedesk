@@ -316,6 +316,9 @@ pub enum Command {
     /// D487 §21 (K9): a read-only copy made or updated, in one transaction.
     #[cfg(feature = "packages")]
     ImportPackage(Box<crate::packages::PackagePlan>),
+    /// D824: an import's switch (references that cannot be found looked up by name).
+    #[cfg(feature = "packages")]
+    LinkGuess { root: String, guess: bool },
     /// D487 §23 (K6): a stamp put on (`frozen`: what its references show, kept with the first one).
     Stamp { id: String, label: String, signer: String, frozen: Vec<(String, String)>, sig: Option<crate::stamps::StampSig> },
     /// D487 §23 (K6): every stamp taken off, for a reason.
@@ -873,6 +876,8 @@ impl Writer {
                 Command::Import(plan) => cx.import(*plan)?,
                 #[cfg(feature = "packages")]
                 Command::ImportPackage(plan) => cx.import_package(*plan)?,
+                #[cfg(feature = "packages")]
+                Command::LinkGuess { root, guess } => cx.link_guess(&root, guess)?,
                 Command::Stamp { id, label, signer, frozen, sig } => cx.stamp(&id, &label, &signer, &frozen, sig.as_ref())?,
                 Command::Unstamp { id, reason } => cx.unstamp(&id, &reason)?,
                 Command::RebuildRefs => {
@@ -1102,6 +1107,8 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::Import(plan) => ("workspace.import".into(), plan.source.clone()),
         #[cfg(feature = "packages")]
         Command::ImportPackage(plan) => ("package.import".into(), plan.pkg.root.clone()),
+        #[cfg(feature = "packages")]
+        Command::LinkGuess { root, .. } => ("package.linkGuess".into(), root.clone()),
         Command::Stamp { id, .. } => ("resource.stamp".into(), id.clone()),
         Command::Unstamp { id, .. } => ("resource.unstamp".into(), id.clone()),
         Command::Propose(_) => ("proposal.create".into(), String::new()),
@@ -1169,6 +1176,8 @@ fn blocked_by_readonly(cmd: &Command) -> bool {
         Command::Import(_) => true,
         #[cfg(feature = "packages")]
         Command::ImportPackage(_) => true,
+        #[cfg(feature = "packages")]
+        Command::LinkGuess { .. } => true,
         Command::Upgrade { items, .. } => !items.is_empty(),
         // Review #9: an empty save writes nothing; an undo that restores nothing is checked in place.
         Command::Update { changes, .. } => !changes.is_empty() && !changes.params_only(),
@@ -1209,10 +1218,25 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// D330: references waiting for the name `row` now has.
+    /// D330: references waiting for the name `row` now has; D823: and those a package said point to it.
     pub fn connect_name(&self, row: &Row) -> KResult<()> {
         let t = crate::refs::connect_name(self.tx, row).map_err(db_err)?;
         self.touched.borrow_mut().extend(t);
+        self.wake_links(row)
+    }
+
+    /// D823: the rows whose package said a reference points to `row` (by its id, or by its name inside the same copy)
+    /// and that do not reach it yet: their references are worked out again.
+    pub fn wake_links(&self, row: &Row) -> KResult<()> {
+        for src in crate::pack_links::waiting_for(self.tx, row).map_err(db_err)? {
+            if src == row.id {
+                continue;
+            }
+            if let Some(s) = store::get_any(self.tx, &src).map_err(db_err)? {
+                self.refs_after(&s, None)?;
+                self.touched.borrow_mut().insert(src);
+            }
+        }
         Ok(())
     }
 
@@ -2147,6 +2171,7 @@ impl Tx<'_> {
             self.touch_ends(&r.id)?;
             self.tx.execute("DELETE FROM refs WHERE source_id = ?1", [&r.id]).map_err(db_err)?;
             self.tx.execute("UPDATE refs SET target_id = NULL WHERE target_id = ?1", [&r.id]).map_err(db_err)?;
+            crate::pack_links::forget(self.tx, &r.id).map_err(db_err)?;
             // D484 §16: its files are no longer kept for it (unused ones go a day after they came).
             self.tx.execute("DELETE FROM blob_uses WHERE resource_id = ?1", [&r.id]).map_err(db_err)?;
             self.tx
