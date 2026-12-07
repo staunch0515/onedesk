@@ -360,7 +360,8 @@ test("jabiz: sign in with a code, approve with a fresh code, the pages jabiz des
   await page.getByRole("columnheader", { name: /Order/ }).click();
   await expect(page.getByRole("columnheader", { name: /Order/ })).toHaveAttribute("aria-sort", "descending");
   await page.getByRole("button", { name: "Export", exact: true }).click();
-  await expect(page.getByText(/57 rows/)).toBeVisible({ timeout: 15_000 });
+  // The result area only: a slow query also shows "#4 · 57 rows · 925 ms" in the status bar (D797).
+  await expect(page.getByRole("region", { name: "Result area" }).getByText(/57 rows/).first()).toBeVisible({ timeout: 15_000 });
   const exported = seen.filter((s) => s.url === "/api/queries/so.list/export?format=csv").at(-1)!;
   expect(JSON.parse(exported.body)).toEqual({ params: {}, filters: [], sorts: [{ field: "orderId", asc: false }] });
   await expect(page.getByRole("region", { name: "Result area" }).getByRole("row").nth(1)).toContainText("SO-057");
