@@ -6,6 +6,7 @@ import { bodyNow, day, failed, folderOf, freePath, mailboxesOf, mailboxFor, over
 import { KEEP, keptByPage, keptView, onlyKeep, PLACES, reversals } from "./keep.js";
 import { sourceText, withFiled } from "./voucher.js";
 import { numberOf } from "./numbers.js";
+import { callText } from "./call.js";
 
 /** A page's name as the letter knows it (a page filed elsewhere is no longer below the letter). */
 const pageName = (info, id) => {
@@ -33,6 +34,8 @@ export async function renderLetter(ctx) {
   else if (info.receipt) head.push(say(ctx, "receipt.asked"));
   // One paragraph each.
   const view = [{ type: "text", id: "head", text: head.join("\n\n"), format: "markdown" }];
+  // Stage 6.5: a call — whom it is for, who may answer and how; a push that did not match says why.
+  if (info.call) view.push(...(await callView(ctx, res, info, body)));
   // Stage 6 §11.3: a step of a routing — which, and what those before said, each checked against their signature.
   view.push(...chainView(ctx, info));
   // What is asked of each page, and whether it is done.
@@ -77,7 +80,47 @@ export async function renderLetter(ctx) {
   });
   const via = viaField(ctx, await mailboxesOf(ctx), "body.via");
   if (via) view[view.length - 1].fields.push(via);
+  // Stage 6.5 §9.2: both ways open — signed or anonymous, the person's choice.
+  const ways = waysOf(info);
+  if (ways.signed && ways.anonymous) {
+    view[view.length - 1].fields.push({
+      name: "replyAs",
+      label: say(ctx, "field.replyAs"),
+      kind: "enum",
+      bind: "body.replyAs",
+      options: [
+        { value: "signed", label: say(ctx, "replyAs.signed") },
+        { value: "anonymous", label: say(ctx, "replyAs.anonymous") },
+      ],
+    });
+  }
   return { view, actions };
+}
+
+/** How a letter may be answered: a call says (`answer`); any other letter, signed. */
+export function waysOf(info) {
+  const a = (info && info.call && info.call.answer) || null;
+  if (!a) return { signed: true, anonymous: false, way: "no" };
+  const way = str(a.anonymous) || "no";
+  return { signed: a.signed !== false, anonymous: way !== "no", way };
+}
+
+/** A call received: what it asks, a push that did not match (why), the ballot for one answer each. */
+async function callView(ctx, res, info, body) {
+  const lines = callText(ctx, info.call);
+  if (body.unmatched) lines.unshift(say(ctx, body.unmatched.result === "unsure" ? "unmatched.unsure" : "unmatched.no", { why: str(body.unmatched.why) }));
+  if (str(info.call.due) && str(info.call.due) < day(Date.now())) lines.push(say(ctx, "call.closed"));
+  const ways = waysOf(info);
+  if (ways.way === "ballot") {
+    let b = null;
+    try {
+      b = await ctx.host.letters.ballot(res.id);
+    } catch {
+      // A host before 6.5: nothing to show.
+    }
+    if (b && b.state) lines.push(say(ctx, `ballot.${b.state}`, { why: say(ctx, `ballot.why.${str(b.refused) || "other"}`) }));
+  }
+  return [{ type: "text", id: "call", text: lines.join("\n\n"), format: "markdown" }];
 }
 
 /** "Reply…": what each page's role gives back, and the response, signed and written where the user granted. */
@@ -104,15 +147,27 @@ export async function replyAction(ctx) {
     if (!folder) return failed(ctx, "sent.pickFolder");
     route = { file: await freePath(ctx, folder, `${safeName(info.subject)}-${say(ctx, "letter.replyName")}`, ".odletter") };
   }
+  // Stage 6.5 §9.2: anonymous when the call takes only that, or when the person chose it.
+  const ways = waysOf(info);
+  const as = str(b.replyAs) || (ways.signed ? "signed" : "anonymous");
+  const anonymous = ways.anonymous && (as === "anonymous" || !ways.signed);
+  if (!ways.signed && !ways.anonymous) return failed(ctx, "call.noWay");
   let w;
   try {
-    w = await ctx.host.letters.write(res.id, { reply: { pages, response }, route });
+    w = await ctx.host.letters.write(res.id, { reply: { pages, response }, route, ...(anonymous ? { anonymous: true } : {}) });
   } catch (e) {
-    if (e && e.params && e.params.reason === "noCard") return failed(ctx, "sent.noCard", { name: e.params.name || "" });
+    const why = e && e.params && e.params.reason;
+    if (why === "noCard") return failed(ctx, "sent.noCard", { name: e.params.name || "" });
+    if (["ballotRefused", "ballotUsed", "ballotNeedsMailbox", "anonymousNotAllowed", "signedNotAllowed"].includes(why)) return failed(ctx, `reply.${why}`, { why: say(ctx, `ballot.why.${str(e.params.why) || "other"}`) });
     throw e;
   }
-  await ctx.host.resources.update(res.id, { "body.repliedAt": Date.now() });
-  const lines = [box ? say(ctx, "letter.posted", { name: str(box.name) }) : say(ctx, "letter.wrote", { path: w.path })];
+  // One answer each: the ballot is asked for first; the answer waits here and goes by itself once it comes (D711).
+  if (w && w.waiting === "ballot") {
+    await ctx.host.resources.update(res.id, { "body.waitingAt": Date.now() });
+    return { output: { type: "text", text: say(ctx, "ballot.waiting") }, summary: { message: say(ctx, "ballot.waiting") } };
+  }
+  await ctx.host.resources.update(res.id, { "body.repliedAt": Date.now(), ...(anonymous ? { "body.repliedAs": "anonymous" } : {}) });
+  const lines = [box ? say(ctx, anonymous ? "letter.postedAnonymous" : "letter.posted", { name: str(box.name) }) : say(ctx, "letter.wrote", { path: w.path })];
   if (missing.length) lines.push(say(ctx, "letter.notDone", { what: missing.join(say(ctx, "list.sep")) }));
   return { output: { type: "text", text: lines.join("\n") }, summary: { message: say(ctx, "letter.replied") } };
 }

@@ -24,6 +24,8 @@ export function bodyNow(ctx) {
 /** Who signed, in words (`known`: self, checked, unchecked, unknown). */
 export function whoText(ctx, who) {
   if (!who) return say(ctx, "who.nobody");
+  // Stage 6.5 §9.3: an anonymous answer — nobody's name; with a ballot, the first four of its mark.
+  if (who.anonymous || who.known === "anonymous") return who.ballot ? say(ctx, "who.anonymousBallot", { ballot: str(who.ballot) }) : say(ctx, "who.anonymous");
   return say(ctx, `who.${who.known || "unknown"}`, { name: who.name || "", fingerprint: who.fingerprint || "" });
 }
 

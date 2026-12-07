@@ -6,6 +6,7 @@
 
 import { failed, IFACE, mailboxesOf, mailboxFor, say, str } from "./common.js";
 import { withFiled } from "./voucher.js";
+import { screenReceived, screenSettings, tidyUnmatched } from "./screen.js";
 
 export const COMPOSE = "onedesk.compose/1";
 export const KEEP = "keep";
@@ -154,7 +155,13 @@ export async function onReceived(ctx, e) {
   if (!info || info.dir !== "in") return;
   const inbox = e.parent ? await ctx.host.resources.get(e.parent).catch(() => null) : null;
   const ib = (inbox && inbox.body) || {};
-  const changes = {};
+  // Stage 6.5 §8.1: a push through a mailbox is screened first; one that does not match waits below, unnumbered.
+  const changes = await screenReceived(ctx, info, inbox);
+  if (inbox) await tidyUnmatched(ctx, inbox).catch(() => {});
+  if (changes["body.unmatched"]) {
+    await ctx.host.resources.update(letter, changes);
+    return;
+  }
   if (onlyKeep(info) || rows(info.kept).length > 0) {
     let fromContact = "";
     const fp = info.from && info.from.fingerprint;
@@ -213,6 +220,7 @@ export function inboxSettings(ctx) {
           { name: "to", label: say(ctx, "col.ruleTo"), kind: "ref", kinds: PLACES },
         ],
       },
+      ...screenSettings(ctx),
     ],
   };
 }
