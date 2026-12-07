@@ -449,7 +449,13 @@ impl Inner {
             return Err(invalid("ownCard"));
         }
         match card {
-            AnyCard::V1(c) => self.contact_put(&c.public_key, &c.name.clone(), &c.org.clone(), "card", Some(serde_json::to_value(&c).map_err(internal)?), None, number).await,
+            AnyCard::V1(c) => {
+                let out = self.contact_put(&c.public_key, &c.name.clone(), &c.org.clone(), "card", Some(serde_json::to_value(&c).map_err(internal)?), None, number).await?;
+                // D830 (7-0 §6.2): the card as it came, an original.
+                #[cfg(feature = "letters")]
+                self.keep_card(&out.id, &onedesk_formats::card::to_bytes(&c)).await?;
+                Ok(out)
+            }
             AnyCard::V2(p) => self.contact_person(&p, "card", number).await,
         }
     }
@@ -504,7 +510,11 @@ impl Inner {
             self.execute(Actor::Core, Command::Update { id: out.id.clone(), changes, basis: None, overwrite: vec![] }).await?;
         }
         #[cfg(feature = "letters")]
-        self.keep_revocations(Some(&out.id), &merged).await?;
+        {
+            // D830 (7-0 §6.2): the card as it came (not the merged view), an original; each version once.
+            self.keep_card(&out.id, &card2::to_bytes(&p.card)).await?;
+            self.keep_revocations(Some(&out.id), &merged).await?;
+        }
         if out.created {
             // Someone already here who changed keys to this one (身-14 second row): ask once.
             for old_root in merged.previous_roots() {

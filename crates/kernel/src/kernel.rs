@@ -425,6 +425,13 @@ impl Kernel {
                 if let Err(e) = k.clean_journal_alone(now_ms()).await {
                     eprintln!("onedesk: journal not cleaned: {e:?}");
                 }
+                // D832 (7-0 §6.2): stamps put on before originals were kept get their base now, dated today.
+                #[cfg(feature = "letters")]
+                match k.back_old_stamps().await {
+                    Ok(b) if b.skipped > 0 => eprintln!("onedesk: {} old stamps backed, {} not (content changed since)", b.backed, b.skipped),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("onedesk: old stamps not backed: {e:?}"),
+                }
             });
             // Stage 5 §7.1: rounds with the sync box by themselves (when there is one and it says so).
             #[cfg(feature = "sync")]
@@ -476,6 +483,13 @@ impl Kernel {
     #[doc(hidden)]
     pub async fn ring_due_for_test(&self) -> usize {
         self.inner.ring_due().await
+    }
+
+    /// D832: the backing of stamps put on before originals were kept, as run after opening (tests).
+    #[cfg(feature = "letters")]
+    #[doc(hidden)]
+    pub async fn back_old_stamps_for_test(&self) -> KResult<crate::stamps::Backing> {
+        self.inner.back_old_stamps().await
     }
 
     /// Runs a command for an actor, as the kernel's own code does (tests: what the writer refuses).

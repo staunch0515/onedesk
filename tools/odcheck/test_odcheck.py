@@ -416,6 +416,17 @@ class Proofs(unittest.TestCase):
                 self.assertEqual(r.params["notAfter"], None)
                 self.assertTrue(any("revokedDevice" in n and "not valid" in n for n in r.notes), r.notes)
 
+    def test_a_card_is_an_original_like_any_other(self):
+        # §26.1 (D830): a card kept as it came (`what: card`, its .odid bytes); D832: a stamp's base backed later is
+        # the same bytes as one kept at the time, so nothing here tells them apart (its proof proves only that day)
+        digest = od.sha256_hex(read("v2-card.odid"))
+        one = json.dumps({"format": 1, "hash": "sha256", "made": 1, "by": "x", "witnesses": [],
+                          "leaves": [{"digest": digest, "what": "card", "ref": None}],
+                          "root": od.leaf_hash(digest).hex()}).encode()
+        self.assertEqual(self.check(one, {"originals": ["v2-card.odid"]}).status, "valid")
+        r = self.check(one, {"originals": ["v1-card.odid"]})
+        self.assertEqual((r.status, r.reason), ("invalid", "proofMismatch"))
+
     def test_original_changed_one_byte(self):
         # proof-expected.json "tampered"
         import tempfile

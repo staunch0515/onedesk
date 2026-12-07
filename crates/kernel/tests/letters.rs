@@ -469,7 +469,8 @@ async fn the_originals_of_a_letter_and_its_reply_stay_after_the_trash_is_emptied
     let rpath = b.out.join("reply.odletter").display().to_string();
     b.c.probe("test.mail", "letters.write", json!([letter, { "reply": { "pages": [], "response": { "agree": true } }, "path": rpath }])).await;
     a.c.ok("letter.receive", json!({ "path": rpath })).await;
-    let whats = |v: &Value| -> Vec<String> { let mut w: Vec<String> = v.as_array().unwrap().iter().map(|o| o["what"].as_str().unwrap().to_string()).collect(); w.sort(); w };
+    // The cards that came in (D830) are originals of their contacts, not of the letter.
+    let whats = |v: &Value| -> Vec<String> { let mut w: Vec<String> = v.as_array().unwrap().iter().map(|o| o["what"].as_str().unwrap().to_string()).filter(|w| w != "card").collect(); w.sort(); w };
     let mine = a.c.ok("original.list", json!({})).await;
     assert_eq!(whats(&mine), ["letter-out", "reply-in"], "{mine}");
     let theirs = b.c.ok("original.list", json!({ "resource": letter })).await;

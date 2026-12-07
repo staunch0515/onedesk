@@ -4571,6 +4571,10 @@ pub struct OriginalInfo {
     pub size: i64,
     /// The bytes are on this computer (from another one they come with the next sync).
     pub here: bool,
+    /// D832: kept later than the thing it is of (a stamp's base written for a stamp put on before originals were kept,
+    /// 补底): `at` is the day it was kept, and a proof of it shows only that the stamp was there by then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]

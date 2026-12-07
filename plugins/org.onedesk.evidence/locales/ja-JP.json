@@ -67,6 +67,8 @@
   "leaf.package-in": "受け取った本",
   "leaf.journal": "帳簿ページ",
   "leaf.proof": "以前の証明",
+  "leaf.revocation": "受け取った失効通知",
+  "leaf.card": "受け取った身元カード",
   "volume.more": "ほか {count} 件。",
   "volume.signed": "このコンピューターで署名しました。",
   "export.pickFolder": "先にこの本のフォルダーを選んでから、もう一度書き出してください。",

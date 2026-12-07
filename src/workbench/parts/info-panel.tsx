@@ -85,6 +85,7 @@ const ORIGINAL_WHAT: Record<string, MessageKey> = {
   "package-out": "original.package-out",
   "package-in": "original.package-in",
   revocation: "original.revocation",
+  card: "original.card",
 };
 
 /** 7-0 §6 (D600): the signed originals of what this resource received or sent, each checked again on request. */
@@ -114,7 +115,7 @@ function OriginalsField({ resourceId }: { resourceId: string }) {
       <Pane gap="xs">
         {q.data.map((o) => (
           <Pane key={`${o.digest}${o.what}`} direction="row" gap="xs" align="center" wrap>
-            <Text size="sm">{`${t(ORIGINAL_WHAT[o.what] ?? "info.originals")} · ${dateTime(o.at)}`}</Text>
+            <Text size="sm">{`${t(o.backed ? "original.stampBacked" : (ORIGINAL_WHAT[o.what] ?? "info.originals"))} · ${dateTime(o.at)}`}</Text>
             {checked[o.digest] === "valid" ? (
               <Badge tone="success" icon="shield-check">{t("stamp.valid")}</Badge>
             ) : checked[o.digest] === "unproven" ? (
@@ -133,7 +134,10 @@ function OriginalsField({ resourceId }: { resourceId: string }) {
             {((p) =>
               p ? (
                 <Text size="xs" tone="muted">
-                  {t("original.proven", { when: dateTime(Number(p.notAfter)), by: p.by.join(t("original.sep")) })}
+                  {/* D832: a backed base proves only that the stamp was there by then, not when it was signed. */}
+                  {o.backed
+                    ? t("original.provenBacked", { when: dateTime(Number(p.notAfter)), day: dateTime(o.at), by: p.by.join(t("original.sep")) })
+                    : t("original.proven", { when: dateTime(Number(p.notAfter)), by: p.by.join(t("original.sep")) })}
                 </Text>
               ) : null)(proven[o.digest])}
             {checked[o.digest] === "unproven" && (

@@ -150,18 +150,21 @@ async fn a_volume_over_letters_stamps_and_a_printing_is_witnessed_and_one_item_c
     ok(a.c.probe("test.mail", "packages.publish", json!([book, { "edition": 1, "printing": 1, "variant": "teacher", "path": printed }])).await);
 
     let list = ok(a.c.probe("test.mail", "evidence.originals", json!([{ "unproven": true }])).await);
-    assert_eq!(whats(&list), ["letter-in", "letter-in", "letter-in", "package-out", "stamp", "stamp"], "{list}");
+    // D830: the sender's card (from knowing them, and as the letters carried it) is an original too, once.
+    let all = whats(&list);
+    assert_eq!(all.iter().filter(|w| *w == "card").count(), 1, "{list}");
+    assert_eq!(all.into_iter().filter(|w| w != "card").collect::<Vec<_>>(), ["letter-in", "letter-in", "letter-in", "package-out", "stamp", "stamp"], "{list}");
     let digests: Vec<Value> = list.as_array().unwrap().iter().map(|o| o["digest"].clone()).collect();
     let vol = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": digests, "journal": true }])).await);
     let id = vol["id"].as_str().unwrap().to_string();
-    assert!(vol["count"].as_u64().unwrap() >= 7, "six originals and at least one account page: {vol}");
+    assert!(vol["count"].as_u64().unwrap() >= 8, "six originals, a card and at least one account page: {vol}");
     // No witness yet; then this device's.
     let v0 = ok(a.c.probe("test.mail", "evidence.status", json!([{ "volume": id }])).await);
     assert_eq!(v0["witnesses"], json!([]));
     let v1 = ok(a.c.probe("test.mail", "evidence.attest", json!([id])).await);
     let w = &v1["witnesses"][0];
     assert_eq!((w["kind"].as_str(), w["valid"].as_bool(), w["taken"].as_bool(), w["self"].as_bool()), (Some("sig"), Some(true), Some(true), Some(true)), "{v1}");
-    assert_eq!(whats(&v1["leaves"]).iter().filter(|w| *w == "journal").count() as u64, vol["count"].as_u64().unwrap() - 6);
+    assert_eq!(whats(&v1["leaves"]).iter().filter(|w| *w == "journal").count() as u64, vol["count"].as_u64().unwrap() - 7, "six originals, a card");
     // Nothing is left to prove; the originals say they are in a volume.
     assert_eq!(ok(a.c.probe("test.mail", "evidence.originals", json!([{ "unproven": true }])).await), json!([]));
     // The status of one original: in a volume, but this device's signature proves no time to anyone else (D771).
@@ -537,7 +540,9 @@ async fn a_volume_renewed_with_the_drill_digest_checks_down_to_the_original() {
     let v2 = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "renew": [v1["id"]], "hash": "test-sha256" }])).await);
     assert_eq!(v2["count"], 1, "{v2}");
     ok(a.c.probe("test.mail", "evidence.attest", json!([v2["id"]])).await);
-    assert_eq!(ok(a.c.probe("test.mail", "evidence.originals", json!([{ "unproven": true }])).await), json!([]), "the kept earlier proof is not left to prove");
+    let left = ok(a.c.probe("test.mail", "evidence.originals", json!([{ "unproven": true }])).await);
+    // D830: only the cards that came in (not in these volumes) are left; the kept earlier proof is not.
+    assert!(left.as_array().unwrap().iter().all(|o| o["what"] == "card"), "the kept earlier proof is not left to prove: {left}");
 
     let stem = a.out.join("renewed").display().to_string();
     let ex = ok(a.c.probe("test.mail", "evidence.export", json!([digest, stem])).await);
@@ -612,4 +617,103 @@ async fn a_stamp_counts_after_its_lock_retires_only_with_an_earlier_proof() {
     assert_eq!(verified(&a.c, &mine_not).await, "unproven");
     assert_eq!(verified(&a.c, &copies[0]).await, "valid", "the letter it came in proven before the day");
     assert_eq!(verified(&a.c, &copies[1]).await, "unproven");
+}
+
+/// D830 (7-0 §6.2): a card that comes in is kept as an original (`card`, in its single-file form) under its contact; the
+/// same card again — from a file or as text — is not kept twice; a newer version is kept beside it; each checks out as
+/// signed by its root, and a volume takes it like any other original.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_that_comes_in_is_kept_once_per_version() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path(), true);
+    let a = side(&root, "Clerk").await;
+    let r = Key::random();
+    let first = card2::make(&r, &body(1, vec![], vec![])).unwrap();
+    let cp = a.out.join("supplier.odid");
+    std::fs::write(&cp, card2::to_bytes(&first)).unwrap();
+    let id = a.c.ok("contact.importCard", json!({ "path": cp.display().to_string() })).await["id"].as_str().unwrap().to_string();
+    let cards = |v: &Value| v.as_array().unwrap().iter().filter(|o| o["what"] == "card").cloned().collect::<Vec<_>>();
+    let kept = cards(&a.c.ok("original.list", json!({})).await);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["resource"], id.as_str());
+    let d1 = onedesk_formats::keys::sha256_hex(&card2::to_bytes(&first));
+    assert_eq!(kept[0]["digest"], d1.as_str());
+    // The same card again, by file and as text: nothing new.
+    a.c.ok("contact.importCard", json!({ "path": cp.display().to_string() })).await;
+    a.c.ok("contact.addCard", json!({ "card": String::from_utf8(card2::to_bytes(&first)).unwrap() })).await;
+    assert_eq!(cards(&a.c.ok("original.list", json!({})).await).len(), 1);
+    // A newer version (it replaces the contact's card): kept beside the first.
+    let second = card2::make(&r, &body(2, vec![], vec![])).unwrap();
+    std::fs::write(&cp, card2::to_bytes(&second)).unwrap();
+    a.c.ok("contact.importCard", json!({ "path": cp.display().to_string() })).await;
+    let kept = cards(&a.c.ok("original.list", json!({ "resource": id })).await);
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    let d2 = onedesk_formats::keys::sha256_hex(&card2::to_bytes(&second));
+    assert!(kept.iter().any(|o| o["digest"] == d2.as_str()));
+    let s = a.c.ok("original.check", json!({ "digest": d2 })).await["signing"].clone();
+    assert_eq!(s["status"], "valid", "{s}");
+    // The evidence register can put it in a volume like any other.
+    let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [d1, d2] }])).await);
+    assert_eq!(v["count"], 2, "{v}");
+}
+
+fn workspace_db(d: &Path) -> Option<PathBuf> {
+    for e in std::fs::read_dir(d).ok()?.flatten() {
+        let p = e.path();
+        if p.file_name().is_some_and(|n| n == "workspace.db") {
+            return Some(p);
+        }
+        if p.is_dir() {
+            if let Some(f) = workspace_db(&p) {
+                return Some(f);
+            }
+        }
+    }
+    None
+}
+
+/// D832 (7-0 §6.2): a stamp put on before originals were kept (here: its base taken away again) gets its base now — the
+/// very bytes it would have been kept as, marked as backed and dated the day it is kept, never the stamp's own time.
+/// The stamp's own time is unchanged; a second run adds nothing; a stamp whose content is no longer what it signed is
+/// counted and left alone. A volume takes the backing like any other original.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_stamp_gets_a_backing_dated_the_day_it_is_added() {
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path(), true);
+    let a = side(&root, "Clerk").await;
+    let (old, changed) = (make(&a.c, "page", None, "Receipt 1", json!({ "text": "paid" })).await, make(&a.c, "page", None, "Receipt 2", json!({ "text": "paid" })).await);
+    stamp(&a.c, &old).await;
+    stamp(&a.c, &changed).await;
+    let stamped_at = a.c.ok("resource.get", json!({ "id": old })).await["stamps"][0]["at"].as_i64().unwrap();
+    let base_of = |list: &Value, r: &str| list.as_array().unwrap().iter().find(|o| o["what"] == "stamp" && o["resource"] == r).cloned();
+    let list = a.c.ok("original.list", json!({})).await;
+    let digest = base_of(&list, &old).unwrap()["digest"].as_str().unwrap().to_string();
+    // As before originals: no base kept; the second stamp's content no longer what it signed.
+    let conn = rusqlite::Connection::open(workspace_db(&a.env.path()).expect("workspace.db")).unwrap();
+    conn.execute("DELETE FROM originals WHERE what = 'stamp'", []).unwrap();
+    conn.execute("UPDATE stamps SET content_hash = '00' WHERE resource_id = ?1", [&changed]).unwrap();
+    drop(conn);
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let b = a.env.kernel.back_old_stamps_for_test().await.unwrap();
+    assert_eq!((b.backed, b.skipped), (1, 1));
+    let list = a.c.ok("original.list", json!({})).await;
+    let kept = base_of(&list, &old).expect("backed");
+    assert_eq!(kept["digest"], digest.as_str(), "the same bytes as a base kept at the time");
+    assert_eq!(kept["backed"], true);
+    let at = kept["at"].as_i64().unwrap();
+    assert!(at >= before && at > stamped_at, "dated the day it is added: {at} vs stamp {stamped_at}");
+    assert!(base_of(&list, &changed).is_none(), "nothing added to a stamp that cannot be backed");
+    assert_eq!(a.c.ok("resource.get", json!({ "id": old })).await["stamps"][0]["at"].as_i64(), Some(stamped_at));
+    assert_eq!(a.c.ok("original.check", json!({ "digest": digest })).await["signing"]["status"], "valid");
+    // Once is enough.
+    let again = a.env.kernel.back_old_stamps_for_test().await.unwrap();
+    assert_eq!((again.backed, again.skipped), (0, 1));
+    assert_eq!(a.c.ok("original.list", json!({})).await.as_array().unwrap().iter().filter(|o| o["what"] == "stamp").count(), 1);
+    // A base kept when the stamp went on is not marked.
+    let fresh = make(&a.c, "page", None, "Receipt 3", json!({ "text": "paid" })).await;
+    stamp(&a.c, &fresh).await;
+    assert!(base_of(&a.c.ok("original.list", json!({})).await, &fresh).unwrap().get("backed").is_none());
+    let v = ok(a.c.probe("test.mail", "evidence.volume", json!([{ "digests": [digest] }])).await);
+    assert_eq!(v["count"], 1, "{v}");
 }

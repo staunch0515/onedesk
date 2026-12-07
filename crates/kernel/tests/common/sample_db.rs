@@ -331,6 +331,14 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         .unwrap();
         conn.execute("INSERT INTO proof_leaves (digest, proof) VALUES (?1, '0f1e2d3c4b5a69788796a5b4c3d2e1f0')", [d]).unwrap();
     }
+    if k >= 42 && conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM originals WHERE backed = 1)", [], |r| r.get::<_, bool>(0)).unwrap() {
+        // 0042 (D832): a stamp's base backed later than the stamp.
+        conn.execute(
+            "INSERT INTO originals (digest, what, ref, at, blob, size, unit, backed) VALUES ('b4c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2', 'stamp', ?1, 1796000007000, 'b4c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2', 512, ?2, 1)",
+            params![s.note_review, WORKSPACE_ID],
+        )
+        .unwrap();
+    }
     if k >= 41 && !rows_in(&conn, "witness_trust") {
         // 0041 (7-0 §8.4): a time-stamp service the person's register asked, and a checked contact taken off the list.
         conn.execute("INSERT INTO witness_trust (key, kind, name, trusted, at) VALUES ('5d41402abc4b2a76b9719d911017c592ae2c7f1e3b8d0f6a4c5e7b9d1f3a5c7e', 'rfc3161', 'FreeTSA', 1, 1796000005000)", []).unwrap();
