@@ -1703,6 +1703,8 @@ export const enUS = {
   "notice.sync.waitingForKey": "Waiting for another computer to give this one its keys.",
   "notice.sync.tooNew": "A file in the sync box uses a new way of signing. Update OneDesk on this computer to take it.",
   "notice.sync.badBoxFile": "A file in the sync box could not be read and was left alone.",
+  "notice.sync.laterKeyAdmitted": "Gave another of your computers the key of the new lock.",
+  "notice.sync.laterKeyAside": "A request in the sync box for a key of the new lock could not be checked. It was set aside, not used.",
   "notice.sync.restartedFromSnapshot": "This computer had not synced for long: a book was taken again from the sync box.",
   "notice.sync.gapInBox": "Some changes are missing from the sync box; waiting for them.",
   "notice.sync.unreadableEntries": "Some changes made on this computer could not be read. So that nothing is lost, they and the changes after them stay on this computer: they are not sent, and no book is taken again from the sync box in their place.",

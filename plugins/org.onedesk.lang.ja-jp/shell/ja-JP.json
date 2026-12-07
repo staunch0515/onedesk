@@ -1597,6 +1597,8 @@
   "notice.sync.waitingForKey": "別のコンピュータからの鍵を待っています。",
   "notice.sync.tooNew": "同期ボックスに新しい署名方式のファイルがあります。このコンピューターの OneDesk を更新すると取り込めます。",
   "notice.sync.badBoxFile": "同期ボックスに読めないファイルがあり、そのままにしました。",
+  "notice.sync.laterKeyAdmitted": "別のコンピュータに新しい鍵を登録しました。",
+  "notice.sync.laterKeyAside": "同期ボックスの新しい鍵の要求を確認できなかったため、使わずに別にしておきました。",
   "notice.sync.restartedFromSnapshot": "このコンピュータは長く同期していなかったため、本を同期ボックスから取り直しました。",
   "notice.sync.gapInBox": "同期ボックスにいくつかの変更が見当たりません。待っています。",
   "notice.sync.unreadableEntries": "このコンピュータでの変更のうち読めないものがありました。失わないように、それとその後の変更はこのコンピュータに残し、送ることも、そのために同期ボックスからブックを取り直すこともしていません。",
