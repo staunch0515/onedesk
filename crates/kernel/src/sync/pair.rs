@@ -13,6 +13,10 @@
 //! pair/<device>-later-answer
 //!                        the device holding the root admitted it: the person's card, in the clear; the asking device
 //!                        merges it and removes both
+//! pair/<device>-algorithms
+//!                        D807 (7-5 §8.4, item 2): this person's own tightening of the algorithms table (`mine`),
+//!                        signed by the device that wrote it (`onedesk-own-algorithms/1`) and sealed to the person's
+//!                        devices not revoked; each takes the stricter of its own and this, lock by lock
 //! pair/<device>-later-aside
 //!                        a request the device holding the root would not admit (not a current device of this person,
 //!                        not signed right, a lock it does not know): kept, not removed, and said in a notice
@@ -52,6 +56,17 @@ fn card_path(device: &str) -> String {
 }
 
 const LATER: &str = "-later";
+const OWN_TABLE_FILE: &str = "-algorithms";
+/// D807: what a device signs its copy of the person's own tightening with.
+const OWN_TABLE: &str = "onedesk-own-algorithms/1";
+
+/// D807: the person's own tightening as one device wrote it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct OwnTable {
+    device: String,
+    at: i64,
+    mine: onedesk_formats::algorithms::Table,
+}
 const LATER_ANSWER: &str = "-later-answer";
 const LATER_ASIDE: &str = "-later-aside";
 
@@ -185,6 +200,9 @@ impl Inner {
         if !s.custodian() && self.later_ask(store, &s, &me, &names).await? {
             names = store.list(DIR).await?;
         }
+        if !s.alg_state().mine.items.is_empty() || names.iter().any(|n| n.ends_with(OWN_TABLE_FILE)) {
+            self.own_table_round(store, &s, &me, &names, r).await?;
+        }
         if names.is_empty() {
             return Ok(());
         }
@@ -310,6 +328,78 @@ impl Inner {
                 self.identity_changed();
             }
         }
+        Ok(())
+    }
+
+
+    /// D807 (7-5 §8.4, item 2): the person's own tightening of the algorithms table goes to their other computers
+    /// through the box, readable only by them (sealed to their devices not revoked) and signed by the device that wrote
+    /// it; each takes the stricter of its own and every such copy. One not signed by a current device of this person is
+    /// not taken, and said once in a notice. Written again when the tightening or the person's devices change.
+    async fn own_table_round(&self, store: &dyn BoxStore, s: &crate::person::Store, me: &Person, names: &[String], r: &mut Round) -> KResult<()> {
+        let Some(device) = s.device_file().map(|d| d.device) else { return Ok(()) };
+        let mine_path = format!("{DIR}{}{OWN_TABLE_FILE}", compact(&device));
+        let opener = s.device_box().map_err(id_err)?;
+        let mut changed = false;
+        for name in names.iter().filter(|n| n.ends_with(OWN_TABLE_FILE) && **n != mine_path && onedesk_formats::boxfile::is_ours(n)) {
+            let Some(bytes) = store.read(name).await? else { continue };
+            // Not sealed to this device (written before it came): nothing to say; the writer writes it again.
+            let Ok(plain) = envelope::open(&bytes, &opener) else { continue };
+            let last = name.rsplit('/').next().unwrap_or_default().trim_end_matches(OWN_TABLE_FILE).to_string();
+            let taken = serde_json::from_slice::<Doc>(&plain).ok().and_then(|doc| {
+                let (cert, _) = me.devices.values().find(|(c, _)| compact(&c.device) == last)?;
+                if me.revoked_at("device", &cert.device).is_some() {
+                    return None;
+                }
+                let t: OwnTable = doc.open(OWN_TABLE, &cert.sign_key).ok()?;
+                crate::identity::same(&t.device, &cert.device).then_some(t)
+            });
+            match taken {
+                Some(t) => {
+                    let mut st = s.alg_state();
+                    if st.take_own(&t.mine, now_ms()) {
+                        let _l = crate::person_rpc::lock(s)?;
+                        s.save_alg_state(&st).map_err(id_err)?;
+                        changed = true;
+                    }
+                }
+                None => {
+                    let seen = crate::blobs::hash(&bytes);
+                    let before: Option<String> = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.ownTableIgnored:' || ?1", [name], |x| x.get(0)).optional())?;
+                    if before.as_deref() != Some(seen.as_str()) {
+                        r.notice("ownTableIgnored", json!({ "file": name }));
+                        self.sync_local(vec![(
+                            "INSERT INTO meta (key, value) VALUES ('sync.ownTableIgnored:' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value".into(),
+                            vec![V::Text(name.clone()), V::Text(seen)],
+                        )])
+                        .await?;
+                    }
+                }
+            }
+        }
+        if changed {
+            r.notice("ownTableTaken", json!({}));
+            self.algorithms_changed(s).await?;
+        }
+        // This device's copy: when there is a tightening, and it or the person's devices changed since it was written.
+        let mine = s.alg_state().mine;
+        if mine.items.is_empty() {
+            return Ok(());
+        }
+        let now = s.current().and_then(|c| c.joined().ok().cloned()).unwrap_or_else(|| me.clone());
+        let mut live = crate::sync::keys::live_devices(&now);
+        live.sort();
+        let stamp = crate::blobs::hash(serde_json::to_string(&(&mine, live.iter().map(|d| &d.0).collect::<Vec<_>>())).map_err(internal)?.as_bytes());
+        let written: Option<String> = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.ownTable'", [], |x| x.get(0)).optional())?;
+        if written.as_deref() == Some(stamp.as_str()) && names.contains(&mine_path) {
+            return Ok(());
+        }
+        let signer = s.device_signer().map_err(id_err)?;
+        let doc = Doc::make(&OwnTable { device: device.clone(), at: now_ms(), mine }, OWN_TABLE, &signer).map_err(|e| internal(format!("{e:?}")))?;
+        let to: Vec<Recipient> = live.iter().map(|(d, root, box_key)| Recipient { device: d, root, box_key }).collect();
+        let bytes = envelope::seal(&to, &serde_json::to_vec(&doc).map_err(internal)?).map_err(|e| internal(format!("{e:?}")))?;
+        store.replace(&mine_path, bytes).await?;
+        self.sync_local(vec![("INSERT INTO meta (key, value) VALUES ('sync.ownTable', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value".into(), vec![V::Text(stamp)])]).await?;
         Ok(())
     }
 

@@ -1704,6 +1704,8 @@ export const enUS = {
   "notice.sync.tooNew": "A file in the sync box uses a new way of signing. Update OneDesk on this computer to take it.",
   "notice.sync.badBoxFile": "A file in the sync box could not be read and was left alone.",
   "notice.sync.laterKeyAdmitted": "Gave another of your computers the key of the new lock.",
+  "notice.sync.ownTableTaken": "A lock you stopped early on another of your computers is stopped here too.",
+  "notice.sync.ownTableIgnored": "A copy of your lock settings in the sync box was not signed by one of your computers. It was not used.",
   "notice.sync.laterKeyAside": "A request in the sync box for a key of the new lock could not be checked. It was set aside, not used.",
   "notice.sync.restartedFromSnapshot": "This computer had not synced for long: a book was taken again from the sync box.",
   "notice.sync.gapInBox": "Some changes are missing from the sync box; waiting for them.",

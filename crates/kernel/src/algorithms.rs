@@ -121,6 +121,20 @@ impl AlgState {
         true
     }
 
+    /// D807 (7-5 §8.4, item 2): the user's own tightening made on another of their computers: the stricter of the two,
+    /// lock by lock. `false`: nothing changed.
+    pub fn take_own(&mut self, other: &Table, at: i64) -> bool {
+        let mut m = alg::strictest(&[&self.mine, other]);
+        m.issued = self.mine.issued;
+        if m == self.mine {
+            return false;
+        }
+        let before = self.in_force();
+        self.mine = m;
+        self.record(&before, at);
+        true
+    }
+
     /// The user stops a lock early (7-5 §8.5): only ever stricter than the table in force. `false`: not stricter.
     pub fn tighten(&mut self, name: &str, status: Status, since: i64) -> bool {
         let now = self.in_force();

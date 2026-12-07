@@ -1598,6 +1598,8 @@
   "notice.sync.tooNew": "同步箱里有一份东西用了新的签名方式，请更新这台电脑上的 OneDesk 后再收。",
   "notice.sync.badBoxFile": "同步箱里有个文件读不了，没有碰它。",
   "notice.sync.laterKeyAdmitted": "已给你的另一台电脑配上新锁的钥匙。",
+  "notice.sync.ownTableTaken": "你在另一台电脑上提前停用的锁，这台也停用了。",
+  "notice.sync.ownTableIgnored": "同步箱里有一份你的锁的设置不是你自己的电脑签的，没有用它。",
   "notice.sync.laterKeyAside": "同步箱里有一份要新锁钥匙的请求核对不了，放在一边了，没有用它。",
   "notice.sync.restartedFromSnapshot": "这台电脑很久没对账，已经从同步箱重新取了一本书。",
   "notice.sync.gapInBox": "同步箱里缺了几笔修改，正在等。",

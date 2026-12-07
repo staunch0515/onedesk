@@ -1074,6 +1074,42 @@ async fn a_computer_gets_its_key_of_the_new_lock_through_the_box() {
     assert!(dir.join("0000000000000000-later-aside").exists() && !dir.join("0000000000000000-later").exists());
 }
 
+/// D807 (7-5 item 2): the user stops a lock early on one computer; the other takes the stricter table on its next round
+/// (sealed to the person's computers, signed by the one that wrote it). A copy not signed by one of this person's
+/// computers is not taken, and said in a notice.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_lock_early_on_one_computer_reaches_the_other() {
+    use onedesk_formats::algorithms::Status;
+    let (mut p, a, folder, plugin, kind, _page, _tmp) = first_with_box().await;
+    let b = p.bare_device().await;
+    b.c.ok("plugin.grantFolder", json!({ "plugin": plugin, "path": folder.display().to_string() })).await;
+    b.c.ok("sync.pairRecover", json!({ "kind": kind, "code": p.recovery_code(), "deviceName": "Laptop" })).await;
+    let b = join_through(&p, &a, b, &kind).await;
+    let id_a = people(&a.env.tmp.path().join("identity"), &a.kernel().secrets_for_test());
+    let id_b = people(&b.env.tmp.path().join("identity"), p.secrets.last().unwrap());
+    // The laptop logged itself in with the recovery code: it learns of the first computer from the person's card.
+    id_b.merge_own(&id_a.me().unwrap()).unwrap();
+    let status = |id: &People| id.alg_state().in_force().get("sha256").map(|e| (e.status, e.since));
+    assert_eq!(status(&id_b).map(|x| x.0), Some(Status::InUse));
+    let mut st = id_a.alg_state();
+    assert!(st.tighten("sha256", Status::VerifyOnly, 1_900_000_000_000));
+    id_a.save_alg_state(&st).unwrap();
+    a.kernel().sync_now().await.unwrap();
+    let adev = onedesk_formats::identity::compact(&id_a.device_file().unwrap().device);
+    let file = folder.join("pair").join(format!("{adev}-algorithms"));
+    assert!(file.exists());
+    assert!(!String::from_utf8_lossy(&std::fs::read(&file).unwrap()).contains("verifyOnly"), "sealed");
+    let r = b.kernel().sync_now().await.unwrap();
+    assert!(r.to_string().contains("ownTableTaken"), "{r}");
+    assert_eq!(status(&id_b), Some((Status::VerifyOnly, 1_900_000_000_000)));
+    // The same copy under the name of a computer that is not this person's: not taken, said once.
+    std::fs::copy(&file, folder.join("pair").join("0000000000000000-algorithms")).unwrap();
+    let r = b.kernel().sync_now().await.unwrap();
+    assert!(r.to_string().contains("ownTableIgnored"), "{r}");
+    let r = b.kernel().sync_now().await.unwrap();
+    assert!(!r.to_string().contains("ownTableIgnored"), "once: {r}");
+}
+
 /// Three copies change at random and do rounds at random through a cloudy box (late files, litter); a fourth joins
 /// part way; snapshots and cleaning happen; in the end every copy is the same (同-40 through the box).
 /// `ONEDESK_SOAK_MINUTES` runs it that long instead of a fixed number of steps; `ONEDESK_SOAK_DIR` puts the box in
