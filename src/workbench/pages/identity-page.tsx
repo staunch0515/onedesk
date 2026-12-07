@@ -1061,6 +1061,7 @@ export function ContactPage({ tab, descriptor }: { tab: TabState; descriptor: Pa
                 </FormField>
               )}
               {typeof body.replacedBy === "string" && <Banner tone="info">{t("contact.replaced", { fingerprint: body.replacedBy })}</Banner>}
+              {typeof body.rotationUnproven === "string" && <Banner tone="warning">{t("contact.rotationUnproven", { fingerprint: body.rotationUnproven })}</Banner>}
               <Text size="sm" tone="muted">
                 {t(body.source === "package" ? "contact.fromPackage" : "contact.fromCard")}
               </Text>

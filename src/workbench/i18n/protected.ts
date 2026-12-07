@@ -78,6 +78,7 @@ const KEYS = new Set<string>([
   "contact.rotatedBody",
   "contact.rotatedYes",
   "contact.replaced",
+  "contact.rotationUnproven",
   "kernel.error.invalid.revokedDevice",
   "kernel.error.invalid.notMember",
   "kernel.error.invalid.memberExpired",

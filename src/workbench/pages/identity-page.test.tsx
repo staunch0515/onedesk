@@ -150,4 +150,14 @@ describe("a contact (D487 §33)", () => {
     await waitFor(() => expect(acceptRootKeys).toHaveBeenCalledWith("c1"));
     await waitFor(() => expect(screen.queryByText(PFP)).toBeNull());
   });
+
+  it("says why a key change signed only with retired locks was not asked about (D811)", async () => {
+    const OLD = "5647 5AA7 5463 474C 0285 DF5D BF2B CAB7";
+    const res = () => ({ id: "c1", kind: "core:contact", kindLabel: "core:contact", icon: "id-card", tree: "contacts", parentId: null, description: "", tags: [], location: [], state: "ok", origin: "original", rev: 1, name: "Teacher Zhang", body: { fingerprint: FP, checked: false, source: "card", card: {}, rotationUnproven: OLD } });
+    const mock = createMockClient({ fresh: true, quiet: true });
+    const client = kernelLikeClient(mock, { contact: { importCard: vi.fn(), addCard: vi.fn(), confirmRotation: vi.fn(), setChecked: vi.fn(), exportCard: vi.fn() }, resource: { ...mock.resource, get: async () => res() as never } });
+    const descriptor = { target: "resource:c1", title: "Teacher Zhang", icon: "id-card", found: true, state: "ok", breadcrumb: [], page: "contact", view: [], actions: [], resultTabs: [], usesEnv: false, hasInfo: true, readOnly: true, recompute: false, values: {}, autosave: false, resourceId: "c1" } as unknown as PageDescriptor;
+    renderInShell(client, <ContactPage tab={{ ...tab, target: "resource:c1" }} descriptor={descriptor} />);
+    expect(await screen.findByText(new RegExp(`replaces the keys of ${OLD}.*retired`))).toBeTruthy();
+  });
 });

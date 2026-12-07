@@ -1018,16 +1018,34 @@ impl Store {
         let nfp = new.fingerprint();
         let r = Rotation { old: p.root.clone(), old_key: p.root_key.clone(), new: nfp.clone(), new_key: keys::Signer::public_key(&new), at: now(), reason: reason.to_string() };
         let mut previous: Vec<Doc> = p.previous.values().map(|(_, d)| d.clone()).collect();
-        previous.push(Doc::make(&r, notes::ROTATE, &old)?);
+        // D810: the old root's later keys sign the key change too (spec §28.2: a signer with later root keys adds
+        // `also`): a contact who pinned them can tell it from one a forger made with the first generation alone.
+        let old_later = old.later_all(&p.root_keys)?;
+        let old_refs: Vec<&dyn keys::Signer> = old_later.iter().map(|b| b.as_ref() as &dyn keys::Signer).collect();
+        previous.push(Doc::make_also(&r, notes::ROTATE, &old, &old_refs)?);
+        // The new root has a later root key of each algorithm the old one had, derived from the new recovery card
+        // (§28.3), so the person keeps every lock across the change.
+        let mut root_keys = Vec::new();
+        for k in &p.root_keys {
+            root_keys.push(RootKey { key: new.later(keys::alg_of(&k.key))?.public_key(), since: now() });
+        }
+        let new_later = new.later_all(&root_keys)?;
+        let new_refs: Vec<&dyn keys::Signer> = new_later.iter().map(|b| b.as_ref() as &dyn keys::Signer).collect();
+        // Each device's certificate as it was (its later keys too, D802), the new root its issuer.
         let mut devices = Vec::new();
         for (c, _) in p.devices.values() {
             if p.revoked_at("device", &c.device).is_some() {
                 continue;
             }
-            devices.push(self.cert_for(&new, &nfp, &[], &c.name, &c.sign_key, &c.box_key, c.since)?);
+            let mut c = c.clone();
+            c.root = nfp.clone();
+            c.root_key = keys::Signer::public_key(&new);
+            c.issued = now();
+            devices.push(self.sign_cert(&new, &root_keys, &c)?);
         }
-        let body = CardBody { kind: p.kind.clone(), name: p.name.clone(), org: p.org.clone(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices, revoked: vec![], previous, member_of: vec![], ..Default::default() };
-        let fresh = Person::open(&card2::make(&new, &body)?)?;
+        let mut body = CardBody { kind: p.kind.clone(), name: p.name.clone(), org: p.org.clone(), root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices, revoked: vec![], previous, member_of: vec![], ..Default::default() };
+        body.set_root_keys(&root_keys);
+        let fresh = Person::open(&card2::make_also(&new, &new_refs, &body)?)?;
         self.set_seed(ROOT_ACCOUNT, &new_seed)?;
         self.save_me(&fresh)?;
         if let Some(mut d) = self.device_file() {
@@ -1291,6 +1309,41 @@ mod tests {
         assert_eq!((c.name.as_str(), c.sign_keys().unwrap()), ("Mac B2", key));
         assert!(notes::check_device_also(&c, &d, &[renamed.root_keys[0].key.clone()]).is_ok());
         assert_eq!(d.also.len(), 1);
+    }
+
+    /// D810 (todo: 身-13 dropped the later keys): a new root keeps every lock. The card made by the change lists a later
+    /// root key of each algorithm the old one had, derived from the NEW recovery card and signing it; each device's
+    /// certificate keeps its later keys, signed by every new root key; and the old root's later keys sign the key change.
+    #[test]
+    fn a_new_root_keeps_the_later_locks() {
+        keys::drill::enable_here();
+        let (_t, a) = store();
+        a.create("Zhang", "", "Mac A", None, &[]).unwrap();
+        let before = a.follow_table(&[keys::DRILL_SIGN]).unwrap().unwrap();
+        let adev = a.device_file().unwrap().device;
+        let dev_later = before.devices.get(&adev).unwrap().0.sign_keys().unwrap();
+        assert_eq!(dev_later.len(), 1);
+        let old_later = before.root_keys[0].key.clone();
+
+        let seed: [u8; 32] = [42; 32];
+        let fresh = a.rotate("suspected", None, seed).unwrap();
+        let derived = keys::later_root(keys::DRILL_SIGN, &seed, "").unwrap().public_key();
+        assert_eq!(fresh.root_keys.iter().map(|k| k.key.clone()).collect::<Vec<_>>(), vec![derived.clone()], "from the new recovery card");
+        assert_ne!(derived, old_later);
+        assert_eq!(fresh.card.also.len(), 1, "the card signed by the new later root key");
+        assert!(fresh.algs.iter().any(|x| x == keys::DRILL_SIGN));
+        let (c, d) = fresh.devices.get(&adev).cloned().unwrap();
+        assert_eq!(c.sign_keys().unwrap(), dev_later, "the device keeps its later key");
+        assert!(same(&c.root, &fresh.root));
+        assert!(notes::check_device_also(&c, &d, &[derived]).is_ok());
+        assert_eq!(d.also.len(), 1);
+        // The key change: the old first generation signs it, and the old later root key besides.
+        let (_, rot) = fresh.previous.values().next().cloned().unwrap();
+        assert!(rot.check_also(notes::ROTATE, &[old_later]).is_ok());
+        assert_eq!(rot.also.len(), 1);
+        // This device signs with both locks still, and the card can be written again here.
+        assert!(a.sealer(None, "publish").is_ok());
+        assert_eq!(a.rename("Zhang Wei".into(), None).unwrap().root_keys, fresh.root_keys);
     }
 
     #[test]

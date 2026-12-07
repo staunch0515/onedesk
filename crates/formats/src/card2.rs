@@ -302,6 +302,26 @@ impl Person {
         }
     }
 
+    /// D811 (spec §28.2): each key change on this card from `old_root`, with the locks that signed it — the old first
+    /// generation's key, then every key of its `also` whose signature on the same text checks out (an `also` that does
+    /// not check is left out, not trusted). The reader compares them with the later root keys it pinned for `old_root`.
+    pub fn rotations_from(&self, old_root: &str) -> Vec<(Rotation, Vec<String>)> {
+        self.previous
+            .values()
+            .filter(|(r, _)| identity::same(&r.old, old_root))
+            .map(|(r, d)| {
+                let m = crate::doc::message_of(identity::ROTATE, &d.signed);
+                let mut signed = vec![r.old_key.clone()];
+                for a in &d.also {
+                    if !signed.contains(&a.key) && keys::verify(&a.key, &m, &a.signature) {
+                        signed.push(a.key.clone());
+                    }
+                }
+                (r.clone(), signed)
+            })
+            .collect()
+    }
+
     /// Puts another card of the same root in: notes are put together; name and organisation follow the higher serial.
     /// Another root: refused (`BadCard`) — that is a key change, decided by whoever holds this view.
     pub fn merge(&mut self, other: &Person) -> Result<(), FormatError> {
