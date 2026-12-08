@@ -62,9 +62,13 @@ pub(crate) fn rebuild(cx: &Tx<'_>, st: &mut State, unit: &str, rep: &mut Report)
         .collect::<Result<_, _>>()
         .map_err(db_err)?;
     clear(cx, unit)?;
-    let base: Option<Vec<u8>> = c.query_row("SELECT base FROM unit_share WHERE unit = ?1", [unit], |r| r.get(0)).optional().map_err(db_err)?.flatten();
-    if let Some(b) = base.and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
-        crate::sync::snapshot::load(cx, &b)?;
+    // A base snapshot comes only with sharing (the `sync` feature); without it there is none to load.
+    #[cfg(feature = "sync")]
+    {
+        let base: Option<Vec<u8>> = c.query_row("SELECT base FROM unit_share WHERE unit = ?1", [unit], |r| r.get(0)).optional().map_err(db_err)?.flatten();
+        if let Some(b) = base.and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+            crate::sync::snapshot::load(cx, &b)?;
+        }
     }
     let again = crate::apply::apply(cx, st, &entries)?;
     rep.notices.extend(again.notices);
