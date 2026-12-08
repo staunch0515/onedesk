@@ -207,6 +207,14 @@ export function createMockClient(options: MockOptions = {}): ProtocolClient {
       for (const topic of new Set(topics)) for (const h of [...(handlers.get(topic) ?? [])]) h(topic);
     }, 0);
   };
+  // The demo has no other copies: a UI test stands in for them with a `od-mock-event` window event `{ topic, payload }`
+  // (stage 7: a refusal or a returned change from a shared book).
+  if (typeof window !== "undefined") {
+    window.addEventListener("od-mock-event", (ev) => {
+      const { topic, payload } = (ev as CustomEvent<{ topic: string; payload?: unknown }>).detail;
+      for (const h of [...(handlers.get(topic) ?? [])]) h(topic, payload);
+    });
+  }
 
   /** The demo's two workspaces (D400): only the name and the current one change; the data is the same. */
   const hash = (text: string) => [...text].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7);

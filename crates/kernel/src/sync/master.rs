@@ -131,6 +131,13 @@ impl Inner {
             let Ok(back) = serde_json::from_slice::<Back>(&payload) else { continue };
             for it in back.items.iter().filter(|i| i.w == me) {
                 let item = serde_json::to_string(it).map_err(internal)?;
+                // The first time this copy reads that something of its own came back: the user is told, with why.
+                let pending: bool = self.read(|c| {
+                    c.query_row("SELECT EXISTS(SELECT 1 FROM submits WHERE unit = ?1 AND writer = ?2 AND seq = ?3 AND status IN ('draft', 'submitted'))", rusqlite::params![unit, me, it.n], |x| x.get(0))
+                })?;
+                if pending && it.result == share::RETURNED {
+                    r.notice("handedBack", json!({ "unit": unit, "code": it.code, "text": it.text }));
+                }
                 self.sync_local(vec![(
                     "UPDATE submits SET status = ?4, back = ?5 WHERE unit = ?1 AND writer = ?2 AND seq = ?3 AND status IN ('draft', 'submitted')".into(),
                     vec![V::Text(unit.into()), V::Text(me.into()), V::Integer(it.n), V::Text(it.result.clone()), V::Text(item)],

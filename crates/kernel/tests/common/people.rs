@@ -204,7 +204,35 @@ pub fn assert_same(pcs: &[&Pc], unit: &str) {
             let pb = onedesk_kernel::digest::parts(&pc.db(), unit).unwrap();
             let only_a: Vec<&String> = pa.iter().filter(|x| !pb.contains(x)).collect();
             let only_b: Vec<&String> = pb.iter().filter(|x| !pa.contains(x)).collect();
-            panic!("unit {unit} differs between person {} and person {}:\n only in the first: {only_a:#?}\n only in the other: {only_b:#?}", pcs[0].person, pc.person);
+            // Every id in the difference: what each copy's journal says about it (and its parent).
+            let mut why = String::new();
+            for part in only_a.iter().chain(only_b.iter()) {
+                let v: Value = serde_json::from_str(part).unwrap_or(Value::Null);
+                let ids = [v["id"].as_str().or(v["purged"].as_str()), v["place"]["v"]["parent"].as_str()];
+                for id in ids.into_iter().flatten() {
+                    for q in pcs {
+                        let rows: Vec<String> = q
+                            .db()
+                            .prepare("SELECT writer, seq, op, refused, ts FROM journal WHERE rid = ?1 OR (op = 'place' AND data LIKE '%' || ?1 || '%') OR (op = 'create' AND data LIKE '%' || ?1 || '%') ORDER BY ts")
+                            .unwrap()
+                            .query_map([id], |r| Ok(format!("{}#{}:{}:{:?}", &r.get::<_, String>(0)?[..6], r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?)))
+                            .unwrap()
+                            .map(Result::unwrap)
+                            .collect();
+                        let waiting: Vec<String> = q.db().prepare("SELECT writer || '#' || seq || ':' || reason FROM journal_waiting").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+                        why += &format!("\n person {} on {}: {rows:?} waiting {waiting:?}", q.person, &id[..8]);
+                        let purges: Vec<(String, i64, Vec<u8>, bool)> = q.db().prepare("SELECT writer, seq, data, packed FROM journal WHERE rid = ?1 AND op = 'purge'").unwrap().query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect();
+                        for (w, n, d, p) in purges {
+                            let t = onedesk_formats::journal::unpack(&d, p).unwrap_or_default();
+                            let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
+                            why += &format!("\n   purge {}#{n} ids {} ts {}", &w[..6], v["ids"], v["ts"]);
+                        }
+                        let row: Option<(Option<String>, Option<i64>, Option<String>)> = q.db().query_row("SELECT parent_id, deleted_at, unit FROM resources WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok();
+                        why += &format!("\n   row {row:?}");
+                    }
+                }
+            }
+            panic!("unit {unit} differs between person {} and person {}:\n only in the first: {only_a:#?}\n only in the other: {only_b:#?}{why}", pcs[0].person, pc.person);
         }
     }
 }

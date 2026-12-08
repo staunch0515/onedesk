@@ -86,7 +86,7 @@ pub fn note_signer(c: &Connection, unit: &str, writer: &str, a: &Actor, device: 
 /// The kind of resource and the kind of change an entry makes (attachment A §4): `None` when it changes nothing a
 /// right is needed for.
 pub fn change_of(c: &Connection, unit: &str, op: &str, rid: Option<&str>, body: &Map<String, Value>) -> rusqlite::Result<Option<(String, String)>> {
-    let kind_of = |id: &str| -> rusqlite::Result<Option<String>> { c.prepare_cached("SELECT kind FROM resources WHERE id = ?1")?.query_row([id], |r| r.get(0)).optional() };
+    let kind_of = |id: &str| kind_anywhere(c, unit, id);
     let kind = match (op, rid) {
         ("create", _) => body.get("kind").and_then(Value::as_str).map(String::from),
         ("in", _) => body.get("items").and_then(Value::as_array).and_then(|a| a.first()).and_then(|i| i.get("kind")).and_then(Value::as_str).map(String::from),
@@ -110,6 +110,25 @@ pub fn change_of(c: &Connection, unit: &str, op: &str, rid: Option<&str>, body: 
         _ => return Ok(None),
     };
     Ok(Some((kind, change.to_string())))
+}
+
+/// The kind of resource `id`, the same on every copy whatever it has taken so far: its row, else the entry that
+/// made it in this unit's journal (kept even when refused: a shared unit's journal is not cleaned, D744). `None`: this
+/// copy has not seen it made.
+pub fn kind_anywhere(c: &Connection, unit: &str, id: &str) -> rusqlite::Result<Option<String>> {
+    if let Some(k) = c.prepare_cached("SELECT kind FROM resources WHERE id = ?1")?.query_row([id], |r| r.get::<_, String>(0)).optional()? {
+        return Ok(Some(k));
+    }
+    let made: Option<(String, Vec<u8>, bool)> = c
+        .prepare_cached("SELECT op, data, packed FROM journal WHERE unit = ?1 AND rid = ?2 AND op IN ('create', 'in') ORDER BY ts LIMIT 1")?
+        .query_row(params![unit, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?;
+    let Some((op, data, packed)) = made else { return Ok(None) };
+    let body = onedesk_formats::journal::unpack(&data, packed).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
+    Ok(match op.as_str() {
+        "create" => body.get("kind").and_then(Value::as_str).map(String::from),
+        _ => body.get("items").and_then(Value::as_array).and_then(|a| a.iter().find(|i| i.get("id").and_then(Value::as_str) == Some(id))).and_then(|i| i.get("kind")).and_then(Value::as_str).map(String::from),
+    })
 }
 
 /// What becomes of an entry of a shared unit.
@@ -192,7 +211,19 @@ pub fn judge(c: &Connection, e: &Entry<'_>, me: Option<(&str, &Actor, &str)>) ->
     if m.writer.is_some() {
         return Ok(Judgement::Reject("notWriter"));
     }
-    // 4. The rights of that version.
+    // 4. The rights of that version. The kind of what it changes must be known alike everywhere: a resource this copy
+    // has not seen made waits for it (unless it is gone for good here, made before the base: then only rights over
+    // every kind will do).
+    if let (Some(id), false) = (e.rid, matches!(e.op, "create" | "in")) {
+        if id != e.unit && kind_anywhere(c, e.unit, id)?.is_none() {
+            let gone: bool = c.prepare_cached("SELECT EXISTS(SELECT 1 FROM purged WHERE id = ?1)")?.query_row([id], |r| r.get(0))?;
+            if !gone {
+                return Ok(Judgement::Wait("missing"));
+            }
+            let Some((_, change)) = change_of(c, e.unit, e.op, None, e.body)? else { return Ok(Judgement::Counts) };
+            return Ok(if share::may(&m, &actor, "", &change, &same) { Judgement::Counts } else { Judgement::Reject("noRight") });
+        }
+    }
     let Some((kind, change)) = change_of(c, e.unit, e.op, e.rid, e.body)? else { return Ok(Judgement::Counts) };
     Ok(if share::may(&m, &actor, &kind, &change, &same) { Judgement::Counts } else { Judgement::Reject("noRight") })
 }

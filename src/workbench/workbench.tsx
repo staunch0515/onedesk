@@ -163,17 +163,19 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
   }, [client, actions]);
 
   // Stage 4 §12.14: what taking in another device's changes did. One notice per kind for a burst, with how many.
-  const syncBurst = useRef(new Map<string, number>());
+  const syncBurst = useRef(new Map<string, { count: number; params: Record<string, unknown> }>());
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {
-      for (const [code, count] of syncBurst.current) {
-        const key = `notice.sync.${code}` as MessageKey;
+      for (const [code, { count, params }] of syncBurst.current) {
+        // Stage 7: a change handed in and returned says why, in the words the host wrote for its maker.
+        const why = code === "handedBack" && typeof params.text === "string" && params.text !== "" ? params.text : "";
+        const key = (why ? "notice.sync.handedBackWhy" : `notice.sync.${code}`) as MessageKey;
         if (!Object.hasOwn(enUS, key)) continue;
-        const text = t(key);
+        const text = t(key, { why });
         const loosened = code === "loosened";
         toast({
-          tone: loosened || code === "brokenChain" || code === "newerFormat" ? "warning" : "info",
+          tone: loosened || code === "brokenChain" || code === "newerFormat" || code === "memberRefused" || code === "handedBack" ? "warning" : "info",
           title: count > 1 ? t("notice.sync.more", { text, count }) : text,
           ...(loosened ? { duration: 60_000, action: { label: t("notice.sync.look"), altText: t("workspace.page"), onClick: () => actions.open(WORKSPACE_TARGET) } } : {}),
         });
@@ -181,8 +183,9 @@ export function Workbench({ settings, languages, onSetting: storeSetting }: Work
       syncBurst.current.clear();
     };
     const off = client.events.subscribe("journal.notice", (_topic, payload) => {
-      const code = (payload as { code?: string } | undefined)?.code ?? "";
-      syncBurst.current.set(code, (syncBurst.current.get(code) ?? 0) + 1);
+      const p = payload as { code?: string; params?: Record<string, unknown> } | undefined;
+      const code = p?.code ?? "";
+      syncBurst.current.set(code, { count: (syncBurst.current.get(code)?.count ?? 0) + 1, params: p?.params ?? {} });
       clearTimeout(timer);
       timer = setTimeout(flush, 400);
     });

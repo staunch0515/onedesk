@@ -540,8 +540,12 @@ pub(crate) fn flush(cx: &Tx<'_>, st: &mut State) -> KResult<()> {
         // §13.3: what the journal held about them goes; the hashes stay, so the chains still hold.
         let mut st = c.prepare_cached("UPDATE journal SET data = ?2, packed = 0 WHERE rid = ?1").map_err(db_err)?;
         let mut aux = c.prepare_cached("DELETE FROM aux_log WHERE rid = ?1").map_err(db_err)?;
+        // Not in a shared unit (D760): its journal stays whole, as every member's copy of it does.
+        let shared = crate::members::is_shared(c, unit).map_err(db_err)?;
         for id in ids {
-            st.execute(params![id, fmt::PURGED.as_bytes()]).map_err(db_err)?;
+            if !shared {
+                st.execute(params![id, fmt::PURGED.as_bytes()]).map_err(db_err)?;
+            }
             aux.execute([id]).map_err(db_err)?;
         }
         out.push((unit.clone(), Some(root.clone()), "purge", content(json!({ "ids": ids }))));

@@ -1887,5 +1887,10 @@
   "stamp.alsoUnknown": "它还带着一种这个 OneDesk 不认识的新签名：更新 OneDesk 才能一起核对。",
   "kernel.error.reason.notWriter": "这本书是正本制：只有主机写。请把修改交给主机。",
   "kernel.error.reason.noRight": "这本书的成员页没给你这项修改的权限。",
-  "kernel.error.reason.notKeeper": "只有保管成员页的那台电脑能改它。"
+  "kernel.error.reason.notKeeper": "只有保管成员页的那台电脑能改它。",
+  "notice.sync.memberRefused": "共用的书里有些修改没有收下：经管人员页没给写的人这项权限。",
+  "notice.sync.retracted": "有人被移出共用的书以后写的修改不再算数，已经合成一份待审的修改。",
+  "notice.sync.handedBack": "共用的书的主机把你交的一项修改退回了。",
+  "notice.sync.handedBackWhy": "共用的书的主机把你交的一项修改退回了：{why}",
+  "notice.sync.keyTurned": "有人离开了共用的书，书钥已经换过。"
 }

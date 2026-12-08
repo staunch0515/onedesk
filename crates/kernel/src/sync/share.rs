@@ -222,7 +222,15 @@ impl Inner {
         for (unit, place) in self.share_places()? {
             let r = match self.plugin_store(&place) {
                 Ok(store) => match self.share_round(&store, &unit).await {
-                    Ok(r) => json!({ "ok": true, "round": r.json() }),
+                    Ok(r) => {
+                        // What the user should hear about (the rest is in the book's status).
+                        for n in &r.notices {
+                            if matches!(n["code"].as_str(), Some("handedBack" | "keyTurned" | "waitingForKey" | "gapInBox" | "badBoxFile")) {
+                                self.emit(onedesk_protocol::topic_s4::JOURNAL_NOTICE, Some(n.clone()), None);
+                            }
+                        }
+                        json!({ "ok": true, "round": r.json() })
+                    }
                     Err(e) => json!({ "ok": false, "error": { "code": e.code, "params": e.params } }),
                 },
                 Err(e) => json!({ "ok": false, "error": { "code": e.code, "params": e.params } }),

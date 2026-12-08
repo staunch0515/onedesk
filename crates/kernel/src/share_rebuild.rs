@@ -34,8 +34,26 @@ pub fn proposal_id(unit: &str, writer: &str, from: i64, to: i64) -> String {
     d.iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
+thread_local! {
+    /// Set while a unit is being built again: the entries taken again are judged with every version and cutoff
+    /// already here, so taking them never starts another rebuild (which would never end).
+    static REBUILDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread is building a unit again.
+pub(crate) fn rebuilding() -> bool {
+    REBUILDING.with(|r| r.get())
+}
+
 /// Builds `unit` again (see the module).
 pub(crate) fn rebuild(cx: &Tx<'_>, st: &mut State, unit: &str, rep: &mut Report) -> KResult<()> {
+    REBUILDING.with(|r| r.set(true));
+    let out = rebuild_inner(cx, st, unit, rep);
+    REBUILDING.with(|r| r.set(false));
+    out
+}
+
+fn rebuild_inner(cx: &Tx<'_>, st: &mut State, unit: &str, rep: &mut Report) -> KResult<()> {
     let c: &Connection = cx.tx;
     let entries: Vec<Value> = c
         .prepare("SELECT writer, seq, ts, op, rid, f, data, packed, prev, hash FROM journal WHERE unit = ?1 ORDER BY writer, seq")

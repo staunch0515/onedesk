@@ -1887,5 +1887,10 @@
   "stamp.alsoUnknown": "この OneDesk が知らない新しい種類の署名も付いています。OneDesk を更新すると、それも確認できます。",
   "kernel.error.reason.notWriter": "この本は正本制です。書けるのはホストだけです。変更はホストに提出してください。",
   "kernel.error.reason.noRight": "この本のメンバーページでは、この変更は許されていません。",
-  "kernel.error.reason.notKeeper": "メンバーページを変えられるのは、それを保管しているコンピュータだけです。"
+  "kernel.error.reason.notKeeper": "メンバーページを変えられるのは、それを保管しているコンピュータだけです。",
+  "notice.sync.memberRefused": "共用の本への変更の一部は受け入れられませんでした。メンバーページで許されていない変更です。",
+  "notice.sync.retracted": "共用の本から外された人がその後にした変更は無効になり、確認待ちの提案としてまとめられました。",
+  "notice.sync.handedBack": "共用の本のホストが、あなたの提出した変更を差し戻しました。",
+  "notice.sync.handedBackWhy": "共用の本のホストが、あなたの提出した変更を差し戻しました：{why}",
+  "notice.sync.keyTurned": "共用の本から人が抜けたため、本の鍵が新しくなりました。"
 }

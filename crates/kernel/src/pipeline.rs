@@ -2193,8 +2193,14 @@ impl Tx<'_> {
                     None => true,
                 };
                 if !parent_live {
-                    // The old parent is gone: back to the top level of the tree (§3.4).
-                    r.parent_id = None;
+                    // The old parent is gone: back to the top level of the tree (§3.4) — of a shared book, its root
+                    // (D763): the tree's top level is this person's own, outside the book.
+                    let unit: Option<String> = self.tx.query_row("SELECT unit FROM resources WHERE id = ?1", [&r.id], |x| x.get(0)).optional().map_err(db_err)?.flatten();
+                    let book = match unit {
+                        Some(u) if u != r.id && crate::members::is_shared(self.tx, &u).map_err(db_err)? && store::get(self.tx, &u).map_err(db_err)?.is_some() => Some(u),
+                        _ => None,
+                    };
+                    r.parent_id = book;
                     fields.push("parent".into());
                 }
                 r.ord = self.next_ord(r.tree.as_deref(), r.parent_id.as_deref())?;

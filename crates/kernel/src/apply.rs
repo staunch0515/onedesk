@@ -186,15 +186,26 @@ fn chain_verdict(c: &Connection, e: &Incoming, now: u64) -> rusqlite::Result<Ver
     };
     if let Some(p) = needs_parent {
         if !exists(c, &p)? && !gone(c, &p)? {
-            return Ok(Verdict::Wait("missing"));
+            return Ok(if not_made(c, &e.unit, &p)? { Verdict::Reject("notMade") } else { Verdict::Wait("missing") });
         }
     }
     // A side record about a resource (a stamp, a favourite…) waits for it too.
     let needs_self = !matches!(e.op.as_str(), "create" | "in" | "purge" | "out");
     if needs_self && !exists(c, id)? {
-        return Ok(Verdict::Wait("missing"));
+        return Ok(if not_made(c, &e.unit, id)? { Verdict::Reject("notMade") } else { Verdict::Wait("missing") });
     }
     Ok(Verdict::Take)
+}
+
+/// Stage 7 (D760): whether `id` was made in `unit` only by entries that do not count (refused by the members table, or
+/// past a cutoff). What needs it can never be taken: it does not count either, alike everywhere, instead of waiting
+/// for ever. Never true outside a shared unit (nothing there is refused).
+fn not_made(c: &Connection, unit: &str, id: &str) -> rusqlite::Result<bool> {
+    c.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM journal WHERE unit = ?1 AND rid = ?2 AND op IN ('create', 'in') AND refused IS NOT NULL)
+           AND NOT EXISTS(SELECT 1 FROM journal WHERE unit = ?1 AND rid = ?2 AND op IN ('create', 'in') AND refused IS NULL)",
+    )?
+    .query_row(params![unit, id], |r| r.get(0))
 }
 
 /// Keeps an entry as taken (with the writer and number it came with).
@@ -214,7 +225,9 @@ fn keep(c: &Connection, e: &Incoming) -> rusqlite::Result<()> {
     // §13.3: what the journal held about a permanently deleted resource does not stay.
     if let Some(b) = &e.body {
         if let Some(id) = &e.rid {
-            if e.op != "purge" && purged(c, id)? {
+            // Not in a shared unit (D760): its journal is what every copy judges by and builds again from (D744), and
+            // every member has its entries in the shared box anyway.
+            if e.op != "purge" && purged(c, id)? && !crate::members::is_shared(c, &e.unit)? {
                 c.prepare_cached("UPDATE journal SET data = ?3, packed = 0 WHERE unit = ?1 AND rid = ?2 AND op <> 'purge'")?
                     .execute(params![e.unit, id, fmt::PURGED.as_bytes()])?;
             } else if e.op == "aux" {
@@ -334,7 +347,10 @@ pub(crate) fn apply(cx: &Tx<'_>, st: &mut State, incoming: &[Value]) -> KResult<
     }
     // Stage 7 §7.4 (D744): a members version cut off entries taken here already: the unit is built again from what
     // counts, and what does not becomes a proposal.
-    let retract = std::mem::take(&mut touched.retract);
+    let mut retract = std::mem::take(&mut touched.retract);
+    if crate::share_rebuild::rebuilding() {
+        retract.clear();
+    }
     for unit in &retract {
         crate::share_rebuild::rebuild(cx, st, unit, &mut rep)?;
     }
@@ -781,7 +797,9 @@ fn purge(cx: &Tx<'_>, unit: &str, ts: &str, ids: &[String], t: &mut Touched) -> 
             }
         }
         c.prepare_cached("INSERT INTO purged (id, ts, unit) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, unit = excluded.unit WHERE excluded.ts < purged.ts").map_err(db_err)?.execute(params![id, ts, unit]).map_err(db_err)?;
-        c.prepare_cached("UPDATE journal SET data = ?2, packed = 0 WHERE rid = ?1 AND op <> 'purge'").map_err(db_err)?.execute(params![id, fmt::PURGED.as_bytes()]).map_err(db_err)?;
+        if !crate::members::is_shared(c, unit).map_err(db_err)? {
+            c.prepare_cached("UPDATE journal SET data = ?2, packed = 0 WHERE rid = ?1 AND op <> 'purge'").map_err(db_err)?.execute(params![id, fmt::PURGED.as_bytes()]).map_err(db_err)?;
+        }
         t.places.remove(id);
         t.deletions.remove(id);
         t.rows.remove(id);
@@ -1183,11 +1201,20 @@ pub(crate) fn settle(c: &Connection, places: &BTreeSet<String>, notices: &mut Ve
         }
         let id = &id;
         let Some((want_parent, want_ord)) = intent(id, &mut intents)? else { continue };
-        // Up the wanted parents: a tombstone or a loop puts it at the top of its unit.
+        // Up the wanted parents: a tombstone or a loop puts it at the top of its unit. The top of a shared unit is its
+        // root (D763): the top level of a workspace is that person's own, and a page put there would leave the book
+        // on this copy alone.
+        let top: Option<String> = {
+            let unit: Option<String> = c.prepare_cached("SELECT unit FROM resources WHERE id = ?1")?.query_row([id], |r| r.get(0)).optional()?.flatten();
+            match unit {
+                Some(u) if u != *id && crate::members::is_shared(c, &u)? && exists(c, &u)? => Some(u),
+                _ => None,
+            }
+        };
         let mut actual = want_parent.clone();
         if let Some(p) = &want_parent {
             if !exists(c, p)? {
-                actual = None;
+                actual = top.clone();
                 notices.push(json!({ "code": "orphanPlaced", "params": { "id": id } }));
             } else {
                 let mut path = vec![id.clone()];
@@ -1214,7 +1241,7 @@ pub(crate) fn settle(c: &Connection, places: &BTreeSet<String>, notices: &mut Ve
                         }
                     }
                     if newest.1 == *id {
-                        actual = None;
+                        actual = top.clone();
                         notices.push(json!({ "code": "cycleFixed", "params": { "id": id } }));
                     } else if !done.contains(&newest.1) {
                         // Another member moves: see to it too.
