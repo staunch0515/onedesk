@@ -53,6 +53,9 @@ pub fn parts(c: &Connection, u: &str) -> rusqlite::Result<Vec<String>> {
             .ok()
             .flatten();
         let place: Value = place.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({ "parent": r.parent_id, "ord": r.ord }));
+        // Stage 7: where a shared book stands is each person's own shelf (同-7).
+        let root_of_shared = r.id == u && crate::members::is_shared(c, u)?;
+        let (place, place_heads) = if root_of_shared { (Value::Null, Vec::new()) } else { (place, heads(c, &r.id, "place")?) };
         let deleted: Option<String> = c
             .prepare_cached("SELECT value FROM field_heads WHERE resource_id = ?1 AND field = 'deleted' ORDER BY ts DESC LIMIT 1")?
             .query_row([&r.id], |x| x.get(0))
@@ -67,7 +70,7 @@ pub fn parts(c: &Connection, u: &str) -> rusqlite::Result<Vec<String>> {
             json!({
                 "id": r.id, "kind": r.kind, "pluginVersion": r.plugin_version, "unitRoot": r.unit_root, "registers": regs,
                 "stamps": stamps, "fixed": fixed,
-                "place": { "v": place, "h": heads(c, &r.id, "place")? },
+                "place": { "v": place, "h": place_heads },
                 "deleted": { "v": deleted, "h": heads(c, &r.id, "deleted")? },
             })
             .to_string(),

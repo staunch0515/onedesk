@@ -157,7 +157,7 @@ async fn a_broken_chain_is_refused_and_a_newer_format_or_a_clock_far_ahead_waits
     // A newer format waits (and is not lost).
     let mut newer = news.clone();
     for e in newer.iter_mut() {
-        e["f"] = json!(onedesk_formats::journal::FORMAT + 1);
+        e["f"] = json!(onedesk_formats::journal::READS + 1);
     }
     let r = b.take(newer).await;
     assert!(r["waiting"].as_i64().unwrap() >= 1, "{r}");

@@ -938,6 +938,25 @@ async fn migration_0043_adds_empty_package_link_tables() {
     assert_rows_kept(&db, &u.want, &[], "0043");
 }
 
+/// 0045 (stage 7, D744–D748): a 1.1.0 workspace gets empty tables of shared books; its journal entries were written
+/// under no members version and were not refused, so they stay as they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0045_adds_empty_shared_book_tables_and_old_entries_name_no_members_version() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let db = u.db();
+    for t in ["unit_members", "unit_cutoffs", "unit_share", "share_signers", "submits", "posted"] {
+        assert_eq!(count(&db, t), 0, "{t}");
+    }
+    let odd: i64 = db.query_row("SELECT count(*) FROM journal WHERE mv IS NOT NULL OR refused IS NOT NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(odd, 0);
+    db.execute("INSERT INTO unit_members (unit, v, hash, data, keeper, writer, custodian, ts) VALUES ('u', 1, 'h', '{}', 'k', NULL, 'c', 't')", []).unwrap();
+    assert!(db.execute("INSERT INTO unit_members (unit, v, hash, data, keeper, writer, custodian, ts) VALUES ('u', 1, 'h2', '{}', 'k', NULL, 'c', 't')", []).is_err(), "one row per version");
+    db.execute("INSERT INTO unit_share (unit, store, joined_at) VALUES ('u', 's', 1)", []).unwrap();
+    let (label, sent): (String, i64) = db.query_row("SELECT label, sent FROM unit_share WHERE unit = 'u'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((label.as_str(), sent), ("", 0));
+    assert_rows_kept(&db, &u.want, &[], "0045");
+}
+
 /* ------------------------------------------------------------------ every version, with data */
 
 /// From every published version `k`, a database holding what an app of that version could have written (only the

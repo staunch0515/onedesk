@@ -203,6 +203,8 @@
 | `readerLayer` | bool | 否 | 阶段 5（D549，书-21）：读者自己的东西（书签、批注）。可以建在订阅来的只读副本里、在那里改和删；副本换新版时不删它们；它们照常同步。书插件的“我的标注”“书签”用它 |
 | `filed` | string | 否 | 阶段 6（D574，§8.3）：别的插件经 `letters.file` 登记进收文簿的东西用哪两种类型：`"letter"` 是那份登记（一种没有签名的来件），`"page"` 是它下面的页（外来单据，副本）。每种各至多一个，而且同一个插件要有 `letters: true` 的类型；否则 `badFiled`。`page` 那种若有 `accept` 含 `"file"` 的附件字段，登记带的文件放进去 |
 | `wakes` | bool | 否 | 阶段 6（D578，补-28）：这种资源可以定闹钟（每个资源最多一个），到点由内核以来源 `scheduled` 运行本插件的动作 `wake`（必须有，`kinds` 含这种类型，否则 `wakesWithoutAction`）。装插件时告诉用户“这种页可以到点叫醒、运行”。见 §7.2 **wake** |
+| `acts` | array | 否 | 阶段 7（D721）：这种页“可以分开授权的事”，经管人员页上按它列勾选项，成员表里写成 `act:<name>`。每项 `{ name, label, event?, action? }`：`name` 小写字母开头、字母数字、最长 32；`label` 是语言键；`event` 是这件事对应的页面事件，`action` 是本插件的动作（两个都不写就是“填写”，即保存）；最多 32 项，名字不重复，否则 `badAct`。没有声明的类型只有通用的几件事（新建、修改、移动、删除、盖章、提修订提案） |
+| `order` | bool | 否 | 阶段 7（D721，共-28）：这种页要在一处排定先后（单据、账页）。书里有这种页、又不止一个人用时，要先指定一台主机放正本 |
 
 声明了 `refs: true` 的文本字段（D482）：内核在页面视图里给它标上 `refs`，外壳在里面输入 `[[`、`![[` 或 `[[=` 时弹出候选列表。引用的写法是 `[=]路径/名称[#节][|参数]`：`路径` 是上级的名字，从后往前匹配，用来区分同名资源；名字里的 `/`、`#`、`|` 写成 `\/`、`\#`、`\|`。插件不用为此做任何事。
 
@@ -378,6 +380,7 @@ export default {
 | `row` | 表格行按钮触发的 `onEvent`：那一行的 `rowKeys` 值（否则行号） |
 | `runId`、`envId` | 动作运行时 |
 | `scheduled` | 阶段 6（D578）：到点由闹钟开始的运行里是 `true`（没有人在页面前：`ui.ask` 被拒 `denied/scheduled`，`ui.notify` 可以发系统通知） |
+| `actor` | 阶段 7（D742）：谁在做，`{ person, name }`（根指纹、名字）。本人在自己电脑上操作时是本人；主机替成员入账时是交的人；AI 的运行、事件处理函数里是 `null`，没有身份时也是 `null`。只读，插件改不了。账簿用它判断“填制人不能审核自己的单据” |
 | `locale` | 界面语言，如 `zh-CN`（可能没有，按 `en-US` 处理） |
 | `host` | 宿主接口（§7） |
 | `t(key)` | 返回该键的 `Label`：字符串，或 `{ "en-US": "…", "zh-CN": "…" }` |
@@ -387,7 +390,7 @@ export default {
 ### 5.3 页面处理函数 `host.pages.handle(id, { render, onEvent?, save? })`
 
 - `render(ctx)` → `{ view, values?, basis?, title?, icon?, breadcrumb?, readOnly?, actions? }`（只能有这些键，`RENDER_KEYS`）。`actions`（D565；D576 起所有页面都可以）：这一页此刻显示页面动作里的哪几个（清单里页面按钮的 `id`），不写就全显示；只能从清单里已声明的按钮里挑，写了清单里没有的 `id` 也不会多出按钮。一个树页面画几种节点时用；资源页按自己的状态换按钮时也用它，例如收文簿平时只有“登记一张单据…”（`role: "event"`），点了以后展开登记表，工具栏换成“登记”（`save-run`）和“取消”——同一时刻不摆两个作用重叠的按钮（§0.5）。按钮随视图状态变，页面要写 `recompute: true`，视图状态一变外壳就重新 `render`。`view` 是视图节点数组（§6）；`breadcrumb` 每项 `{ label, key? }`。
-- `onEvent(ctx, event)` → `{ changes?, params?, message? }` 或 `undefined`。`changes`：bind 路径 → 新值，外壳写进草稿（仍未保存；只接受本页显示的、非受保护的字段）；`params`：新的页面参数（每个值是字符串）；`message`：提示（`Label`，可直接给 `ctx.t(...)`）。
+- `onEvent(ctx, event)` → `{ changes?, params?, message?, refuse? }` 或 `undefined`。`refuse`（阶段 7，附件乙 §4.3）：`{ code, params?, message }`，“这件事不能做”：用户在页面前时当作 `message` 显示；主机替成员入账时，这一件退回，`message` 写进回执。`changes`：bind 路径 → 新值，外壳写进草稿（仍未保存；只接受本页显示的、非受保护的字段）；`params`：新的页面参数（每个值是字符串）；`message`：提示（`Label`，可直接给 `ctx.t(...)`）。
 - `save(ctx, changes, basis)`：只有**不编辑资源**的页面（`node:`、`page:` 目标）才会被调用，返回 `{ basis? }`。资源页的保存由内核做：表单字段 `bind: "body.x"` 经写入管线（权限 → 事务 → 修订 → 审计 → 事件）写进资源 body。
 
 ### 5.4 动作处理函数 `host.actions.handle(id, async (ctx, input) => …)`
@@ -753,6 +756,11 @@ export default {
 **listing**（阶段 3，D519、D520；发行清单 `releases.json`）：`write({ folder, title, description?, as?, withdrawn?, serial?, app? })`（要 `requires.packages.listing`，只在用户点了的页面事件或运行里；阶段 6.5 起（D714）也可以是用户的点击经另一个插件的 `interfaces.call` 调到这里，同一次运行里，不是 AI、事件、定时运行）——内核看授权文件夹 `folder` 里的资源包和插件包，只列签名人是 `as`（空：用户本人；或用户能代表的单位的根指纹）的那些，用本机签名写 `folder/releases.json` → `{ path, serial, items, skipped: [{ file, reason }] }`（`reason`：`unsigned`、`otherSigner`、`badPackage`、`badSignature`、`withdrawn`、`badName`）；`serial` 只增不减；`withdrawn: [{ file, reason, at }]` 列出撤回的，它们不再列在清单里；`app: { version, platform, minOS, page? }` 写一个 OneDesk 新版本的项目。`read({ path, root? })`——验一个已经在本机的清单（签名不对、格式太新都抛错）→ `{ list, signer, relation }`，`relation` 是签名人和 `root`（读者确认过的出版者）的关系：`same`、`rotated`（有换钥声明）、`other`。阶段 7-0 第 5 步（D660）：文件夹里有同一名义签的算法现状表 `algorithms.json` 时，`write` 把它列成一项 `{ type: "algorithms", file, bytes, sha256 }`；`read` 可以多给 `algorithms`（插件取到本机的那个表文件的路径），大小和 SHA-256 与清单列的一样时交给内核，结果多 `algorithms`：`taken`（生效了）、`waiting`（放宽了什么，等用户在“签名方式”页接受）、`stale`（不比已有的新）、`mismatch`、`notOfficial`（不是官方出版者签的，不算数）。阶段 6.5（D697、D708）：文件夹里的来件（`.odletter`）也列：只列签名人是这个发行处、不写收件人、带合规征集说明的（征集），写成 `{ type: "letter", file, bytes, sha256, id, subject, due, publishedAt, call }`（`call` 里不带钥匙）；不合的在 `skipped` 里，`reason` 多 `notACall`、`badCall`。旧版读清单时跳过这一项。`official()` → `{ url, root, appVersion }`：官方发行处的地址、官方出版者、当前 OneDesk 的版本（没有官方发行处时 `url` 为 `null`）。`identities()` → 可以签清单的名义：用户本人和他能代表发布的单位。参考 `org.onedesk.distribution`。
 
 **sealed**（D487 §21，K10；只对本插件类型的资源）：`check(resource, field, writing)` → `true`/`false`，没有指纹时 `null`；`open(resource, field)` → 钥匙串里的原文，没有时 `null`。页面、嵌入里也能用（只读）。
+
+**units**（阶段 7，D722，附件甲 §2.3；只对本插件的类型做根、或者里面有本插件类型的单元，否则 `denied/foreignKind`）：
+- `members.get(unit)` → 当前一版成员表 `{ v, after, custodian, keeper, writer, rows, cutoffs, remark, hash, keeperHere }`；一个人的书是 `null`。纯计算里也能读。
+- `members.plan(unit, { rows, writer?, custodian?, keeper?, remark? })` → `{ v, added, removed, narrowed, rotate, cutoffs }`：生效前预览（多了谁、少了谁、谁收窄了、要不要换书钥）。
+- `members.set(unit, { rows, writer?, custodian?, keeper?, remark? })` → `{ v, added, removed, narrowed, rotate, cutoffs }`：写新一版。只在**保管设备**上（否则 `denied/notKeeper`）、只由保管人（`denied/notCustodian`）、只在用户的操作里（页面事件、命令、运行；事件处理函数、纯计算里 `denied/notInRun`，AI 里 `denied/aiReadOnly`）。`rows` 每行 `{ who: { person } | { org, title }, kinds: { <类型或 "*">: [<修改>] } }`，修改是 `create`、`edit`、`move`、`delete`、`stamp`、`propose`、`submit`、`act:<名字>`，别的是 `denied/badChange`。`writer` 填一台设备的编号就是正本制（只有它写），`null` 是对等。保管人永远全权，不用写在表里。
 
 **wake**（阶段 6，D578，补-28；只对**自己这个资源**，它的类型要 `wakes: true`，否则 `denied/notWakes`）：
 - `get()` → `{ at, device, here, now }`：闹钟在什么时候（毫秒，没有是 `null`）、在哪台设备响、是不是本机；`now` 是内核的钟（测试里可以拨），按它算“今天”。页面、纯计算里也能用。

@@ -120,6 +120,9 @@ pub struct LetterMeta {
     /// Stage 6.5 §9.3 (D703): a ballot — `{ ask }`, `{ issued }`, `{ refused }` or `{ key, sig }` ([`crate::call::Ballot`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ballot: Option<Value>,
+    /// Stage 7 §6.6 (D723): an invitation to a shared book ([`crate::share::Invite`]). Inside the signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<Value>,
 }
 
 /// The known keys of `package.json`.

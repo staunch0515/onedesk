@@ -22,6 +22,12 @@ export default { activate(host) {
       try {
         if (event === "sign") await ctx.host.resources.stamp(ctx.resource.id, { label: "Signed", signer: "A" });
         if (event === "unsign") await ctx.host.resources.unstamp(ctx.resource.id, { reason: "again" });
+        // Stage 7 (D742): not one's own — by who is doing it.
+        if (event === "audit") {
+          const me = ctx.actor && ctx.actor.person;
+          if (me && me === ctx.resource.body.maker) return { refuse: { code: "selfAudit", message: { "en-US": "You made it; somebody else audits it." } } };
+          await ctx.host.resources.update(ctx.resource.id, { "body.audited": me || "" });
+        }
         return { message: { "en-US": "ok" } };
       } catch (e) {
         return { message: { "en-US": e.code + "/" + ((e.params || {}).reason || "") } };
@@ -36,12 +42,14 @@ pub fn shelf() -> Value {
     json!({
         "pages": [{ "id": "p", "actions": [
             { "id": "sign", "role": "event", "label": "sign", "icon": "box" },
-            { "id": "unsign", "role": "event", "label": "unsign", "icon": "box" }
+            { "id": "unsign", "role": "event", "label": "unsign", "icon": "box" },
+            { "id": "audit", "role": "event", "label": "audit", "icon": "box" }
         ] }],
         "kinds": [
             { "id": "book", "label": "Book", "icon": "book", "tree": "resources", "page": "p", "accepts": ["*"], "draggable": true, "unit": true },
             { "id": "page", "label": "Page", "icon": "file", "tree": "resources", "page": "p", "accepts": ["*"], "draggable": true,
-              "defaults": { "text": "", "n": 0 }, "fields": { "text": { "type": "longtext", "refs": true } } }
+              "defaults": { "text": "", "n": 0 }, "fields": { "text": { "type": "longtext", "refs": true } },
+              "acts": [{ "name": "audit", "label": "audit", "event": "audit" }] }
         ]
     })
 }

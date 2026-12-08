@@ -92,6 +92,8 @@ enum Verdict {
     Skip,
     Wait(&'static str),
     Refuse(&'static str),
+    /// Stage 7 (attachment A §4, D748): kept for the chain, marked, never taken.
+    Reject(&'static str),
 }
 
 fn known(c: &Connection, e: &Incoming) -> rusqlite::Result<bool> {
@@ -125,7 +127,19 @@ fn gone(c: &Connection, id: &str) -> rusqlite::Result<bool> {
             .is_some())
 }
 
+/// [`chain_verdict`], then, for an entry of a shared unit, whether it counts by the members table (stage 7).
 fn verdict(c: &Connection, e: &Incoming, now: u64) -> rusqlite::Result<Verdict> {
+    let v = chain_verdict(c, e, now)?;
+    let (Verdict::Take, Some(body)) = (&v, &e.body) else { return Ok(v) };
+    let entry = crate::members::Entry { unit: &e.unit, writer: &e.writer, seq: e.seq, op: &e.op, rid: e.rid.as_deref(), body };
+    Ok(match crate::members::judge(c, &entry, None)? {
+        crate::members::Judgement::Free | crate::members::Judgement::Counts => Verdict::Take,
+        crate::members::Judgement::Wait(r) => Verdict::Wait(r),
+        crate::members::Judgement::Reject(code) => Verdict::Reject(code),
+    })
+}
+
+fn chain_verdict(c: &Connection, e: &Incoming, now: u64) -> rusqlite::Result<Verdict> {
     if known(c, e)? {
         return Ok(Verdict::Skip);
     }
@@ -147,7 +161,7 @@ fn verdict(c: &Connection, e: &Incoming, now: u64) -> rusqlite::Result<Verdict> 
         return Ok(Verdict::Refuse("brokenChain"));
     }
     // A newer format first: its hash may be computed in a way this version does not know.
-    if e.f > fmt::FORMAT as i64 {
+    if e.f > fmt::READS as i64 {
         return Ok(Verdict::Wait("newerFormat"));
     }
     if let Some(b) = &e.body {
@@ -190,10 +204,11 @@ fn keep(c: &Connection, e: &Incoming) -> rusqlite::Result<()> {
         None => fmt::PURGED.to_string(),
     };
     let (data, packed) = fmt::pack(&text);
+    let mv = e.body.as_ref().and_then(|b| b.get("mv")).and_then(Value::as_str).and_then(onedesk_formats::share::parse_mv).map(|(v, _)| v);
     c.prepare_cached(
-        "INSERT INTO journal (unit, writer, seq, ts, op, rid, f, data, packed, prev, hash) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        "INSERT INTO journal (unit, writer, seq, ts, op, rid, f, data, packed, prev, hash, mv) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
     )?
-    .execute(params![e.unit, e.writer, e.seq, e.ts, e.op, e.rid, e.f, data, packed, e.prev, e.hash])?;
+    .execute(params![e.unit, e.writer, e.seq, e.ts, e.op, e.rid, e.f, data, packed, e.prev, e.hash, mv])?;
     crate::journal::note_tail(c, &e.unit, &e.writer, e.seq, &e.hash)?;
     c.prepare_cached("DELETE FROM journal_waiting WHERE unit = ?1 AND writer = ?2 AND seq = ?3")?.execute(params![e.unit, e.writer, e.seq])?;
     // §13.3: what the journal held about a permanently deleted resource does not stay.
@@ -281,6 +296,21 @@ pub(crate) fn apply(cx: &Tx<'_>, st: &mut State, incoming: &[Value]) -> KResult<
                     rep.notices.push(json!({ "code": code, "params": { "writer": e.writer, "unit": e.unit } }));
                 }
                 Verdict::Wait(reason) => rest.push((e, reason)),
+                Verdict::Reject(code) => {
+                    // Stage 7: kept (later entries of the chain go on from it), marked, not taken.
+                    keep(c, &e).map_err(db_err)?;
+                    c.prepare_cached("UPDATE journal SET refused = ?4 WHERE unit = ?1 AND writer = ?2 AND seq = ?3")
+                        .map_err(db_err)?
+                        .execute(params![e.unit, e.writer, e.seq, code])
+                        .map_err(db_err)?;
+                    rep.refused += 1;
+                    rep.notices.push(json!({ "code": "memberRefused", "params": { "writer": e.writer, "unit": e.unit, "seq": e.seq, "why": code } }));
+                    if code == "afterCutoff" {
+                        // What came after a cutoff becomes a proposal here as on every copy (§7.4), taken first or not.
+                        touched.cut.insert(e.unit.clone());
+                    }
+                    progress = true;
+                }
                 Verdict::Take => {
                     take(cx, &e, &mut touched, &mut rep)?;
                     keep(c, &e).map_err(db_err)?;
@@ -302,6 +332,15 @@ pub(crate) fn apply(cx: &Tx<'_>, st: &mut State, incoming: &[Value]) -> KResult<
         }
         queue = rest.into_iter().map(|(e, _)| e).collect();
     }
+    // Stage 7 §7.4 (D744): a members version cut off entries taken here already: the unit is built again from what
+    // counts, and what does not becomes a proposal.
+    let retract = std::mem::take(&mut touched.retract);
+    for unit in &retract {
+        crate::share_rebuild::rebuild(cx, st, unit, &mut rep)?;
+    }
+    for unit in touched.cut.iter().filter(|u| !retract.contains(*u)) {
+        crate::share_rebuild::propose(c, unit, cx.at).map_err(db_err)?;
+    }
     settle(c, &touched.places, &mut rep.notices).map_err(db_err)?;
     forget_cover(c).map_err(db_err)?;
     for id in touched.deletions.iter().chain(touched.places.iter()) {
@@ -319,6 +358,10 @@ struct Touched {
     deletions: BTreeSet<String>,
     rows: BTreeSet<String>,
     registers: BTreeSet<(String, String)>,
+    /// Shared units to build again (stage 7 §7.4).
+    retract: BTreeSet<String>,
+    /// Units with entries refused past a cutoff (their proposal is made again).
+    cut: BTreeSet<String>,
 }
 
 /* ------------------------------------------------------------------ registers */
@@ -456,6 +499,15 @@ pub(crate) fn put(r: &mut Row, field: &str, v: &Value) {
 fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult<()> {
     let c: &Connection = cx.tx;
     let Some(body) = &e.body else { return Ok(()) };
+    if e.op == onedesk_formats::share::UNIT_OP {
+        // Stage 7: a members version (it counts: `verdict` said so).
+        if let Ok(m) = onedesk_formats::share::read_members(body) {
+            if !crate::members::take_version(c, &e.unit, &e.ts, &m).map_err(db_err)?.is_empty() {
+                t.retract.insert(e.unit.clone());
+            }
+        }
+        return Ok(());
+    }
     let Some(id) = e.rid.as_deref() else { return aux(cx, e, body) };
     // Stage 5 §25.12: the row came from a snapshot that held this entry already.
     if matches!(e.op.as_str(), "set" | "place" | "in" | "delete" | "undelete") && covered(c, id, e).map_err(db_err)? {

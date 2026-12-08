@@ -385,6 +385,15 @@ pub enum Command {
     /// Stage 5 §9.3: a unit built from a snapshot (the payload as JSON).
     #[cfg(feature = "sync")]
     LoadSnapshot(Box<Value>),
+    /// Stage 7 (attachment A §8): who signed a writer's files of a shared unit (the first device seen stays).
+    ShareSigner { unit: String, writer: String, person: String, device: String },
+    /// Stage 7 §6.6 (D723): this person leaves a shared book — it goes from here (its originals stay, 共-7a).
+    ShareLeave { unit: String },
+    /// Stage 7 §6.6: a shared book's root stands where this person put it (not journaled; the root's place is each
+    /// person's own shelf).
+    SharePlace { unit: String },
+    /// Stage 7 (D722): the next members version of a shared unit, written by its keeper for the user.
+    UnitMembers { unit: String, spec: Box<crate::members::Spec>, person: String, device: String },
     /// Stage 4 §14.3: the workspace's name as this copy has it now (`workspace.json`, which the main process
     /// rewrites on a rename): kept in the database and passed on (`aux name`) when it changed.
     WorkspaceName { name: String },
@@ -647,7 +656,14 @@ impl Writer {
         let (op, object) = describe(&cmd);
         let quiet = matches!(
             cmd,
-            Command::Meta { .. } | Command::Startup | Command::RunProgress { .. } | Command::RunClearFinished | Command::Storage { .. } | Command::SyncLocal(_)
+            Command::Meta { .. }
+                | Command::Startup
+                | Command::RunProgress { .. }
+                | Command::RunClearFinished
+                | Command::Storage { .. }
+                | Command::SyncLocal(_)
+                | Command::ShareSigner { .. }
+                | Command::SharePlace { .. }
         );
         let purge = matches!(cmd, Command::Purge { .. });
         let res = self.transact(actor, cmd);
@@ -1004,6 +1020,54 @@ impl Writer {
                     Outcome { changed: rep.taken > 0, report: rep.json(), ..Default::default() }
                 }
                 Command::ResolveConflict { proposal, accept } => cx.resolve_conflict(&proposal, accept)?,
+                Command::ShareSigner { unit, writer, person, device } => {
+                    let a = onedesk_formats::share::Actor { person, org: None };
+                    crate::members::note_signer(cx.tx, &unit, &writer, &a, &device).map_err(db_err)?;
+                    Outcome::default()
+                }
+                Command::ShareLeave { unit } => {
+                    let shared: bool = cx.tx.query_row("SELECT EXISTS(SELECT 1 FROM unit_share WHERE unit = ?1 AND left_at IS NULL)", [&unit], |r| r.get(0)).map_err(db_err)?;
+                    if !shared {
+                        return Err(invalid("notShared"));
+                    }
+                    crate::share_rebuild::clear(&cx, &unit)?;
+                    for q in ["DELETE FROM unit_members WHERE unit = ?1", "DELETE FROM unit_cutoffs WHERE unit = ?1", "DELETE FROM share_signers WHERE unit = ?1"] {
+                        cx.tx.execute(q, [&unit]).map_err(db_err)?;
+                    }
+                    cx.tx.execute("UPDATE unit_share SET left_at = ?2, base = NULL, sent = 0 WHERE unit = ?1", rusqlite::params![unit, now_ms()]).map_err(db_err)?;
+                    cx.audit("share.leave", &unit, &json!({}))?;
+                    Outcome { changed: true, ..Default::default() }
+                }
+                Command::SharePlace { unit } => {
+                    let parent: Option<String> = cx
+                        .tx
+                        .query_row("SELECT parent FROM unit_share WHERE unit = ?1", [&unit], |r| r.get(0))
+                        .optional()
+                        .map_err(db_err)?
+                        .flatten();
+                    // Only where the root's place is not this person's own (a member's copy: the custodian's shelf is
+                    // not here).
+                    let theirs: bool = cx
+                        .tx
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM resources r WHERE r.id = ?1 AND (r.parent_id IS NULL OR r.parent_id NOT IN (SELECT id FROM resources)))",
+                            [&unit],
+                            |r| r.get(0),
+                        )
+                        .map_err(db_err)?;
+                    if let (Some(p), true) = (parent, theirs) {
+                        cx.tx.execute("UPDATE resources SET parent_id = ?2 WHERE id = ?1", rusqlite::params![unit, p]).map_err(db_err)?;
+                    }
+                    *cx.journal.borrow_mut() = Default::default();
+                    Outcome::default()
+                }
+                Command::UnitMembers { unit, spec, person, device } => {
+                    let me = onedesk_formats::share::Actor { person, org: None };
+                    let p = crate::members::write(&cx, &self.journal.writer, &unit, &spec, &me, &device)?;
+                    let report = json!({ "v": p.members.v, "added": p.added, "removed": p.removed, "narrowed": p.narrowed, "rotate": p.rotate,
+                                         "cutoffs": p.members.cutoffs });
+                    Outcome { changed: true, report, ..Default::default() }
+                }
                 Command::ConfirmLoosen { resource, field, accept } => cx.confirm_loosen(&resource, &field, accept)?,
                 Command::TidyHistory { resource, offset_minutes } => cx.tidy_history(resource.as_deref(), offset_minutes)?,
                 Command::ArchiveAudit { before, upto, years } => cx.archive_audit(before, upto, &years)?,
@@ -1138,6 +1202,10 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::Owner { .. } => ("workspace.owner".into(), "owner".into()),
         Command::Apply { .. } => ("journal.apply".into(), "journal".into()),
         Command::ResolveConflict { proposal, .. } => ("proposal.review".into(), proposal.clone()),
+        Command::UnitMembers { unit, .. } => ("unit.members".into(), unit.clone()),
+        Command::ShareSigner { unit, .. } => ("share.signer".into(), unit.clone()),
+        Command::SharePlace { unit } => ("share.place".into(), unit.clone()),
+        Command::ShareLeave { unit } => ("share.leave".into(), unit.clone()),
         Command::ConfirmLoosen { resource, .. } => ("policy.loosen".into(), resource.clone()),
         Command::TidyHistory { resource, .. } => ("history.tidy".into(), resource.clone().unwrap_or_default()),
         Command::ArchiveAudit { .. } => ("audit.archive".into(), String::new()),

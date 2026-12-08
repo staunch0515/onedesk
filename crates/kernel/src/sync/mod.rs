@@ -22,12 +22,14 @@ pub mod auto;
 pub mod clean;
 pub mod handoff;
 pub mod keys;
+pub mod master;
 pub mod pair;
 pub mod plugin_store;
 pub mod revoke;
 pub mod round;
 pub mod rpc;
 pub mod setup;
+pub mod share;
 pub mod snapshot;
 
 use std::future::Future;

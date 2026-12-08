@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.book",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "upgradesFrom": ">=0.1.0, <0.1.6",
   "apiVersion": "2",
   "name": "plugin.name",
@@ -24,7 +24,8 @@
         "outline",
         "entries",
         "number",
-        "cite"
+        "cite",
+        "members"
       ],
       "kind": "page",
       "kinds": [
@@ -42,7 +43,8 @@
         "conventions",
         "errata",
         "marks",
-        "bookmark"
+        "bookmark",
+        "members"
       ]
     }
   },
@@ -53,6 +55,7 @@
       "entries",
       "number",
       "cite",
+      "members",
       "print",
       "export",
       "build"
@@ -294,6 +297,25 @@
         "draggable": true,
         "accepts": [],
         "embed": true
+      },
+      {
+        "id": "members",
+        "label": "kind.members",
+        "icon": "users",
+        "tree": "resources",
+        "page": "members",
+        "newName": "kind.members.new",
+        "defaults": {
+          "people": [],
+          "duties": [],
+          "place": "",
+          "host": "",
+          "remind": 1,
+          "note": "",
+          "invited": []
+        },
+        "draggable": true,
+        "accepts": []
       },
       {
         "id": "conventions",
@@ -639,6 +661,47 @@
         ]
       },
       {
+        "id": "members",
+        "recompute": true,
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          },
+          {
+            "id": "apply",
+            "role": "event",
+            "label": "action.apply",
+            "icon": "check-check"
+          },
+          {
+            "id": "invite",
+            "role": "event",
+            "label": "action.invite",
+            "icon": "send"
+          },
+          {
+            "id": "join",
+            "role": "event",
+            "label": "action.join",
+            "icon": "log-in"
+          },
+          {
+            "id": "leave",
+            "role": "event",
+            "label": "action.leave",
+            "icon": "log-out"
+          }
+        ]
+      },
+      {
         "id": "conventions",
         "recompute": true,
         "actions": [
@@ -820,6 +883,11 @@
       {
         "id": "cite",
         "label": "action.cite",
+        "output": "none"
+      },
+      {
+        "id": "members",
+        "label": "action.members",
         "output": "none"
       },
       {

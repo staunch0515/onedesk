@@ -152,6 +152,12 @@ impl Inner {
     }
 
     /// The person this device belongs to (none: no person here, or still waiting to be admitted, or revoked).
+    /// Stage 7 (attachment B §4.4, D742): `ctx.actor` — the person doing this on this computer, `{ person, name }`
+    /// (null without an identity).
+    pub(crate) fn actor_ctx(&self) -> Value {
+        self.person().map(|p| json!({ "person": p.root, "name": p.name })).unwrap_or(Value::Null)
+    }
+
     pub(crate) fn person(&self) -> Option<Person> {
         let cur = self.person_store()?.current()?;
         cur.joined().ok().cloned()

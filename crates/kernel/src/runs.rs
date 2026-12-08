@@ -504,6 +504,8 @@ impl Inner {
         if let Some(c) = ai {
             ctx["ai"] = json!({ "client": c });
         }
+        // Stage 7 (D742): who is doing it (nobody in an AI's run: it only proposes).
+        ctx["actor"] = if ai.is_some() { Value::Null } else { self.actor_ctx() };
         if scheduled {
             ctx["scheduled"] = json!(true);
         }

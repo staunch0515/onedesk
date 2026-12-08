@@ -25,7 +25,8 @@ pub const MAX_NAME: usize = 100;
 
 /// What a member may do in an organisation's name.
 /// 7-0 §7.8 (D621): `attest` — witnessing a volume of proofs in the organisation's name.
-pub const MAY: &[&str] = &["publish", "stamp", "letters", "attest"];
+/// Stage 7 §13 (D740): `books` — keeping the organisation's books (its members pages take effect by it).
+pub const MAY: &[&str] = &["publish", "stamp", "letters", "attest", "books"];
 
 fn schema(what: &'static str) -> FormatError {
     Reason::Schema(what).into()

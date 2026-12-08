@@ -240,6 +240,8 @@ pub struct Recorder {
     aux: Vec<(String, Option<String>, String, Value)>,
     /// Registers written replacing every head even when the value stays (a conflict resolved, §12.3).
     forced: Vec<(String, String)>,
+    /// Stage 7: members versions (unit, entry content).
+    units: Vec<(String, Map<String, Value>)>,
 }
 
 fn unit_col(c: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
@@ -270,6 +272,11 @@ impl Recorder {
         self.forced.push((id.to_string(), field.to_string()));
     }
 
+    /// Stage 7 (D722): a members version of `unit`.
+    pub fn unit_op(&mut self, unit: String, content: Map<String, Value>) {
+        self.units.push((unit, content));
+    }
+
     pub fn aux(&mut self, unit: String, rid: Option<&str>, what: &str, data: Value) {
         self.aux.push((unit, rid.map(String::from), what.to_string(), data));
     }
@@ -277,7 +284,7 @@ impl Recorder {
 
 /// Whether a row stays on this computer (§14.1): plugin state, and rows indexed from local files (`external_key`).
 pub(crate) fn is_local(c: &Connection, r: &Row) -> rusqlite::Result<bool> {
-    if r.tree.as_deref() == Some(store::TREE_PLUGIN_STATE) || crate::conflicts::is_conflict(r) {
+    if r.tree.as_deref() == Some(store::TREE_PLUGIN_STATE) || crate::conflicts::is_conflict(r) || crate::share_rebuild::is_retracted(r) {
         return Ok(true);
     }
     let key: Option<String> =
@@ -459,7 +466,7 @@ fn content(v: Value) -> Map<String, Value> {
 /// The entries of what `cx` recorded, appended before the commit.
 pub(crate) fn flush(cx: &Tx<'_>, st: &mut State) -> KResult<()> {
     let rec = std::mem::take(&mut *cx.journal.borrow_mut());
-    if rec.order.is_empty() && rec.deletions.is_empty() && rec.purges.is_empty() && rec.aux.is_empty() {
+    if rec.order.is_empty() && rec.deletions.is_empty() && rec.purges.is_empty() && rec.aux.is_empty() && rec.units.is_empty() {
         return Ok(());
     }
     let c: &Connection = cx.tx;
@@ -542,8 +549,16 @@ pub(crate) fn flush(cx: &Tx<'_>, st: &mut State) -> KResult<()> {
     for (unit, rid, what, data) in rec.aux {
         out.push((unit, rid, "aux", content(json!({ "what": what, "data": data }))));
     }
+    for (unit, body) in rec.units {
+        out.push((unit, None, onedesk_formats::share::UNIT_OP, body));
+    }
     if out.is_empty() {
         return Ok(());
+    }
+    // Stage 7 (attachment A §9): in a shared unit, nothing is written that the members table does not allow this
+    // person. Taking entries in, the core's own bookkeeping and members versions are not judged here.
+    if !matches!(cx.actor, Actor::Sync | Actor::Core) {
+        check_rights(c, cx.actor, &out)?;
     }
     let by = by_of(cx.actor, &st.device, cx.source.borrow().as_deref());
     // §6.2: which device this writer is on (the first entry, and again when this device gets a person's id).
@@ -563,6 +578,36 @@ pub(crate) fn flush(cx: &Tx<'_>, st: &mut State) -> KResult<()> {
         append(c, st, &unit, rid.as_deref(), op, body, &by, &commit, cx.at)?;
     }
     st.save_clock(cx.at, false);
+    Ok(())
+}
+
+/// Stage 7 (attachment A §9): every entry about to be written in a shared unit is one this person may write; else
+/// `denied` (`noRight`), and nothing of the transaction is written.
+fn check_rights(c: &Connection, actor: &Actor, out: &[Pending]) -> KResult<()> {
+    let person = match actor {
+        Actor::Person { who } => who.split_once('/').map_or(who.as_str(), |x| x.0).to_string(),
+        // A plugin (an event of the page the user is on) and a user without a person write as this computer's person.
+        _ => c.query_row("SELECT value FROM meta WHERE key = 'share.me'", [], |r| r.get::<_, String>(0)).optional().map_err(db_err)?.unwrap_or_default(),
+    };
+    let me = onedesk_formats::share::Actor { person, org: None };
+    for (unit, rid, op, body) in out {
+        if *op == onedesk_formats::share::UNIT_OP || !crate::members::is_shared(c, unit).map_err(db_err)? {
+            continue;
+        }
+        let Some((kind, change)) = crate::members::change_of(c, unit, op, rid.as_deref(), body).map_err(db_err)? else { continue };
+        let single = crate::members::latest(c, unit).map_err(db_err)?.and_then(|(m, _)| m.writer);
+        if let Some(w) = single {
+            // A master copy: only its writer writes (it posts what members hand in, attachment B §1).
+            let mine: Option<String> = c.query_row("SELECT value FROM meta WHERE key = 'share.device'", [], |r| r.get(0)).optional().map_err(db_err)?;
+            if !mine.is_some_and(|d| onedesk_formats::identity::same(&d, &w)) {
+                return Err(crate::util::err_p(onedesk_protocol::ErrorCode::Denied, &[("reason", "notWriter"), ("unit", unit)]));
+            }
+            continue;
+        }
+        if crate::members::check_local(c, unit, &me, &kind, &change).map_err(db_err)? == Some(false) {
+            return Err(crate::util::err_p(onedesk_protocol::ErrorCode::Denied, &[("reason", "noRight"), ("unit", unit), ("change", &change)]));
+        }
+    }
     Ok(())
 }
 
@@ -660,7 +705,15 @@ fn append(c: &Connection, st: &mut State, unit: &str, rid: Option<&str>, op: &st
     if let Some(id) = rid {
         heads_of_write(c, unit, id, op, &ts, &mut e).map_err(db_err)?;
     }
-    e.insert("f".into(), json!(fmt::FORMAT));
+    // Stage 7 (D724, D746): an entry of a shared unit names the members version it is written under. A members
+    // version names the one before it (the first names none).
+    let shared = crate::members::mv_now(c, unit).map_err(db_err)?;
+    let f = if shared.is_some() || op == onedesk_formats::share::UNIT_OP { onedesk_formats::share::SHARED_FORMAT } else { fmt::FORMAT };
+    let mv = shared.as_ref().map(|(v, _)| *v);
+    if let Some((_, text)) = &shared {
+        e.insert("mv".into(), json!(text));
+    }
+    e.insert("f".into(), json!(f));
     e.insert("unit".into(), json!(unit));
     e.insert("w".into(), json!(st.writer));
     e.insert("n".into(), json!(seq));
@@ -674,15 +727,20 @@ fn append(c: &Connection, st: &mut State, unit: &str, rid: Option<&str>, op: &st
     }
     let hash = fmt::hash(&e);
     e.insert("hash".into(), json!(hash));
+    if op == onedesk_formats::share::UNIT_OP {
+        if let Ok(m) = onedesk_formats::share::read_members(&e) {
+            crate::members::take_version(c, unit, &ts, &m).map_err(db_err)?;
+        }
+    }
     if op == "aux" {
         log_aux(c, unit, &ts, rid, &e).map_err(db_err)?;
     }
     let (data, packed) = fmt::pack(&fmt::canonical(&Value::Object(e)));
     c.prepare_cached(
-        "INSERT INTO journal (unit, writer, seq, ts, op, rid, f, data, packed, prev, hash) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        "INSERT INTO journal (unit, writer, seq, ts, op, rid, f, data, packed, prev, hash, mv) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
     )
     .map_err(db_err)?
-    .execute(params![unit, st.writer, seq, ts, op, rid, fmt::FORMAT as i64, data, packed, prev, hash])
+    .execute(params![unit, st.writer, seq, ts, op, rid, f as i64, data, packed, prev, hash, mv])
     .map_err(db_err)?;
     note_tail(c, unit, &st.writer, seq, &hash).map_err(db_err)?;
     Ok(())

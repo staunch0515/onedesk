@@ -345,6 +345,17 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         )
         .unwrap();
     }
+    if k >= 45 && !rows_in(&conn, "unit_members") {
+        // 0045 (stage 7): a shared book's members version and cutoff, the box it is shared through, who signs one of
+        // its writers, an item handed to its host and one the host posted.
+        let m = r#"{"v":1,"after":null,"custodian":{"person":"AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111"},"keeper":"9999 8888 7777 6666 5555 4444 3333 2222","writer":null,"rows":[],"cutoffs":[]}"#;
+        conn.execute("INSERT INTO unit_members (unit, v, hash, data, keeper, writer, custodian, ts) VALUES ('5a5a0000000000000000000000000001', 1, 'h1', ?1, '9999 8888 7777 6666 5555 4444 3333 2222', NULL, 'AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111', 't1')", [m]).unwrap();
+        conn.execute("INSERT INTO unit_cutoffs (unit, writer, upto, v) VALUES ('5a5a0000000000000000000000000001', 'w2', 7, 1)", []).unwrap();
+        conn.execute("INSERT INTO unit_share (unit, store, label, parent, custodian, sent, joined_at) VALUES ('5a5a0000000000000000000000000001', NULL, '坚果云', NULL, 'AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111', 3, 1796000013000)", []).unwrap();
+        conn.execute("INSERT INTO share_signers (unit, writer, person, device, org, title) VALUES ('5a5a0000000000000000000000000001', 'w2', 'AAAA BBBB CCCC DDDD EEEE FFFF 0000 2222', 'd2', NULL, NULL)", []).unwrap();
+        conn.execute("INSERT INTO submits (unit, writer, seq, proposal, op, chain, status, back, at) VALUES ('5a5a0000000000000000000000000001', 'w2', 1, 'p1', '{}', NULL, 'waiting', NULL, 1796000014000)", []).unwrap();
+        conn.execute("INSERT INTO posted (unit, writer, seq, result, item, receipt, at) VALUES ('5a5a0000000000000000000000000001', 'w2', 1, 'posted', '{}', NULL, 1796000015000)", []).unwrap();
+    }
     if k >= 44 && !rows_in(&conn, "letters_pending") {
         // 0044 (stage 6.5 §15.1): a stranger's letter waiting; a ballot given and one used; one asked for here; an
         // anonymous reply waiting for its time.

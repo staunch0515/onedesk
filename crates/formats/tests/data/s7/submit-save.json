@@ -1,0 +1,2 @@
+{"format":"onedesk-submit/1","unit":"u1","w":"w2","n":3,"mv":"2:0123456789abcdef","seen":12,"chain":2,
+ "op":{"type":"save","target":"resource:r1","base":{"body.qty":"t1"},"values":{"body.qty":5}},"at":1796600000000}

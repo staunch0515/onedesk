@@ -38,6 +38,8 @@ export const OWN_ROLES = {
   colophon: { role: "colophon", part: "front", single: true, container: false, numbering: "none" },
   // Stage 3 (书-23)
   errata: { role: "errata", part: "back", single: true, container: false, numbering: "none" },
+  // Stage 7 §6.2 (D720): who keeps the book and works in it — front matter, not read as the book.
+  members: { role: "members", part: "none", single: true, container: false, numbering: "none" },
   // D487 §31
   conventions: { role: "conventions", part: "front", single: true, container: false, numbering: "none" },
   // Stage 5 §15 (书-21): the reader's layer — not read as part of the book.

@@ -175,6 +175,8 @@ impl Inner {
             "evidence.originals", "evidence.status", "evidence.trusted",
             // 7-0 §8.3 (D630): where the registry is.
             "network.registry",
+            // Stage 7 (D722): a unit's members table, read.
+            "units.members.get", "units.members.plan", "units.status", "units.places",
         ];
         // D795: what an interface called directly from a clicked page event may write besides — its own storage.
         const CLICKED_OK: &[&str] = &["storage.set", "storage.remove"];
@@ -242,6 +244,9 @@ impl Inner {
             // 7-0 §7.8 (D621): originals, volumes of proofs, this device's witness.
             #[cfg(feature = "letters")]
             "evidence" => self.host_evidence(plugin, info, op, &args).await,
+            // Stage 7 (attachment A §2.3, D722): a unit's members table.
+            #[cfg(feature = "sync")]
+            "units" => self.host_units(plugin, info, op, &args).await,
             // D487 §29 (K16): a proposal of changes, in the user's act — a run, a command, a page event; never an
             // event handler or a pure call (the user looks at it before anything is written).
             "proposals" if op == "create" => {

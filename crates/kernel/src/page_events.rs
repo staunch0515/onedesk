@@ -36,6 +36,21 @@ fn check_event_params(m: serde_json::Map<String, Value>) -> KResult<BTreeMap<Str
 
 impl Inner {
     pub(crate) async fn page_event(&self, p: PageEventParams, client: Option<String>) -> KResult<PageEventResult> {
+        // Stage 7 §8 (D755): in a master copy, a member's event that is one of the kind's `acts` is handed in, not
+        // done here; the host does it as this member.
+        #[cfg(feature = "sync")]
+        if let Some(id) = p.target.strip_prefix("resource:") {
+            if let Some(unit) = self.act_handed_in(id, &p.event)? {
+                let context = serde_json::to_value(p.context.clone().unwrap_or_default()).map_err(internal)?;
+                self.submit_op(&unit, onedesk_formats::share::SubmitOp::Event { target: id.into(), event: p.event.clone(), context }).await?;
+                return Ok(PageEventResult { changes: None, message: None, params: None, apply: None });
+            }
+        }
+        Ok(self.page_event_as(p, client, None).await?.0)
+    }
+
+    /// A page event, done as `actor` (`ctx.actor`; none: this computer's person). With what the plugin refused, if it did.
+    pub(crate) async fn page_event_as(&self, p: PageEventParams, client: Option<String>, actor: Option<Value>) -> KResult<(PageEventResult, Option<Value>)> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct EventOut {
@@ -47,6 +62,10 @@ impl Inner {
             params: Option<serde_json::Map<String, Value>>,
             #[serde(default)]
             apply: Option<onedesk_protocol::PageApply>,
+            /// Stage 7 (attachment B §4.3, D742): "this cannot be done" — `{ code, params?, message }`. Here, with the
+            /// user at the page, it is shown as the message; a host posting what was handed in returns the item.
+            #[serde(default)]
+            refuse: Option<Value>,
         }
         let cx = p.context.unwrap_or_default();
         if json_size(&cx.draft) + json_size(&cx.params) > MAX_INPUT_BYTES {
@@ -67,6 +86,8 @@ impl Inner {
         ctx["locale"] = json!(cx.locale);
         ctx["envId"] = json!(cx.env_id);
         ctx["params"] = crate::pages::ctx_params(&cx);
+        // Stage 7 (D742): who is doing it.
+        ctx["actor"] = actor.unwrap_or_else(|| self.actor_ctx());
         // D393: the row a row action was clicked on.
         if cx.row.as_ref().is_some_and(|r| r.chars().count() > crate::reach::MAX_ROW_KEY) {
             return Err(err_p(ErrorCode::InvalidParams, &[("reason", "tooLarge")]));
@@ -113,7 +134,13 @@ impl Inner {
                 (!values.is_empty()).then_some(onedesk_protocol::PageApply { values, ..a })
             }
         };
-        Ok(PageEventResult { changes, message: e.message, params, apply })
+        let refuse = e.refuse.clone();
+        let message = match (e.message, e.refuse.as_ref().and_then(|r| r.get("message")).cloned()) {
+            (Some(m), _) => Some(m),
+            (None, Some(m)) => Some(serde_json::from_value(m).map_err(|e| err_p_detail(ErrorCode::PluginError, "badOutput", e.to_string()))?),
+            (None, None) => None,
+        };
+        Ok((PageEventResult { changes, message, params, apply }, refuse))
     }
 
     /// D479: the fields of a page the writing help may fill: bound, not a parameter, editable text

@@ -18,6 +18,7 @@ import { aiCheck, aiContents, aiPage, aiRefs } from "./ai.js";
 import { checkAction, embedConventions, onConventionsCreated, proposeAction, renderConventions } from "./conventions.js";
 import { colophonEvent, embedColophon, printAction, publishAction, renderColophon, reprintAction } from "./colophon.js";
 import { embedErrata, renderErrata } from "./errata.js";
+import { MEMBERS, membersEvent, renderMembers } from "./members.js";
 
 const NONE = { type: "none" };
 
@@ -61,6 +62,8 @@ export default {
     host.pages.handle("figures", { render: renderFigures });
     host.pages.handle("colophon", { render: renderColophon, onEvent: colophonEvent });
     host.pages.handle("errata", { render: renderErrata });
+    // Stage 7 §6.2 (D720)
+    host.pages.handle("members", { render: renderMembers, onEvent: membersEvent });
     host.pages.handle("conventions", {
       render: (ctx) => renderConventions(ctx, renderText),
       onEvent(ctx, event) {
@@ -108,6 +111,14 @@ export default {
       const labels = {};
       for (const id of (input && Array.isArray(input.targets) ? input.targets : [])) if (e.labels.has(id)) labels[id] = e.labels.get(id);
       return { output: NONE, data: { labels } };
+    });
+    // Stage 7 §6.2 (D720): which page of a book says who works in it (`{ book }` → `{ page }`, null: none).
+    host.actions.handle("members", async (ctx, input) => {
+      const id = input && typeof input.book === "string" ? input.book : null;
+      if (!id) return { output: NONE, data: { page: null } };
+      const t = await ctx.host.resources.tree(id, { limit: 500 });
+      const hit = t.nodes.find((n) => n.depth === 1 && n.kind === MEMBERS);
+      return { output: NONE, data: { page: hit ? hit.id : null } };
     });
     host.actions.handle("cite", async (ctx, input) => {
       const cites = (input && Array.isArray(input.cites) ? input.cites : []).filter((c) => c && Array.isArray(c.keys));

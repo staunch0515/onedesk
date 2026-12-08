@@ -152,9 +152,17 @@ impl Inner {
 /// The loop, held weakly: it ends with the kernel.
 pub(crate) async fn run(me: Weak<Inner>) {
     let mut last = 0i64;
+    let mut shared_last = 0i64;
     loop {
         tokio::time::sleep(TICK).await;
         let Some(k) = me.upgrade() else { return };
+        // Stage 7 §6.6 (D750): the shared books' boxes, every interval, whether or not this person has a box of their
+        // own (one round at a time with the own box's).
+        if now_ms() - shared_last >= DEFAULT_EVERY_S * 1000 && k.share_places().is_ok_and(|p| !p.is_empty()) {
+            shared_last = now_ms();
+            let _one = k.sync_state.busy.lock().await;
+            let _ = k.share_now_all().await;
+        }
         // Stage 5 §11.2, §25.14 item 5: a join under way goes on here, opened again or not.
         if let Ok(Some(kind)) = k.join_kind() {
             k.join_by_itself(&kind).await;

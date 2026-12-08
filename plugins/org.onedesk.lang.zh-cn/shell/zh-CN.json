@@ -1884,5 +1884,8 @@
   "kernel.error.invalid.notOfficial": "这张表不是官方发行处签的。",
   "stamp.unproven": "无法确认",
   "stamp.unprovenHint": "签这份的锁已经不安全了，又没有证明它在那以前就签了。",
-  "stamp.alsoUnknown": "它还带着一种这个 OneDesk 不认识的新签名：更新 OneDesk 才能一起核对。"
+  "stamp.alsoUnknown": "它还带着一种这个 OneDesk 不认识的新签名：更新 OneDesk 才能一起核对。",
+  "kernel.error.reason.notWriter": "这本书是正本制：只有主机写。请把修改交给主机。",
+  "kernel.error.reason.noRight": "这本书的成员页没给你这项修改的权限。",
+  "kernel.error.reason.notKeeper": "只有保管成员页的那台电脑能改它。"
 }

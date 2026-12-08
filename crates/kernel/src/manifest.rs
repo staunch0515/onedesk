@@ -596,7 +596,30 @@ pub struct KindDecl {
     /// kernel runs its action `wake`. A permission (`wakes:<kind>`).
     #[serde(default)]
     pub wakes: bool,
+    /// Stage 7 §6.4 (D721): the things a page of this kind does that may be granted apart (`act:<name>` in a members
+    /// table): each a page event, a run action, or the filling in (a save) when it names neither.
+    #[serde(default)]
+    pub acts: Vec<ActDecl>,
+    /// Stage 7 §6.4 (D721, 共-28): pages of this kind are put in an order in one place; a book with them shared by
+    /// more than one person needs a host keeping its master copy.
+    #[serde(default)]
+    pub order: bool,
 }
+
+/// One of a kind's `acts` (stage 7 §6.4).
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActDecl {
+    pub name: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+}
+
+/// Most acts a kind declares.
+pub const MAX_ACTS: usize = 32;
 
 /// Which letters a kind takes (`letters`: `false`, `true`, or `"own"`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1263,6 +1286,17 @@ pub fn parse_package(dir: &Path, bytes: &[u8], check_folder: bool) -> Result<Plu
             let same = m.contributes.kinds.iter().filter(|o| o.filed.as_deref() == Some(f.as_str())).count();
             if !matches!(f.as_str(), "letter" | "page") || same > 1 || !m.contributes.kinds.iter().any(|o| o.letters == LetterPlace::Any) {
                 return Err(reject(dir, "badFiled", format!("kind {}", k.id)));
+            }
+        }
+        // Stage 7 §6.4 (D721): acts are named like ids, once each, by at most an event or an action of the plugin.
+        if k.acts.len() > MAX_ACTS {
+            return Err(reject(dir, "badAct", format!("kind {}: more than {MAX_ACTS} acts", k.id)));
+        }
+        for (i, a) in k.acts.iter().enumerate() {
+            let name_ok = !a.name.is_empty() && a.name.len() <= 32 && a.name.chars().next().is_some_and(|ch| ch.is_ascii_lowercase()) && a.name.chars().all(|ch| ch.is_ascii_alphanumeric());
+            let action_ok = a.action.as_ref().is_none_or(|x| c.actions.iter().any(|y| &y.id == x));
+            if !name_ok || a.label.is_empty() || (a.event.is_some() && a.action.is_some()) || !action_ok || k.acts[..i].iter().any(|b| b.name == a.name) {
+                return Err(reject(dir, "badAct", format!("kind {} act {}", k.id, a.name)));
             }
         }
         // Stage 6 §10.2 (D578): a kind that wakes has the action an alarm runs, for its own kind.

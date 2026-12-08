@@ -99,7 +99,7 @@ pub fn letter_with_extra(c: &Connection, id: &str) -> rusqlite::Result<Option<(L
 
 /// What a received letter says beside its pages and tasks, as kept in `letters.extra_json`.
 fn extra_of(m: &LetterMeta) -> Option<String> {
-    (m.receipt || !m.kept.is_empty() || !m.stamps.is_empty() || m.chain.is_some() || m.call.is_some()).then(|| {
+    (m.receipt || !m.kept.is_empty() || !m.stamps.is_empty() || m.chain.is_some() || m.call.is_some() || m.invite.is_some()).then(|| {
         let mut v = json!({ "kept": m.kept, "receipt": m.receipt, "stamps": m.stamps });
         // Stage 6.5 (D695): a call's public part.
         if let Some(c) = &m.call {
@@ -108,6 +108,10 @@ fn extra_of(m: &LetterMeta) -> Option<String> {
         // Stage 6 §11.3 (D581): a step of a routing, the earlier people's replies as checked when it came.
         if let Some(c) = &m.chain {
             v["chain"] = c.clone();
+        }
+        // Stage 7 §6.6 (D723): an invitation to a shared book.
+        if let Some(i) = &m.invite {
+            v["invite"] = i.clone();
         }
         v.to_string()
     })
@@ -747,6 +751,14 @@ impl Inner {
         if call.is_some() && chain.is_some() {
             return Err(invalid_params("call"));
         }
+        // Stage 7 §6.6 (D723): an invitation to a shared book this device keeps the members of.
+        let invite = match o.get("invite").filter(|v| !v.is_null()) {
+            #[cfg(feature = "sync")]
+            Some(i) => Some(self.share_invite(i)?),
+            #[cfg(not(feature = "sync"))]
+            Some(_) => return Err(invalid_params("invite")),
+            None => None,
+        };
         let me = self.me()?.ok_or_else(|| invalid("noIdentity"))?;
         let pkg = PackageFile {
             format: onedesk_formats::package::WRITE_FORMAT,
@@ -762,7 +774,7 @@ impl Inner {
             sealed,
             publisher_key: None,
             signature: None,
-            letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map, kept, receipt, stamps, proposal: None, chain, call, anonymous: None, ballot: None }),
+            letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map, kept, receipt, stamps, proposal: None, chain, call, anonymous: None, ballot: None, invite }),
             requires: vec![],
             starter: false,
             changed: None, targets: Default::default(),
@@ -1021,6 +1033,13 @@ impl Inner {
         if let Some((_, extra)) = self.read(|c| letter_with_extra(c, &l.resource_id))? {
             out["kept"] = extra.get("kept").cloned().unwrap_or(json!([]));
             out["receipt"] = json!(extra.get("receipt").and_then(Value::as_bool).unwrap_or(false));
+            // Stage 7 §6.6 (D723): an invitation, and whether this copy has joined that book.
+            if let Some(i) = extra.get("invite").filter(|v| v.is_object()) {
+                out["invite"] = i.clone();
+                let unit = i.get("unit").and_then(Value::as_str).unwrap_or_default().to_string();
+                let joined: bool = self.read(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM unit_share WHERE unit = ?1 AND left_at IS NULL)", [&unit], |r| r.get(0)))?;
+                out["invite"]["joined"] = json!(joined);
+            }
             // Stage 6 §8.3 (D574): a filing — nobody signed it; where it came from.
             if let Some(src) = extra.get("source").filter(|v| v.is_object()) {
                 out["source"] = src.clone();

@@ -33,6 +33,7 @@ pub mod proof;
 pub mod tsa;
 pub mod recovery;
 pub mod seal;
+pub mod share;
 pub mod sigfile;
 pub mod zip;
 pub mod releases;

@@ -18,6 +18,10 @@ use sha2::{Digest, Sha256};
 /// The format version this code writes (`f`); it reads this one and every earlier one.
 pub const FORMAT: u64 = 2;
 
+/// The newest format this code reads (stage 7, D746): format 3 is format 2 written in a shared unit, with `mv`
+/// (`share::SHARED_FORMAT`); hashed the same way.
+pub const READS: u64 = 3;
+
 /// Stored text longer than this is deflated.
 pub const PACK_OVER: usize = 1024;
 

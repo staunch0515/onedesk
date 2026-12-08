@@ -583,7 +583,7 @@ impl Inner {
         if proposing.is_some() {
             resource["readOnly"] = json!(false);
         }
-        let ctx = json!({ "target": target, "resource": resource, "draft": draft, "locale": cx.locale, "envId": cx.env_id, "params": ctx_params(cx) });
+        let ctx = json!({ "target": target, "resource": resource, "draft": draft, "locale": cx.locale, "envId": cx.env_id, "params": ctx_params(cx), "actor": self.actor_ctx() });
         let mut out = self.render(drawer, &page, ctx, client).await?;
         d.values = binds(&out.view).into_iter().filter_map(|b| store::value_at(r, &b).map(|v| (b, v))).collect();
         unwrap_refs(&self.ref_fields(&r.kind, r.plugin_version.as_deref()), &mut d.values);
@@ -592,6 +592,18 @@ impl Inner {
         for (k, v) in out.values.clone().unwrap_or_default() {
             if !secret_fields.contains(&k) {
                 d.values.insert(k, v);
+            }
+        }
+        // Stage 7 §8.4 (attachment B §3.2): in a master copy, what this member handed in and is not posted yet is shown
+        // over the master copy's values (on this member's copies only).
+        #[cfg(feature = "sync")]
+        if let Ok(unit) = self.read(|c| crate::units::unit_of(c, &r.id)) {
+            if self.master_elsewhere(&unit).unwrap_or(false) {
+                for (k, v) in self.pending_values(&unit, &r.id).unwrap_or_default() {
+                    if d.values.contains_key(&k) {
+                        d.values.insert(k, v);
+                    }
+                }
             }
         }
         // And `readOnly: true` makes the page read-only (a plugin cannot make it writable).
@@ -978,6 +990,19 @@ impl Inner {
                         Ok(v.iter().flat_map(|f| serde_json::from_str::<Vec<String>>(f).unwrap_or_default()).collect())
                     })?;
                     overwrite.retain(|f| !later.iter().any(|l| l == f || l == "*" || (f.starts_with("body.") && l == "body")));
+                }
+                // Stage 7 §8 (D729): a member's save in a master copy is handed in; the master copy is not changed here.
+                #[cfg(feature = "sync")]
+                if !changes.is_empty() {
+                    let unit = self.read(|c| crate::units::unit_of(c, &id))?;
+                    if self.master_elsewhere(&unit)? {
+                        if !pending.is_empty() {
+                            return Err(invalid("secretInMasterCopy"));
+                        }
+                        self.submit_save(&unit, &id, &raw.clone().into_iter().collect(), basis).await?;
+                        let cx = PageContext { draft: None, ..cx };
+                        return Ok(PageSaveResult { page: self.resolve(&p.target, cx, client).await? });
+                    }
                 }
                 if !changes.is_empty() {
                     self.execute(Actor::User, Command::Update { id: id.clone(), changes, basis, overwrite }).await?;

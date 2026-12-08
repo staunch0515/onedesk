@@ -56,6 +56,10 @@ pub struct Snapshot {
     /// is in them already (§25.12).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cover: BTreeMap<String, BTreeMap<String, i64>>,
+    /// Stage 7 (D727): a shared unit's members versions `[v, data, ts]` (its `op: "unit"` entries are in the journal
+    /// the snapshot stands for).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<(i64, String, String)>,
 }
 
 /// Where a unit root placed in a snapshot's unit stands: (id, parent, ord, its place heads `[ts, value]`).
@@ -207,7 +211,8 @@ fn take_in(tx: &rusqlite::Connection, unit: &str, writer: &str, ts: &str, strays
             .collect::<Result<_, _>>()?;
         places.push((id, parent, ord, hs));
     }
-    Ok(Snapshot { f: SNAPSHOT_FORMAT, unit: unit.into(), writer: writer.into(), ts: ts.into(), vector, tails, rows, heads, replaced, purged, aux, elsewhere, places, cover })
+    let members = crate::members::all(tx, unit)?;
+    Ok(Snapshot { f: SNAPSHOT_FORMAT, unit: unit.into(), writer: writer.into(), ts: ts.into(), vector, tails, rows, heads, replaced, purged, aux, elsewhere, places, cover, members })
 }
 
 impl Inner {
@@ -216,7 +221,10 @@ impl Inner {
     /// Returns how many were written.
     pub(crate) async fn write_snapshot_set(&self, store: &dyn BoxStore) -> KResult<usize> {
         let me = self.my_writer()?;
-        let units: Vec<String> = self.read(|c| c.prepare("SELECT unit FROM unit_sync ORDER BY unit")?.query_map([], |r| r.get(0))?.collect())?;
+        // Stage 7 (D727): a shared unit's snapshots are its keeper's, in its own box.
+        let units: Vec<String> = self.read(|c| {
+            c.prepare("SELECT unit FROM unit_sync WHERE unit NOT IN (SELECT unit FROM unit_members) ORDER BY unit")?.query_map([], |r| r.get(0))?.collect()
+        })?;
         let mut keyed = Vec::new();
         for u in units {
             if let Some((_, key)) = self.current_key(&u)? {
@@ -355,6 +363,12 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
         }
         *cx.journal.borrow_mut() = Default::default();
         return Ok(());
+    }
+    // Stage 7 (D727): a shared unit's members versions come first (what it holds is judged by them from now on).
+    for (_, d, ts) in &snap.members {
+        if let Some(m) = serde_json::from_str::<Value>(d).ok().and_then(|v| v.as_object().and_then(|o| onedesk_formats::share::read_members(o).ok())) {
+            crate::members::take_version(c, &snap.unit, ts, &m).map_err(db)?;
+        }
     }
     // Rows that keep some registers from another snapshot loaded before (joining).
     let mut mixed = std::collections::BTreeSet::new();

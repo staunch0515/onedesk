@@ -735,6 +735,74 @@ impl Kernel {
         serde_json::to_value(self.inner.post_take_card(store, fingerprint, checked).await?).map_err(crate::util::internal)
     }
 
+    /// A person's card into the contacts (`checked`: compared with them). The ways a card comes in (a letter, a
+    /// mailbox, an invitation) call the same; tests call it directly.
+    pub async fn contact_card(&self, card: &onedesk_formats::card2::Person, checked: bool) -> KResult<String> {
+        let r = self.inner.contact_person(card, "card", None).await?;
+        if checked {
+            use crate::pipeline::{Actor, Command};
+            let changes = crate::pipeline::Changes { body: [("checked".to_string(), serde_json::json!(true))].into_iter().collect(), ..Default::default() };
+            self.inner.execute(Actor::User, Command::Update { id: r.id.clone(), changes, basis: None, overwrite: vec![] }).await?;
+        }
+        Ok(r.id)
+    }
+
+    /// Stage 7 (D722): the next members version of `unit`, written here (its keeper) for the user.
+    #[cfg(feature = "sync")]
+    pub async fn share_members_set(&self, unit: &str, spec: Value) -> KResult<Value> {
+        let spec: crate::members::Spec = serde_json::from_value(spec).map_err(|e| crate::util::invalid_params(e.to_string()))?;
+        self.inner.share_members_set(unit, spec).await
+    }
+
+    /// Stage 7: what the next version would change.
+    #[cfg(feature = "sync")]
+    pub fn share_members_plan(&self, unit: &str, spec: Value) -> KResult<Value> {
+        let spec: crate::members::Spec = serde_json::from_value(spec).map_err(|e| crate::util::invalid_params(e.to_string()))?;
+        self.inner.share_members_plan(unit, &spec)
+    }
+
+    /// Stage 7: the current members version of `unit` (`null`: one person's).
+    #[cfg(feature = "sync")]
+    pub fn share_members_get(&self, unit: &str) -> KResult<Value> {
+        self.inner.share_members_get(unit)
+    }
+
+    /// Stage 7 §6.6: this computer uses `store` as the box of shared unit `unit` (`parent`: where the book stands here).
+    #[cfg(feature = "sync")]
+    pub async fn share_attach(&self, store: &dyn crate::sync::BoxStore, unit: &str, label: &str, parent: Option<&str>, custodian: &str) -> KResult<Value> {
+        self.inner.share_attach(store, unit, None, label, parent, custodian).await
+    }
+
+    /// Stage 7 §6.6: joins a shared book through a storage place of this workspace.
+    #[cfg(feature = "sync")]
+    pub async fn share_join(&self, place: &str, unit: &str, parent: Option<&str>, custodian: &str) -> KResult<Value> {
+        self.inner.share_join_place(place, unit, parent, custodian).await
+    }
+
+    /// Stage 7 §6.6: a round with every shared book's box.
+    #[cfg(feature = "sync")]
+    pub async fn share_now(&self) -> KResult<Value> {
+        self.inner.share_now_all().await
+    }
+
+    /// Stage 7 §6.6: leaves a shared book.
+    #[cfg(feature = "sync")]
+    pub async fn share_leave(&self, unit: &str) -> KResult<Value> {
+        self.inner.share_leave(unit).await
+    }
+
+    /// Stage 7: one round with a shared unit's box.
+    #[cfg(feature = "sync")]
+    pub async fn share_round(&self, store: &dyn crate::sync::BoxStore, unit: &str) -> KResult<Value> {
+        Ok(self.inner.share_round(store, unit).await?.json())
+    }
+
+    /// Stage 7 (D727): the keeper writes a snapshot of the shared unit into its box.
+    #[cfg(feature = "sync")]
+    pub async fn share_snapshot(&self, store: &dyn crate::sync::BoxStore, unit: &str) -> KResult<bool> {
+        self.inner.share_snapshot(store, unit).await
+    }
+
     /// Stage 4 §21.2: the digest of every unit.
     pub fn digests(&self) -> KResult<std::collections::BTreeMap<String, String>> {
         self.inner.read(crate::digest::all)

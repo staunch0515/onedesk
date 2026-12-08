@@ -61,6 +61,12 @@ pub const TABLES: &[(&str, Class, &str)] = &[
     ("ballots_issued", Class::Synced, "aux ballot: whom a call's ballots were given (stage 6.5 §9.3)"),
     ("ballots_used", Class::Synced, "aux ballot: the ballots replies came with (stage 6.5 §9.3)"),
     ("ballot_mine", Class::Local, "the ballots this device asked for, and the answer waiting for one (stage 6.5 §9.3)"),
+    ("unit_members", Class::Derived, "from the op unit entries of a shared unit (stage 7, attachment A §2)"),
+    ("unit_cutoffs", Class::Derived, "from the same entries' cutoffs"),
+    ("unit_share", Class::Local, "how this computer reaches a shared unit's box, and the snapshot it was built from (stage 7 §6.6)"),
+    ("share_signers", Class::Local, "who signed each writer's files in a shared box (attachment A §8)"),
+    ("submits", Class::Local, "what this device handed the host of a master copy (attachment B §3)"),
+    ("posted", Class::Local, "on the host: every item done, once (attachment B §4.1)"),
     ("writers", Class::Derived, "from the aux writer records"),
     ("pending_loosen", Class::Local, "a rule another copy lifted, until this user answers (§12.10)"),
     ("overridden", Class::Local, "a value that is not text which lost to a later write, for the history (§18.1)"),
@@ -104,7 +110,7 @@ pub fn class(table: &str) -> Option<Class> {
 /// Stage 5 §20.1: whether `sql` writes only the sync module's local tables (`Command::SyncLocal`).
 pub fn sync_local_statement(sql: &str) -> bool {
     let s = sql.trim_start().to_ascii_lowercase();
-    let tables = ["unit_keys", "peers", "peer_seen", "unit_sync", "handoffs", "post_sent", "post_seen", "letters_pending", "ballot_mine"];
+    let tables = ["unit_keys", "peers", "peer_seen", "unit_sync", "handoffs", "post_sent", "post_seen", "letters_pending", "ballot_mine", "unit_share", "share_signers", "submits", "posted"];
     // A copy that has just taken the box's workspace id forgets what it wrote under its own (stage 5 §11.2).
     if ["delete from journal ", "delete from journal_seen ", "delete from aux_log "].iter().any(|p| s.starts_with(p)) {
         return true;
