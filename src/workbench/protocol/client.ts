@@ -386,6 +386,8 @@ export interface ProtocolClient {
     clearRootKeys?(id: string): Promise<void>;
     /** D808 (7-5 §7): accepts the later root keys waiting on a contact, once the user checked them with the contact. */
     acceptRootKeys?(id: string): Promise<void>;
+    /** Stage 6.5 §8.3 (D700): blocks a contact (nothing of theirs is taken) or unblocks them. */
+    block?(id: string, blocked: boolean): Promise<void>;
   };
 
   /** Stage 4 §18: how big the workspace is, tidying the history, the yearly audit archive; absent in the demo. */

@@ -1,0 +1,215 @@
+{
+  "id": "org.onedesk.match",
+  "version": "0.1.0",
+  "apiVersion": "2",
+  "name": "plugin.name",
+  "description": "plugin.description",
+  "icon": "filter",
+  "main": "main.js",
+  "author": "OneDesk",
+  "license": "MIT",
+  "requires": {
+    "resources": true
+  },
+  "uses": [
+    "onedesk.match/1"
+  ],
+  "implements": {
+    "onedesk.match/1": {
+      "actions": [
+        "match"
+      ],
+      "kind": "all",
+      "kinds": [
+        "tags",
+        "places",
+        "facts",
+        "bySource"
+      ]
+    }
+  },
+  "exports": {
+    "actions": [
+      "match"
+    ]
+  },
+  "contributes": {
+    "kinds": [
+      {
+        "id": "all",
+        "label": "kind.all",
+        "icon": "inbox",
+        "tree": "resources",
+        "page": "all",
+        "newName": "kind.all.new",
+        "defaults": {},
+        "draggable": true,
+        "accepts": []
+      },
+      {
+        "id": "tags",
+        "label": "kind.tags",
+        "icon": "tags",
+        "tree": "resources",
+        "page": "tags",
+        "newName": "kind.tags.new",
+        "defaults": {
+          "want": [],
+          "avoid": [],
+          "atLeast": 1
+        },
+        "draggable": true,
+        "accepts": []
+      },
+      {
+        "id": "places",
+        "label": "kind.places",
+        "icon": "map-pin",
+        "tree": "resources",
+        "page": "places",
+        "newName": "kind.places.new",
+        "defaults": {
+          "places": []
+        },
+        "draggable": true,
+        "accepts": []
+      },
+      {
+        "id": "facts",
+        "label": "kind.facts",
+        "icon": "list-checks",
+        "tree": "resources",
+        "page": "facts",
+        "newName": "kind.facts.new",
+        "defaults": {
+          "facts": []
+        },
+        "draggable": true,
+        "accepts": []
+      },
+      {
+        "id": "bySource",
+        "label": "kind.bySource",
+        "icon": "split",
+        "tree": "resources",
+        "page": "bySource",
+        "newName": "kind.bySource.new",
+        "defaults": {
+          "rows": [],
+          "rest": ""
+        },
+        "draggable": true,
+        "accepts": []
+      }
+    ],
+    "pages": [
+      {
+        "id": "all",
+        "recompute": true,
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "tags",
+        "recompute": true,
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "places",
+        "recompute": true,
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "facts",
+        "recompute": true,
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "bySource",
+        "recompute": true,
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      }
+    ],
+    "actions": [
+      {
+        "id": "match",
+        "label": "action.match",
+        "icon": "filter",
+        "output": "none"
+      }
+    ],
+    "menus": {
+      "new": [
+        "all",
+        "tags",
+        "places",
+        "facts",
+        "bySource"
+      ]
+    },
+    "locales": {
+      "en-US": "locales/en-US.json",
+      "zh-CN": "locales/zh-CN.json",
+      "ja-JP": "locales/ja-JP.json"
+    }
+  }
+}

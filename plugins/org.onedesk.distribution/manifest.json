@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.distribution",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "upgradesFrom": ">=0.1.0, <0.1.2",
   "apiVersion": "2",
   "name": "plugin.name",
@@ -21,7 +21,30 @@
       "import": true,
       "publishAny": true,
       "listing": true
+    },
+    "letters": {
+      "receive": true
     }
+  },
+  "uses": [
+    "onedesk.screen/1"
+  ],
+  "implements": {
+    "onedesk.release/1": {
+      "actions": [
+        "listings",
+        "refresh"
+      ],
+      "kinds": [
+        "listing"
+      ]
+    }
+  },
+  "exports": {
+    "actions": [
+      "listings",
+      "refresh"
+    ]
   },
   "contributes": {
     "kinds": [
@@ -70,7 +93,8 @@
           "list": null,
           "pending": null,
           "error": "",
-          "files": {}
+          "files": {},
+          "calls": {}
         },
         "draggable": true,
         "accepts": []
@@ -211,6 +235,19 @@
         "label": "action.check",
         "icon": "refresh-cw",
         "output": "text"
+      },
+      {
+        "id": "listings",
+        "label": "action.listings",
+        "output": "none"
+      },
+      {
+        "id": "refresh",
+        "label": "action.refresh",
+        "kinds": [
+          "listing"
+        ],
+        "output": "none"
       }
     ],
     "menus": {

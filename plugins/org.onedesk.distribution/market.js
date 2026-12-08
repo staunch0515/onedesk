@@ -5,7 +5,7 @@
 import { check } from "./place.js";
 import { get, presentRoots, rowsOf, withdrawnLines } from "./items.js";
 import { loadLocal } from "./local.js";
-import { stateOf as subState } from "./subscription.js";
+import { changesOf, checkSubscription, stateOf as subState } from "./subscription.js";
 import { MAX_NAME, answer, clean, newerApp, request, tr } from "./shared.js";
 
 export const PICK = "view.pick";
@@ -128,10 +128,8 @@ export async function checkAllAction(ctx) {
   }
   for (const s of await subscriptions(ctx)) {
     if (!s.state.root) continue;
-    const next = await check(ctx, s.state, s.id);
-    const changes = {};
-    for (const k of ["root", "name", "serial", "listSha", "checkedAt", "list", "pending", "error", "files"]) changes[`body.${k}`] = next[k] === undefined ? null : next[k];
-    await ctx.host.resources.update(s.id, changes);
+    const next = await checkSubscription(ctx, s.state, s.id);
+    await ctx.host.resources.update(s.id, changesOf(next));
     lines.push(`${s.label}: ${next.error ? tr(ctx, "error.other", { reason: next.error }) : tr(ctx, "market.checked")}`);
   }
   return { output: { type: "text", text: lines.length ? lines.join("\n") : tr(ctx, "market.nothingToCheck") } };

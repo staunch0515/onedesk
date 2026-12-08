@@ -14,6 +14,7 @@
 // same rule on every computer, and written down (with `was`) the next time this register enters a letter.
 
 import { str } from "./common.js";
+import { isUnmatched, waitsForScreen } from "./screen.js";
 
 /** What this plugin's kinds are in a book. Vouchers and routing slips are left out: filed into a book they read as body. */
 export const ROLES = {
@@ -99,7 +100,10 @@ export async function enter(ctx, register) {
   if (!fresh) return;
   const entries = entriesOf(fresh);
   const have = new Set(entries.map((e) => e.id));
-  const letters = ((await ctx.host.resources.list({ kind, parent: register.id })) || []).filter((r) => !have.has(r.id) && when(r) > 0);
+  const listed = ((await ctx.host.resources.list({ kind, parent: register.id })) || []).filter((r) => !have.has(r.id) && when(r) > 0);
+  // Stage 6.5 §8.1: a push is numbered once screened and taken; one that did not match is not entered.
+  const letters = [];
+  for (const r of listed) if (!isUnmatched(r) && !(await waitsForScreen(ctx, r))) letters.push(r);
   const changes = {};
   const settled = settle(entries);
   for (const e of entries) {

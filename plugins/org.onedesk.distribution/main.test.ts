@@ -11,6 +11,8 @@ import { PACKAGE_FILE, loadLocal, scan } from "./local.js";
 // @ts-ignore plain JS module, no types
 import { fileName } from "./listing.js";
 // @ts-ignore plain JS module, no types
+import { callCounts, takeAnyway, takeCalls } from "./calls.js";
+// @ts-ignore plain JS module, no types
 import { compareVersions, itemAddress, listAddress, newerApp, statusOf } from "./shared.js";
 import { RENDER_KEYS, TREE_NODE_KEYS, checkActionResult, checkView, hostError, onlyKeys, registry } from "../_testing/view-check";
 
@@ -78,7 +80,11 @@ describe("distribution: manifest", () => {
     expect(manifest.contributes.kinds.map((k: any) => k.id)).toEqual(["listing", "subscription"]);
     expect(manifest.contributes.kinds[1].fields.address).toEqual({ type: "text", grants: "network" });
     expect(Object.keys(reg.pages).sort()).toEqual(["browse", "listing", "subscription"]);
-    expect(Object.keys(reg.actions).sort()).toEqual(["check", "checkAll", "generate"]);
+    expect(Object.keys(reg.actions).sort()).toEqual(["check", "checkAll", "generate", "listings", "refresh"]);
+    // Stage 6.5 (D714): calls a subscription brings are screened by the inbox and taken by the kernel.
+    expect(manifest.requires.letters).toEqual({ receive: true });
+    expect(manifest.uses).toEqual(["onedesk.screen/1"]);
+    expect(manifest.implements).toEqual({ "onedesk.release/1": { actions: ["listings", "refresh"], kinds: ["listing"] } });
     expect(Object.keys(reg.trees)).toEqual(["market"]);
     // Both are made from New (原-19).
     expect(manifest.contributes.menus).toEqual({ new: ["listing", "subscription"] });
@@ -92,7 +98,7 @@ describe("distribution: manifest", () => {
     const used = new Set<string>();
     for (const f of readdirSync(dir).filter((f) => f.endsWith(".js"))) {
       const src = readFileSync(new URL(f, dir), "utf8");
-      for (const m of src.matchAll(/"((?:action|app|as|badge|col|error|field|list|listing|market|message|node|publisher|reason|skip|status|tree|type|variant|withdrawn|file)\.[A-Za-z.]+|edition|checkedAt)"/g)) used.add(m[1]!);
+      for (const m of src.matchAll(/"((?:action|app|as|badge|calls|col|error|field|list|listing|market|message|node|publisher|reason|skip|status|tree|type|variant|withdrawn|file)\.[A-Za-z.]+|edition|checkedAt)"/g)) used.add(m[1]!);
     }
     for (const k of used) expect(en, k).toContain(k);
     for (const s of JSON.stringify(manifest).matchAll(/"(?:label|newName|name|description)": "([a-z]+\.[A-Za-z.]+)"/g)) expect(en).toContain(s[1]);
@@ -334,5 +340,113 @@ describe("distribution: plugin packages in authorized folders (the local market,
     expect(ev.message).toContain("Installed");
     expect((await reg.pages.browse.onEvent(ctxOf(host), "get")).message).toContain("Choose an item");
     await expect(reg.pages.browse.onEvent(ctxOf(host), "nope")).rejects.toThrow();
+  });
+});
+
+describe("distribution: calls a subscription brings (stage 6.5 §7.5)", () => {
+  const folder = "/Users/me/rel";
+  const SHA3 = "c".repeat(64);
+  const call = { version: 1, who: { kind: "anyone" }, tags: ["中文教育"], answer: { anonymous: "open" } };
+  const letters = [
+    { type: "letter", file: "survey.odletter", bytes: 9, sha256: SHA3, id: "L1", subject: "Tokyo survey", due: "2999-12-31", publishedAt: 1, call },
+    { type: "letter", file: "osaka.odletter", bytes: 9, sha256: SHA3, id: "L2", subject: "Osaka survey", due: "", publishedAt: 1, call },
+    { type: "letter", file: "old.odletter", bytes: 9, sha256: SHA3, id: "L3", subject: "Old one", due: "2001-01-01", publishedAt: 1, call },
+    { type: "letter", file: "gone.odletter", bytes: 9, sha256: SHA3, id: "L4", subject: "Withdrawn", due: "", publishedAt: 1, call },
+  ];
+  const state = (calls: Record<string, unknown> = {}) => ({ address: folder, root: "R1", name: "Zhang", list: list({ items: letters, withdrawn: [{ file: "gone.odletter", reason: "x", at: 1 }] }), calls });
+  const hostWith = (answers: Record<string, string>, receive?: (o: any) => Promise<unknown>) => {
+    const host = fakeHost({ files: Object.fromEntries(letters.map((l) => [`${folder}/${l.file}`, { size: 9, sha256: SHA3 }])) });
+    host.interfaces = { call: vi.fn(async (_i: string, _a: string, input: any) => ({ data: { result: answers[input.subject] ?? "no", why: `why ${input.subject}` } })) };
+    host.letters = { receive: vi.fn(receive ?? (async () => ({ resource: "in1" }))) };
+    return host;
+  };
+
+  it("screens each call before fetching; takes what matches, keeps why for the rest, skips closed and withdrawn ones", async () => {
+    const host = hostWith({ "Tokyo survey": "yes", "Osaka survey": "no" });
+    const calls = await takeCalls(ctxOf(host), state());
+    expect(host.interfaces.call).toHaveBeenCalledTimes(2);
+    expect(host.interfaces.call.mock.calls[0]).toEqual(["onedesk.screen/1", "screen", { call, subject: "Tokyo survey", from: { name: "Zhang", fingerprint: "R1" }, via: { listing: folder } }]);
+    // Only the matching one is handed to the kernel, with the publisher this subscription confirmed (L7).
+    expect(host.letters.receive).toHaveBeenCalledTimes(1);
+    expect(host.letters.receive).toHaveBeenCalledWith({ path: `${folder}/survey.odletter`, publisher: "R1" });
+    expect(calls.L1).toMatchObject({ state: "taken", subject: "Tokyo survey" });
+    expect(calls.L2).toMatchObject({ state: "unmatched", result: "no", why: "why Osaka survey" });
+    expect(calls.L3).toMatchObject({ state: "closed" });
+    expect(calls.L4).toBeUndefined();
+    expect(callCounts({ calls })).toEqual({ all: 3, taken: 1, unmatched: 1, closed: 1, failed: 0 });
+    // Checked again: nothing screened or fetched again.
+    const again = await takeCalls(ctxOf(host), state(calls));
+    expect(host.interfaces.call).toHaveBeenCalledTimes(2);
+    expect(host.letters.receive).toHaveBeenCalledTimes(1);
+    expect(again).toEqual(calls);
+  });
+
+  it("a file that is not what the list says is not taken and is tried again; one taken before counts as taken", async () => {
+    const host = hostWith({ "Tokyo survey": "yes" });
+    host.files.stat = vi.fn(async (p: string) => ({ path: p, size: 9, sha256: "0".repeat(64) }));
+    const calls = await takeCalls(ctxOf(host), state());
+    expect(calls.L1).toMatchObject({ state: "failed", error: "mismatch" });
+    expect(host.letters.receive).not.toHaveBeenCalled();
+    const h2 = hostWith({ "Tokyo survey": "yes" }, async () => {
+      throw hostError("alreadyReceived");
+    });
+    const again = await takeCalls(ctxOf(h2), state(calls));
+    // Not screened again (it matched; the others were answered), fetched and handed over again.
+    expect(h2.interfaces.call).not.toHaveBeenCalled();
+    expect(again.L1).toMatchObject({ state: "taken" });
+  });
+
+  it("without an inbox it is unsure, not taken; “Take it anyway” takes one", async () => {
+    const host = hostWith({});
+    host.interfaces.call = vi.fn(async () => {
+      throw hostError("noImplementation");
+    });
+    const calls = await takeCalls(ctxOf(host), state());
+    expect(calls.L1).toMatchObject({ state: "unmatched", result: "unsure", why: "No inbox to screen it" });
+    const r = await takeAnyway(ctxOf(host), state(calls), "L2");
+    expect(r.calls.L2.state).toBe("taken");
+    expect(r.message).toContain("inbox");
+    expect((await takeAnyway(ctxOf(host), state(calls), "nope")).message).toBe(locale("en-US")["message.nothing"]);
+  });
+
+  it("the subscription page shows calls apart, with what was not taken and why; the check keeps them", async () => {
+    const host = hostWith({ "Tokyo survey": "yes" });
+    host.listing.read = vi.fn(async () => ({ list: state().list, signer: { fingerprint: "R1" }, relation: "same" }));
+    await reg.actions.check(ctxOf(host, { resource: { id: "s1", body: { address: folder, root: "R1", name: "Zhang" } } }));
+    const changes = host.resources.update.mock.calls[0][1];
+    expect(Object.keys(changes["body.calls"])).toEqual(["L1", "L2", "L3"]);
+    const out = await reg.pages.subscription.render(ctxOf(host, { resource: { id: "s1", body: { ...state(changes["body.calls"]) } } }));
+    expect(checkView(out.view)).toEqual([]);
+    expect(out.view.find((n: any) => n.id === "calls").text).toContain("Calls: 3, taken 1, not matched 1");
+    const left = out.view.find((n: any) => n.id === "callsLeft");
+    expect(left.rowKeys).toEqual(["L2", "L3"]);
+    expect(left.rows[0]).toEqual(["Osaka survey", "—", "why Osaka survey"]);
+    expect(left.rows[1][1]).toContain("closed");
+    const ev = await reg.pages.subscription.onEvent(ctxOf(host, { resource: { id: "s1", body: state(changes["body.calls"]) }, row: "L2" }), "takeCall");
+    expect(ev.message).toContain("Taken");
+    expect(host.resources.update.mock.calls.at(-1)[1]["body.calls"].L2.state).toBe("taken");
+  });
+
+  it("the listing page lists the calls in its folder; the release interface lists listings and makes a list again", async () => {
+    const host = fakeHost();
+    host.files.list = vi.fn(async () => ({ entries: [{ name: "a.odpack", dir: false }, { name: "survey.odletter", dir: false }, { name: "new.odletter", dir: false }] }));
+    host.listing.read = vi.fn(async () => ({ list: { items: [letters[0]] } }));
+    const out = await reg.pages.listing.render(ctxOf(host, { resource: { id: "l1", body: { folder: ROOT, withdrawn: [] } } }));
+    expect(checkView(out.view)).toEqual([]);
+    expect(out.view.find((n: any) => n.id === "files").rowKeys).toEqual(["a.odpack"]);
+    const t = out.view.find((n: any) => n.id === "calls");
+    expect(t.rowKeys).toEqual(["new.odletter", "survey.odletter"]);
+    expect(t.rows[1]).toEqual(["Tokyo survey", "2999-12-31", "Offered"]);
+    expect(t.rows[0][2]).toContain("Not in the list yet");
+    host.resources.list = vi.fn(async () => [{ id: "l1", name: "Mine", body: { folder: ROOT, title: "My place" } }, { id: "l2", name: "Empty", body: { folder: "" } }]);
+    const ls = await reg.actions.listings(ctxOf(host));
+    expect(checkActionResult(ls)).toEqual([]);
+    expect(ls.data).toEqual({ listings: [{ id: "l1", name: "My place", folder: ROOT }] });
+    const r = await reg.actions.refresh(ctxOf(host, { resource: { id: "l1", name: "Mine", body: { folder: ROOT, as: "me" } } }));
+    expect(r.data).toEqual({ serial: 4, items: 2, skipped: [{ file: "x.odpack", reason: "unsigned" }] });
+    host.listing.write = vi.fn(async () => {
+      throw hostError("notInteractive");
+    });
+    expect((await reg.actions.refresh(ctxOf(host, { resource: { id: "l1", name: "Mine", body: { folder: ROOT } } }))).data).toEqual({ error: "notInteractive" });
   });
 });

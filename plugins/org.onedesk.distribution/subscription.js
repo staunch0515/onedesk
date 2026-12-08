@@ -3,6 +3,7 @@
 // "Get" installs or imports the picked item through the framework's own confirmations. An ordinary page: put it in a
 // book and that book is the reader's subscription book (书-27).
 
+import { callsOf, callsView, takeAnyway, takeCalls } from "./calls.js";
 import { check, trust } from "./place.js";
 import { get, presentRoots, rowsOf, withdrawnLines } from "./items.js";
 import { MAX_NAME, MAX_TEXT, answer, clean, stamp, tr } from "./shared.js";
@@ -23,11 +24,12 @@ export function stateOf(res) {
     pending: b.pending && typeof b.pending === "object" ? b.pending : null,
     error: typeof b.error === "string" ? b.error : "",
     files: b.files && typeof b.files === "object" ? b.files : {},
+    calls: callsOf(b),
   };
 }
 
-const STORED = ["root", "name", "serial", "listSha", "checkedAt", "list", "pending", "error", "files"];
-function changesOf(state) {
+export const STORED = ["root", "name", "serial", "listSha", "checkedAt", "list", "pending", "error", "files", "calls"];
+export function changesOf(state) {
   const out = {};
   for (const k of STORED) out[`body.${k}`] = state[k] === undefined ? null : state[k];
   return out;
@@ -76,6 +78,7 @@ export async function renderSubscription(ctx) {
         rowKeys: rows.map((r) => r.key),
         selectParam: PICK,
       });
+    view.push(...callsView(ctx, s));
     const w = withdrawnLines(ctx, s);
     if (w.length) view.push({ type: "text", id: "withdrawn", text: [`### ${tr(ctx, "withdrawn.title")}`, ...w].join("\n\n"), format: "markdown" });
   }
@@ -95,14 +98,27 @@ export async function subscriptionEvent(ctx, event) {
     if (!key) return { message: tr(ctx, "message.nothing") };
     return answer(await get(ctx, s, key.slice(key.indexOf("|") + 1)), PICK);
   }
+  // Stage 6.5 §7.5: a call the register's strategy did not match (or past its date), taken anyway.
+  if (event === "takeCall") {
+    const r = await takeAnyway(ctx, s, String(ctx.row || ""));
+    await ctx.host.resources.update(res.id, { "body.calls": r.calls });
+    return { message: r.message };
+  }
   throw new Error(`unknown event ${event}`);
+}
+
+/** Checks a subscription: the place (stage 3), then the calls its list brings (stage 6.5 §7.5). */
+export async function checkSubscription(ctx, state, key) {
+  const next = await check(ctx, state, key);
+  if (!next.error && !next.pending && next.root && next.list) next.calls = await takeCalls(ctx, next);
+  return next;
 }
 
 /** The "check" run: fetch, verify, bring the files, write what was found. */
 export async function checkAction(ctx) {
   const res = ctx.resource;
   if (!res) return { output: { type: "text", text: tr(ctx, "error.noAddress") } };
-  const next = await check(ctx, stateOf(res), res.id);
+  const next = await checkSubscription(ctx, stateOf(res), res.id);
   await ctx.host.resources.update(res.id, changesOf(next));
   const text = publisherLines(ctx, next).join("\n");
   return next.error ? { output: { type: "text", text }, failed: { message: text } } : { output: { type: "text", text } };

@@ -5,6 +5,8 @@ import plugin from "./main.js";
 import { shortNumber } from "./registers.js";
 // @ts-ignore
 import { entriesOf, nextNumber, ROLES, settle } from "./numbers.js";
+// @ts-ignore
+import { callOf } from "./call.js";
 import { checkView, registry } from "../../plugins/_testing/view-check";
 
 const manifest = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
@@ -29,6 +31,10 @@ function world(spec: Array<[string, string, string, string | null, Record<string
   const placed: any[] = [];
   const filings: any[] = [];
   const opened: string[] = [];
+  const deleted: string[] = [];
+  const acted: any[] = [];
+  const pending: any[] = [];
+  const ballots: Record<string, any> = {};
   const host = {
     ui: {
       async open(target: string) {
@@ -60,6 +66,10 @@ function world(spec: Array<[string, string, string, string | null, Record<string
         res.set(id, r);
         return r;
       },
+      async delete(id: string) {
+        deleted.push(id);
+        res.delete(id);
+      },
     },
     letters: {
       async info(id: string) {
@@ -88,6 +98,22 @@ function world(spec: Array<[string, string, string, string | null, Record<string
         filings.push(o);
         return { letter: "F1", refreshed: false };
       },
+      // Stage 6.5: strangers' letters waiting, blocking, the ballot of a letter received.
+      async pending() {
+        return pending;
+      },
+      async accept(id: string) {
+        acted.push(["accept", id]);
+      },
+      async decline(id: string) {
+        acted.push(["decline", id]);
+      },
+      async block(fp: string, on: boolean) {
+        acted.push(["block", fp, on]);
+      },
+      async ballot(id: string) {
+        return ballots[id] ?? { state: "none", needed: false };
+      },
     },
     interfaces: {
       async call(_i: string, action: string, input: any, o: { resource: string }) {
@@ -107,7 +133,7 @@ function world(spec: Array<[string, string, string, string | null, Record<string
     },
   };
   const ctx = (id: string | null, extra: Record<string, any> = {}) => ({ t, locale: "zh-CN", host, params: {}, resource: id ? res.get(id) : null, ...extra });
-  return { res, ctx, written, stamps, files, placed, filings, opened };
+  return { res, ctx, written, stamps, files, placed, filings, opened, deleted, acted, pending, ballots, host };
 }
 
 const SLIP = { facts: { issuer: "某某商店", number: "CK-003", date: "2026-12-20", amount: "1280.00", currency: "JPY" }, text: "# 出库单 CK-003" };
@@ -119,10 +145,11 @@ const roles = {
 };
 
 describe("the manifest (D487 §35)", () => {
-  it("six kinds; the register of letters received takes letters; three languages", () => {
-    expect(manifest.contributes.kinds.map((x: any) => x.id)).toEqual(["inbox", "letter", "voucher", "outbox", "sent", "routing"]);
+  it("seven kinds; the register of letters received takes letters; three languages", () => {
+    expect(manifest.contributes.kinds.map((x: any) => x.id)).toEqual(["inbox", "letter", "voucher", "outbox", "sent", "routing", "call"]);
     expect(manifest.contributes.kinds[0].letters).toBe(true);
-    expect(manifest.uses).toEqual(["onedesk.letter/1"]);
+    expect(manifest.uses).toEqual(["onedesk.letter/1", "onedesk.match/1", "onedesk.release/1"]);
+    expect(manifest.implements["onedesk.screen/1"]).toEqual({ actions: ["screen"] });
     for (const f of ["en-US", "ja-JP"]) expect(Object.keys(locale(f)).sort(), f).toEqual(Object.keys(ZH).sort());
   });
 });
@@ -315,7 +342,7 @@ describe("keeping (stage 6 §7)", () => {
     expect(byNumber["CK-001"].slice(5, 8)).toEqual(["某某商店", "CK-001", "500"]);
     expect(byNumber["CK-001"][4]).toBe(ZH["state.reversedBy"].replace("{number}", "CK-005"));
     expect(byNumber["CK-005"][4]).toBe(ZH["state.reverses"].replace("{number}", "CK-001"));
-    expect(v.view.find((n: any) => n.id === "settings").fields.map((f: any) => f.name)).toEqual(["receipt", "rules"]);
+    expect(v.view.find((n: any) => n.id === "settings").fields.map((f: any) => f.name)).toEqual(["receipt", "rules", "strategy", "unmatchedDays"]);
   });
   it("a reversal's state names the other slip by a short number", () => {
     expect(shortNumber("CK-2026-0002")).toBe("CK-…0002");
@@ -593,7 +620,7 @@ describe("outside vouchers (stage 6 §8.2–§8.4)", () => {
     expect(kinds.voucher.filed).toBe("page");
     expect(kinds.voucher.fields.original).toEqual({ type: "attachment", accept: ["file"], label: "field.original" });
     expect(manifest.requires.letters).toBe(true);
-    expect(manifest.implements["onedesk.letter/1"]).toEqual({ actions: ["tasks", "todo", "keep"], kinds: ["voucher", "routing"] });
+    expect(manifest.implements["onedesk.letter/1"]).toEqual({ actions: ["tasks", "todo", "keep", "call"], kinds: ["voucher", "routing", "call"] });
   });
 
   it("its page: not signed, where it came from, the facts and lines, the originals to save", async () => {
@@ -824,5 +851,244 @@ describe("a routing slip (stage 6 §11, D581)", () => {
     const t = page.view.find((n: any) => n.id === "chain");
     expect(t.rows.map((r: any) => [r[0], r[1], r[3].slice(0, 2)])).toEqual([["Bo", "同意", "无效"], ["Cy", "同意", "有效"]]);
     expect(page.view.find((n: any) => n.id === "chainBad").tone).toBe("danger");
+  });
+});
+
+describe("a call (stage 6.5 §6, D695)", () => {
+  const contacts = [{ id: "c1", fingerprint: "F" }, { id: "o1", fingerprint: "ORG" }];
+  const slip = { text: "面向在东京教中文的老师", tags: [{ tag: "中文教育" }, { tag: "" }], places: [{ place: "日本 / 东京" }], orgs: [{ org: "o1" }], facts: [{ key: "职业", any: "教师，讲师" }], who: "", signed: true, anonymous: true, due: "", returnNote: "请寄到 zhang@example.com" };
+
+  it("the slip says whom it is for, who may answer and how; anonymous follows from who (anyone: any number, else one each)", () => {
+    expect(callOf(slip, { contacts, due: "2026-12-31", mailbox: "科室" })).toEqual({
+      for: { text: "面向在东京教中文的老师", tags: ["中文教育"], places: ["日本/东京"], orgs: ["ORG"], facts: [{ key: "职业", any: ["教师", "讲师"] }] },
+      who: { kind: "anyone" },
+      answer: { signed: true, anonymous: "open" },
+      due: "2026-12-31",
+      returnTo: [{ post: "科室" }, { file: "请寄到 zhang@example.com" }],
+    });
+    // A letter with recipients: they may answer, one each; an organisation: its members, one each.
+    expect(callOf({ ...slip, returnNote: "" }, { to: ["c1"], contacts })).toMatchObject({ who: { kind: "list", list: ["c1"] }, answer: { anonymous: "ballot" } });
+    expect(callOf({ ...slip, who: "org", whoOrg: "o1", anonymous: false }, { contacts })).toMatchObject({ who: { kind: "org", org: "ORG" }, answer: { signed: true, anonymous: "no" } });
+    expect(callOf({}, {})).toEqual({ for: {}, who: { kind: "anyone" }, answer: { signed: true, anonymous: "open" } });
+  });
+
+  it("its page: the fields, and what an anonymous answer means for who may answer", async () => {
+    const w = world([["cs", k("call"), "征集单", null, { ...slip }]]);
+    const { pages } = registry(plugin);
+    const v = await pages.call.render(w.ctx("cs"));
+    checkView(v.view);
+    expect(v.view[0].fields.map((f: any) => f.name)).toEqual(["text", "tags", "places", "orgs", "facts", "who", "signed", "anonymous", "due", "returnNote"]);
+    expect(v.view.find((n: any) => n.id === "way").text).toBe(ZH["call.hint.open"]);
+    const org = await pages.call.render(w.ctx("cs", { draft: { "body.who": "org" } }));
+    expect(org.view[0].fields.map((f: any) => f.name)).toContain("whoOrg");
+    expect(org.view.find((n: any) => n.id === "way").text).toBe(ZH["call.hint.ballot"]);
+    // It asks nothing of anyone by itself: the letter's other pages do.
+    w.res.get("cs")!.kind = k("call");
+    expect((await registry(plugin).actions.tasks(w.ctx("cs"), {})).data).toEqual({ tasks: [] });
+  });
+
+  it("“Send…” with a call slip: the call goes with the letter (no receipt), the slip among its pages but asked nothing", async () => {
+    const callRoles = { ...roles, cs: { call: (i: any) => ({ call: callOf(slip, { to: i.to, contacts, due: i.due, mailbox: i.mailbox }) }) } };
+    const w = world([["cs", k("call"), "征集单", null, slip], ["s", k("sent"), "调查", null, { subject: "居家办公调查", due: "2026-12-31", to: [], pages: [{ page: "p1" }, { page: "cs" }], receipt: true }]], {}, callRoles);
+    const { pages, actions } = registry(plugin);
+    const v = await pages.sent.render(w.ctx("s"));
+    expect(v.view.find((n: any) => n.id === "callHint").text).toBe(ZH["call.attached"].replace("{name}", "征集单"));
+    const r = await actions.send(w.ctx("s"), {});
+    expect(r.failed).toBeUndefined();
+    expect(w.written[0]).toMatchObject({ pages: ["p1", "cs"], to: [], receipt: false, tasks: [{ page: "p1", task: "answer" }], call: { who: { kind: "anyone" }, answer: { anonymous: "open" }, due: "2026-12-31" } });
+    // At most one slip, and not with a routing slip.
+    const w2 = world([["cs", k("call"), "征集单", null, slip], ["c2", k("call"), "征集单二", null, slip], ["s", k("sent"), "调查", null, { subject: "调查", pages: [{ page: "p1" }, { page: "cs" }, { page: "c2" }] }]], {}, callRoles);
+    expect((await actions.send(w2.ctx("s"), {})).failed.message).toBe(ZH["call.oneOnly"]);
+    const w3 = world([["cs", k("call"), "征集单", null, slip], ["rt", k("routing"), "传阅单", null, { rows: [] }], ["s", k("sent"), "调查", null, { subject: "调查", pages: [{ page: "p1" }, { page: "cs" }, { page: "rt" }] }]], {}, callRoles);
+    expect((await actions.send(w3.ctx("s"), {})).failed.message).toBe(ZH["call.notWithRouting"]);
+    // The kernel holds it to the rules and says which.
+    const w4 = world([["cs", k("call"), "征集单", null, slip], ["s", k("sent"), "调查", null, { subject: "调查", pages: [{ page: "p1" }, { page: "cs" }] }]], {}, callRoles);
+    w4.host.letters.write = async () => {
+      throw Object.assign(new Error("invalid"), { params: { reason: "callList" } });
+    };
+    expect((await actions.send(w4.ctx("s"), {})).failed.message).toBe(ZH["call.bad.callList"]);
+  });
+
+  it("“via my release place”: offered for a call to anyone; written into its folder, then the list is made again (D714)", async () => {
+    const callRoles = { ...roles, cs: { call: (i: any) => ({ call: callOf(slip, { to: i.to, contacts, due: i.due, mailbox: i.mailbox }) }) } };
+    const w = world([["cs", k("call"), "征集单", null, slip], ["s", k("sent"), "调查", null, { subject: "居家办公调查", due: "2026-12-31", to: [], pages: [{ page: "p1" }, { page: "cs" }], via: "listing:L1" }]], {}, callRoles);
+    const asked: any[] = [];
+    const inner = w.host.interfaces.call;
+    w.host.interfaces.call = async (i: string, action: string, input: any, o?: { resource: string }) => {
+      if (i !== "onedesk.release/1") return inner(i, action, input, o as any);
+      asked.push([action, o?.resource ?? null]);
+      return action === "listings" ? { data: { listings: [{ id: "L1", name: "我的发行处", folder: "/out/rel" }] } } : { data: { serial: 7, items: 3, skipped: [] } };
+    };
+    const { pages, actions } = registry(plugin);
+    const v = await pages.sent.render(w.ctx("s"));
+    const via = v.view[0].fields.find((f: any) => f.name === "via");
+    expect(via.options.map((o: any) => o.value)).toEqual(["listing:L1", "file"]);
+    expect(v.view.find((n: any) => n.id === "hint").text).toBe(ZH["sent.hintListing"].replace("{name}", "我的发行处"));
+    const r = await actions.send(w.ctx("s"), {});
+    expect(r.failed).toBeUndefined();
+    expect(w.written[0].route.file).toMatch(/^\/out\/rel\/居家办公调查/);
+    expect(w.written[0]).toMatchObject({ to: [], call: { who: { kind: "anyone" } } });
+    expect(asked).toEqual([["listings", null], ["listings", null], ["refresh", "L1"]]);
+    expect(r.output.text).toBe(ZH["sent.listed"].replace("{name}", "我的发行处").replace("{serial}", "7"));
+    // Not with recipients; a folder not granted to the inbox: it asks for it first.
+    const w2 = world([["cs", k("call"), "征集单", null, slip], ["s", k("sent"), "调查", null, { subject: "调查", to: [{ who: "c1" }], pages: [{ page: "p1" }, { page: "cs" }], via: "listing:L1" }]], {}, callRoles);
+    w2.host.interfaces.call = w.host.interfaces.call;
+    expect((await actions.send(w2.ctx("s"), {})).failed.message).toBe(ZH["via.listingOnlyCall"]);
+    const w3 = world([["cs", k("call"), "征集单", null, slip], ["s", k("sent"), "调查", null, { subject: "调查", to: [], pages: [{ page: "p1" }, { page: "cs" }], via: "listing:L1" }]], {}, callRoles);
+    w3.host.interfaces.call = async (i: string, action: string, input: any, o?: any) => (i === "onedesk.release/1" ? { data: { listings: [{ id: "L1", name: "我的发行处", folder: "/elsewhere/rel" }] } } : inner(i, action, input, o));
+    let granted = 0;
+    (w3.host.files as any).addRoot = async () => void granted++;
+    expect((await actions.send(w3.ctx("s"), {})).failed.message).toBe(ZH["via.listingGrant"].replace("{folder}", "/elsewhere/rel"));
+    expect(granted).toBe(1);
+    expect(w3.written).toEqual([]);
+  });
+
+  it("sent: how many came back, signed and anonymous, ballots given and used; an anonymous one says only its ballot", async () => {
+    const info = {
+      s: {
+        dir: "out",
+        to: [],
+        call: { who: { kind: "contacts" }, answer: { signed: true, anonymous: "ballot" }, due: "2026-12-31" },
+        ballots: { issued: 3, used: 1 },
+        replies: [
+          { from: { name: "李明", fingerprint: "F", known: "checked" }, at: NOW, pages: [{ summary: "已填" }], response: {} },
+          { from: { anonymous: true, ballot: "a3f9" }, at: NOW, pages: [{ summary: "已填" }], response: {} },
+        ],
+      },
+    };
+    const w = world([["s", k("sent"), "调查", null, { subject: "调查", sentAt: NOW }]], info);
+    const v = await registry(plugin).pages.sent.render(w.ctx("s"));
+    const call = v.view.find((n: any) => n.id === "call").text;
+    expect(call).toContain(ZH["call.collected"].replace("{n}", "2").replace("{signed}", "1").replace("{anonymous}", "1"));
+    expect(call).toContain(ZH["call.ballots"].replace("{issued}", "3").replace("{used}", "1"));
+    expect(call).toContain(ZH["call.answer.both"].replace("{way}", ZH["call.answer.ballot"]));
+    expect(v.view.find((n: any) => n.id === "answers").rows[1][0]).toBe(ZH["who.anonymousBallot"].replace("{ballot}", "a3f9"));
+  });
+});
+
+describe("answering a call: signed or anonymous (stage 6.5 §9, D710, D711)", () => {
+  const call = (anonymous: string, signed = true) => ({ l: { dir: "in", subject: "调查", at: NOW, from: { name: "张三", fingerprint: "Z", known: "checked" }, tasks: [{ page: "p1", task: "answer", label: "作答" }], call: { who: { kind: anonymous === "open" ? "anyone" : "contacts" }, answer: { signed, anonymous }, due: "2999-12-31" } } });
+
+  it("the letter shows the call; both ways open: the person chooses; anonymous goes as anonymous", async () => {
+    const w = world([["l", k("letter"), "调查", "in", {}]], call("open"), roles, [{ id: "m1", name: "科室" }]);
+    const { pages, actions } = registry(plugin);
+    const v = await pages.letter.render(w.ctx("l"));
+    checkView(v.view);
+    expect(v.view.find((n: any) => n.id === "call").text).toContain(ZH["call.who.anyone"]);
+    expect(v.view.find((n: any) => n.id === "response").fields.map((f: any) => f.name)).toContain("replyAs");
+    await actions.reply(w.ctx("l", { draft: { "body.replyAs": "anonymous" } }), {});
+    expect(w.written[0]).toMatchObject({ anonymous: true, route: { post: "m1" } });
+    expect(w.res.get("l")!.body.repliedAs).toBe("anonymous");
+    // Signed: nothing more said.
+    const w2 = world([["l", k("letter"), "调查", "in", {}]], call("open"), roles, [{ id: "m1", name: "科室" }]);
+    await actions.reply(w2.ctx("l"), {});
+    expect(w2.written[0].anonymous).toBeUndefined();
+    // Only anonymous taken: anonymous without asking; only signed: no choice shown.
+    const w3 = world([["l", k("letter"), "调查", "in", {}]], call("open", false), roles, [{ id: "m1", name: "科室" }]);
+    await actions.reply(w3.ctx("l"), {});
+    expect(w3.written[0].anonymous).toBe(true);
+    const w4 = world([["l", k("letter"), "调查", "in", {}]], call("no"), roles);
+    expect((await pages.letter.render(w4.ctx("l"))).view.find((n: any) => n.id === "response").fields.map((f: any) => f.name)).not.toContain("replyAs");
+  });
+
+  it("one each: the ballot's state on the letter; the answer waits for the ballot and goes by itself; a ballot refused says why", async () => {
+    const w = world([["l", k("letter"), "调查", "in", {}]], call("ballot"), roles, [{ id: "m1", name: "科室" }]);
+    w.ballots.l = { state: "asked", needed: true };
+    const { pages, actions } = registry(plugin);
+    expect((await pages.letter.render(w.ctx("l"))).view.find((n: any) => n.id === "call").text).toContain(ZH["ballot.asked"]);
+    w.host.letters.write = async () => ({ waiting: "ballot" });
+    const r = await actions.reply(w.ctx("l"), {});
+    expect(r.output.text).toBe(ZH["ballot.waiting"]);
+    expect(w.res.get("l")!.body.repliedAt).toBeUndefined();
+    w.ballots.l = { state: "refused", refused: "notInRange", needed: true };
+    expect((await pages.letter.render(w.ctx("l"))).view.find((n: any) => n.id === "call").text).toContain(ZH["ballot.refused"].replace("{why}", ZH["ballot.why.notInRange"]));
+    w.host.letters.write = async () => {
+      throw Object.assign(new Error("invalid"), { params: { reason: "ballotRefused", why: "closed" } });
+    };
+    expect((await actions.reply(w.ctx("l"), {})).failed.message).toBe(ZH["reply.ballotRefused"].replace("{why}", ZH["ballot.why.closed"]));
+  });
+});
+
+describe("the register: pushes and strangers (stage 6.5 §7.4, §8, D698–D701)", () => {
+  const push = (extra: any = {}) => ({ dir: "in", subject: "居家办公调查", at: NOW, from: { name: "张三", fingerprint: "Z", known: "unchecked" }, to: [], tasks: [{ page: "p1", task: "answer" }], call: { for: { places: ["日本/东京"] }, who: { kind: "anyone" }, answer: { signed: true, anonymous: "open" } }, ...extra });
+  const changed = (w: any, id: string) => registry(plugin).events["resource.changed"](w.ctx(null), { id, kind: k("letter"), change: "created" });
+
+  it("a push through a mailbox goes by the register's strategy: not matching, it waits below with why, unnumbered and not to do", async () => {
+    const strategy = { st: { match: () => ({ result: "no", why: "地区是东京，你在大阪" }) } };
+    const w = world([["in", k("inbox"), "收文簿", null, { receipt: "auto", rules: [], strategy: "st", unmatchedDays: 30 }], ["a", k("letter"), "调查", "in"]], { a: push() }, strategy);
+    const { pages, events, actions } = registry(plugin);
+    // Before it is screened it is not numbered (the change can come before letter.received).
+    await changed(w, "a");
+    expect(entriesOf(w.res.get("in"))).toEqual([]);
+    await events["letter.received"](w.ctx(null), { letter: "a", parent: "in" });
+    expect(w.res.get("a")!.body.unmatched).toMatchObject({ result: "no", why: "地区是东京，你在大阪" });
+    await changed(w, "a");
+    expect(entriesOf(w.res.get("in"))).toEqual([]);
+    const v = await pages.inbox.render(w.ctx("in"));
+    checkView(v.view);
+    expect(v.view.find((n: any) => n.id === "letters")).toBeUndefined();
+    const un = v.view.find((n: any) => n.id === "unmatched");
+    expect(un.rows).toEqual([["居家办公调查", "张三", "地区是东京，你在大阪"]]);
+    expect(un.rowActions.map((a: any) => a.id)).toEqual(["unmatchedTake", "unmatchedBlock"]);
+    expect((await actions.list(w.ctx(null), {})).data.tasks).toEqual([]);
+    // “Take it”: numbered as usual, on the list of things to do.
+    await pages.inbox.onEvent(w.ctx("in", { row: "a" }), "unmatchedTake");
+    await changed(w, "a");
+    expect(entriesOf(w.res.get("in")).map((e: any) => e.id)).toEqual(["a"]);
+    expect((await actions.list(w.ctx(null), {})).data.tasks.map((t: any) => t.id)).toEqual(["in:a"]);
+  });
+
+  it("unsure shows a question mark; no strategy takes everything; a blocked sender is no; a subscription's push is not screened again", async () => {
+    const { events } = registry(plugin);
+    const w = world([["in", k("inbox"), "收文簿", null, { strategy: "st" }], ["a", k("letter"), "调查", "in"]], { a: push() }, { st: { match: () => ({ result: "unsure", why: "你没有填“年龄段”" }) } });
+    await events["letter.received"](w.ctx(null), { letter: "a", parent: "in" });
+    expect((await registry(plugin).pages.inbox.render(w.ctx("in"))).view.find((n: any) => n.id === "unmatched").rows[0][2]).toBe("? 你没有填“年龄段”");
+    const all = world([["in", k("inbox"), "收文簿", null, {}], ["a", k("letter"), "调查", "in"]], { a: push() });
+    await events["letter.received"](all.ctx(null), { letter: "a", parent: "in" });
+    expect(all.res.get("a")!.body).toMatchObject({ screened: "yes" });
+    const blocked = world([["in", k("inbox"), "收文簿", null, {}], ["a", k("letter"), "调查", "in"]], { a: push() });
+    blocked.host.letters.contacts = async () => [{ id: "c9", name: "张三", fingerprint: "Z", checked: false, canEncrypt: true, blocked: true }];
+    await events["letter.received"](blocked.ctx(null), { letter: "a", parent: "in" });
+    expect(blocked.res.get("a")!.body.unmatched).toMatchObject({ result: "no", why: ZH["screen.blocked"] });
+    const sub = world([["in", k("inbox"), "收文簿", null, { strategy: "st" }], ["a", k("letter"), "调查", "in"]], { a: push({ via: { plugin: "x", publisher: "P" } }) }, { st: { match: () => ({ result: "no", why: "" }) } });
+    await events["letter.received"](sub.ctx(null), { letter: "a", parent: "in" });
+    expect(sub.res.get("a")!.body.unmatched).toBeUndefined();
+    // A subscription asks the same register before it fetches (`onedesk.screen/1`).
+    const r = await registry(plugin).actions.screen(w.ctx(null), { call: {}, subject: "x", from: { fingerprint: "Z" } });
+    expect(r.data).toEqual({ result: "unsure", why: "你没有填“年龄段”" });
+    // §17: the matching plugin uninstalled — nothing implements the strategy any more: everything is taken.
+    for (const err of [{ code: "invalid", params: { reason: "noImplementation" } }, { code: "invalid", params: { reason: "wrongInterface" } }, { code: "notFound", params: {} }]) {
+      w.host.interfaces.call = async () => {
+        throw err;
+      };
+      expect((await registry(plugin).actions.screen(w.ctx(null), { call: {}, subject: "x" })).data).toEqual({ result: "yes", why: ZH["screen.gone"] });
+    }
+    w.host.interfaces.call = async () => {
+      throw { code: "pluginTimeout", params: {} };
+    };
+    expect((await registry(plugin).actions.screen(w.ctx(null), { call: {}, subject: "x" })).data.result).toBe("unsure");
+  });
+
+  it("unmatched ones older than the register's days go to the recycle bin; “Block” blocks the sender and drops it", async () => {
+    const w = world([["in", k("inbox"), "收文簿", null, { unmatchedDays: 10 }], ["old", k("letter"), "旧", "in", { unmatched: { result: "no", why: "", at: NOW - 11 * 86400000 } }], ["a", k("letter"), "调查", "in"], ["b", k("letter"), "又一份", "in", { unmatched: { result: "no", why: "", at: NOW } }]], { a: { dir: "in", at: NOW, subject: "普通" }, b: push() });
+    await registry(plugin).events["letter.received"](w.ctx(null), { letter: "a", parent: "in" });
+    expect(w.deleted).toEqual(["old"]);
+    await registry(plugin).pages.inbox.onEvent(w.ctx("in", { row: "b" }), "unmatchedBlock");
+    expect(w.acted).toEqual([["block", "Z", true]]);
+    expect(w.deleted).toEqual(["old", "b"]);
+  });
+
+  it("strangers' letters waiting: who (with the check code), what about; take, don't take, block", async () => {
+    const w = world([["in", k("inbox"), "收文簿", null, {}]]);
+    w.pending.push({ id: "p1", from: { name: "陈某", fingerprint: "C", org: "某公司", code: "123-456" }, subject: "合作意向", tasks: 1, at: NOW });
+    const { pages } = registry(plugin);
+    const v = await pages.inbox.render(w.ctx("in"));
+    checkView(v.view);
+    const t = v.view.find((n: any) => n.id === "pending");
+    expect(t.rows[0].slice(0, 3)).toEqual(["陈某（某公司）", "123-456", "合作意向"]);
+    expect(t.rowKeys).toEqual(["p1"]);
+    expect(t.rowActions.map((a: any) => a.id)).toEqual(["pendingAccept", "pendingDecline", "pendingBlock"]);
+    for (const e of ["pendingAccept", "pendingDecline", "pendingBlock"]) await pages.inbox.onEvent(w.ctx("in", { row: "p1" }), e);
+    expect(w.acted).toEqual([["accept", "p1"], ["decline", "p1"], ["block", "C", true]]);
   });
 });

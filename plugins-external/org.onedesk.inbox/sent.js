@@ -2,10 +2,11 @@
 // pages and what is asked of each (each page's role says what it can be asked); "Send…" writes the signed letter file;
 // once sent it is fixed, and shows who has answered and what came back.
 
-import { bodyNow, day, failed, folderOf, freePath, full, mailboxesOf, mailboxFor, NONE, safeName, say, str, tasksOf, viaField, whoText } from "./common.js";
+import { bodyNow, day, failed, folderOf, freePath, full, IFACE, listingFor, listingsOf, mailboxesOf, mailboxFor, NONE, RELEASE, safeName, say, str, tasksOf, viaField, whoText } from "./common.js";
 import { KEEP, keepOf } from "./keep.js";
 import { numberOf } from "./numbers.js";
 import { routeStatus, sendStep, slipOf, standing, statusTable } from "./routing.js";
+import { callSlipOf, callText } from "./call.js";
 
 const rows = (v) => (Array.isArray(v) ? v.filter((r) => r && typeof r === "object") : []);
 
@@ -44,15 +45,22 @@ export async function renderSent(ctx) {
     },
   ];
   if (slip) view.push({ type: "text", id: "toBySlip", text: say(ctx, "routing.toBySlip", { name: str(slip.name) }), tone: "muted" });
+  // Stage 6.5 §6.2: with a call slip, the letter asks for answers; to anyone it is a push (a file, or a release place).
+  const called = await callSlipOf(ctx, body);
+  if (called.slip) view.push({ type: "text", id: "callHint", text: say(ctx, called.count > 1 ? "call.oneOnly" : slip ? "call.notWithRouting" : "call.attached", { name: str(called.slip.name) }), tone: called.count > 1 || slip ? "danger" : "muted" });
   // Stage 6 §7.8: whether the recipient is to say it arrived (asked by default).
   // (Not with a slip: each person's answer is what comes back.)
   if (!slip) view[0].fields.push({ name: "receipt", label: say(ctx, "field.receipt"), kind: "boolean", bind: "body.receipt" });
   const boxes = await mailboxesOf(ctx);
-  const via = viaField(ctx, boxes, "body.via");
+  // Stage 6.5 §6.4: a call to anyone may go into one of this workspace's release places.
+  const toAnyone = !rows(body.to).some((r) => r.who);
+  const places = called.slip && !slip && toAnyone ? await listingsOf(ctx) : [];
+  const via = viaField(ctx, boxes, "body.via", places);
   if (via) view[0].fields.push(via);
+  const place = listingFor(body.via, places);
   const box = mailboxFor(str(body.via), boxes);
-  const hint = slip ? (box ? "routing.sendHintMailbox" : "routing.sendHint") : !rows(body.to).some((r) => r.who) ? "sent.anyone" : box ? "sent.hintMailbox" : "sent.hint";
-  view.push({ type: "text", id: "hint", text: say(ctx, hint, { name: box ? str(box.name) : "" }), tone: "muted" });
+  const hint = place ? "sent.hintListing" : slip ? (box ? "routing.sendHintMailbox" : "routing.sendHint") : toAnyone ? "sent.anyone" : box ? "sent.hintMailbox" : "sent.hint";
+  view.push({ type: "text", id: "hint", text: say(ctx, hint, { name: place ? str(place.name) : box ? str(box.name) : "" }), tone: "muted" });
   // Not sent yet: nothing to send on (D576). A letter to anyone may also go as a readable letter (D598).
   return { view, actions: slip || rows(body.to).some((r) => r.who) ? ["send", "save"] : ["send", "readable", "save"] };
 }
@@ -81,6 +89,14 @@ async function renderAfter(ctx, res) {
   }
   const replies = (info && Array.isArray(info.replies) ? info.replies : []);
   const to = info && Array.isArray(info.to) ? info.to : [];
+  // Stage 6.5 §6.4: a call — what it asked, how many answers came back (and ballots given, for one answer each).
+  if (info && info.call) {
+    const lines = callText(ctx, info.call);
+    const anon = replies.filter((r) => r.from && r.from.anonymous).length;
+    lines.push(say(ctx, "call.collected", { n: replies.length, signed: replies.length - anon, anonymous: anon }));
+    if (info.ballots) lines.push(say(ctx, "call.ballots", { issued: Number(info.ballots.issued) || 0, used: Number(info.ballots.used) || 0 }));
+    view.push({ type: "text", id: "call", text: lines.join("\n\n"), format: "markdown" });
+  }
   const table = [];
   const seen = new Set();
   for (const t of to) {
@@ -131,10 +147,15 @@ export async function sendAction(ctx) {
   // Stage 6 §11.3: with a routing slip, to its first person only (the rest follow as the answers come).
   const routed = await slipOf(ctx, b);
   if (routed.count > 1) return failed(ctx, "routing.oneOnly");
+  // Stage 6.5 §6.2: at most one call slip, and not with a routing slip (one asks many, the other a few in order).
+  const called = await callSlipOf(ctx, b);
+  if (called.count > 1) return failed(ctx, "call.oneOnly");
+  if (called.slip && routed.slip) return failed(ctx, "call.notWithRouting");
   if (routed.slip) return sendRouted(ctx, res, routed);
+  if (called.slip && called.others.length === 0) return failed(ctx, "sent.noPages");
   const tasks = [];
   const kept = [];
-  for (const r of chosen) {
+  for (const r of called.others) {
     const offered = await tasksOf(ctx, r.page);
     const t = offered.find((x) => x.task === r.task) || offered[0];
     if (!t) return failed(ctx, "sent.cannotAsk");
@@ -147,10 +168,36 @@ export async function sendAction(ctx) {
     }
   }
   const to = rows(b.to).map((r) => r.who).filter(Boolean);
+  const boxes = await mailboxesOf(ctx);
+  // Stage 6.5 §6.4: into a release place — only a call to anyone (a list is read by anyone).
+  const place = str(b.via).startsWith("listing:") ? listingFor(b.via, await listingsOf(ctx)) : null;
+  if (str(b.via).startsWith("listing:")) {
+    if (!place) return failed(ctx, "via.listingGone");
+    if (!called.slip || to.length > 0) return failed(ctx, "via.listingOnlyCall");
+  }
   // Through a mailbox when the letter is for someone and one is set up (stage 6 §6.3); else a file to hand over.
-  const box = to.length > 0 ? mailboxFor(str(b.via), await mailboxesOf(ctx)) : null;
+  const box = to.length > 0 ? mailboxFor(str(b.via), boxes) : null;
+  // The call its slip makes (the kernel checks it and signs it in); answers come back through the mailbox chosen.
+  let call;
+  if (called.slip) {
+    const back = mailboxFor(str(b.via), boxes);
+    try {
+      const r = await ctx.host.interfaces.call(IFACE, "call", { to, due: str(b.due), mailbox: back ? str(back.name) : "" }, { resource: called.slip.id });
+      call = r && r.data && r.data.call;
+    } catch {
+      call = null;
+    }
+    if (!call) return failed(ctx, "call.cannotMake");
+  }
   let route;
-  if (box) route = { post: box.id };
+  if (place) {
+    // The inbox writes into the place's folder itself (the kernel signs it): that folder must be granted to it too.
+    if (!(await covers(ctx, place.folder))) {
+      await ctx.host.files.addRoot().catch(() => {});
+      return failed(ctx, "via.listingGrant", { folder: place.folder });
+    }
+    route = { file: await freePath(ctx, place.folder, safeName(b.subject), ".odletter") };
+  } else if (box) route = { post: box.id };
   else {
     const folder = await folderOf(ctx);
     if (!folder) return failed(ctx, "sent.pickFolder");
@@ -158,15 +205,22 @@ export async function sendAction(ctx) {
   }
   let w;
   try {
-    w = await ctx.host.letters.write(res.id, { pages: chosen.map((r) => r.page), to, subject: str(b.subject), comment: str(b.comment), due: str(b.due), tasks, kept, receipt: b.receipt !== false, rootKind: "letter", route });
+    w = await ctx.host.letters.write(res.id, { pages: chosen.map((r) => r.page), to, subject: str(b.subject), comment: str(b.comment), due: str(b.due), tasks, kept, receipt: !call && b.receipt !== false, rootKind: "letter", route, ...(call ? { call } : {}) });
   } catch (e) {
     if (e && e.params && e.params.reason === "noIdentity") return failed(ctx, "sent.noIdentity");
+    if (e && e.params && /^call/.test(str(e.params.reason))) return failed(ctx, `call.bad.${e.params.reason}`);
     if (e && e.params && e.params.reason === "noCard") return failed(ctx, "sent.noCard", { name: e.params.name || "" });
     throw e;
   }
-  const where = box ? say(ctx, "via.mailbox", { name: str(box.name) }) : w.path;
+  const where = place ? say(ctx, "via.listing", { name: str(place.name) }) : box ? say(ctx, "via.mailbox", { name: str(box.name) }) : w.path;
   await ctx.host.resources.update(res.id, { "body.sentAt": Date.now(), "body.file": where });
   await ctx.host.resources.stamp(res.id, { label: say(ctx, "stamp.sent"), signer: "" });
+  if (place) {
+    // The same click has the release list made again (the release plugin's `refresh`), so readers see it.
+    const made = await refresh(ctx, place);
+    const text = made.error ? say(ctx, "sent.listedNotMade", { name: str(place.name), path: w.path, reason: made.error }) : say(ctx, "sent.listed", { name: str(place.name), serial: made.serial });
+    return { output: { type: "text", text }, summary: { message: say(ctx, "sent.done") } };
+  }
   const text = box ? say(ctx, "sent.posted", { name: str(box.name) }) : say(ctx, "sent.wrote", { path: w.path });
   return { output: { type: "text", text }, summary: { message: say(ctx, "sent.done") } };
 }
@@ -254,3 +308,24 @@ async function sendRouted(ctx, res, { slip, others }) {
 
 export const SENT = full("sent");
 export { NONE };
+
+/** Whether `folder` is one of the folders granted to this plugin, or inside one. */
+async function covers(ctx, folder) {
+  const roots = (await ctx.host.files.roots().catch(() => [])) || [];
+  const f = str(folder).replace(/\/+$/, "");
+  return roots.some((r) => {
+    const p = str(r && r.path).replace(/\/+$/, "");
+    return !!p && (f === p || f.startsWith(`${p}/`));
+  });
+}
+
+/** Has the release plugin make the place's list again: `{ serial }` or `{ error }`. */
+async function refresh(ctx, place) {
+  try {
+    const r = await ctx.host.interfaces.call(RELEASE, "refresh", {}, { resource: place.id });
+    const d = (r && r.data) || {};
+    return d.error ? { error: str(d.error) } : { serial: d.serial };
+  } catch (e) {
+    return { error: str((e && e.params && e.params.reason) || (e && e.code) || "failed") };
+  }
+}

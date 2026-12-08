@@ -24,6 +24,8 @@ export function bodyNow(ctx) {
 /** Who signed, in words (`known`: self, checked, unchecked, unknown). */
 export function whoText(ctx, who) {
   if (!who) return say(ctx, "who.nobody");
+  // Stage 6.5 §9.3: an anonymous answer — nobody's name; with a ballot, the first four of its mark.
+  if (who.anonymous || who.known === "anonymous") return who.ballot ? say(ctx, "who.anonymousBallot", { ballot: str(who.ballot) }) : say(ctx, "who.anonymous");
   return say(ctx, `who.${who.known || "unknown"}`, { name: who.name || "", fingerprint: who.fingerprint || "" });
 }
 
@@ -95,10 +97,37 @@ export function mailboxFor(via, boxes) {
   return boxes.find((b) => b.id === via) || boxes[0] || null;
 }
 
-/** "Send through": each mailbox, or a file to hand over; absent while there is no mailbox. */
-export function viaField(ctx, boxes, bind) {
-  if (boxes.length === 0) return null;
+/** Stage 6.5 §6.4 (D714): the release plugin's interface — its listings, and making a list again. */
+export const RELEASE = "onedesk.release/1";
+export const LISTING = "listing:";
+
+/** This workspace's release places (`[{ id, name, folder }]`); none without the release plugin. */
+export async function listingsOf(ctx) {
+  try {
+    const r = await ctx.host.interfaces.call(RELEASE, "listings", {});
+    const l = r && r.data && r.data.listings;
+    return Array.isArray(l) ? l.filter((x) => x && typeof x.id === "string" && typeof x.folder === "string" && x.folder) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The release place a letter goes into (`via` is `listing:<id>`), or null. */
+export function listingFor(via, listings) {
+  const v = str(via);
+  if (!v.startsWith(LISTING)) return null;
+  return (listings || []).find((l) => l.id === v.slice(LISTING.length)) || null;
+}
+
+/**
+ * "Send through": each mailbox, or a file to hand over; absent while there is nothing to choose. Stage 6.5 §6.4: a
+ * letter to anyone with a call slip may also go into one of the release places (`listings`).
+ */
+export function viaField(ctx, boxes, bind, listings) {
+  const places = Array.isArray(listings) ? listings : [];
+  if (boxes.length === 0 && places.length === 0) return null;
   const options = boxes.map((b) => ({ value: b.id, label: say(ctx, "via.mailbox", { name: str(b.name) }) }));
+  for (const l of places) options.push({ value: `${LISTING}${l.id}`, label: say(ctx, "via.listing", { name: str(l.name) }) });
   options.push({ value: "file", label: say(ctx, "via.file") });
   return { name: "via", label: say(ctx, "field.via"), kind: "enum", bind, options };
 }

@@ -355,6 +355,9 @@ pub enum Command {
     /// D487 §35 (K19): a reply taken (the last one of each recipient).
     #[cfg(feature = "letters")]
     Reply { letter: String, from_key: String, from_name: String, payload: Value, signed: Option<String> },
+    /// Stage 6.5 §9.3 (D711): on a call's side, a ballot given to `person`, or one a reply came with (`mark`).
+    #[cfg(feature = "letters")]
+    Ballot { letter: String, person: Option<String>, mark: Option<String> },
     /// Round 16: resources of one kind by external key, in one transaction; `others_missing`
     /// marks the kind's keyed resources not in `items` as missing (§3.3 `state`).
     Upsert { kind: String, items: Vec<UpsertItem>, others_missing: bool },
@@ -971,6 +974,22 @@ impl Writer {
                     cx.audit("letter.replied", &letter, &json!({ "from": crate::identity::fingerprint(&from_key) }))?;
                     Outcome { changed: true, ..Default::default() }
                 }
+                #[cfg(feature = "letters")]
+                Command::Ballot { letter, person, mark } => {
+                    crate::ballots::record(cx.tx, &letter, person.as_deref(), mark.as_deref(), cx.at).map_err(db_err)?;
+                    let of: Option<String> = cx.tx.query_row("SELECT resource_id FROM letters WHERE id = ?1 AND dir = 'out' LIMIT 1", [&letter], |r| r.get(0)).optional().map_err(db_err)?;
+                    let data = json!({ "letter": letter, "person": person, "mark": mark, "at": cx.at });
+                    match of {
+                        Some(rid) => cx.aux_of(&rid, "ballot", data)?,
+                        None => cx.aux_workspace(None, "ballot", data)?,
+                    }
+                    // Whom a ballot was given is said; which reply came with which is not (it cannot be known).
+                    match person {
+                        Some(p) => cx.audit("ballot.issue", &letter, &json!({ "person": p }))?,
+                        None => cx.audit("ballot.use", &letter, &json!({}))?,
+                    }
+                    Outcome { changed: true, ..Default::default() }
+                }
                 Command::Owner { root, root_key } => {
                     crate::identity::write_owner(cx.tx, &root, &root_key, cx.at).map_err(db_err)?;
                     cx.aux_workspace(None, "owner", json!({ "root": root, "rootKey": root_key, "since": cx.at }))?;
@@ -1145,6 +1164,8 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::Letter { op, row, .. } => (op.clone(), row.resource_id.clone()),
         #[cfg(feature = "letters")]
         Command::Reply { letter, .. } => ("letter.replied".into(), letter.clone()),
+        #[cfg(feature = "letters")]
+        Command::Ballot { letter, person, .. } => ((if person.is_some() { "ballot.issue" } else { "ballot.use" }).into(), letter.clone()),
         Command::RebuildRefs => ("refs.rebuild".into(), String::new()),
         Command::SyncRefDecls => ("refs.sync".into(), String::new()),
         Command::Batch(cmds) => cmds

@@ -878,6 +878,13 @@ fn aux(cx: &Tx<'_>, e: &Incoming, body: &Map<String, Value>) -> KResult<()> {
         // 7-0 §8.4 (D631): whom the person takes as a witness, changed on another computer.
         #[cfg(feature = "letters")]
         "trust" => crate::evidence::apply_trust(c, &d).map_err(db_err)?,
+        // Stage 6.5 §9.3 (D711): a ballot given or used on another computer: known here too.
+        #[cfg(feature = "letters")]
+        "ballot" => {
+            if let Some(letter) = s("letter") {
+                crate::ballots::record(c, &letter, s("person").as_deref(), s("mark").as_deref(), d.get("at").and_then(Value::as_i64).unwrap_or(cx.at)).map_err(db_err)?;
+            }
+        }
         // D825: what a package said a row's references point to (an import or a new printing on another computer); the
         // row's references are worked out again from it.
         "links" => {

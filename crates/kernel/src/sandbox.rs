@@ -723,7 +723,7 @@ const BOOTSTRAP: &str = r#"
       evidence: Object.freeze({ originals: c("evidence.originals"), volume: c("evidence.volume"), attest: c("evidence.attest"),
         witness: c("evidence.witness"), export: c("evidence.export"), status: c("evidence.status"), attestFor: c("evidence.attestFor"),
         trusted: c("evidence.trusted"), trust: c("evidence.trust"), distrust: c("evidence.distrust") }),
-      letters: Object.freeze({ write: c("letters.write"), info: c("letters.info"), me: c("letters.me"), contacts: c("letters.contacts"), mailboxes: c("letters.mailboxes"), place: c("letters.place"), file: c("letters.file") }),
+      letters: Object.freeze({ write: c("letters.write"), info: c("letters.info"), me: c("letters.me"), contacts: c("letters.contacts"), mailboxes: c("letters.mailboxes"), place: c("letters.place"), file: c("letters.file"), receive: c("letters.receive"), pending: c("letters.pending"), accept: c("letters.accept"), decline: c("letters.decline"), block: c("letters.block"), ballot: c("letters.ballot") }),
       network: Object.freeze({ request: (opts) => runNetwork(callId, opts), hasSession: c("network.hasSession"), registry: c("network.registry"),
         endSession: c("network.endSession"), oauth: c("network.oauth") }),
       secrets: Object.freeze({ get: c("secrets.get") }),
@@ -1152,7 +1152,7 @@ fn writes(method: &str) -> bool {
         "proposals" => op == "create",
         "files" => op == "importBlob",
         "evidence" => matches!(op, "volume" | "attest" | "witness" | "trust" | "distrust"),
-        "packages" | "letters" | "listing" | "sealed" => !matches!(op, "read" | "info" | "list" | "official" | "identities" | "changes" | "contacts" | "mailboxes"),
+        "packages" | "letters" | "listing" | "sealed" => !matches!(op, "read" | "info" | "list" | "official" | "identities" | "changes" | "contacts" | "mailboxes" | "pending"),
         _ => false,
     }
 }

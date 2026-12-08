@@ -35,6 +35,8 @@ pub const METHODS: &[&str] = &[method5::LETTER_INSPECT, method5::LETTER_RECEIVE]
 pub const EVENT_RECEIVED: &str = "letter.received";
 pub const EVENT_REPLIED: &str = "letter.replied";
 pub const EVENT_REPLY: &str = "letter.reply";
+/// Stage 6.5 §9.3 (D711): how the ballot of a received letter went (`ready` or `refused`).
+pub const EVENT_BALLOT: &str = "letter.ballot";
 /// Most pages attached to one letter; most bytes of what one reply carries.
 pub const MAX_PAGES: usize = 50;
 pub const MAX_REPLY_BYTES: usize = 1024 * 1024;
@@ -97,8 +99,12 @@ pub fn letter_with_extra(c: &Connection, id: &str) -> rusqlite::Result<Option<(L
 
 /// What a received letter says beside its pages and tasks, as kept in `letters.extra_json`.
 fn extra_of(m: &LetterMeta) -> Option<String> {
-    (m.receipt || !m.kept.is_empty() || !m.stamps.is_empty() || m.chain.is_some()).then(|| {
+    (m.receipt || !m.kept.is_empty() || !m.stamps.is_empty() || m.chain.is_some() || m.call.is_some()).then(|| {
         let mut v = json!({ "kept": m.kept, "receipt": m.receipt, "stamps": m.stamps });
+        // Stage 6.5 (D695): a call's public part.
+        if let Some(c) = &m.call {
+            v["call"] = c.clone();
+        }
         // Stage 6 §11.3 (D581): a step of a routing, the earlier people's replies as checked when it came.
         if let Some(c) = &m.chain {
             v["chain"] = c.clone();
@@ -134,6 +140,8 @@ pub struct LetterPlan {
     pub sealed: Vec<crate::packages::SealedEntry>,
     /// Local page id → id as sent.
     pub pages: HashMap<String, String>,
+    /// Stage 6.5 (D696): how it came when a plugin handed it over (`{ plugin, publisher }`).
+    pub via: Option<Value>,
     /// D822: what the letter says of targets outside it.
     pub targets: std::collections::BTreeMap<String, onedesk_formats::package::PackTarget>,
 }
@@ -225,16 +233,25 @@ impl Tx<'_> {
         }
         let pages = json!(plan.pages);
         let m = &plan.meta;
+        let extra = match (extra_of(m), &plan.via) {
+            (Some(x), Some(v)) => {
+                let mut x: Value = serde_json::from_str(&x).unwrap_or_else(|_| json!({}));
+                x["via"] = v.clone();
+                Some(x.to_string())
+            }
+            (None, Some(v)) => Some(json!({ "via": v }).to_string()),
+            (x, None) => x,
+        };
         self.tx
             .execute(
                 &format!("INSERT INTO letters ({LETTER_COLUMNS}, extra_json) VALUES (?1, 'in', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"),
-                params![m.id, plan.root, plan.from_key, plan.from_name, m.subject, m.comment, m.due, json!(m.to).to_string(), json!(m.tasks).to_string(), pages.to_string(), self.at, extra_of(m)],
+                params![m.id, plan.root, plan.from_key, plan.from_name, m.subject, m.comment, m.due, json!(m.to).to_string(), json!(m.tasks).to_string(), pages.to_string(), self.at, extra],
             )
             .map_err(crate::pipeline::db_err)?;
         self.aux_of(&plan.root, "letter", json!({
             "id": m.id, "dir": "in", "resource": plan.root, "peerKey": plan.from_key, "peerName": plan.from_name, "subject": m.subject,
             "comment": m.comment, "due": m.due, "to": m.to, "tasks": m.tasks, "pages": plan.pages, "at": self.at,
-            "kept": m.kept, "receipt": m.receipt, "stamps": m.stamps, "chain": m.chain,
+            "kept": m.kept, "receipt": m.receipt, "stamps": m.stamps, "chain": m.chain, "call": m.call,
         }))?;
         self.audit("letter.receive", &plan.root, &json!({ "letter": m.id, "from": crate::identity::fingerprint(&plan.from_key), "pages": rows_out.len() - 1 }))?;
         Ok(Outcome { id: Some(plan.root.clone()), changed: true, rows: rows_out, ..Default::default() })
@@ -249,6 +266,14 @@ impl Inner {
         if op == "file" {
             return self.host_letters_file(plugin, info, args).await;
         }
+        // Stage 6.5 §7.5 (D696): a call it fetched, handed over to be taken.
+        if op == "receive" {
+            return Box::pin(self.host_letters_receive(plugin, info, args)).await;
+        }
+        // Stage 6.5 §8.4 (D699, D700): strangers' letters waiting, and blocking.
+        if matches!(op, "pending" | "accept" | "decline" | "block") {
+            return Box::pin(self.host_letters_strangers(plugin, info, op, args)).await;
+        }
         if !plugin.manifest.requires.resources {
             return Err(denied("notRequested"));
         }
@@ -259,14 +284,30 @@ impl Inner {
             }
             // Stage 6 (D591): who this workspace signs as — the name of its identity, the one its stamps and letters are
             // signed with (null before one is made). A page offers it as the signer when nothing else is given.
-            "me" => Ok(self.person().map(|p| json!({ "name": p.name })).unwrap_or(Value::Null)),
+            // Stage 6.5 §7.2 (D713): with the organisations this person is a member of now (root and name, as their
+            // card shows them anyway), for a strategy matching calls by organisation on this computer.
+            "me" => Ok(self
+                .person()
+                .map(|p| {
+                    let now = now_ms();
+                    let orgs: Vec<Value> = self
+                        .person_store()
+                        .map(|s| s.memberships())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|(m, _)| m.since <= now && m.until.is_none_or(|u| u > now))
+                        .map(|(m, _)| json!({ "root": m.org, "name": m.org_name }))
+                        .collect();
+                    json!({ "name": p.name, "orgs": orgs })
+                })
+                .unwrap_or(Value::Null)),
             "contacts" => {
                 let rows = self.read(|c| store::of_kind(c, store::KIND_CONTACT))?;
                 Ok(Value::Array(
                     rows.into_iter()
                         .map(|r| {
                             let can = crate::identity::stored_person(&r).is_some_and(|p| !live_devices(&p).is_empty());
-                            json!({ "id": r.id, "name": r.name, "fingerprint": r.body.get("fingerprint"), "checked": r.body.get("checked").and_then(Value::as_bool).unwrap_or(false), "canEncrypt": can })
+                            json!({ "id": r.id, "name": r.name, "fingerprint": r.body.get("fingerprint"), "checked": r.body.get("checked").and_then(Value::as_bool).unwrap_or(false), "canEncrypt": can, "blocked": r.body.get("blocked").and_then(Value::as_bool).unwrap_or(false) })
                         })
                         .collect(),
                 ))
@@ -294,139 +335,11 @@ impl Inner {
                 // The place may be another plugin's (a book): its name, for saying where the page went.
                 Ok(json!({ "name": place.name }))
             }
-            "write" => {
-                if info.pure {
-                    return Err(denied("notInRun"));
-                }
-                if !plugin.manifest.requires.files {
-                    return Err(denied("notRequested"));
-                }
-                self.sealer(None, "letters")?;
-                let root = args.get(0).and_then(Value::as_str).ok_or_else(|| invalid_params("root must be a string"))?.to_string();
-                let o = args.get(1).cloned().unwrap_or(Value::Null);
-                // Stage 6 §6.7: through a mailbox (`route: { post: <mailbox> }`), or into a file (`path`, or `route: { file }`).
-                let route = o.get("route").cloned().unwrap_or(Value::Null);
-                let mailbox = route.get("post").and_then(Value::as_str).map(String::from);
-                // Readable-letter design §9 (D595): a letter to anyone, embedded in a PDF the run's window lays out,
-                // written into a file (`route: { readable: true, file }`).
-                let readable = route.get("readable").and_then(Value::as_bool) == Some(true);
-                if readable && mailbox.is_some() {
-                    return Err(invalid_params("route"));
-                }
-                // Stage 6 §7.8 (D573): in an event handler only a receipt goes — a reply saying it arrived, nothing
-                // else, through a mailbox (no files, no dialogs).
-                // Stage 6 §11.3 (D581): or a routing passed on to its next person, checked below.
-                let chain = self.chain_order(&o)?;
-                if info.event {
-                    let r = o.get("reply");
-                    let receipt = r.is_some_and(|r| r.get("pages").and_then(Value::as_array).is_none_or(|p| p.is_empty()) && r.get("response") == Some(&json!({ "received": true })));
-                    if mailbox.is_none() || !(receipt || chain.is_some()) {
-                        return Err(denied("notInRun"));
-                    }
-                }
-                let raw = match &mailbox {
-                    Some(_) => String::new(),
-                    None => route.get("file").or_else(|| o.get("path")).and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string(),
-                };
-                let row = self.read(|c| store::get(c, &root))?.ok_or_else(|| not_found("resource"))?;
-                if crate::manifest::Registry::split(&row.kind).map(|(p, _)| p) != Some(plugin.id.as_str()) {
-                    return Err(denied("foreignKind"));
-                }
-                // Who it is sealed for (stage 6 §6.2): a reply, the letter's sender; a letter, its recipients (none: anyone).
-                let (pkg, blobs, sealed_for) = match self.read(|c| letter_by_resource(c, &root))?.filter(|l| l.dir == "in") {
-                    // A reply goes to its letter's sender only.
-                    Some(_) if readable => return Err(invalid("notReadable")),
-                    Some(letter) => {
-                        let (p, b) = self.reply_package(&letter, &o)?;
-                        let fp = letter.peer_key.as_deref().and_then(crate::identity::fingerprint).ok_or_else(|| no_card(&letter.peer_name))?;
-                        (p, b, vec![(fp, letter.peer_name.clone())])
-                    }
-                    None => {
-                        let (p, b) = self.letter_package(plugin, &row, &o).await?;
-                        if info.event {
-                            self.may_pass_on(&root, &p, chain.as_deref())?;
-                        }
-                        let to = p.letter.as_ref().map(|m| m.to.clone()).unwrap_or_default();
-                        let named = to.into_iter().map(|fp| { let n = self.contact_name(&fp).unwrap_or_else(|| fp.clone()); (fp, n) }).collect();
-                        (p, b, named)
-                    }
-                };
-                if readable && !sealed_for.is_empty() {
-                    return Err(invalid("notReadable"));
-                }
-                let recipients = self.letter_recipients(&sealed_for)?;
-                // Signed by this workspace's identity (stage 1: `signature.json`, over the bytes as they are).
-                let who = self.sealer(None, "letters")?;
-                let mut data = write_package(&pkg, &blobs, Some(&who))?;
-                // 7-0 §6.2 (D600): the stub — the signed letter or reply as it went, before its envelope.
-                let original = data.clone();
-                if !recipients.is_empty() {
-                    let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, box_key: k }).collect();
-                    data = envelope::seal(&r, &data).map_err(format_error)?;
-                }
-                // A readable letter: the pages laid out by the window, the letter embedded, checked as a reader would
-                // (§25.4) before it is written.
-                let mut code = None;
-                if readable {
-                    let signed = data.clone();
-                    let read = tokio::task::spawn_blocking(move || onedesk_formats::package::read(&signed)).await.map_err(internal)?.map_err(format_error)?;
-                    let c = onedesk_formats::readable::code(&data);
-                    let pdf = self.layout_readable(info, crate::readable_letters::layout_of("", &read, c.clone())).await?;
-                    let letter = data;
-                    data = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, onedesk_formats::FormatError> {
-                        let out = onedesk_formats::readable::wrap(&pdf, &letter)?;
-                        onedesk_formats::readable::check(&out)?;
-                        Ok(out)
-                    })
-                    .await
-                    .map_err(internal)?
-                    .map_err(format_error)?;
-                    code = Some(c);
-                }
-                let path = match mailbox {
-                    Some(mb) => self.letter_to_mailbox(&mb, &sealed_for, &pkg, data).await?,
-                    None => self.letter_to_file(plugin, &raw, data).await?,
-                };
-                let meta = pkg.letter.clone().unwrap_or_default();
-                if pkg.variant == "letter" {
-                    // Sent: kept (sending it again keeps its id and its replies).
-                    // A reply names each page as it is here.
-                    let pages: HashMap<String, String> = meta.pages.values().map(|o| (o.clone(), o.clone())).collect();
-                    let me = self.me()?.ok_or_else(|| invalid("noIdentity"))?;
-                    // A routing (D581): the letter is to all of its people (their replies are taken whenever they
-                    // come); who has been sent it so far is kept beside it.
-                    let (to, extra) = match &chain {
-                        Some(order) => {
-                            let mut sent: Vec<String> = self.read(|c| letter_with_extra(c, &root))?.and_then(|(_, x)| x.pointer("/chain/sent").cloned()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-                            for t in &meta.to {
-                                if !sent.contains(t) {
-                                    sent.push(t.clone());
-                                }
-                            }
-                            (order.clone(), Some(json!({ "chain": { "order": order, "sent": sent } })))
-                        }
-                        None => (meta.to.clone(), None),
-                    };
-                    self.execute(
-                        plugin.actor(),
-                        Command::Letter {
-                            row: Box::new(LetterRow { id: meta.id.clone(), dir: "out".into(), resource_id: root.clone(), peer_key: Some(me.public_key), peer_name: me.name, subject: meta.subject.clone(), comment: meta.comment.clone(), due: meta.due.clone(), to, tasks: meta.tasks.clone(), pages, at: now_ms() }),
-                            op: "letter.send".into(),
-                            path: path.clone(),
-                            extra,
-                        },
-                    )
-                    .await?;
-                    self.keep_original(plugin.actor(), crate::originals::LETTER_OUT, &root, &original).await?;
-                } else {
-                    self.execute(plugin.actor(), Command::Audit { op: "letter.reply".into(), object: path.clone(), summary: json!({ "letter": meta.in_reply_to }) }).await?;
-                    self.keep_original(plugin.actor(), crate::originals::REPLY_OUT, &root, &original).await?;
-                }
-                let mut out = json!({ "path": path, "letter": meta.id });
-                if let Some(c) = code {
-                    out["code"] = json!(c);
-                }
-                Ok(out)
+            "write" => Box::pin(self.letters_write(plugin, info, args)).await,
+            // Stage 6.5 §9.3 (D711): a received letter's ballot, asked for when a route is given.
+            "ballot" => {
+                let id = args.get(0).and_then(Value::as_str).ok_or_else(|| invalid_params("id must be a string"))?;
+                Box::pin(self.ballot_state(info, id, args.get(1))).await
             }
             "mailboxes" => {
                 // Stage 6 §6.7: the mailboxes a letter can go through (set up ones).
@@ -448,6 +361,186 @@ impl Inner {
             }
             _ => Err(err_p(ErrorCode::UnknownMethod, &[("method", &format!("letters.{op}"))])),
         }
+    }
+
+    /// `host.letters.write(root, options)`: a letter (the resource `root` and its pages) or a reply (to the received
+    /// letter `root`), signed, sealed and sent through a mailbox or written into a file.
+    pub(crate) async fn letters_write(&self, plugin: &'static Plugin, info: &CallInfo, args: &Value) -> KResult<Value> {
+        if info.pure {
+            return Err(denied("notInRun"));
+        }
+        if !plugin.manifest.requires.files {
+            return Err(denied("notRequested"));
+        }
+        self.sealer(None, "letters")?;
+        let root = args.get(0).and_then(Value::as_str).ok_or_else(|| invalid_params("root must be a string"))?.to_string();
+        let o = args.get(1).cloned().unwrap_or(Value::Null);
+        // Stage 6 §6.7: through a mailbox (`route: { post: <mailbox> }`), or into a file (`path`, or `route: { file }`).
+        let route = o.get("route").cloned().unwrap_or(Value::Null);
+        let mailbox = route.get("post").and_then(Value::as_str).map(String::from);
+        // Readable-letter design §9 (D595): a letter to anyone, embedded in a PDF the run's window lays out,
+        // written into a file (`route: { readable: true, file }`).
+        let readable = route.get("readable").and_then(Value::as_bool) == Some(true);
+        if readable && mailbox.is_some() {
+            return Err(invalid_params("route"));
+        }
+        // Stage 6 §7.8 (D573): in an event handler only a receipt goes — a reply saying it arrived, nothing
+        // else, through a mailbox (no files, no dialogs).
+        // Stage 6 §11.3 (D581): or a routing passed on to its next person, checked below.
+        let chain = self.chain_order(&o)?;
+        if info.event {
+            let r = o.get("reply");
+            let receipt = r.is_some_and(|r| r.get("pages").and_then(Value::as_array).is_none_or(|p| p.is_empty()) && r.get("response") == Some(&json!({ "received": true })));
+            if mailbox.is_none() || !(receipt || chain.is_some()) {
+                return Err(denied("notInRun"));
+            }
+        }
+        let raw = match &mailbox {
+            Some(_) => String::new(),
+            None => route.get("file").or_else(|| o.get("path")).and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string(),
+        };
+        let row = self.read(|c| store::get(c, &root))?.ok_or_else(|| not_found("resource"))?;
+        if crate::manifest::Registry::split(&row.kind).map(|(p, _)| p) != Some(plugin.id.as_str()) {
+            return Err(denied("foreignKind"));
+        }
+        // Who it is sealed for (stage 6 §6.2): a reply, the letter's sender; a letter, its recipients (none: anyone).
+        let mut anon: Option<(crate::person::SeedSigner, Option<i64>)> = None;
+        let mut spent: Option<String> = None;
+        let (pkg, blobs, sealed_for) = match self.read(|c| letter_by_resource(c, &root))?.filter(|l| l.dir == "in") {
+            // A reply goes to its letter's sender only.
+            Some(_) if readable => return Err(invalid("notReadable")),
+            Some(letter) => {
+                let (mut p, b) = self.reply_package(&letter, &o)?;
+                // Stage 6.5 §9.2 (D702, D711): as the call allows — signed, or by a one-time key; with a ballot
+                // when it takes one answer each (asked for first: the answer then waits for it).
+                let Some(way) = self.reply_way(&letter, &o)? else {
+                    return Box::pin(self.ballot_wait(plugin, &letter, &root, &o)).await;
+                };
+                anon = way.anon;
+                if let (Some(b), Some(m)) = (way.ballot, p.letter.as_mut()) {
+                    m.ballot = Some(b);
+                    spent = Some(letter.id.clone());
+                }
+                if let Some((k, _)) = &anon {
+                    p.publisher = ANON_PUBLISHER.into();
+                    p.publisher_name = String::new();
+                    if let Some(m) = p.letter.as_mut() {
+                        m.anonymous = Some(json!({ "key": onedesk_formats::keys::Signer::public_key(k) }));
+                    }
+                }
+                let fp = letter.peer_key.as_deref().and_then(crate::identity::fingerprint).ok_or_else(|| no_card(&letter.peer_name))?;
+                (p, b, vec![(fp, letter.peer_name.clone())])
+            }
+            None => {
+                let (p, b) = self.letter_package(plugin, &row, &o).await?;
+                if info.event {
+                    self.may_pass_on(&root, &p, chain.as_deref())?;
+                }
+                let to = p.letter.as_ref().map(|m| m.to.clone()).unwrap_or_default();
+                let named = to.into_iter().map(|fp| { let n = self.contact_name(&fp).unwrap_or_else(|| fp.clone()); (fp, n) }).collect();
+                (p, b, named)
+            }
+        };
+        if readable && !sealed_for.is_empty() {
+            return Err(invalid("notReadable"));
+        }
+        let mut recipients = self.letter_recipients(&sealed_for)?;
+        // Signed by this workspace's identity (stage 1: `signature.json`, over the bytes as they are).
+        // Stage 6.5 §9.4–§9.5 (D702): an anonymous reply by its one-time key, sealed for the caller's devices only.
+        let mut data = match &anon {
+            Some((k, _)) => {
+                let mine: HashSet<String> = self.person().map(|p| live_devices(&p).into_iter().map(|(d, _, _)| d).collect()).unwrap_or_default();
+                recipients.retain(|(d, _, _)| !mine.contains(d));
+                onedesk_formats::package::write_anonymous(&pkg, &blobs, k).map_err(format_error)?
+            }
+            None => {
+                let who = self.sealer(None, "letters")?;
+                write_package(&pkg, &blobs, Some(&who))?
+            }
+        };
+        // 7-0 §6.2 (D600): the stub — the signed letter or reply as it went, before its envelope.
+        let original = data.clone();
+        if !recipients.is_empty() {
+            let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, box_key: k }).collect();
+            data = envelope::seal(&r, &data).map_err(format_error)?;
+        }
+        // A readable letter: the pages laid out by the window, the letter embedded, checked as a reader would
+        // (§25.4) before it is written.
+        let mut code = None;
+        if readable {
+            let signed = data.clone();
+            let read = tokio::task::spawn_blocking(move || onedesk_formats::package::read(&signed)).await.map_err(internal)?.map_err(format_error)?;
+            let c = onedesk_formats::readable::code(&data);
+            let pdf = self.layout_readable(info, crate::readable_letters::layout_of("", &read, c.clone())).await?;
+            let letter = data;
+            data = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, onedesk_formats::FormatError> {
+                let out = onedesk_formats::readable::wrap(&pdf, &letter)?;
+                onedesk_formats::readable::check(&out)?;
+                Ok(out)
+            })
+            .await
+            .map_err(internal)?
+            .map_err(format_error)?;
+            code = Some(c);
+        }
+        let path = match mailbox {
+            Some(mb) => self.letter_to_mailbox(&mb, &sealed_for, &pkg, data, anon.as_ref().map(|(_, at)| at.unwrap_or_else(now_ms))).await?,
+            None => self.letter_to_file(plugin, &raw, data).await?,
+        };
+        let meta = pkg.letter.clone().unwrap_or_default();
+        if pkg.variant == "letter" {
+            // Sent: kept (sending it again keeps its id and its replies).
+            // A reply names each page as it is here.
+            let pages: HashMap<String, String> = meta.pages.values().map(|o| (o.clone(), o.clone())).collect();
+            let me = self.me()?.ok_or_else(|| invalid("noIdentity"))?;
+            // A routing (D581): the letter is to all of its people (their replies are taken whenever they
+            // come); who has been sent it so far is kept beside it.
+            let (to, extra) = match &chain {
+                Some(order) => {
+                    let mut sent: Vec<String> = self.read(|c| letter_with_extra(c, &root))?.and_then(|(_, x)| x.pointer("/chain/sent").cloned()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+                    for t in &meta.to {
+                        if !sent.contains(t) {
+                            sent.push(t.clone());
+                        }
+                    }
+                    (order.clone(), Some(json!({ "chain": { "order": order, "sent": sent } })))
+                }
+                None => (meta.to.clone(), None),
+            };
+            // Stage 6.5 (D695): a call is kept beside the letter as sent.
+            let extra = match (&meta.call, extra) {
+                (Some(c), Some(mut x)) => {
+                    x["call"] = c.clone();
+                    Some(x)
+                }
+                (Some(c), None) => Some(json!({ "call": c })),
+                (None, x) => x,
+            };
+            self.execute(
+                plugin.actor(),
+                Command::Letter {
+                    row: Box::new(LetterRow { id: meta.id.clone(), dir: "out".into(), resource_id: root.clone(), peer_key: Some(me.public_key), peer_name: me.name, subject: meta.subject.clone(), comment: meta.comment.clone(), due: meta.due.clone(), to, tasks: meta.tasks.clone(), pages, at: now_ms() }),
+                    op: "letter.send".into(),
+                    path: path.clone(),
+                    extra,
+                },
+            )
+            .await?;
+            self.keep_original(plugin.actor(), crate::originals::LETTER_OUT, &root, &original).await?;
+        } else {
+            let summary = if anon.is_some() { json!({ "letter": meta.in_reply_to, "anonymous": true }) } else { json!({ "letter": meta.in_reply_to }) };
+            self.execute(plugin.actor(), Command::Audit { op: "letter.reply".into(), object: path.clone(), summary }).await?;
+            self.keep_original(plugin.actor(), crate::originals::REPLY_OUT, &root, &original).await?;
+            // A ballot goes once (§9.4): its one-time key is forgotten.
+            if let Some(l) = &spent {
+                self.ballot_spent(l).await?;
+            }
+        }
+        let mut out = json!({ "path": path, "letter": meta.id });
+        if let Some(c) = code {
+            out["code"] = json!(c);
+        }
+        Ok(out)
     }
 
     /// The letter's bytes into a file in a folder granted to the plugin: the path written.
@@ -472,7 +565,7 @@ impl Inner {
     /// Stage 6 §6.3: the sealed letter into each recipient's slot of `mailbox` (written by the next round): what the
     /// letter is recorded as sent to (`post:<mailbox>`).
     #[cfg(feature = "post")]
-    pub(crate) async fn letter_to_mailbox(&self, mailbox: &str, people: &[(String, String)], pkg: &PackageFile, data: Vec<u8>) -> KResult<String> {
+    pub(crate) async fn letter_to_mailbox(&self, mailbox: &str, people: &[(String, String)], pkg: &PackageFile, data: Vec<u8>, anonymous: Option<i64>) -> KResult<String> {
         if !self.is_mailbox(mailbox)? {
             return Err(invalid("notMailbox"));
         }
@@ -482,13 +575,13 @@ impl Inner {
         }
         let id = pkg.letter.as_ref().map(|m| m.id.clone()).unwrap_or_default();
         for (fp, name) in people {
-            self.post_queue(mailbox, fp, name, &id, data.clone()).await?;
+            self.post_queue(mailbox, fp, name, &id, data.clone(), anonymous).await?;
         }
         Ok(format!("post:{mailbox}"))
     }
 
     #[cfg(not(feature = "post"))]
-    pub(crate) async fn letter_to_mailbox(&self, _: &str, _: &[(String, String)], _: &PackageFile, _: Vec<u8>) -> KResult<String> {
+    pub(crate) async fn letter_to_mailbox(&self, _: &str, _: &[(String, String)], _: &PackageFile, _: Vec<u8>, _: Option<i64>) -> KResult<String> {
         Err(invalid("notMailbox"))
     }
 
@@ -510,6 +603,46 @@ impl Inner {
         let mut seen = HashSet::new();
         out.retain(|(d, _, _)| seen.insert(d.clone()));
         Ok(out)
+    }
+
+    /// Stage 6.5 §6.3 (D695): the call a plugin gives, as the letter will carry it: read and held to the rules (a list
+    /// written as contacts or fingerprints; `due` the letter's when it gives none); a call taking one answer each gets
+    /// its ballot key here — the same one each time the letter is sent again — its secret into the keychain.
+    async fn call_of(&self, given: &Value, letter: &str, to: &[String], due: Option<&str>) -> KResult<Value> {
+        use onedesk_formats::call;
+        let mut c = call::read_call(given).map_err(|_| invalid_params("call"))?;
+        let mut list = Vec::new();
+        for t in &c.who.list {
+            let fp = self.recipient_fp(t)?;
+            if !list.contains(&fp) {
+                list.push(fp);
+            }
+        }
+        c.who.list = list;
+        if c.due.as_deref().is_none_or(|d| d.trim().is_empty()) {
+            c.due = due.map(cut).filter(|d| !d.is_empty());
+        }
+        c.ballot_key = None;
+        if c.answer.anonymous == "ballot" {
+            let name = ballot_secret(letter);
+            let before = self.read(|c| letter_with_extra(c, &self.letter_resource_of(c, letter)?))?.and_then(|(_, x)| x.pointer("/call/ballotKey").and_then(Value::as_str).map(String::from));
+            let key = match (before, self.secret_value(&name)?) {
+                (Some(k), Some(_)) => k,
+                _ => {
+                    let (pk, sk) = tokio::task::spawn_blocking(onedesk_formats::ballot::generate).await.map_err(internal)?.map_err(format_error)?;
+                    self.secret_set(&name, &sk, false).await?;
+                    pk
+                }
+            };
+            c.ballot_key = Some(key);
+        }
+        call::check_call(&c, to.is_empty()).map_err(|why| err_p(ErrorCode::Invalid, &[("reason", why)]))?;
+        serde_json::to_value(&c).map_err(internal)
+    }
+
+    /// The resource a letter sent from here is kept as ("" when none).
+    fn letter_resource_of(&self, c: &Connection, letter: &str) -> rusqlite::Result<String> {
+        Ok(letter_by_id(c, letter, "out")?.map(|l| l.resource_id).unwrap_or_default())
     }
 
     /// A letter: its root (as the plugin's `rootKind`, if given) and each attached page with what is below it; withheld
@@ -606,6 +739,14 @@ impl Inner {
             }
         }
         let receipt = o.get("receipt").and_then(Value::as_bool).unwrap_or(false);
+        // Stage 6.5 §6.3 (D695): a call — its rules checked here, its ballot key made here.
+        let call = match o.get("call").filter(|v| !v.is_null()) {
+            Some(c) => Some(Box::pin(self.call_of(c, &id, &to, o.get("due").and_then(Value::as_str))).await?),
+            None => None,
+        };
+        if call.is_some() && chain.is_some() {
+            return Err(invalid_params("call"));
+        }
         let me = self.me()?.ok_or_else(|| invalid("noIdentity"))?;
         let pkg = PackageFile {
             format: onedesk_formats::package::WRITE_FORMAT,
@@ -621,7 +762,7 @@ impl Inner {
             sealed,
             publisher_key: None,
             signature: None,
-            letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map, kept, receipt, stamps, proposal: None, chain }),
+            letter: Some(LetterMeta { id, subject: s("subject"), comment: s("comment"), due: o.get("due").and_then(Value::as_str).map(cut).filter(|d| !d.is_empty()), to, tasks: tasks.iter().map(|t| { let mut t = t.clone(); if let Some(p) = t.get("page").and_then(Value::as_str) { if let Some(n) = map.get(p) { t["page"] = json!(n); } } t }).collect(), in_reply_to: None, reply: None, pages: page_map, kept, receipt, stamps, proposal: None, chain, call, anonymous: None, ballot: None }),
             requires: vec![],
             starter: false,
             changed: None, targets: Default::default(),
@@ -634,6 +775,39 @@ impl Inner {
     }
 
     /// A reply to a received letter: what was done for each page (its role's data, page ids as sent) and the response.
+    /// Stage 6.5 §9.2 (D702, D710, D711): how a reply to `letter` goes, as its call allows: signed (the call, if any,
+    /// takes signed answers) or by a one-time key — through a mailbox, when it goes (`anonymous: true` waits 1 to 24
+    /// hours, never past the due date; `{ "when": "now" }` goes at the next round); with the ballot a call taking one
+    /// answer each needs. `None`: that ballot is not here yet (the answer waits for it).
+    fn reply_way(&self, letter: &LetterRow, o: &Value) -> KResult<Option<Way>> {
+        let asked = o.get("anonymous").filter(|a| a.as_bool() != Some(false) && !a.is_null());
+        let call = self.read(|c| letter_with_extra(c, &letter.resource_id))?.and_then(|(_, x)| x.get("call").cloned()).and_then(|c| onedesk_formats::call::read_call(&c).ok());
+        let way = call.as_ref().map(|c| c.answer.anonymous.as_str()).unwrap_or("no");
+        match asked {
+            None if call.as_ref().is_some_and(|c| !c.answer.signed) => return Err(invalid("signedNotAllowed")),
+            Some(_) if !matches!(way, "open" | "ballot") => return Err(invalid("anonymousNotAllowed")),
+            _ => {}
+        }
+        let at = asked.map(|a| if a.get("when").and_then(Value::as_str) == Some("now") { None } else { Some(later(letter.due.as_deref())) });
+        if way != "ballot" {
+            let anon = match at {
+                Some(at) => Some((crate::person::SeedSigner::generate("").map_err(|_| internal("one-time key"))?.0, at)),
+                None => None,
+            };
+            return Ok(Some(Way { anon, ballot: None }));
+        }
+        // One each (§9.3): the ballot got for this letter, its one-time key signing an anonymous answer.
+        match self.ballot_ready(&letter.id)? {
+            crate::ballots::Mine::Ready { key, sig } => {
+                let ballot = json!({ "key": onedesk_formats::keys::Signer::public_key(key.as_ref()), "sig": sig });
+                Ok(Some(Way { anon: at.map(|at| (*key, at)), ballot: Some(ballot) }))
+            }
+            crate::ballots::Mine::Waiting => Ok(None),
+            crate::ballots::Mine::Refused(why) => Err(err_p(ErrorCode::Invalid, &[("reason", "ballotRefused"), ("why", &why)])),
+            crate::ballots::Mine::Used => Err(invalid("ballotUsed")),
+        }
+    }
+
     fn reply_package(&self, letter: &LetterRow, o: &Value) -> KResult<(PackageFile, crate::packages::Entries)> {
         let r = o.get("reply").cloned().unwrap_or(Value::Null);
         let mut pages = Vec::new();
@@ -865,6 +1039,17 @@ impl Inner {
             if let Some(c) = extra.get("chain") {
                 out["chain"] = c.clone();
             }
+            // Stage 6.5 (D695): a call's public part (without its ballot key: nothing a page needs), how it came.
+            if let Some(c) = extra.get("call").filter(|c| c.is_object()) {
+                let mut c = c.clone();
+                if let Some(m) = c.as_object_mut() {
+                    m.remove("ballotKey");
+                }
+                out["call"] = c;
+            }
+            if let Some(v) = extra.get("via").filter(|v| v.is_object()) {
+                out["via"] = v.clone();
+            }
         }
         if l.dir == "out" {
             type Rep = (String, String, i64, String);
@@ -873,11 +1058,15 @@ impl Inner {
                 let v = st.query_map([&l.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
                 v.collect()
             })?;
+            // Stage 6.5 (D711): a call taking one answer each — how many ballots were given and used.
+            if out.pointer("/call/answer/anonymous").and_then(Value::as_str) == Some("ballot") {
+                out["ballots"] = self.ballot_counts(&l.id)?;
+            }
             out["replies"] = Value::Array(
                 reps.into_iter()
                     .map(|(k, n, at, p)| {
                         let payload: Value = serde_json::from_str(&p).unwrap_or(Value::Null);
-                        json!({ "from": self.signed_by(&k, &n), "at": at, "pages": payload.get("pages"), "response": payload.get("response") })
+                        json!({ "from": reply_from(self.signed_by(&k, &n), &payload), "at": at, "pages": payload.get("pages"), "response": payload.get("response") })
                     })
                     .collect(),
             );
@@ -891,17 +1080,22 @@ impl Inner {
         let path = params.get("path").and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?.to_string();
         let bytes = tokio::task::spawn_blocking(move || read_letter_file(&path)).await.map_err(internal)??;
         let parent = params.get("parent").and_then(Value::as_str).map(String::from);
-        self.letter_bytes(m == method5::LETTER_INSPECT, bytes, parent, None, None).await
+        self.letter_bytes(m == method5::LETTER_INSPECT, bytes, parent, None, None, None).await
     }
 
     /// Stage 6 §6.4: a letter or reply that came through a mailbox, taken: `from`, the sender its name says (compact
     /// root), must be who signed it (`badSender`).
     pub(crate) async fn letter_from_bytes(&self, bytes: Vec<u8>, parent: Option<String>, from: Option<&str>, mailbox: Option<&str>) -> KResult<Value> {
-        self.letter_bytes(false, bytes, parent, from, mailbox).await
+        self.letter_bytes(false, bytes, parent, from, mailbox, None).await
+    }
+
+    /// Stage 6.5 (D696): a letter a plugin handed over (`via`: how it came), taken.
+    pub(crate) async fn letter_bytes_via(&self, bytes: Vec<u8>, parent: Option<String>, via: Option<Value>) -> KResult<Value> {
+        self.letter_bytes(false, bytes, parent, None, None, via).await
     }
 
     /// `letter.inspect` (`inspect`) or `letter.receive` of a letter file's bytes.
-    async fn letter_bytes(&self, inspect: bool, bytes: Vec<u8>, parent: Option<String>, from: Option<&str>, mailbox: Option<&str>) -> KResult<Value> {
+    async fn letter_bytes(&self, inspect: bool, bytes: Vec<u8>, parent: Option<String>, from: Option<&str>, mailbox: Option<&str>, via: Option<Value>) -> KResult<Value> {
         // A readable letter (D595, public specification §25): the letter embedded in it, taken as any other.
         let from_pdf = bytes.starts_with(b"%PDF-");
         let bytes = if from_pdf { onedesk_formats::readable::unwrap(&bytes).map_err(format_error)? } else { bytes };
@@ -948,17 +1142,39 @@ impl Inner {
         // Through a mailbox: the name says who sent it; it must be who signed it (before anything else is said of it).
         if let Some(f) = from {
             let signer = pkg.publisher_key.as_deref().and_then(crate::identity::fingerprint);
-            if check.refused.as_deref() != Some("badSignature") && !signer.as_deref().is_some_and(|s| crate::identity::same(s, f)) {
+            // Stage 6.5 §9.5 (D702): an unnamed file (`anon-`) must be an anonymous reply.
+            let anonymous = pkg.variant == "reply" && pkg.letter.as_ref().is_some_and(|m| m.anonymous.is_some());
+            if f.is_empty() != anonymous || (!f.is_empty() && check.refused.as_deref() != Some("badSignature") && !signer.as_deref().is_some_and(|s| crate::identity::same(s, f))) {
                 return Err(invalid("badSender"));
             }
+        }
+        // Stage 6.5 §8.3 (D700): nothing of a person blocked is taken, whichever way it came (said before anything else
+        // of a file truly theirs).
+        let signer_fp = pkg.publisher_key.as_deref().and_then(crate::identity::fingerprint).unwrap_or_default();
+        if matches!(read_signing, Signing::Valid { .. }) && self.is_blocked(&signer_fp) {
+            return Err(invalid("blocked"));
         }
         if let Some(why) = check.refused {
             return Err(err_p(ErrorCode::Invalid, &[("reason", &why)]));
         }
+        // §8.2 (D699): a letter a stranger put into the mailbox is only looked at from outside; the round holds it.
+        if from.is_some_and(|f| !f.is_empty()) && pkg.variant == "letter" && self.is_stranger(&signer_fp) {
+            let m = pkg.letter.clone().unwrap_or_default();
+            let s = crate::strangers::Stranger { fingerprint: signer_fp, key: pkg.publisher_key.clone().unwrap_or_default(), name: pkg.publisher_name.clone(), subject: m.subject, tasks: m.tasks.len() };
+            return Ok(s.json());
+        }
         let key = pkg.publisher_key.clone().unwrap_or_default();
         let meta = pkg.letter.clone().unwrap_or_default();
+        // Stage 6.5 §9.3 (D711): a request for a ballot, answered by itself; the answer to one this person asked.
         if pkg.variant == "reply" {
-            let out = self.take_reply(&pkg, &meta, &key, signed).await?;
+            match meta.ballot.as_ref().and_then(onedesk_formats::call::read_ballot) {
+                Some(onedesk_formats::call::Ballot::Ask(ask)) => return Box::pin(self.ballot_issue(&meta, &read_signing, &pkg.publisher_name, &ask, mailbox)).await,
+                Some(b @ (onedesk_formats::call::Ballot::Issued(_) | onedesk_formats::call::Ballot::Refused(_))) => return Box::pin(self.ballot_back(&meta, b)).await,
+                _ => {}
+            }
+        }
+        if pkg.variant == "reply" {
+            let out = self.take_reply(&pkg, &meta, &key, signed, &crate::blobs::hash(&original)).await?;
             if let Some(rid) = out.get("resource").and_then(Value::as_str) {
                 self.keep_original(Actor::User, crate::originals::REPLY_IN, rid, &original).await?;
             }
@@ -1000,7 +1216,7 @@ impl Inner {
         if meta.chain.is_some() {
             meta.chain = Some(self.chain_view(&meta, &pages).await);
         }
-        let plan = LetterPlan { meta: meta.clone(), from_key: key.clone(), from_name: pkg.publisher_name.clone(), parent: parent.clone(), rows, root: root.clone(), versions, blobs: infos, sealed: sealed.clone(), pages, targets: pkg.targets.clone() };
+        let plan = LetterPlan { meta: meta.clone(), from_key: key.clone(), from_name: pkg.publisher_name.clone(), parent: parent.clone(), rows, root: root.clone(), versions, blobs: infos, sealed: sealed.clone(), pages, via, targets: pkg.targets.clone() };
         self.execute(Actor::User, Command::ReceiveLetter(Box::new(plan))).await?;
         self.keep_original(Actor::User, crate::originals::LETTER_IN, &root, &original).await?;
         for s in &sealed {
@@ -1016,20 +1232,37 @@ impl Inner {
         Ok(json!({ "resource": root }))
     }
 
-    async fn take_reply(&self, pkg: &PackageFile, meta: &LetterMeta, key: &str, signed: String) -> KResult<Value> {
+    /// `original`: the digest of the reply's original, kept once it is taken (7-0 §6); the events carry it (6.5 K8, D704).
+    async fn take_reply(&self, pkg: &PackageFile, meta: &LetterMeta, key: &str, signed: String, original: &str) -> KResult<Value> {
         let sent = meta.in_reply_to.clone().unwrap_or_default();
         let letter = self.read(|c| letter_by_id(c, &sent, "out"))?.ok_or_else(|| invalid("noLetter"))?;
-        let payload = meta.reply.clone().unwrap_or(Value::Null);
+        let mut payload = meta.reply.clone().unwrap_or(Value::Null);
+        // Stage 6.5 (D702): an anonymous reply is kept by its one-time key, marked so; nothing says who.
+        let anonymous = meta.anonymous.is_some();
+        let mark = match meta.ballot.as_ref().and_then(onedesk_formats::call::read_ballot) {
+            Some(onedesk_formats::call::Ballot::Use { sig, .. }) => Some(onedesk_formats::ballot::mark(&sig)),
+            _ => None,
+        };
+        if anonymous && payload.is_object() {
+            payload["anonymous"] = match &mark {
+                // What the caller's pages show of it: "anonymous · ballot #a3f9".
+                Some(m) => json!({ "ballot": m.get(..4).unwrap_or_default() }),
+                None => json!({}),
+            };
+        }
+        if let Some(m) = mark {
+            self.execute(Actor::User, Command::Ballot { letter: sent.clone(), person: None, mark: Some(m) }).await?;
+        }
         self.execute(Actor::User, Command::Reply { letter: letter.id.clone(), from_key: key.to_string(), from_name: pkg.publisher_name.clone(), payload: payload.clone(), signed: Some(signed) }).await?;
         // Stage 6 §9.6 (D577): the publisher's answer to a proposal this reader sent.
         if self.is_proposal_letter(&letter) {
             self.take_proposal_answer(&letter.resource_id, &payload).await?;
             return Ok(json!({ "resource": letter.resource_id }));
         }
-        let from = self.signed_by(key, &pkg.publisher_name);
+        let from = reply_from(self.signed_by(key, &pkg.publisher_name), &payload);
         if let Some(r) = self.read(|c| store::get(c, &letter.resource_id))? {
             if let Some((pid, _)) = crate::manifest::Registry::split(&r.kind) {
-                self.deliver(pid, EVENT_REPLIED, json!({ "letter": r.id, "from": from, "response": payload.get("response") }));
+                self.deliver(pid, EVENT_REPLIED, json!({ "letter": r.id, "from": from, "response": payload.get("response"), "original": original }));
             }
         }
         // Each page's role takes what came back for it.
@@ -1040,7 +1273,7 @@ impl Inner {
             }
             if let Some(r) = self.read(|c| store::get(c, page))? {
                 if let Some((pid, _)) = crate::manifest::Registry::split(&r.kind) {
-                    self.deliver(pid, EVENT_REPLY, json!({ "letter": letter.resource_id, "page": page, "task": p.get("task"), "data": p.get("data"), "summary": p.get("summary"), "from": from }));
+                    self.deliver(pid, EVENT_REPLY, json!({ "letter": letter.resource_id, "page": page, "task": p.get("task"), "data": p.get("data"), "summary": p.get("summary"), "from": from, "original": original }));
                 }
             }
         }
@@ -1083,21 +1316,42 @@ impl Inner {
                 Some("notForYou")
             } else if self.read(|c| letter_by_id(c, &meta.id, "in"))?.is_some() {
                 Some("alreadyReceived")
+            } else if meta.call.as_ref().is_some_and(|c| onedesk_formats::call::read_call(c).ok().is_none_or(|c| onedesk_formats::call::check_call(&c, meta.to.is_empty()).is_err())) {
+                // Stage 6.5 (D695): a call that does not keep its own rules is not taken.
+                Some("badCall")
             } else if places.is_empty() {
                 Some("noInbox")
             } else {
                 None
             }
         } else {
+            let back = meta.ballot.as_ref().and_then(onedesk_formats::call::read_ballot).filter(|b| matches!(b, onedesk_formats::call::Ballot::Issued(_) | onedesk_formats::call::Ballot::Refused(_)));
+            if back.is_some() {
+                // Stage 6.5 §9.3 (D711): the caller's answer to this person's request for a ballot, about a letter received.
+                match self.read(|c| letter_by_id(c, meta.in_reply_to.as_deref().unwrap_or(""), "in"))? {
+                    None => Some("noLetter"),
+                    Some(l) if !l.peer_key.as_deref().and_then(crate::identity::fingerprint).is_some_and(|p| crate::identity::same(&p, &fp)) => Some("badSender"),
+                    Some(l) => {
+                        sent_subject = Some(l.subject);
+                        None
+                    }
+                }
+            } else {
             match self.read(|c| letter_by_id(c, meta.in_reply_to.as_deref().unwrap_or(""), "out"))? {
                 None => Some("noLetter"),
-                Some(l) if !l.to.is_empty() && !l.to.contains(&fp) => Some("notRecipient"),
-                Some(l) => {
-                    sent_subject = Some(l.subject);
-                    None
-                }
+                Some(l) => match self.reply_refusal(&l, &meta, pkg.publisher_key.as_deref().unwrap_or_default(), &read.signing)? {
+                    Some(why) => Some(why),
+                    // A request for a ballot is checked against who may answer when it is answered.
+                    None if meta.anonymous.is_none() && meta.ballot.is_none() && !l.to.is_empty() && !l.to.contains(&fp) => Some("notRecipient"),
+                    None => {
+                        sent_subject = Some(l.subject);
+                        None
+                    }
+                },
+            }
             }
         };
+        let from = if meta.anonymous.is_some() && pkg.variant == "reply" { Some(SignedBy { name: String::new(), fingerprint: String::new(), known: "anonymous".into(), device_name: None, via: None, mark: None }) } else { from };
         let tasks = meta.tasks.len();
         let info = json!({
             "kind": pkg.variant, "subject": meta.subject, "comment": meta.comment, "due": meta.due, "tasks": tasks,
@@ -1106,6 +1360,50 @@ impl Inner {
             "places": places.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>(),
         });
         Ok(Checked { info, refused: refused.map(String::from), places: places.into_iter().map(|(id, _)| id).collect() })
+    }
+
+    /// Stage 6.5 §9.3–§9.4 (D702, D710, D711): whether a reply to `sent` may be taken as its call says: an anonymous
+    /// one only when the call takes them, signed by the one-time key it names (directly: no device, no card); a signed
+    /// one only when the call takes signed answers; with a call taking one answer each, an answer only with a ballot
+    /// stamped for this letter and its one-time key, not used before, and a request for one only signed.
+    fn reply_refusal(&self, sent: &LetterRow, meta: &LetterMeta, key: &str, signing: &Signing) -> KResult<Option<&'static str>> {
+        use onedesk_formats::call::Ballot;
+        let call = self.read(|c| letter_with_extra(c, &sent.resource_id))?.and_then(|(_, x)| x.get("call").cloned()).and_then(|c| onedesk_formats::call::read_call(&c).ok());
+        let way = call.as_ref().map(|c| c.answer.anonymous.as_str()).unwrap_or("no");
+        let ballot = meta.ballot.as_ref().map(onedesk_formats::call::read_ballot);
+        if let Some(Some(Ballot::Ask(_))) = &ballot {
+            return Ok((way != "ballot" || meta.anonymous.is_some()).then_some("badBallot"));
+        }
+        match &meta.anonymous {
+            None if call.as_ref().is_some_and(|c| !c.answer.signed) => return Ok(Some("signedNotAllowed")),
+            None => {}
+            Some(a) => {
+                if !matches!(way, "open" | "ballot") {
+                    return Ok(Some("anonymousNotAllowed"));
+                }
+                let direct = matches!(signing, Signing::Valid { by: None, .. });
+                if !direct || onedesk_formats::call::anonymous_key(a).as_deref() != Some(key) {
+                    return Ok(Some("badSignature"));
+                }
+            }
+        }
+        if way != "ballot" {
+            return Ok(ballot.is_some().then_some("badBallot"));
+        }
+        let Some(Some(Ballot::Use { key: one, sig })) = ballot else { return Ok(Some("badBallot")) };
+        let call_key = call.and_then(|c| c.ballot_key).unwrap_or_default();
+        // An anonymous answer is signed by the very key its ballot was stamped for.
+        if meta.anonymous.is_some() && one != key {
+            return Ok(Some("badBallot"));
+        }
+        // Checking a stamp is quick (a fraction of a millisecond); only making the key is slow.
+        if !onedesk_formats::ballot::check(&call_key, &sent.id, &one, &sig) {
+            return Ok(Some("badBallot"));
+        }
+        if crate::ballots::used(self, &sent.id, &onedesk_formats::ballot::mark(&sig))? {
+            return Ok(Some("ballotUsed"));
+        }
+        Ok(None)
     }
 
     /// The resources a letter may be put under: of a kind that takes letters. 7-0 §8.4 (D632): a letter whose root is of a
@@ -1176,6 +1474,50 @@ pub(crate) fn live_devices(p: &onedesk_formats::card2::Person) -> Vec<(String, S
         .filter(|(d, _)| p.revoked_at("device", &d.device).is_none())
         .map(|(d, _)| (d.device.clone(), d.root.clone(), d.box_key.clone()))
         .collect()
+}
+
+/// Stage 6.5 (D703): the keychain name of a call's ballot key (the caller's).
+/// How a reply goes (`reply_way`): its one-time key and when (anonymous), its ballot.
+pub(crate) struct Way {
+    pub anon: Option<(crate::person::SeedSigner, Option<i64>)>,
+    pub ballot: Option<Value>,
+}
+
+/// Who a reply is from, as plugins see it: the signer, or for an anonymous reply `{ anonymous: true, ballot? }` (D702).
+fn reply_from(by: SignedBy, payload: &Value) -> Value {
+    match payload.get("anonymous") {
+        Some(a) => {
+            let mut v = json!({ "anonymous": true });
+            if let Some(b) = a.get("ballot") {
+                v["ballot"] = b.clone();
+            }
+            v
+        }
+        None => serde_json::to_value(by).unwrap_or(Value::Null),
+    }
+}
+
+/// Stage 6.5 §9.4 (D702): what an anonymous reply says it is published by (no workspace, no name).
+pub const ANON_PUBLISHER: &str = "anonymous";
+
+/// Stage 6.5 §9.5 (§0.4): when an anonymous reply goes through a mailbox — a random time 1 to 24 hours from now, never
+/// past the end of the due date (`YYYY-MM-DD`, UTC); never before now.
+pub(crate) fn later(due: Option<&str>) -> i64 {
+    const HOUR: i64 = 3600 * 1000;
+    let mut b = [0u8; 8];
+    let _ = getrandom::fill(&mut b);
+    let now = now_ms();
+    let at = now + HOUR + (u64::from_le_bytes(b) % (23 * HOUR as u64)) as i64;
+    let end = due.and_then(|d| {
+        let mut it = d.get(..10)?.split('-');
+        let (y, m, dd) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+        Some((crate::retention::days_from_civil(y, m, dd) + 1) * 24 * HOUR - 1)
+    });
+    end.map_or(at, |e| at.min(e)).max(now)
+}
+
+pub(crate) fn ballot_secret(letter: &str) -> String {
+    format!("ballot.{letter}")
 }
 
 /// Cannot seal for someone whose card is not here (only their key): say who.

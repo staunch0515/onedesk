@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use crate::kernel::Inner;
 use crate::manifest::Plugin;
-use crate::packages::user_acting;
+use crate::packages::user_acting_through;
 use crate::pipeline::Command;
 use crate::sandbox::CallInfo;
 use crate::util::*;
@@ -98,7 +98,8 @@ impl Inner {
         if !plugin.manifest.requires.packages_listing() {
             return Err(denied("notRequested"));
         }
-        if !user_acting(info) {
+        // D714: also when the user's click reached here through another plugin (inbox → release `refresh`).
+        if !user_acting_through(info) {
             return Err(denied("notInteractive"));
         }
         let o = args.get(0).cloned().unwrap_or(Value::Null);
@@ -136,7 +137,7 @@ impl Inner {
         for path in files {
             let file = file_of(&path);
             let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if ext != "odpack" && ext != "odplugin" {
+            if ext != "odpack" && ext != "odplugin" && ext != "odletter" {
                 continue;
             }
             if gone.contains(&file) {
@@ -150,6 +151,21 @@ impl Inner {
             let Ok(bytes) = std::fs::read(&path) else { continue };
             let sha256 = sha256_hex(&bytes);
             let size = bytes.len() as u64;
+            // Stage 6.5 §6.4 (D697): a call — a letter to anyone with a call, signed in the list's name; its call is
+            // copied from the letter (a plugin cannot have this identity sign a description it wrote), without its
+            // ballot key.
+            if ext == "odletter" {
+                match self.listed_letter(&bytes, &block_root) {
+                    Ok((id, subject, due, published_at, mut call)) => {
+                        if let Some(m) = call.as_object_mut() {
+                            m.remove("ballotKey");
+                        }
+                        items.push(Item::Letter(releases::LetterItem { file, bytes: size, sha256, id, subject, due, published_at, call }));
+                    }
+                    Err(reason) => skipped.push(Skipped { file, reason: reason.into() }),
+                }
+                continue;
+            }
             let item = if ext == "odpack" {
                 let Ok(read) = crate::packages::read_package(&bytes) else {
                     skipped.push(Skipped { file, reason: "badPackage".into() });
@@ -258,6 +274,27 @@ impl Inner {
         self.execute(plugin.actor(), Command::Audit { op: "listing.write".into(), object: shown.clone(), summary: json!({ "serial": list.serial, "items": list.items.len(), "skipped": skipped.len() }) })
             .await?;
         Ok(json!({ "path": shown, "serial": list.serial, "items": list.items.len(), "skipped": skipped }))
+    }
+
+    /// A letter file in a release place, as its list names it: `(id, subject, due, publishedAt, call)`, or why not.
+    fn listed_letter(&self, bytes: &[u8], block_root: &str) -> Result<(String, String, Option<String>, i64, Value), &'static str> {
+        if onedesk_formats::envelope::header(bytes).is_ok() {
+            return Err("notACall");
+        }
+        let read = crate::packages::read_package(bytes).map_err(|_| "badPackage")?;
+        let signing = self.recheck(&read.signing);
+        match root_of(&signing) {
+            Some(r) if crate::identity::same(r, block_root) => {}
+            Some(_) => return Err("otherSigner"),
+            None => return Err(if matches!(signing, Signing::Unsigned) { "unsigned" } else { "badSignature" }),
+        }
+        let m = read.pkg.letter.clone().unwrap_or_default();
+        let call = m.call.clone().filter(|_| read.pkg.variant == "letter" && m.to.is_empty()).ok_or("notACall")?;
+        let ok = onedesk_formats::call::read_call(&call).ok().is_some_and(|c| onedesk_formats::call::check_call(&c, true).is_ok());
+        if !ok {
+            return Err("badCall");
+        }
+        Ok((m.id, m.subject, m.due, read.pkg.published_at, call))
     }
 
     fn listing_identities(&self) -> Value {

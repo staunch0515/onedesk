@@ -28,3 +28,14 @@ semver = "1"
 tempfile = "3.27"
 # D359: install / import confirmation fingerprints (MIT/Apache-2.0).
 sha2 = "0.10"
+
+# D716: the ballot key (3072-bit RSA, D703) takes 1–10 s to make in an unoptimised build, past the 15 s
+# plugin call limit under load; the big-number crates are built optimised in debug builds too.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.blind-rsa-signatures]
+opt-level = 3

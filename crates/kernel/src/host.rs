@@ -235,10 +235,10 @@ impl Inner {
             "sealed" => self.host_sealed(plugin, op, &args),
             // Stage 3 (§8.4): release lists written for a folder, and read.
             #[cfg(feature = "listing")]
-            "listing" => self.host_listing(plugin, info, op, &args).await,
+            "listing" => Box::pin(self.host_listing(plugin, info, op, &args)).await,
             // D487 §35 (K19): letters sent and replied.
             #[cfg(feature = "letters")]
-            "letters" => self.host_letters(plugin, info, op, &args).await,
+            "letters" => Box::pin(self.host_letters(plugin, info, op, &args)).await,
             // 7-0 §7.8 (D621): originals, volumes of proofs, this device's witness.
             #[cfg(feature = "letters")]
             "evidence" => self.host_evidence(plugin, info, op, &args).await,

@@ -109,6 +109,17 @@ pub struct LetterMeta {
     /// (`reply`: the signed reply package, hex), so later people can check them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain: Option<Value>,
+    /// Stage 6.5 §6.3 (D695, spec §28): a call's public part — whom it is for, who may answer and how, by when, where
+    /// answers go ([`crate::call`]). Inside the signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<Value>,
+    /// Stage 6.5 §9.4 (D702): an anonymous reply — `{ key }`, the one-time key it is signed with (signature format 1,
+    /// that key directly; no card, no device).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anonymous: Option<Value>,
+    /// Stage 6.5 §9.3 (D703): a ballot — `{ ask }`, `{ issued }`, `{ refused }` or `{ key, sig }` ([`crate::call::Ballot`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ballot: Option<Value>,
 }
 
 /// The known keys of `package.json`.
@@ -311,6 +322,27 @@ pub fn write(pkg: &PackageFile, blobs: &[(String, Vec<u8>)], signer: Option<&dyn
         let msg = sigfile::entries_message(DOMAIN, &[], &files);
         entries.push(Entry::new(SIGFILE, crate::seal::make(s, msg.as_bytes())?));
     }
+    Ok(zip::write_stored(&entries))
+}
+
+/// Stage 6.5 §9.4 (D702): an anonymous reply, signed by a one-time key directly (`signature.json` format 1, whose
+/// name is empty): no device, no card, nothing that says who.
+pub fn write_anonymous(pkg: &PackageFile, blobs: &[(String, Vec<u8>)], one_time: &dyn crate::keys::Signer) -> Result<Vec<u8>, FormatError> {
+    let mut p = pkg.clone();
+    p.format = WRITE_FORMAT;
+    p.publisher_key = None;
+    p.publisher_name = String::new();
+    p.signature = None;
+    let mut entries = vec![Entry::new(PACKAGE_JSON, serde_json::to_vec(&p).map_err(bad_json)?)];
+    let mut seen = HashSet::new();
+    for (h, b) in blobs {
+        if seen.insert(h.clone()) {
+            entries.push(Entry::new(format!("blobs/{h}"), b.clone()));
+        }
+    }
+    let files: Vec<(&str, &[u8])> = entries.iter().map(|e| (e.name.as_str(), e.data.as_slice())).collect();
+    let msg = sigfile::entries_message(DOMAIN, &[], &files);
+    entries.push(Entry::new(SIGFILE, sigfile::make(one_time, msg.as_bytes())?));
     Ok(zip::write_stored(&entries))
 }
 

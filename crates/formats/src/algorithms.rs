@@ -29,6 +29,8 @@ pub enum Kind {
     Box,
     Hash,
     Content,
+    /// Stage 6.5 (D703): the stamp on a ballot (blind signatures) — never a signature of a person or a device.
+    Ballot,
     #[serde(other)]
     Other,
 }
@@ -88,7 +90,7 @@ pub fn builtin() -> Table {
     let e = |name: &str, kind| Entry { name: name.into(), kind, status: Status::InUse, since: 0 };
     Table {
         issued: 0,
-        items: vec![e("ed25519", Kind::Sign), e("x25519-hkdf-sha256-chacha20poly1305", Kind::Box), e("sha256", Kind::Hash), e("xchacha20poly1305", Kind::Content)],
+        items: vec![e("ed25519", Kind::Sign), e("x25519-hkdf-sha256-chacha20poly1305", Kind::Box), e("sha256", Kind::Hash), e("xchacha20poly1305", Kind::Content), e(crate::ballot::ALG, Kind::Ballot)],
     }
 }
 

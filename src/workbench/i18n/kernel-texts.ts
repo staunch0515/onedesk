@@ -133,6 +133,7 @@ export const KERNEL_ERRORS: Table = {
   "invalid.duplicateName": "kernel.error.invalid.duplicateName",
   "invalid.secretUnsupported": "kernel.error.invalid.secretUnsupported",
   "reason.changedOnDisk": "kernel.error.reason.changedOnDisk",
+  "reason.ballotRefused": "kernel.error.reason.ballotRefused",
   "reason.helloFirst": "kernel.error.reason.helloFirst",
   "reason.notLoaded": "kernel.error.reason.notLoaded",
   "reason.providedTree": "kernel.error.reason.providedTree",

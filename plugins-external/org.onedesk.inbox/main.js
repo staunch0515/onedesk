@@ -12,10 +12,13 @@ import { inboxTasks } from "./todo.js";
 import { onReplied, renderRouting, ROUTING, sendNextAction, slipTasks } from "./routing.js";
 import { onLetterChanged, ROLES } from "./numbers.js";
 import { NONE } from "./common.js";
+import { CALL, callAction, renderCall } from "./call.js";
+import { SCREEN_EVENTS, screenAction, screenEvent } from "./screen.js";
 
 export default {
   activate(host) {
-    host.pages.handle("inbox", { render: renderInbox, onEvent: registerEvent });
+    // Stage 6.5 §8.1–§8.3: the register's row buttons for strangers' letters waiting and pushes that did not match.
+    host.pages.handle("inbox", { render: renderInbox, onEvent: (ctx, e) => (SCREEN_EVENTS.includes(e) ? screenEvent(ctx, e) : registerEvent(ctx, e)) });
     host.pages.handle("outbox", { render: renderOutbox });
     host.pages.handle("sent", { render: renderSent });
     host.pages.handle("letter", { render: renderLetter });
@@ -31,7 +34,8 @@ export default {
     host.pages.handle("voucher", { render: renderVoucher });
     host.actions.handle("register", registerAction);
     // A routing slip asks nothing of anyone (it goes with the letter to be read); a voucher is kept.
-    host.actions.handle("tasks", (ctx, input) => (ctx.resource && ctx.resource.kind === ROUTING ? slipTasks() : voucherTasks(ctx, input)));
+    // A call slip asks nothing either: it says whom the letter asks and how they may answer.
+    host.actions.handle("tasks", (ctx, input) => (ctx.resource && (ctx.resource.kind === ROUTING || ctx.resource.kind === CALL) ? slipTasks() : voucherTasks(ctx, input)));
     host.actions.handle("todo", voucherTodo);
     host.actions.handle("keep", voucherKeep);
     // Stage 6 §10.4: letters to answer and to chase, for the to-do list and schedules (`onedesk.task-source/1`).
@@ -44,6 +48,10 @@ export default {
     // 收文号 / 发文号 when it comes in or goes out, for good.
     host.events.on("resource.changed", onLetterChanged);
     host.actions.handle("roles", async () => ({ output: NONE, data: ROLES }));
+    // Stage 6.5 §6.2, §7.4 (D695, D698): the call slip and the call it makes; screening a push by the register's strategy.
+    host.pages.handle("call", { render: renderCall });
+    host.actions.handle("call", callAction);
+    host.actions.handle("screen", screenAction);
     host.actions.handle("outline", async () => ({ output: NONE, data: { headings: [], figures: [], cites: [], terms: [] } }));
   },
 };

@@ -82,7 +82,7 @@ pub fn holds_not_kept(given: &Value, held: &[Value]) -> bool {
 impl Inner {
     /// `host.letters.file(filing)` → `{ letter, refreshed }`.
     pub(crate) async fn host_letters_file(&self, plugin: &'static Plugin, info: &CallInfo, args: &Value) -> KResult<Value> {
-        if !plugin.manifest.requires.letters {
+        if !plugin.manifest.requires.letters.file {
             return Err(denied("notRequested"));
         }
         // Only in a run: the user asked for it (not while drawing a page, not in an event).
@@ -212,7 +212,7 @@ impl Inner {
     }
 
     /// Where a filing goes: the register named (it must take letters), else the only one, else the oldest.
-    fn filing_register(&self, named: Option<&str>) -> KResult<Row> {
+    pub(crate) fn filing_register(&self, named: Option<&str>) -> KResult<Row> {
         let mut regs: Vec<Row> = Vec::new();
         for p in self.registry.plugins() {
             if !self.plugin_enabled(&p.id) {

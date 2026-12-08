@@ -233,7 +233,7 @@ impl Inner {
     /// The sealed bytes where the route says: a mailbox, or a file the user chose. → where it went.
     async fn post_or_file(&self, route: &ProposalRoute, people: &[(String, String)], pkg: &PackageFile, data: Vec<u8>) -> KResult<String> {
         match (&route.post, &route.file) {
-            (Some(mb), _) => self.letter_to_mailbox(mb, people, pkg, data).await,
+            (Some(mb), _) => self.letter_to_mailbox(mb, people, pkg, data, None).await,
             (None, Some(path)) => {
                 let to = std::path::PathBuf::from(path);
                 if !to.is_absolute() {

@@ -4,6 +4,7 @@ import { day, overdue, say, str, whoText } from "./common.js";
 import { inboxSettings, onlyKeep, reversals } from "./keep.js";
 import { registerButtons, registerForm, registerIsOpen, sourceShort, withFiled } from "./voucher.js";
 import { registerRows } from "./numbers.js";
+import { isUnmatched, screenViews } from "./screen.js";
 
 /**
  * A slip's number made short for the State column (its full number is in the other row's Number column):
@@ -41,11 +42,15 @@ export async function renderInbox(ctx) {
   // In the register's order (newest first), each with the 收文号 it was given; rows of letters gone stay (numbers.js).
   const entered = await registerRows(ctx, res);
   const found = [];
+  const held = [];
   for (const r of entered) {
     if (r.gone) {
       found.push({ gone: r });
       continue;
     }
+    if (r.letter) held.push(r.letter);
+    // Stage 6.5 §8.1: a push that did not match has no number and is not to do; it is listed below on its own.
+    if (isUnmatched(r.letter)) continue;
     // A filing (§8.3): its slips' facts are its vouchers' own.
     const info = await withFiled(ctx, await ctx.host.letters.info(r.letter.id));
     if (info) found.push({ l: r.letter, info, no: r.no });
@@ -93,6 +98,7 @@ export async function renderInbox(ctx) {
       rows: rows.map((r) => cols.map((i) => r[i])),
       rowTargets: targets,
     });
+  view.push(...(await screenViews(ctx, res, held)));
   view.push(inboxSettings(ctx));
   return { view, actions: registerButtons(ctx) };
 }

@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.inbox",
-  "version": "0.8.0",
+  "version": "0.10.0",
   "upgradesFrom": ">=0.1.0, <0.7.2",
   "apiVersion": "2",
   "name": "plugin.name",
@@ -15,7 +15,9 @@
     "letters": true
   },
   "uses": [
-    "onedesk.letter/1"
+    "onedesk.letter/1",
+    "onedesk.match/1",
+    "onedesk.release/1"
   ],
   "implements": {
     "onedesk.book/1": {
@@ -39,16 +41,23 @@
       "actions": [
         "tasks",
         "todo",
-        "keep"
+        "keep",
+        "call"
       ],
       "kinds": [
         "voucher",
-        "routing"
+        "routing",
+        "call"
       ]
     },
     "onedesk.task-source/1": {
       "actions": [
         "list"
+      ]
+    },
+    "onedesk.screen/1": {
+      "actions": [
+        "screen"
       ]
     }
   },
@@ -60,7 +69,9 @@
       "keep",
       "list",
       "roles",
-      "outline"
+      "outline",
+      "call",
+      "screen"
     ]
   },
   "contributes": {
@@ -74,7 +85,9 @@
         "newName": "kind.inbox.new",
         "defaults": {
           "receipt": "auto",
-          "rules": []
+          "rules": [],
+          "strategy": "",
+          "unmatchedDays": 30
         },
         "draggable": true,
         "accepts": [
@@ -178,6 +191,29 @@
           "rows": [],
           "onNo": "stop",
           "status": []
+        },
+        "draggable": true,
+        "accepts": []
+      },
+      {
+        "id": "call",
+        "label": "kind.call",
+        "icon": "megaphone",
+        "tree": "resources",
+        "page": "call",
+        "newName": "kind.call.new",
+        "defaults": {
+          "text": "",
+          "tags": [],
+          "places": [],
+          "orgs": [],
+          "facts": [],
+          "who": "",
+          "whoOrg": "",
+          "signed": true,
+          "anonymous": true,
+          "due": "",
+          "returnNote": ""
         },
         "draggable": true,
         "accepts": []
@@ -349,6 +385,23 @@
             ]
           }
         ]
+      },
+      {
+        "id": "call",
+        "recompute": true,
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
       }
     ],
     "actions": [
@@ -428,6 +481,16 @@
         "output": "none"
       },
       {
+        "id": "call",
+        "label": "action.letter.call",
+        "output": "none"
+      },
+      {
+        "id": "screen",
+        "label": "action.screen",
+        "output": "none"
+      },
+      {
         "id": "list",
         "label": "action.list",
         "output": "none"
@@ -462,7 +525,8 @@
         "inbox",
         "outbox",
         "sent",
-        "routing"
+        "routing",
+        "call"
       ]
     },
     "locales": {

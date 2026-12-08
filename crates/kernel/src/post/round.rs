@@ -45,12 +45,23 @@ impl PostRound {
 
 impl Inner {
     /// A letter (sealed bytes) to go to `recipient` (a root) through `mailbox`: kept here until a round writes it.
-    pub(crate) async fn post_queue(&self, mailbox: &str, recipient: &str, recipient_name: &str, letter: &str, bytes: Vec<u8>) -> KResult<String> {
+    ///
+    /// Stage 6.5 §9.5 (D702): an anonymous reply (`anonymous`: not before when it goes) is named `anon-<random>`.
+    pub(crate) async fn post_queue(&self, mailbox: &str, recipient: &str, recipient_name: &str, letter: &str, bytes: Vec<u8>, anonymous: Option<i64>) -> KResult<String> {
         let me = self.person().ok_or_else(|| invalid("noIdentity"))?;
-        let name = letter_path(recipient, &me.root);
+        let name = if anonymous.is_some() { anon_path(recipient) } else { letter_path(recipient, &me.root) };
         self.sync_local(vec![(
-            "INSERT INTO post_sent (mailbox, name, recipient, recipient_name, letter, bytes, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)".into(),
-            vec![Sql::Text(mailbox.into()), Sql::Text(name.clone()), Sql::Text(compact(recipient)), Sql::Text(recipient_name.into()), Sql::Text(letter.into()), Sql::Blob(bytes), Sql::Integer(now_ms())],
+            "INSERT INTO post_sent (mailbox, name, recipient, recipient_name, letter, bytes, at, send_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)".into(),
+            vec![
+                Sql::Text(mailbox.into()),
+                Sql::Text(name.clone()),
+                Sql::Text(compact(recipient)),
+                Sql::Text(recipient_name.into()),
+                Sql::Text(letter.into()),
+                Sql::Blob(bytes),
+                Sql::Integer(now_ms()),
+                anonymous.map(Sql::Integer).unwrap_or(Sql::Null),
+            ],
         )])
         .await?;
         Ok(name)
@@ -79,7 +90,11 @@ impl Inner {
         // Out: what waits here.
         type Waiting = (String, Vec<u8>);
         let waiting: Vec<Waiting> = self.read(|c| {
-            c.prepare("SELECT name, bytes FROM post_sent WHERE mailbox = ?1 AND written IS NULL ORDER BY at")?.query_map([mailbox], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+            // Stage 6.5 §9.5: an anonymous reply waits until its time — by the kernel's clock (the system clock; D716:
+            // the interface tests move it, so an answer that waits hours can be seen to go).
+            c.prepare("SELECT name, bytes FROM post_sent WHERE mailbox = ?1 AND written IS NULL AND (send_at IS NULL OR send_at <= ?2) ORDER BY at")?
+                .query_map(rusqlite::params![mailbox, self.cfg.clock.now()], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
         })?;
         for (name, bytes) in waiting {
             store.write(&name, bytes).await?;
@@ -137,6 +152,8 @@ impl Inner {
         let mut taken: BTreeSet<String> = BTreeSet::new();
         for name in &names {
             let Some(from) = sender_of(name, &mine) else { continue };
+            // Stage 6.5 §9.5 (D702): an anonymous reply says no sender (`""`: it must be one).
+            let from = if from == ANON { String::new() } else { from };
             let last = name.rsplit('/').next().unwrap_or_default().to_string();
             let bytes = match seen.get(name) {
                 Some(o) if o == "ok" => {
@@ -158,10 +175,22 @@ impl Inner {
                 }
             };
             let len = bytes.len();
-            let outcome = match self.letter_from_bytes(bytes, parent.clone(), Some(&from), Some(mailbox)).await {
+            let file = bytes.clone();
+            let outcome = match Box::pin(self.letter_from_bytes(bytes, parent.clone(), Some(&from), Some(mailbox))).await {
                 Ok(v) => {
                     if let Some(r) = v.get("resource").and_then(Value::as_str) {
                         out.received.push(r.to_string());
+                    }
+                    // Stage 6.5 §8.2 (D699): a stranger's letter waits for the user, or is not taken at all; either
+                    // way it leaves the mailbox.
+                    if let Some(st) = crate::strangers::Stranger::from_json(&v) {
+                        if self.strangers_refused() {
+                            out.notices.push(json!({ "code": "strangerRefused", "name": st.name, "fingerprint": st.fingerprint }));
+                        } else {
+                            let card = store.read(&card_path(&st.fingerprint)).await?.and_then(|b| String::from_utf8(b).ok());
+                            self.pending_keep(mailbox, &st, card, file).await?;
+                            out.notices.push(json!({ "code": "strangerPending", "name": st.name, "fingerprint": st.fingerprint }));
+                        }
                     }
                     "ok".to_string()
                 }
@@ -169,11 +198,16 @@ impl Inner {
                     let reason = e.params.get("reason").cloned().unwrap_or_else(|| format!("{:?}", e.code));
                     match reason.as_str() {
                         "alreadyReceived" => "ok".to_string(),
+                        // §8.3 (D700): a person blocked: taken away, nothing kept, nothing said.
+                        "blocked" => "ok".to_string(),
                         // Somewhere to put it may come later: tried again next round.
                         "noInbox" => {
                             out.notices.push(json!({ "code": "noInbox" }));
                             continue;
                         }
+                        // Stage 6.5 §9.3 (D711): a request for a ballot, on a device without the call's key: left for the
+                        // one that has it (or this one, once its keychain has it).
+                        "waitBallotKey" => continue,
                         _ => {
                             out.notices.push(json!({ "code": "refused", "reason": reason, "file": last }));
                             format!("{reason}@{len}")
@@ -190,6 +224,7 @@ impl Inner {
                 taken.insert(last);
             }
         }
+        self.pending_tidy().await?;
         // `took`: the names taken that are still there (the sender removes them once it sees them here).
         let text: String = taken.iter().map(|n| format!("{n}\n")).collect();
         let tp = took_path(&mine);

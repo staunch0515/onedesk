@@ -1,0 +1,265 @@
+{
+  "id": "org.onedesk.survey",
+  "version": "0.1.0",
+  "apiVersion": "2",
+  "name": "plugin.name",
+  "description": "plugin.description",
+  "icon": "clipboard-list",
+  "main": "main.js",
+  "author": "OneDesk",
+  "license": "MIT",
+  "requires": {
+    "resources": true
+  },
+  "uses": [
+    "onedesk.book/1"
+  ],
+  "implements": {
+    "onedesk.book/1": {
+      "actions": [
+        "roles",
+        "outline"
+      ],
+      "kind": "results",
+      "kinds": [
+        "form",
+        "tally",
+        "digest",
+        "response"
+      ]
+    },
+    "onedesk.letter/1": {
+      "actions": [
+        "tasks",
+        "todo",
+        "reply",
+        "keep"
+      ],
+      "kind": "form"
+    }
+  },
+  "exports": {
+    "actions": [
+      "roles",
+      "outline",
+      "tasks",
+      "todo",
+      "reply",
+      "keep"
+    ]
+  },
+  "contributes": {
+    "kinds": [
+      {
+        "id": "form",
+        "label": "kind.form",
+        "icon": "clipboard-list",
+        "tree": "resources",
+        "page": "form",
+        "newName": "kind.form.new",
+        "defaults": {
+          "intro": "",
+          "questions": [],
+          "results": ""
+        },
+        "draggable": true,
+        "accepts": [],
+        "fields": {
+          "results": {
+            "type": "ref"
+          },
+          "questions": {
+            "type": "rows"
+          }
+        }
+      },
+      {
+        "id": "response",
+        "label": "kind.response",
+        "icon": "clipboard-check",
+        "tree": "resources",
+        "page": "response",
+        "newName": "kind.response.new",
+        "defaults": {},
+        "draggable": true,
+        "accepts": []
+      },
+      {
+        "id": "results",
+        "label": "kind.results",
+        "icon": "library",
+        "tree": "resources",
+        "page": "results",
+        "newName": "kind.results.new",
+        "defaults": {
+          "form": "",
+          "sent": "",
+          "lateCounts": false,
+          "anonMin": 3
+        },
+        "draggable": true,
+        "accepts": [
+          "response",
+          "tally",
+          "digest"
+        ]
+      },
+      {
+        "id": "tally",
+        "label": "kind.tally",
+        "icon": "chart-column",
+        "tree": "resources",
+        "page": "tally",
+        "newName": "kind.tally.new",
+        "defaults": {},
+        "draggable": true,
+        "accepts": []
+      },
+      {
+        "id": "digest",
+        "label": "kind.digest",
+        "icon": "list-checks",
+        "tree": "resources",
+        "page": "digest",
+        "newName": "kind.digest.new",
+        "defaults": {
+          "handling": {}
+        },
+        "draggable": true,
+        "accepts": []
+      }
+    ],
+    "pages": [
+      {
+        "id": "form",
+        "recompute": true,
+        "actions": [
+          {
+            "id": "feedbackShape",
+            "role": "event",
+            "label": "action.feedbackShape",
+            "icon": "message-square-text"
+          },
+          {
+            "id": "fill",
+            "role": "event",
+            "label": "action.fill",
+            "icon": "pencil-line"
+          },
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "response",
+        "recompute": true,
+        "actions": [
+          {
+            "id": "handIn",
+            "role": "event",
+            "label": "action.handIn",
+            "icon": "send"
+          },
+          {
+            "id": "again",
+            "role": "event",
+            "label": "action.again",
+            "icon": "copy"
+          },
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "results",
+        "actions": [
+          {
+            "id": "save",
+            "role": "save",
+            "label": "action.save",
+            "icon": "save",
+            "primary": true,
+            "shortcut": [
+              "Mod",
+              "S"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "tally",
+        "recompute": true,
+        "actions": []
+      },
+      {
+        "id": "digest",
+        "recompute": true,
+        "actions": []
+      }
+    ],
+    "actions": [
+      {
+        "id": "roles",
+        "label": "action.roles",
+        "output": "none"
+      },
+      {
+        "id": "outline",
+        "label": "action.outline",
+        "output": "none"
+      },
+      {
+        "id": "tasks",
+        "label": "action.letter.tasks",
+        "output": "none"
+      },
+      {
+        "id": "todo",
+        "label": "action.letter.todo",
+        "output": "none"
+      },
+      {
+        "id": "reply",
+        "label": "action.letter.reply",
+        "output": "none"
+      },
+      {
+        "id": "keep",
+        "label": "action.letter.keep",
+        "output": "none"
+      }
+    ],
+    "events": [
+      "letter.reply"
+    ],
+    "menus": {
+      "new": [
+        "form",
+        "results"
+      ]
+    },
+    "locales": {
+      "en-US": "locales/en-US.json",
+      "zh-CN": "locales/zh-CN.json",
+      "ja-JP": "locales/ja-JP.json"
+    }
+  }
+}
