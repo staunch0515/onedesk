@@ -2464,6 +2464,9 @@ pub mod method5 {
     pub const PACKAGE_INSPECT: &str = "package.inspect";
     /// D487 §21 (K9): `PackagePathParams` → `PackageImportResult`: imports (or updates) a read-only copy. The user's only.
     pub const PACKAGE_IMPORT: &str = "package.import";
+    /// D824: `PackageSetGuessParams` → `null`: whether the references of an import that cannot be found are looked up by
+    /// name anywhere (off by default). The user's only.
+    pub const PACKAGE_SET_GUESS: &str = "package.setGuess";
     /// D487 §29 (K16): `ProposalCreateParams` → `ProposalCreateResult`: a proposal of changes (the user's; plugins
     /// through `host.proposals.create`, AI clients through the tool `propose`). Writes no resource but the proposal.
     pub const PROPOSAL_CREATE: &str = "proposal.create";
@@ -2691,6 +2694,44 @@ pub struct PackagePathParams {
     #[serde(default)]
     #[ts(optional)]
     pub accept_root: Option<String>,
+    /// D824: the references that cannot be found are looked up by name anywhere (the import dialog's choice; default no).
+    #[serde(default)]
+    #[ts(optional)]
+    pub guess: Option<bool>,
+}
+
+/// D824: an import's switch (`root`: the copy's root, a starter's root, a letter's root).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PackageSetGuessParams {
+    pub root: String,
+    pub guess: bool,
+}
+
+/// D826: references in a package to resources that are not in it and not here, by the copy (book) they are in.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct PackageUnmatched {
+    /// The title of what they are in; absent when the package does not say (an older package).
+    pub title: Option<String>,
+    pub publisher_name: Option<String>,
+    pub count: u32,
+}
+
+/// D826: what a broken reference pointed to where it was written, as its package described it.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct RefAway {
+    pub name: String,
+    /// The copy (book) it is in.
+    pub title: Option<String>,
+    pub publisher_name: Option<String>,
+    pub edition: Option<u32>,
 }
 
 /// D487 §21 (K9): what a package holds — its title, who published it, which edition and printing, the variant
@@ -2726,6 +2767,8 @@ pub struct PackageInfo {
     pub changed: Option<String>,
     /// Stage 3 (书-30): `taken` because some of it is already here as part of another copy: that copy's title.
     pub in_copy: Option<String>,
+    /// D826: its references to resources neither in it nor here, by the copy they are in (none: all found).
+    pub unmatched: Option<Vec<PackageUnmatched>>,
 }
 
 /// Stage 3 (书-18): a plugin a package needs — this version or a newer one; `root`: its publisher, when signed.
@@ -3457,6 +3500,14 @@ pub struct CopyInfo {
     pub edition: u32,
     pub printing: u32,
     pub variant: String,
+    /// D824: the import this resource came with, when its package said where its references point; `guess` is its
+    /// switch (references that cannot be found looked up by name anywhere).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub links_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub guess: Option<bool>,
 }
 
 /// D487 §19 (K11): the reader acted inside an embedded view — clicked one of its buttons. `values` are the fields of the
@@ -3541,6 +3592,8 @@ pub struct RefInfo {
     /// D487 §17 (K3): a call — `[[=…]]`, or `![[…]]` with parameters — and the parameters as written.
     pub call: Option<bool>,
     pub params: Option<String>,
+    /// D826: `missing`, and its package said what it pointed to: that resource and the copy it is in.
+    pub away: Option<RefAway>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

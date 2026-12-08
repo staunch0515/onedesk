@@ -1,4 +1,4 @@
--- 0043: stage 6.5 (docs/blueprint/stages/6-5-matching.md §15.1, D708–D711). Matching and push.
+-- 0044: stage 6.5 (docs/blueprint/stages/6-5-matching.md §15.1, D708–D711). Matching and push.
 -- letters_pending: a letter a stranger (no one in the contacts) put into this person's mailbox slot, waiting for the
 -- user to take it, decline it or block its sender (§8.2, D699). Only its outside is read: who, the subject, how many
 -- tasks; the file is kept as it came. This device's own (letters through a mailbox are taken on one device).

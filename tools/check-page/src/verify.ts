@@ -617,7 +617,38 @@ export type PackageFile = {
   publishedAt: number;
   resources: Row[];
   letter: LetterMeta | null;
+  /** §9.2 (D822): what each target outside the package is — read and shown, never followed. */
+  targets: Target[];
 };
+
+export type Target = { id: string; name: string; title: string | null; publisherName: string | null; edition: number | null };
+
+/** D822: the longest text in a target's description (characters), and the most targets a package has. */
+const MAX_TARGET_TEXT = 1000;
+const MAX_TARGETS = 500_000;
+
+function targetsShape(o: Obj): Target[] {
+  const m = anyMap(o, "targets");
+  const ids = Object.keys(m);
+  if (ids.length > MAX_TARGETS) throw err("tooBig");
+  const long = (s: string | null) => s !== null && [...s].length > MAX_TARGET_TEXT;
+  return ids.map((id) => {
+    const t = obj(m[id], "targets");
+    const name = str(t, "name");
+    const place = t["in"] === undefined || t["in"] === null ? null : obj(t["in"], "targets");
+    const root = place ? str(place, "root") : null;
+    const out: Target = {
+      id,
+      name,
+      title: place ? strDefault(place, "title") : null,
+      publisherName: place ? optStr(place, "publisherName") : null,
+      edition: place && place["edition"] !== undefined && place["edition"] !== null ? int(place, "edition", 0, U32) : null,
+    };
+    const publisher = place ? optStr(place, "publisher") : null;
+    if (id === "" || root === "" || [id, name, root, out.title, out.publisherName, publisher].some(long)) throw err("schema", { what: "targets" });
+    return out;
+  });
+}
 
 export type ReadPackage = { format: number; pkg: PackageFile; blobs: string[]; signing: Signing };
 
@@ -672,6 +703,7 @@ function packageShape(o: Obj, v1: boolean): PackageFile {
     publishedAt: int(o, "publishedAt", I64),
     resources: arr(o, "resources", rowShape(v1), true),
     letter: o["letter"] === undefined || o["letter"] === null ? null : letterShape(o["letter"], v1),
+    targets: v1 ? [] : targetsShape(o),
   };
   arr(o, "sealed", sealedShape);
   optStr(o, "publisherKey");

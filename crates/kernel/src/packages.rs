@@ -44,6 +44,8 @@ pub struct PackagePlan {
     pub blobs: Vec<BlobInfo>,
     /// Stage 3 (书-24): a starter's rows, with new ids: `origin_ref` of all of them (`<publisher root>/<root>/<edition>.<printing>`).
     pub starter_of: Option<String>,
+    /// D824: the reader chose, importing it, to have its references that cannot be found looked up by name.
+    pub guess: bool,
 }
 
 
@@ -141,11 +143,65 @@ pub(crate) fn user_acting_through(info: &CallInfo) -> bool {
     !info.pure && !info.event && !info.ai && !info.scheduled && (info.page_event || info.run_id.is_some())
 }
 
-/// Stage 3: what each `[[name]]` of `id` points to now (name → id), for a package to carry.
-fn links_of(c: &Connection, id: &str) -> rusqlite::Result<std::collections::BTreeMap<String, String>> {
-    let mut st = c.prepare_cached("SELECT text, target_id FROM refs WHERE source_id = ?1 AND target_id IS NOT NULL")?;
-    let v = st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-    v.collect()
+/// Stage 3: what each `[[name]]` of `row` points to now (name → id), for a package to carry — the text fields' marks
+/// only (a single-reference field holds its id in the body already).
+fn links_of(c: &Connection, row: &Row, rules: &HashMap<String, crate::pipeline::KindRule>) -> rusqlite::Result<std::collections::BTreeMap<String, String>> {
+    let Some(rule) = rules.get(&row.kind) else { return Ok(Default::default()) };
+    let fields: HashSet<String> = rule.text_refs.iter().map(|k| format!("body.{k}")).collect();
+    let mut out = std::collections::BTreeMap::new();
+    for r in crate::refs::rows_of(c, &row.id)? {
+        if let (true, Some(t)) = (fields.contains(&r.field), r.target) {
+            out.entry(r.text).or_insert(t);
+        }
+    }
+    Ok(out)
+}
+
+/// The ids a row's body holds as single references (`{ "ref": id }`, at any depth of a top-level field's value).
+pub(crate) fn ref_ids(body: &onedesk_formats::package::JsonMap) -> Vec<String> {
+    fn walk(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(o) => {
+                if let Some(id) = o.get("ref").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    out.push(id.to_string());
+                }
+                o.values().for_each(|x| walk(x, out));
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    body.values().for_each(|v| walk(v, &mut out));
+    out
+}
+
+/// D822: the targets outside `pkg` its rows point to (by `links` and single references), each described as this
+/// workspace has it; one this workspace no longer has keeps the description `earlier` gave it, or — a row the
+/// archive held and this printing leaves out — its name in the archive, in the package's own book.
+pub(crate) fn targets_of(c: &Connection, pkg: &PackageFile, earlier: &PackageFile) -> rusqlite::Result<std::collections::BTreeMap<String, onedesk_formats::package::PackTarget>> {
+    let inside: HashSet<&str> = pkg.resources.iter().map(|r| r.id.as_str()).collect();
+    let mut out = std::collections::BTreeMap::new();
+    for r in &pkg.resources {
+        for id in r.links.values().cloned().chain(ref_ids(&r.body)) {
+            if inside.contains(id.as_str()) || out.contains_key(&id) {
+                continue;
+            }
+            let described = match crate::pack_links::describe(c, &id)? {
+                Some(t) => Some(t),
+                None => earlier.targets.get(&id).cloned().or_else(|| {
+                    earlier.resources.iter().find(|x| x.id == id).map(|x| onedesk_formats::package::PackTarget {
+                        name: x.name.clone(),
+                        place: Some(onedesk_formats::package::PackPlace { root: earlier.root.clone(), title: earlier.title.clone(), ..Default::default() }),
+                    })
+                }),
+            };
+            if let Some(t) = described {
+                out.insert(id, t);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A signature that may not be taken: refused like the file itself (`badSignature`; `tooNew` with what it needs).
@@ -172,7 +228,7 @@ impl Inner {
         let Some(root) = root else { return Ok(None) };
         self.read(|c| {
             c.query_row("SELECT title, publisher_name, edition, printing, variant FROM copies WHERE root_id = ?1", [root], |r| {
-                Ok(CopyInfo { title: r.get(0)?, publisher_name: r.get(1)?, edition: r.get(2)?, printing: r.get(3)?, variant: r.get(4)? })
+                Ok(CopyInfo { title: r.get(0)?, publisher_name: r.get(1)?, edition: r.get(2)?, printing: r.get(3)?, variant: r.get(4)?, links_root: None, guess: None })
             })
             .optional()
         })
@@ -185,7 +241,7 @@ impl Inner {
         let (ed, _root, who) = (parts.next()?, parts.next()?, parts.next()?);
         let (edition, printing) = ed.split_once('.')?;
         let publisher_name = self.contact_name(who).unwrap_or_default();
-        Some(CopyInfo { title: String::new(), publisher_name, edition: edition.parse().ok()?, printing: printing.parse().ok()?, variant: ORIGIN_STARTER.into() })
+        Some(CopyInfo { title: String::new(), publisher_name, edition: edition.parse().ok()?, printing: printing.parse().ok()?, variant: ORIGIN_STARTER.into(), links_root: None, guess: None })
     }
 
     /// The subtree below (and with) `root` as it is now, with the blobs it uses.
@@ -212,6 +268,7 @@ impl Inner {
         rows.extend(self.read(|c| store::descendants(c, &root.id))?);
         let mut seen = HashSet::new();
         let mut out = Vec::new();
+        let rules = self.rules.read().map(|g| g.clone()).unwrap_or_default();
         // Stage 4 §11.2: `pos` in the file is the place among the siblings, 0, 1, 2, … (siblings come in order).
         let mut places: HashMap<Option<String>, i64> = HashMap::new();
         for r in &rows {
@@ -230,7 +287,7 @@ impl Inner {
                 description: r.description.clone(),
                 tags: r.tags.clone(),
                 body: r.body.clone(),
-                links: self.read(|c| links_of(c, &r.id))?,
+                links: self.read(|c| links_of(c, r, &rules))?,
             });
         }
         Ok(out)
@@ -347,8 +404,10 @@ impl Inner {
                 letter: None,
                 requires: vec![],
                 starter: false,
-                changed: None,
+                changed: None, targets: Default::default(),
             };
+            let mut pkg = pkg;
+            pkg.targets = self.read(|c| targets_of(c, &pkg, &PackageFile { targets: Default::default(), ..pkg.clone() }))?;
             Some(write_package(&pkg, &blobs, None)?)
         } else {
             None
@@ -360,6 +419,8 @@ impl Inner {
         };
         // An archive of either format (format 1 ones are kept as they were); what is printed is the newest format.
         let ReadPackage { mut pkg, blobs, .. } = read_package(&bytes)?;
+        // D822: as archived, before a student's edition leaves rows out (their targets are described from it).
+        let archived = pkg.clone();
         pkg.printing = printing;
         pkg.variant = variant.clone();
         pkg.published_at = now_ms();
@@ -381,6 +442,8 @@ impl Inner {
             v.collect()
         })?;
         let blobs: Vec<(String, Vec<u8>)> = blobs.into_iter().filter(|(h, _)| used.contains(h) || variant == "teacher").collect();
+        // D822: the targets outside what is printed, described (a row a student's edition leaves out becomes one).
+        pkg.targets = self.read(|c| targets_of(c, &pkg, &archived))?;
         // Stage 3 (书-18): the plugins its kinds belong to; a starter (书-24); what changed (书-23).
         pkg.requires = self.requires_of(&pkg.resources);
         pkg.starter = starter;
@@ -606,6 +669,7 @@ impl Inner {
         // whole book: the reader holds one of the two).
         let holder = if pkg.starter { None } else { self.holder_of(pkg)? };
 
+        let counts = |p: &onedesk_formats::card2::Person, o: &str| self.chain_from(p, o) == crate::identity::Chain::Counts;
         let refused = if !signature {
             Some("badSignature")
         } else if pkg.starter {
@@ -616,7 +680,7 @@ impl Inner {
         } else if match (&known_key, &pkg.publisher_key) {
             // Stage 2 (身-14): another root with a chain of key changes from the known one is the same publisher,
             // taken once the user confirms (`rotated` below).
-            (Some(k), Some(p)) => k != p && !rotated_from(&read.signing, k),
+            (Some(k), Some(p)) => k != p && !rotated_from(&read.signing, k, counts),
             (Some(_), None) => true,
             _ => publisher.as_ref().is_some_and(|p| p != &pkg.publisher),
         } {
@@ -637,7 +701,7 @@ impl Inner {
             None
         };
         let (current, rotated) = if pkg.starter { (None, None) } else { (current, match (&known_key, &pkg.publisher_key) {
-            (Some(k), Some(p)) if k != p && rotated_from(&read.signing, k) => Some(true),
+            (Some(k), Some(p)) if k != p && rotated_from(&read.signing, k, counts) => Some(true),
             _ => None,
         }) };
         let requires: Vec<PackageRequirement> = pkg.requires.iter().map(|r| PackageRequirement { id: r.id.clone(), version: r.version.clone(), root: r.root.clone() }).collect();
@@ -661,7 +725,56 @@ impl Inner {
             starter: pkg.starter.then_some(true),
             changed: pkg.changed.clone(),
             in_copy: holder.flatten(),
+            unmatched: self.unmatched(pkg)?,
         })
+    }
+
+    /// D826: the references of `pkg` to resources that are neither in it nor here (by id, or by name inside the same
+    /// copy), counted by the copy they are in.
+    fn unmatched(&self, pkg: &PackageFile) -> KResult<Option<Vec<PackageUnmatched>>> {
+        let inside: HashSet<&str> = pkg.resources.iter().map(|r| r.id.as_str()).collect();
+        let mut counts: Vec<PackageUnmatched> = Vec::new();
+        self.read(|c| {
+            for r in &pkg.resources {
+                for (text, id) in &r.links {
+                    if inside.contains(id.as_str()) || store::get_any(c, id)?.is_some_and(|t| crate::refs::referenceable(&t)) {
+                        continue;
+                    }
+                    let place = pkg.targets.get(id).and_then(|t| t.place.clone());
+                    if let Some(p) = &place {
+                        let mut found = false;
+                        for cand in crate::refs::candidates(c, text)? {
+                            if crate::pack_links::in_place(c, p, &cand)? {
+                                found = true;
+                                break;
+                            }
+                        }
+                        if found {
+                            continue;
+                        }
+                    }
+                    let (title, publisher_name) = match place {
+                        Some(p) => (Some(p.title).filter(|t| !t.is_empty()), p.publisher_name),
+                        None => (None, None),
+                    };
+                    match counts.iter_mut().find(|u| u.title == title && u.publisher_name == publisher_name) {
+                        Some(u) => u.count += 1,
+                        None => counts.push(PackageUnmatched { title, publisher_name, count: 1 }),
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok((!counts.is_empty()).then_some(counts))
+    }
+
+    /// D824: an import's switch, set by the user.
+    pub(crate) async fn set_link_guess(&self, root: &str, guess: bool) -> KResult<()> {
+        if !self.read(|c| crate::pack_links::has_root(c, root))? {
+            return Err(not_found("import"));
+        }
+        self.execute(Actor::User, Command::LinkGuess { root: root.to_string(), guess }).await?;
+        Ok(())
     }
 
     /// Stage 3 (书-30): whether a resource of `pkg` is already here other than as part of this copy: `Some(title of the
@@ -684,6 +797,11 @@ impl Inner {
     }
 
     pub(crate) async fn handle_packages(&self, m: &str, params: Value) -> KResult<Value> {
+        if m == method5::PACKAGE_SET_GUESS {
+            let p: PackageSetGuessParams = serde_json::from_value(params).map_err(|e| invalid_params(e.to_string()))?;
+            self.set_link_guess(&p.root, p.guess).await?;
+            return Ok(Value::Null);
+        }
         let p: PackagePathParams =
             serde_json::from_value(params).map_err(|e| invalid_params(e.to_string()))?;
         let path = p.path.clone();
@@ -758,6 +876,7 @@ impl Inner {
                     versions,
                     blobs: infos,
                     starter_of,
+                    guess: p.guess.unwrap_or(false),
                 })),
             )
             .await?;
@@ -847,12 +966,49 @@ impl Inner {
 }
 
 /// Method names this module answers.
-pub const METHODS: &[&str] = &[method5::PACKAGE_INSPECT, method5::PACKAGE_IMPORT];
+pub const METHODS: &[&str] = &[method5::PACKAGE_INSPECT, method5::PACKAGE_IMPORT, method5::PACKAGE_SET_GUESS];
 
 /// Whether `id` is a row of a read-only copy (and not its root).
 pub use crate::copies::guard_copy;
 
 impl Tx<'_> {
+    /// D825: what a package said its references point to, kept for the import `root` and written to the journal (`aux`
+    /// `links`, one per row that has links or had them before), so another computer keeps the same. A package that
+    /// says nothing of them (an old one) keeps nothing, and its references go by name as they always did (D827).
+    pub(crate) fn keep_links(&self, root: &str, rows: &[PackRow], targets: &std::collections::BTreeMap<String, onedesk_formats::package::PackTarget>, before: &HashMap<String, Row>) -> KResult<()> {
+        let says = rows.iter().any(|r| !r.links.is_empty()) || !targets.is_empty();
+        let had = crate::pack_links::has_root(self.tx, root).map_err(crate::pipeline::db_err)?;
+        if !says && !had {
+            return Ok(());
+        }
+        crate::pack_links::store(self.tx, root, rows, targets).map_err(crate::pipeline::db_err)?;
+        for r in rows {
+            if r.links.is_empty() && !before.contains_key(&r.id) {
+                continue;
+            }
+            let used: std::collections::BTreeMap<&String, &onedesk_formats::package::PackTarget> =
+                r.links.values().chain(ref_ids(&r.body).iter()).filter_map(|id| targets.get_key_value(id)).collect();
+            self.aux_of(&r.id, "links", json!({ "root": root, "links": r.links, "targets": used }))?;
+        }
+        Ok(())
+    }
+
+    /// D824: an import's switch: kept, written to the journal, and its rows' references worked out again.
+    pub(crate) fn link_guess(&self, root: &str, guess: bool) -> KResult<Outcome> {
+        crate::pack_links::set_guess(self.tx, root, guess).map_err(crate::pipeline::db_err)?;
+        self.aux_of(root, "linkGuess", json!({ "guess": guess }))?;
+        let mut rows = Vec::new();
+        for id in crate::pack_links::rows_of_root(self.tx, root).map_err(crate::pipeline::db_err)? {
+            if let Some(row) = store::get_any(self.tx, &id).map_err(crate::pipeline::db_err)? {
+                self.refs_after(&row, None)?;
+                self.touched.borrow_mut().insert(row.id.clone());
+                rows.push(row);
+            }
+        }
+        self.audit("package.linkGuess", root, &json!({ "guess": guess }))?;
+        Ok(Outcome { id: Some(root.to_string()), changed: true, rows, ..Default::default() })
+    }
+
     /// D487 §21 (K9): a read-only copy made or brought up to date in one transaction — ids kept, everything below the
     /// root as the package says; what it no longer holds is deleted; the fingerprints of withheld fields replaced.
     pub(crate) fn import_package(&mut self, plan: PackagePlan) -> KResult<Outcome> {
@@ -1014,13 +1170,23 @@ impl Tx<'_> {
             }
             pending = rest;
         }
-        // References and the files it uses, once every row is in: first what the package says each pointed to (stage 3),
-        // then by name for the rest.
-        let links: HashMap<&str, &std::collections::BTreeMap<String, String>> = pkg.resources.iter().map(|r| (r.id.as_str(), &r.links)).collect();
-        for row in &rows {
-            if let (Some(rule), Some(l)) = (self.rules.get(&row.kind), links.get(row.id.as_str())) {
-                crate::refs::seed(self.tx, rule, row, l).map_err(crate::pipeline::db_err)?;
+        // References and the files it uses, once every row is in. D825: what the package says each reference points to
+        // is kept (and synced), replacing what an earlier printing said; then every row's references are worked out from
+        // it (D823) — the rows whose text did not change too, as the new printing may point them elsewhere.
+        self.keep_links(&pkg.root, &pkg.resources, &pkg.targets, &old)?;
+        if plan.guess && crate::pack_links::has_root(self.tx, &pkg.root).map_err(crate::pipeline::db_err)? {
+            self.link_guess(&pkg.root, true)?;
+        }
+        let fresh: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        for r in &pkg.resources {
+            if fresh.contains(r.id.as_str()) {
+                continue;
             }
+            if let Some(row) = store::get_any(self.tx, &r.id).map_err(crate::pipeline::db_err)? {
+                self.refs_after(&row, None)?;
+            }
+        }
+        for row in &rows {
             self.refs_after(row, None)?;
             self.connect_name(row)?;
         }
@@ -1091,10 +1257,11 @@ pub fn read_package_path(path: &str) -> KResult<ReadPackage> {
     read_package(&std::fs::read(path).map_err(|_| not_found("file"))?)
 }
 
-/// Whether a signing's carried card says its root was once `old_key`'s (a chain of key changes, 身-14).
-fn rotated_from(s: &onedesk_formats::Signing, old_key: &str) -> bool {
+/// Whether a signing's carried card says its root was once `old_key`'s (a chain of key changes, 身-14), the chain
+/// counting as `counts` says (D811: signed by the later root keys pinned for the old root, not only retired locks).
+fn rotated_from(s: &onedesk_formats::Signing, old_key: &str, counts: impl Fn(&onedesk_formats::card2::Person, &str) -> bool) -> bool {
     let onedesk_formats::Signing::Valid { by: Some(b), .. } = s else { return false };
     let Some(old) = crate::identity::fingerprint(old_key) else { return false };
     let card = if b.org.is_some() { b.org_card.as_ref() } else { b.card.as_ref() };
-    card.and_then(|c| onedesk_formats::card2::Person::open(c).ok()).is_some_and(|p| p.relation(&old) == onedesk_formats::card2::Relation::Rotated)
+    card.and_then(|c| onedesk_formats::card2::Person::open(c).ok()).is_some_and(|p| p.relation(&old) == onedesk_formats::card2::Relation::Rotated && counts(&p, &old))
 }

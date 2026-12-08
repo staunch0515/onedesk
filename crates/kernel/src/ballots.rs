@@ -285,6 +285,7 @@ impl Inner {
             resources: vec![],
             sealed: vec![],
             publisher_key: None,
+            targets: Default::default(),
             signature: None,
             letter: Some(meta),
             requires: vec![],

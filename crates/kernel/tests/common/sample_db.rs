@@ -331,6 +331,12 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         .unwrap();
         conn.execute("INSERT INTO proof_leaves (digest, proof) VALUES (?1, '0f1e2d3c4b5a69788796a5b4c3d2e1f0')", [d]).unwrap();
     }
+    if k >= 43 && !rows_in(&conn, "pack_links") {
+        // 0043 (D825): what an imported package said a reference points to, a target outside it, and the reader's switch.
+        conn.execute("INSERT INTO pack_links (resource_id, text, target_id, root) VALUES (?1, '常用表', 'e019c0ffee0000000000000000000001', ?1)", [&s.item_query]).unwrap();
+        conn.execute("INSERT INTO pack_targets (id, name, place) VALUES ('e019c0ffee0000000000000000000001', '常用表', '{\"root\":\"77b0c0ffee0000000000000000000001\",\"title\":\"常用表\"}')", []).unwrap();
+        conn.execute("INSERT INTO pack_roots (root, guess) VALUES (?1, 0)", [&s.item_query]).unwrap();
+    }
     if k >= 42 && conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM originals WHERE backed = 1)", [], |r| r.get::<_, bool>(0)).unwrap() {
         // 0042 (D832): a stamp's base backed later than the stamp.
         conn.execute(
@@ -339,8 +345,8 @@ pub fn sample_database(dir: &Path, k: usize) -> Sample {
         )
         .unwrap();
     }
-    if k >= 43 && !rows_in(&conn, "letters_pending") {
-        // 0043 (stage 6.5 §15.1): a stranger's letter waiting; a ballot given and one used; one asked for here; an
+    if k >= 44 && !rows_in(&conn, "letters_pending") {
+        // 0044 (stage 6.5 §15.1): a stranger's letter waiting; a ballot given and one used; one asked for here; an
         // anonymous reply waiting for its time.
         conn.execute(
             "INSERT INTO letters_pending (id, mailbox, from_root, from_key, from_name, card, subject, tasks, at, bytes) VALUES ('p1', ?1, 'cccc', 'cc11', 'Zhang San', NULL, '居家办公情况调查', 1, 1796000008000, X'504b0304')",

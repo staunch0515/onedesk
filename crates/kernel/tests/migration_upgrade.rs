@@ -903,10 +903,10 @@ async fn migration_0042_marks_no_original_as_backed() {
     assert_rows_kept(&db, &u.want, &[], "0042");
 }
 
-/// 0043 (stage 6.5 §15.1): the strangers' waiting letters and the ballots start empty; a letter waiting to go has no
+/// 0044 (stage 6.5 §15.1): the strangers' waiting letters and the ballots start empty; a letter waiting to go has no
 /// time to wait for unless one is set.
 #[tokio::test(flavor = "multi_thread")]
-async fn migration_0043_adds_the_matching_tables_empty() {
+async fn migration_0044_adds_the_matching_tables_empty() {
     let u = upgrade_sample(V_1_1_0).await;
     let db = u.db();
     for t in ["letters_pending", "ballots_issued", "ballots_used", "ballot_mine"] {
@@ -917,6 +917,24 @@ async fn migration_0043_adds_the_matching_tables_empty() {
     assert_eq!(at, None);
     db.execute("INSERT INTO ballots_used (letter, mark, at) VALUES ('l', 'm1', 1)", []).unwrap();
     assert!(db.execute("INSERT INTO ballots_used (letter, mark, at) VALUES ('l', 'm1', 2)", []).is_err(), "a mark once per call");
+    assert_rows_kept(&db, &u.want, &[], "0044");
+}
+
+/// 0043 (D825): a 1.1.0 workspace gets empty tables of what packages said their references point to; its references
+/// stay as they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0043_adds_empty_package_link_tables() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let db = u.db();
+    assert_eq!((count(&db, "pack_links"), count(&db, "pack_targets"), count(&db, "pack_roots")), (0, 0, 0));
+    db.execute("INSERT INTO pack_links (resource_id, text, target_id, root) VALUES ('s', '甲', 't', 'r')", []).unwrap();
+    assert!(db.execute("INSERT INTO pack_links (resource_id, text, target_id, root) VALUES ('s', '甲', 't2', 'r')", []).is_err(), "one target per text of a row");
+    let plan: String = db.query_row("EXPLAIN QUERY PLAN SELECT resource_id FROM pack_links WHERE target_id = 't'", [], |r| r.get(3)).unwrap();
+    assert!(plan.contains("INDEX"), "{plan}");
+    db.execute("INSERT INTO pack_roots (root) VALUES ('r')", []).unwrap();
+    let guess: i64 = db.query_row("SELECT guess FROM pack_roots WHERE root = 'r'", [], |r| r.get(0)).unwrap();
+    assert_eq!(guess, 0, "not looked up by name unless the reader says so");
+    db.execute("INSERT INTO pack_targets (id, name) VALUES ('t', '秒的认识')", []).unwrap();
     assert_rows_kept(&db, &u.want, &[], "0043");
 }
 

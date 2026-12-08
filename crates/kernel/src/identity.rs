@@ -478,6 +478,11 @@ impl Inner {
         if pinned.iter().any(|k| !p.root_keys.iter().any(|r| &r.key == k)) {
             return Err(invalid("rootKeyMissing"));
         }
+        // D811 (spec §28.2): a key change from a root whose later keys were pinned here must be signed by each of them
+        // too; one made with the old first generation alone may be a forger's.
+        if p.previous_roots().iter().any(|old| self.chain_from(p, old) == Chain::Missing) {
+            return Err(invalid("rootKeyMissing"));
+        }
         let merged = match row.as_ref().and_then(stored_person) {
             Some(mut old) => {
                 old.merge(p).map_err(format_error)?;
@@ -531,9 +536,20 @@ impl Inner {
                 }
                 if let Some(old_id) = self.read(|c| contact_with(c, &old_root))? {
                     let old = self.contact_row(&old_id)?;
-                    if !old.body.contains_key("replacedBy") {
-                        out.rotated = Some(RotationAsk { old: old_id, name: merged.name.clone(), old_fingerprint: old_root, new_fingerprint: merged.root.clone() });
-                        break;
+                    if old.body.contains_key("replacedBy") {
+                        continue;
+                    }
+                    match self.chain_from(&merged, &old_root) {
+                        Chain::Counts => {
+                            out.rotated = Some(RotationAsk { old: old_id, name: merged.name.clone(), old_fingerprint: old_root, new_fingerprint: merged.root.clone() });
+                            break;
+                        }
+                        // D811: signed only with retired locks, it proves nothing: no question, and the contact says why.
+                        Chain::Retired => {
+                            let body = [("rotationUnproven".to_string(), json!(old_root))].into_iter().collect();
+                            self.execute(Actor::Core, Command::Update { id: out.id.clone(), changes: Changes { body, ..Default::default() }, basis: None, overwrite: vec![] }).await?;
+                        }
+                        Chain::Missing | Chain::None => {}
                     }
                 }
             }
@@ -598,6 +614,45 @@ impl Inner {
             }
             let _ = self.contact_person(&p, "package", None).await;
         }
+    }
+}
+
+/// D811: how a card's key change from an old root stands with the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Chain {
+    /// The card has no key change from that root.
+    None,
+    /// Signed by every later root key pinned for the old root, and by a lock not retired: it counts.
+    Counts,
+    /// A later root key pinned for the old root did not sign it: it does not count; a card carrying it is refused.
+    Missing,
+    /// Signed by every pinned key, but only with locks retired by now (§28.5): it proves nothing by itself.
+    Retired,
+}
+
+impl Inner {
+    /// D811 (spec §28.2): whether `p`'s key change from `old` counts here — signed by each later root key pinned on the
+    /// old root's contact, and not with retired locks alone (the reader's table and clock).
+    pub(crate) fn chain_from(&self, p: &Person, old: &str) -> Chain {
+        let rotations = p.rotations_from(old);
+        if rotations.is_empty() {
+            return Chain::None;
+        }
+        let pins = self.read(|c| contact_with(c, old)).ok().flatten().and_then(|id| self.read(|c| store::get(c, &id)).ok().flatten()).map(|r| pinned_root_keys(&r)).unwrap_or_default();
+        let table = self.algorithms();
+        let now = now_ms();
+        let mut out = Chain::Missing;
+        for (_, signed) in rotations {
+            if !pins.iter().all(|k| signed.contains(k)) {
+                continue;
+            }
+            let retired = signed.iter().all(|k| table.status_at(onedesk_formats::keys::alg_of(k), now) == Some(onedesk_formats::algorithms::Status::Retired));
+            if !retired {
+                return Chain::Counts;
+            }
+            out = Chain::Retired;
+        }
+        out
     }
 }
 

@@ -100,6 +100,8 @@ async function placeByHand(page: Page, folder: string, data: string) {
 
 const openPlugin = async (page: Page, name: string) => {
   await showTree(page, "Plugins");
+  // The tree draws only what fits: find the plugin by name (stage 6.5 added plugins that pushed it below).
+  await page.getByRole("complementary", { name: "Plugins" }).getByRole("textbox", { name: "Filter by name" }).fill(name);
   await treeItem(page, pluginNode(name)).click();
 };
 

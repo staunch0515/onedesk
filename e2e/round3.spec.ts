@@ -195,6 +195,8 @@ test("Final text tab, history entry opens that run read only, run records tree",
 
 const openPlugin = async (page: Page, name: string) => {
   await showTree(page, "Plugins");
+  // The tree draws only what fits: find the plugin by name (stage 6.5 added plugins that pushed it below).
+  await page.getByRole("complementary", { name: "Plugins" }).getByRole("textbox", { name: "Filter by name" }).fill(name);
   await treeItem(page, new RegExp(`^${name} \\d`)).click(); // the node label carries the version
 };
 const enabledSwitch = (page: Page) => page.getByRole("switch", { name: "Enabled in this workspace" });
@@ -203,7 +205,11 @@ test("plugin tree and page: disable greys the resources and refuses work, enable
   await newQuery(page, "Plug target", "select 1");
   await openKernel(page, host);
   await showTree(page, "Plugins");
-  for (const name of ["Sample", "Notes", "Files"]) await expect(treeItem(page, new RegExp(`^${name} \\d`))).toBeVisible();
+  for (const name of ["Sample", "Notes", "Files"]) {
+    await page.getByRole("complementary", { name: "Plugins" }).getByRole("textbox", { name: "Filter by name" }).fill(name);
+    await expect(treeItem(page, new RegExp(`^${name} \\d`))).toBeVisible();
+  }
+  await page.getByRole("complementary", { name: "Plugins" }).getByRole("textbox", { name: "Filter by name" }).fill("");
   await shot(page, "plugin-tree");
   await openPlugin(page, "Sample");
   await expect(enabledSwitch(page)).toBeChecked();

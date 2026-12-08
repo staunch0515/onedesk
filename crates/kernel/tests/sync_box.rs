@@ -1924,3 +1924,75 @@ async fn after_opening_again_the_join_goes_on_by_itself() {
     // The page asking again is answered as joined.
     assert_eq!(c.c.ok("sync.join", json!({ "kind": kind })).await["joined"], true);
 }
+
+/// A package file (unsigned, from someone else) of a book `root` named `title` holding `rows` (id, kind, name, text,
+/// links), describing `targets`.
+/// A page in a test package: (id, kind, name, text, links as (text, id)).
+type PackPage<'a> = (&'a str, &'a str, &'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+fn package_file(path: &Path, root: &str, title: &str, rows: &[PackPage], targets: &[(&str, &str, &str, &str)]) {
+    use onedesk_formats::package::{PackPlace, PackRow, PackTarget, PackageFile};
+    let mut resources = vec![PackRow { id: root.into(), kind: "test.shelf:book".into(), parent: None, pos: 0, name: title.into(), description: String::new(), tags: vec![], body: Default::default(), links: Default::default() }];
+    for (i, (id, kind, name, text, links)) in rows.iter().enumerate() {
+        let mut body = onedesk_formats::package::JsonMap::new();
+        body.insert("text".into(), json!(text));
+        resources.push(PackRow {
+            id: (*id).into(), kind: format!("test.shelf:{kind}"), parent: Some(root.into()), pos: i as i64, name: (*name).into(), description: String::new(), tags: vec![], body,
+            links: links.iter().map(|(a, b)| ((*a).into(), (*b).into())).collect(),
+        });
+    }
+    let pkg = PackageFile {
+        format: 2, publisher: "someone-elses-workspace".into(), publisher_name: "Someone".into(), root: root.into(), title: title.into(), edition: 1, printing: 1,
+        variant: "teacher".into(), published_at: 1, resources, sealed: vec![], publisher_key: None, signature: None, letter: None, requires: vec![], starter: false, changed: None,
+        targets: targets.iter().map(|(id, name, in_root, in_title)| ((*id).into(), PackTarget { name: (*name).into(), place: Some(PackPlace { root: (*in_root).into(), title: (*in_title).into(), ..Default::default() }) })).collect(),
+    };
+    std::fs::write(path, onedesk_formats::package::write(&pkg, &[], None).unwrap()).unwrap();
+}
+
+fn ref_target(d: &Device, source: &str) -> Option<String> {
+    d.db().query_row("SELECT target_id FROM refs WHERE source_id = ?1", [source], |r| r.get(0)).unwrap()
+}
+
+/// D825: what a package said its references point to goes to the other computers with the copy, so a reference connects
+/// alike everywhere — waiting on both, then connected to the same page by id, the reader's switch too — and building
+/// the references again from nothing comes out the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copys_references_connect_alike_on_every_computer() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let (tables, units, drill, intro) = ("a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1", "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2");
+    let files = tempfile::tempdir().unwrap();
+    let (tf, df) = (files.path().join("tables.odpack"), files.path().join("drill.odpack"));
+    package_file(&tf, tables, "Tables", &[(units, "page", "Units", "", &[])], &[]);
+    package_file(&df, drill, "Drill", &[(intro, "page", "Intro", "see [[Units]]", &[("Units", units)])], &[(units, "Units", tables, "Tables")]);
+    // A page of that name of the person's own, on every computer.
+    let namesake = make(&a.c, "page", "Units", None).await;
+    a.c.ok("package.import", json!({ "path": df.display().to_string() })).await;
+    let all = [a, b];
+    settle(&all, &bx).await;
+    assert_eq!((ref_target(a, intro), ref_target(b, intro)), (None, None), "waits on both, never the namesake");
+    // The switch on one computer holds on the other.
+    let root = a.c.ok("resource.get", json!({ "id": intro })).await["copy"]["linksRoot"].clone();
+    assert_eq!(root, json!(drill));
+    a.c.ok("package.setGuess", json!({ "root": drill, "guess": true })).await;
+    settle(&all, &bx).await;
+    assert_eq!((ref_target(a, intro), ref_target(b, intro)), (Some(namesake.clone()), Some(namesake.clone())));
+    b.c.ok("package.setGuess", json!({ "root": drill, "guess": false })).await;
+    settle(&all, &bx).await;
+    assert_eq!((ref_target(a, intro), ref_target(b, intro)), (None, None));
+    // The book comes on the other computer: connected by id on both.
+    b.c.ok("package.import", json!({ "path": tf.display().to_string() })).await;
+    settle(&all, &bx).await;
+    assert_eq!((ref_target(a, intro), ref_target(b, intro)), (Some(units.into()), Some(units.into())));
+    // Built again from nothing (as a migration may ask): the same.
+    b.db().execute_batch("DELETE FROM refs; DELETE FROM meta WHERE key = 'refs_built';").unwrap();
+    let mut p = p;
+    let b = p.ds.pop().unwrap();
+    let b = reopen(b, &p.plugins).await;
+    assert_eq!(ref_target(&b, intro), Some(units.into()));
+}

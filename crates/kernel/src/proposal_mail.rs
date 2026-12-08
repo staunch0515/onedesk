@@ -277,7 +277,7 @@ impl Inner {
             letter: Some(letter),
             requires: vec![],
             starter: false,
-            changed: None,
+            changed: None, targets: Default::default(),
         })
     }
 

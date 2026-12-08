@@ -6,6 +6,8 @@ mod common;
 
 use common::*;
 use onedesk_formats::card2::{self, CardBody, RootKey};
+use onedesk_formats::doc::Doc;
+use onedesk_formats::identity::{self, Rotation};
 use onedesk_formats::keys::{self, drill, DrillSigner, Signer};
 use onedesk_kernel::person::SeedSigner;
 use serde_json::{json, Value};
@@ -102,6 +104,93 @@ async fn after_the_first_generation_retires_a_new_key_is_not_pinned_by_itself() 
     assert_eq!((body["rootKeys"].clone(), body["rootKeysPending"].clone()), (json!([genuine.public_key()]), Value::Null));
     let e = li.call("contact.addCard", json!({ "card": card("Boss", 9, None) })).await.unwrap_err();
     assert_eq!(code(&e), "invalid/rootKeyMissing");
+}
+
+/// D810 (todo: 身-13 dropped the later keys): Li pinned Zhang's later root key; Zhang changes root. The new card
+/// carries a later root key of the new root, its devices keep their later keys, and the old later key signed the key
+/// change. Li takes it: a new contact (another root), asked about once (身-14), the new later key pinned at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_root_change_the_pins_line_up_again() {
+    let (_env, li) = world().await;
+    let dir = tempfile::tempdir().unwrap();
+    let zhang = Store::new(dir.path().join("identity"), SecretStoreHandle::memory().0);
+    zhang.create("Zhang", "", "Mac A", Some(SEED), &[]).unwrap();
+    let before = zhang.follow_table(&[keys::DRILL_SIGN]).unwrap().unwrap();
+    let old_later = before.root_keys[0].key.clone();
+    let bytes = |p: &card2::Person| String::from_utf8(card2::to_bytes(&p.card)).unwrap();
+    let old_id = li.ok("contact.addCard", json!({ "card": bytes(&before) })).await["id"].as_str().unwrap().to_string();
+    assert_eq!(li.ok("resource.get", json!({ "id": old_id })).await["body"]["rootKeys"], json!([old_later]));
+
+    let after = zhang.rotate("suspected", None, [22; 32]).unwrap();
+    let new_later = after.root_keys[0].key.clone();
+    assert_eq!(new_later, DrillSigner::root_from(&[22; 32], "Zhang").public_key());
+    let r = li.ok("contact.addCard", json!({ "card": bytes(&after) })).await;
+    let new_id = r["id"].as_str().unwrap().to_string();
+    assert_ne!(new_id, old_id);
+    assert_eq!(r["created"], true);
+    assert_eq!(r["rotated"]["old"], old_id.as_str(), "asked once whether it is the same Zhang");
+    assert_eq!(li.ok("resource.get", json!({ "id": new_id })).await["body"]["rootKeys"], json!([new_later]), "pinned at once");
+    li.ok("contact.confirmRotation", json!({ "old": old_id, "new": new_id })).await;
+
+    // From now on a card of the new root without its later key is refused, as for any pinned contact.
+    let forged = {
+        let root = SeedSigner::new([22; 32], "Zhang");
+        let b = CardBody { kind: "person".into(), name: "Boss".into(), serial: 9, updated_at: 9, ..Default::default() };
+        String::from_utf8(card2::to_bytes(&card2::make(&root, &b).unwrap())).unwrap()
+    };
+    let e = li.call("contact.addCard", json!({ "card": forged })).await.unwrap_err();
+    assert_eq!(code(&e), "invalid/rootKeyMissing");
+    // A later card of the new root, with its later key: taken as always.
+    let renamed = zhang.rename(Some("Zhang Wei"), None).unwrap();
+    li.ok("contact.addCard", json!({ "card": bytes(&renamed) })).await;
+    assert_eq!(li.ok("resource.get", json!({ "id": new_id })).await["name"], "Zhang Wei");
+}
+
+/// A card of a root of the forger's, with a key change to it from Zhang's old root signed by the old first generation
+/// and, when `later` is given, by that key in `also`.
+fn forged_change(later: Option<&DrillSigner>) -> String {
+    let old = SeedSigner::new(SEED, "Zhang");
+    let theirs = SeedSigner::new([66; 32], "Zhang");
+    let r = Rotation { old: old.fingerprint(), old_key: old.public_key(), new: theirs.fingerprint(), new_key: theirs.public_key(), at: 5, reason: "suspected".into() };
+    let also: Vec<&dyn Signer> = later.iter().map(|l| *l as &dyn Signer).collect();
+    let rot = Doc::make_also(&r, identity::ROTATE, &old, &also).unwrap();
+    let b = CardBody { kind: "person".into(), name: "Zhang".into(), serial: 1, updated_at: 5, previous: vec![rot], ..Default::default() };
+    String::from_utf8(card2::to_bytes(&card2::make(&theirs, &b).unwrap())).unwrap()
+}
+
+/// D811 (spec §28.2): Li pinned Zhang's later root key. A forger who broke only Zhang's first generation signs a key
+/// change to a root of their own: without the pinned key's signature (or with a key of their own in its place) the
+/// card is refused; nothing of theirs gets in and no question is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_change_without_the_pinned_later_keys_is_refused() {
+    let (_env, li) = world().await;
+    let genuine = DrillSigner::root_from(&SEED, "Zhang");
+    let old_id = li.ok("contact.addCard", json!({ "card": card("Zhang", 1, Some(&genuine)) })).await["id"].as_str().unwrap().to_string();
+    for later in [None, Some(DrillSigner::new(&[99; 32], "Zhang"))] {
+        let e = li.call("contact.addCard", json!({ "card": forged_change(later.as_ref()) })).await.unwrap_err();
+        assert_eq!(code(&e), "invalid/rootKeyMissing");
+    }
+    assert_eq!(li.ok("resource.get", json!({ "id": old_id })).await["body"]["replacedBy"], Value::Null);
+    // The same change signed by the pinned key besides (only Zhang could): the question is asked.
+    let r = li.ok("contact.addCard", json!({ "card": forged_change(Some(&genuine)) })).await;
+    assert_eq!(r["created"], true, "the refused cards made no contact");
+    assert_eq!(r["rotated"]["old"], old_id.as_str());
+}
+
+/// D811: once the first generation is retired (Li's table), a key change signed only with it proves nothing: the card
+/// is taken as someone new, with no question, and the contact says why (`rotationUnproven`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_change_signed_only_with_retired_locks_asks_nothing() {
+    let (_env, li) = world().await;
+    let old_id = li.ok("contact.addCard", json!({ "card": card("Zhang", 1, None) })).await["id"].as_str().unwrap().to_string();
+    li.ok("app.algorithmsTighten", json!({ "name": "ed25519", "status": "retired" })).await;
+    let r = li.ok("contact.addCard", json!({ "card": forged_change(None) })).await;
+    assert_eq!(r["created"], true);
+    assert!(r["rotated"].is_null(), "no question");
+    let new_id = r["id"].as_str().unwrap().to_string();
+    let old_fp = li.ok("resource.get", json!({ "id": old_id })).await["body"]["fingerprint"].clone();
+    assert_eq!(li.ok("resource.get", json!({ "id": new_id })).await["body"]["rotationUnproven"], old_fp);
+    assert_eq!(li.ok("resource.get", json!({ "id": old_id })).await["body"]["replacedBy"], Value::Null);
 }
 
 /* ------------------------------------------------------------------ 7-5 §8: the algorithm status table */

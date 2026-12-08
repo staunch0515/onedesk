@@ -81,3 +81,13 @@ a `letter` item), an anonymous reply to it (`anonymous-reply.odletter`, signed b
 takes one answer each (`ballot-call.odletter`, with its `ballotKey`) and an anonymous answer carrying its ballot
 (`ballot-reply.odletter`). `s65/expected.json` says what each must read as. **Never regenerate them** (rule R7).
 `rfc9474-a1/` holds the numbers of RFC 9474 appendix A.1, checked against the blind-signature library.
+
+# Samples of references across packages (D828)
+
+Written once, on 2026-12-07, by `tests/samples_refs.rs` (`write_reference_samples`, run by hand): two unsigned
+packages, `refs-a.odpack` (“Units”: Seconds, Minutes, Hours) and `refs-b.odpack` (“Clock”: a page whose `[[…]]` point
+into “Units”, into a book in neither package, and to a page of its own, with `links` and the `targets` describing
+what is outside it; “Hours” is linked by an id another printing of “Units” no longer has), and `refs-expected.json`:
+where each reference points after importing b, then a, then with the reader's switch on and off (spec §9.3.1). The
+kernel's `tests/packages.rs` (`the_reference_samples_connect_as_the_spec_says`) holds the kernel to it. **Never
+regenerate them** (rule R7).

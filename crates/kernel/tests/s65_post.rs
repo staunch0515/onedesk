@@ -1,3 +1,4 @@
+#![cfg(all(feature = "post", feature = "sync"))]
 //! Stage 6.5 through a shared mailbox. §8.6 (D699, D700): A and B have each other's cards; C has A's but A does not
 //! have C's. C's letters to A wait for A (only their outside read), or are not taken at all; a person A blocks gets
 //! nothing taken; replies are never held. §9.10 (D702): anonymous replies to a call that takes them, by a one-time key,
@@ -495,6 +496,7 @@ async fn an_anonymous_reply_is_refused_unless_the_call_takes_it_and_its_key_sign
         resources: vec![],
         sealed: vec![],
         publisher_key: None,
+        targets: Default::default(),
         signature: None,
         letter: Some(onedesk_formats::package::LetterMeta { id: format!("r-{}", &k[..8]), in_reply_to: Some(letter.into()), reply: Some(json!({ "pages": [], "response": {} })), anonymous: Some(json!({ "key": k })), ..Default::default() }),
         requires: vec![],
@@ -641,6 +643,7 @@ async fn one_answer_each_with_a_ballot_given_by_itself() {
         resources: vec![],
         sealed: vec![],
         publisher_key: None,
+        targets: Default::default(),
         signature: None,
         letter: Some(onedesk_formats::package::LetterMeta {
             id: "forged".into(),

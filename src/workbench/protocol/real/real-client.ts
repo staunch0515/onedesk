@@ -12,7 +12,7 @@ export const PROTOCOL_VERSION = "1";
 export interface KernelClient {
   readonly hello: HelloResult;
   readonly transport: Transport;
-  workspace: Pick<ProtocolClient["workspace"], "info" | "list" | "create" | "switchTo" | "rename" | "remove" | "openWindow" | "getConfig" | "setConfig" | "export" | "importPreview" | "import" | "packageInspect" | "packageImport" | "createJoining" | "reopen">;
+  workspace: Pick<ProtocolClient["workspace"], "info" | "list" | "create" | "switchTo" | "rename" | "remove" | "openWindow" | "getConfig" | "setConfig" | "export" | "importPreview" | "import" | "packageInspect" | "packageImport" | "packageSetGuess" | "createJoining" | "reopen">;
   params: ProtocolClient["params"];
   refs: ProtocolClient["refs"];
   search: ProtocolClient["search"];
@@ -98,7 +98,8 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       importPreview: (folder) => call<ImportPreview>("workspace.importPreview", { folder }),
       import: (folder, fingerprint, parent) => call<ImportResult>("workspace.import", compact({ folder, fingerprint, parent })),
       packageInspect: (path) => call<PackageInfo>("package.inspect", { path }),
-      packageImport: (path, acceptRoot) => call<PackageImportResult>("package.import", { path, ...(acceptRoot ? { acceptRoot } : {}) }),
+      packageImport: (path, acceptRoot, guess) => call<PackageImportResult>("package.import", { path, ...(acceptRoot ? { acceptRoot } : {}), ...(guess ? { guess } : {}) }),
+      packageSetGuess: (root, guess) => call<null>("package.setGuess", { root, guess }).then(() => undefined),
     },
     refs: {
       outgoing: (id) => call<RefInfo[]>("refs.outgoing", { id }),

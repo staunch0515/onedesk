@@ -131,3 +131,37 @@ describe("info panel of a resource not saved yet (D469)", () => {
     await waitFor(() => expect(store.get().drafts.t1).toEqual({ name: "Weekly", description: "Fridays", tags: ["a", "b", "c"] }));
   });
 });
+
+describe("info panel of a copy whose package said where its references point (D824)", () => {
+  it("shows the guess switch and turns it on for the whole import", async () => {
+    const mock = createMockClient({ fresh: true, quiet: true });
+    const setGuess = vi.fn(async () => undefined);
+    const copy = { title: "Tax", publisherName: "Lee", edition: 1, printing: 1, variant: "student", linksRoot: "root1", guess: false };
+    const client: ProtocolClient = {
+      ...mock,
+      resource: { ...mock.resource, get: async (id) => ({ ...(await mock.resource.get(id))!, origin: "subscribed", readOnly: true, copy }) },
+      workspace: { ...mock.workspace, packageSetGuess: setGuess },
+      refs: {
+        ...mock.refs,
+        outgoing: async () => [{ source: { id: "q-orders-today", name: "Orders" }, field: "body.text", text: "Rates", state: "missing", away: { name: "Rates", title: "Rules", publisherName: "Lee", edition: 3 } }],
+        incoming: async () => [],
+      },
+    };
+    const store = createStore(null, () => undefined);
+    render(
+      <ProtocolProvider client={client}>
+        <I18nProvider locale="en-US">
+          <ToastProvider closeLabel="Close" viewportLabel="Notifications" duration={1000}>
+            <WorkbenchProvider store={store}>
+              <InfoPanelPart resourceId="q-orders-today" />
+            </WorkbenchProvider>
+          </ToastProvider>
+        </I18nProvider>
+      </ProtocolProvider>,
+    );
+    const toggle = await screen.findByRole("switch", { name: /Also look for them by name/ });
+    expect(screen.getByText("[[Rates]]")).toBeTruthy();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(setGuess).toHaveBeenCalledWith("root1", true));
+  });
+});

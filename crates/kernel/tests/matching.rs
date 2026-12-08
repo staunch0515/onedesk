@@ -1,3 +1,4 @@
+#![cfg(all(feature = "letters", feature = "sync"))]
 //! Stage 6.5 §16: calls and answers at random. Ann calls; Bo, Cy and Di are in her contacts; Ed is a stranger to her
 //! (he has her card, she does not have his); Fay is in her contacts and blocked from the start. Calls go through a
 //! shared mailbox that is sometimes out of reach and shows files late, or into Ann's release place (a folder whose

@@ -31,6 +31,7 @@ mod pages;
 mod reach;
 #[cfg(feature = "packages")]
 pub mod packages;
+pub mod pack_links;
 mod runcall;
 pub mod params;
 pub mod stamps;

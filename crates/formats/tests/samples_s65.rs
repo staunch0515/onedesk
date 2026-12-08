@@ -117,6 +117,7 @@ fn call_letter(call: Value, id: &str) -> PackageFile {
         resources: vec![PackRow { id: "r".into(), kind: "x:letter".into(), parent: None, pos: 0, name: "居家办公情况调查".into(), description: String::new(), tags: vec![], body: b, links: Default::default() }],
         sealed: vec![],
         publisher_key: None,
+        targets: Default::default(),
         signature: None,
         letter: Some(LetterMeta { id: id.into(), subject: "居家办公情况调查".into(), due: Some("2026-12-31".into()), call: Some(call), ..Default::default() }),
         requires: vec![],
@@ -139,6 +140,7 @@ fn anonymous_reply(letter: &str, one_time: &Key, ballot: Option<Value>) -> Packa
         resources: vec![],
         sealed: vec![],
         publisher_key: None,
+        targets: Default::default(),
         signature: None,
         letter: Some(LetterMeta {
             id: "sample-anonymous-reply".into(),

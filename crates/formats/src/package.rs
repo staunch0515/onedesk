@@ -157,6 +157,58 @@ pub struct PackageFile {
     /// Stage 3 (书-23): what changed in this edition, in the publisher's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<String>,
+    /// D822: what each target outside the package is (its name and the copy or top-level resource it is in), by id —
+    /// the targets of `links` and of `{ref}` fields that are not rows of this package (spec §9.2, §9.3.1).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub targets: BTreeMap<String, PackTarget>,
+}
+
+/// D822: a reference's target outside the package, described like a citation: its name and where it is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackTarget {
+    pub name: String,
+    #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+    pub place: Option<PackPlace>,
+}
+
+/// D822: the copy a target is in (`root`, `title`, the publisher's root fingerprint or workspace id, name, edition), or
+/// its top-level resource (`root`, `title` only: then the package's own publisher).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackPlace {
+    pub root: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<u32>,
+}
+
+/// D822: the longest name or title a target's description may have (characters), and the most targets a package has.
+pub const MAX_TARGET_TEXT: usize = 1000;
+pub const MAX_TARGETS: usize = 500_000;
+
+/// D822: a package's `targets` are within the limits (else the package is refused as `schema`).
+fn check_targets(t: &BTreeMap<String, PackTarget>) -> Result<(), FormatError> {
+    let long = |s: &str| s.chars().count() > MAX_TARGET_TEXT;
+    if t.len() > MAX_TARGETS {
+        return Err(Reason::TooBig.into());
+    }
+    for (id, x) in t {
+        let p = x.place.as_ref();
+        if id.is_empty()
+            || long(id)
+            || long(&x.name)
+            || p.is_some_and(|p| p.root.is_empty() || long(&p.root) || long(&p.title) || p.publisher.as_deref().is_some_and(long) || p.publisher_name.as_deref().is_some_and(long))
+        {
+            return Err(Reason::Schema("targets").into());
+        }
+    }
+    Ok(())
 }
 
 /// A package as read.
@@ -243,6 +295,7 @@ pub fn read(bytes: &[u8]) -> Result<ReadPackage, FormatError> {
     if pkg.resources.len() > MAX_PACKAGE_RESOURCES {
         return Err(Reason::TooBig.into());
     }
+    check_targets(&pkg.targets)?;
     // A reply and a proposal (stage 6 §9.4) carry no resources.
     if !matches!(pkg.variant.as_str(), "reply" | "proposal") && pkg.resources.first().map(|r| r.id.as_str()) != Some(pkg.root.as_str()) {
         return Err(Reason::Schema("root").into());
@@ -452,6 +505,7 @@ mod tests {
             requires: vec![],
             starter: false,
             changed: None,
+            targets: Default::default(),
         }
     }
 
@@ -466,6 +520,26 @@ mod tests {
 
     fn rezip(entries: &[Entry]) -> Vec<u8> {
         zip::write_stored(entries)
+    }
+
+    /// D822: `targets` describe what is outside the package; written only when there are some, read back the same,
+    /// checked for size; a package without them reads as before.
+    #[test]
+    fn targets_read_back_and_are_checked() {
+        let mut p = pkg();
+        let bytes = write(&p, &[], None).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("targets"), "none: not written");
+        assert!(read(&bytes).unwrap().pkg.targets.is_empty());
+        p.targets.insert("t1".into(), PackTarget { name: "Units".into(), place: Some(PackPlace { root: "b".into(), title: "Tables".into(), publisher: Some("AAAA".into()), publisher_name: Some("Math".into()), edition: Some(2) }) });
+        p.targets.insert("t2".into(), PackTarget { name: "Other".into(), place: None });
+        let bytes = write(&p, &[], None).unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains(r#""in":{"root":"b""#));
+        assert_eq!(read(&bytes).unwrap().pkg.targets, p.targets);
+        for bad in [PackTarget { name: "x".repeat(MAX_TARGET_TEXT + 1), place: None }, PackTarget { name: "n".into(), place: Some(PackPlace::default()) }] {
+            let mut q = pkg();
+            q.targets.insert("t".into(), bad);
+            assert!(read(&write(&q, &[], None).unwrap()).is_err());
+        }
     }
 
     #[test]

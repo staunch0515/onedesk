@@ -8,7 +8,7 @@
 import { checkNumber, compact, FormatError, isTooNew, type Why } from "./crypto";
 import { isObject, parseJson, type JValue } from "./json";
 import { unwrap } from "./pdf";
-import { isOrWas, noCards, openPerson, readPackage, type By, type Card2, type Known, type Person, type ReadPackage } from "./verify";
+import { isOrWas, noCards, openPerson, readPackage, type By, type Card2, type Known, type Person, type ReadPackage, type Target } from "./verify";
 
 /** What the page can say went wrong (§25.4). */
 export type Reason = "noLetter" | "badPackage" | "tooNew" | "badSignature" | "revokedDevice" | "notMember" | "memberExpired" | "notReadable";
@@ -37,6 +37,8 @@ export type Checked = {
   kept: KeptPage[];
   /** The attached pages' names (the letter's children), for a letter without `kept`. */
   pages: string[];
+  /** D822: what it refers to that it does not carry (the package's `targets`): only shown. */
+  elsewhere: Target[];
   /** The roots whose cards matter for C5 (the person, and the organisation). */
   roots: string[];
 };
@@ -122,6 +124,7 @@ export function checkRead(letter: ReadPackage, bytes: Uint8Array): CheckResult {
     comment: p.letter.comment,
     kept,
     pages: p.resources.filter((r) => r.parent === p.root).map((r) => r.name),
+    elsewhere: p.targets,
     roots,
   };
 }

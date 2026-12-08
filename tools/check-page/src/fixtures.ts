@@ -52,6 +52,8 @@ export type LetterOpts = {
   to?: string[];
   org?: { key: Key; member: Doc; card: Card2 | null };
   variant?: string;
+  /** §9.2 `targets`, as written. */
+  targets?: Record<string, unknown>;
 };
 
 /** A signed letter (format 2, a signature block) with one kept page. */
@@ -72,6 +74,7 @@ export function letter(o: LetterOpts): Uint8Array {
       { id: "p1", kind: "k:page", parent: "r", pos: 0, name: "CK-9", body: { text: "<script>alert(1)</script>" } },
     ],
     sealed: [],
+    ...(o.targets ? { targets: o.targets } : {}),
     letter: {
       id: "l1",
       subject: "Note CK-9",

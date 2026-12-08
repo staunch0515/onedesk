@@ -155,7 +155,10 @@ describe("mixed client", () => {
     };
     const client = createMixedClient(kernel, createMockClient({ fresh: true, quiet: true }));
     await client.workspace.packageImport!("/b.odpack", "CED5 E571");
-    expect(seen).toEqual(["/b.odpack", "CED5 E571"]);
+    expect(seen).toEqual(["/b.odpack", "CED5 E571", undefined]);
+    // D824: and the reader's choice to look references up by name.
+    await client.workspace.packageImport!("/b.odpack", undefined, true);
+    expect(seen).toEqual(["/b.odpack", undefined, true]);
   });
 
   it("takes configuration, environments, search and audit from the kernel and drops the demo environment tree", async () => {
