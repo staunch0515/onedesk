@@ -608,7 +608,14 @@ fn check_rights(c: &Connection, actor: &Actor, out: &[Pending]) -> KResult<()> {
             }
             continue;
         }
-        if crate::members::check_local(c, unit, &me, &kind, &change).map_err(db_err)? == Some(false) {
+        // D849: or as the organisation this copy writes the unit in the name of.
+        let as_org = || -> KResult<bool> {
+            let o: Option<String> = c.query_row("SELECT value FROM meta WHERE key = ?1", [format!("share.org.{unit}")], |r| r.get(0)).optional().map_err(db_err)?;
+            let Some(org) = o.and_then(|v| serde_json::from_str::<(String, String)>(&v).ok()) else { return Ok(false) };
+            let a = onedesk_formats::share::Actor { person: me.person.clone(), org: Some(org) };
+            Ok(crate::members::check_local(c, unit, &a, &kind, &change).map_err(db_err)? == Some(true))
+        };
+        if crate::members::check_local(c, unit, &me, &kind, &change).map_err(db_err)? == Some(false) && !as_org()? {
             return Err(crate::util::err_p(onedesk_protocol::ErrorCode::Denied, &[("reason", "noRight"), ("unit", unit), ("change", &change)]));
         }
     }

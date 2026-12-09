@@ -339,5 +339,11 @@
   "members.field.host": "正本在",
   "members.field.host.hint": "空着就是对等；填一台主机的设备编号就是正本制。",
   "members.field.remind": "主机不在线多少天提醒",
-  "members.field.note": "这一版的说明"
+  "members.field.note": "这一版的说明",
+  "members.field.orgs": "单位的人员",
+  "members.field.orgs.hint": "持有这个单位、这个职务成员证的人（职务空着就是任何职务）。先把单位的身份卡加进通讯录。",
+  "members.col.org": "单位",
+  "members.col.title": "职务",
+  "members.field.custodianOrg": "由单位保管",
+  "members.field.custodianOrg.hint": "空着就是你自己保管。选了单位，“生效”要持有能经管单位的书的成员证。"
 }

@@ -102,7 +102,24 @@ export async function specOf(ctx, body) {
     if (row) for (const [k, cs] of Object.entries(kinds)) row.kinds[k] = [...new Set([...(row.kinds[k] || []), ...cs])];
     else rows.push({ who: { person: fp }, kinds: JSON.parse(JSON.stringify(kinds)) });
   }
+  // Stage 7 §13 (D849): an organisation's members by title — whoever holds a membership of it with that title.
+  for (const o of rowsOf(body.orgs).slice(0, MAX_PEOPLE)) {
+    if (!inForce(o, day)) continue;
+    const fp = await fingerprintOf(ctx, o.org, cache);
+    if (!fp) {
+      missing.push(String(o.org || ""));
+      continue;
+    }
+    const title = String(o.title || "").trim();
+    const kinds = grants.get(String(o.duty || "").trim()) || {};
+    const row = rows.find((r) => r.who.org === fp && (r.who.title || "") === title);
+    if (row) for (const [k, cs] of Object.entries(kinds)) row.kinds[k] = [...new Set([...(row.kinds[k] || []), ...cs])];
+    else rows.push({ who: title ? { org: fp, title } : { org: fp }, kinds: JSON.parse(JSON.stringify(kinds)) });
+  }
   const spec = { rows, remark: typeof body.note === "string" ? body.note.slice(0, 500) : "" };
+  // The organisation keeps the book (D741): "apply" then needs a membership of it that keeps books.
+  const custodian = await fingerprintOf(ctx, body.custodianOrg, cache);
+  if (custodian) spec.custodian = { org: custodian };
   if (typeof body.host === "string" && body.host.trim()) spec.writer = body.host.trim();
   return { spec, missing };
 }
@@ -226,6 +243,21 @@ export async function renderMembers(ctx) {
           { name: "to", label: ctx.t("members.col.to"), kind: "date" },
         ],
       },
+      {
+        name: "orgs",
+        label: ctx.t("members.field.orgs"),
+        kind: "rows",
+        bind: "body.orgs",
+        hint: ctx.t("members.field.orgs.hint"),
+        columns: [
+          { name: "org", label: ctx.t("members.col.org"), kind: "ref", kinds: ["core:contact"] },
+          { name: "title", label: ctx.t("members.col.title"), kind: "text" },
+          { name: "duty", label: ctx.t("members.col.duty"), kind: "enum", options: duties.map((d) => ({ value: d, label: d })) },
+          { name: "from", label: ctx.t("members.col.from"), kind: "date" },
+          { name: "to", label: ctx.t("members.col.to"), kind: "date" },
+        ],
+      },
+      { name: "custodianOrg", label: ctx.t("members.field.custodianOrg"), kind: "ref", kinds: ["core:contact"], bind: "body.custodianOrg", hint: ctx.t("members.field.custodianOrg.hint") },
       {
         name: "duties",
         label: ctx.t("members.field.duties"),

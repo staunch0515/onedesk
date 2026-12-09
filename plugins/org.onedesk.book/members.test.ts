@@ -70,6 +70,22 @@ describe("the members page (stage 7 §6.2, D720)", () => {
     expect(spec.writer).toBeUndefined();
   });
 
+  it("gives duties to an organisation's members by title, and lets an organisation keep the book (D849)", async () => {
+    const { host } = fakeHost();
+    const ACME = "ACME ACME ACME ACME ACME ACME ACME ACME";
+    const body = {
+      duties: [{ duty: "Accountant", kind: "*", create: true, edit: true }],
+      orgs: [
+        { org: ACME, title: "会计", duty: "Accountant" },
+        { org: ACME, title: "", duty: "Accountant", to: "2000-01-01" },
+      ],
+      custodianOrg: ACME,
+    };
+    const { spec } = await specOf(ctxOf(host), body);
+    expect(spec.rows).toEqual([{ who: { org: ACME, title: "会计" }, kinds: { "*": ["create", "edit"] } }]);
+    expect(spec.custodian).toEqual({ org: ACME });
+  });
+
   it("shows apply and invite on the keeping device, and only save and leave elsewhere", async () => {
     const here = fakeHost({ current: { v: 2, keeperHere: true } });
     const r = await renderMembers(ctxOf(here.host, here.rows.get("m1")));

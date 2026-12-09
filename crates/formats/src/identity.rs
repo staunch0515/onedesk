@@ -239,7 +239,9 @@ pub struct Membership {
 impl Membership {
     /// Whether it lets its member do `action` at `at`.
     pub fn allows(&self, action: &str, at: i64) -> Result<(), Reason> {
-        if !self.may.iter().any(|m| m == action) {
+        // D849: a shared box's files (`sync`) are signed in an organisation's name with its `books` right.
+        let need = if action == "sync" { "books" } else { action };
+        if !self.may.iter().any(|m| m == need) {
             return Err(Reason::NotMember);
         }
         if at < self.since || self.until.is_some_and(|u| at > u) {

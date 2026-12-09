@@ -72,15 +72,45 @@ pub fn signer(c: &Connection, unit: &str, writer: &str, me: Option<(&str, &Actor
     })
 }
 
-/// Notes who signed a writer's files of a shared unit (the first device seen stays: `writer_device_ok`).
-pub fn note_signer(c: &Connection, unit: &str, writer: &str, a: &Actor, device: &str) -> rusqlite::Result<()> {
+/// Notes who signed a writer's files of a shared unit (the first device seen stays: `writer_device_ok`); in an
+/// organisation's name, with which membership (D849).
+pub fn note_signer(c: &Connection, unit: &str, writer: &str, a: &Actor, device: &str, member: Option<&str>) -> rusqlite::Result<()> {
     let (org, title) = match &a.org {
         Some((o, t)) => (Some(o.clone()), Some(t.clone())),
         None => (None, None),
     };
-    c.prepare_cached("INSERT OR IGNORE INTO share_signers (unit, writer, person, device, org, title) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
-        .execute(params![unit, writer, a.person, device, org, title])?;
+    c.prepare_cached(
+        "INSERT INTO share_signers (unit, writer, person, device, org, title, member) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(unit, writer) DO UPDATE SET org = excluded.org, title = excluded.title, member = excluded.member
+         WHERE share_signers.org IS NULL AND excluded.org IS NOT NULL",
+    )?
+        .execute(params![unit, writer, a.person, device, org, title, member])?;
     Ok(())
+}
+
+/// D849: the writers of `unit` that signed in an organisation's name and are not cut off yet: `(org, membership)`.
+pub fn org_writers(c: &Connection, unit: &str) -> rusqlite::Result<Vec<(String, String)>> {
+    c.prepare(
+        "SELECT DISTINCT s.org, s.member FROM share_signers s WHERE s.unit = ?1 AND s.org IS NOT NULL AND s.member IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM unit_cutoffs u WHERE u.unit = s.unit AND u.writer = s.writer)",
+    )?
+    .query_map([unit], |r| Ok((r.get(0)?, r.get(1)?)))?
+    .collect()
+}
+
+/// D849: the cutoffs for the writers that signed with the memberships `ids` (revoked by their organisation).
+pub fn cutoffs_for_members(c: &Connection, unit: &str, ids: &[String]) -> rusqlite::Result<Vec<share::Cutoff>> {
+    let rows: Vec<(String, String, Option<String>, i64)> = c
+        .prepare("SELECT s.writer, s.device, s.member, COALESCE(j.upto, 0) FROM share_signers s LEFT JOIN journal_seen j ON j.unit = s.unit AND j.writer = s.writer WHERE s.unit = ?1")?
+        .query_map([unit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut by_device: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
+    for (w, device, member, upto) in rows {
+        if member.is_some_and(|m| ids.contains(&m)) {
+            by_device.entry(device).or_default().insert(w, upto);
+        }
+    }
+    Ok(by_device.into_iter().map(|(device, writers)| share::Cutoff { device, writers }).collect())
 }
 
 /// The kind of resource and the kind of change an entry makes (attachment A §4): `None` when it changes nothing a
@@ -331,6 +361,9 @@ pub struct Spec {
     pub keeper: Option<String>,
     #[serde(default)]
     pub remark: Option<String>,
+    /// D849: memberships their organisation revoked — the writers that signed with them are cut off.
+    #[serde(default)]
+    pub cut_members: Vec<String>,
 }
 
 mod double_option {
@@ -415,7 +448,16 @@ pub fn plan(c: &Connection, unit: &str, spec: &Spec, me: &Actor, device: &str) -
         }
         next.cutoffs = cuts;
     }
-    let rotate = !removed.is_empty();
+    if last.is_some() && !spec.cut_members.is_empty() {
+        for x in cutoffs_for_members(c, unit, &spec.cut_members)? {
+            match next.cutoffs.iter_mut().find(|y| same(&y.device, &x.device)) {
+                Some(y) => y.writers.extend(x.writers),
+                None => next.cutoffs.push(x),
+            }
+        }
+    }
+    // Somebody lost every right, or a membership was revoked: the book key turns over (共-27).
+    let rotate = !removed.is_empty() || !spec.cut_members.is_empty();
     Ok(Ok(Plan { members: next, added, removed, narrowed, rotate }))
 }
 
@@ -429,7 +471,7 @@ pub(crate) fn write(cx: &crate::pipeline::Tx<'_>, writer: &str, unit: &str, spec
         return Err(crate::util::not_found("unit"));
     }
     let p = plan(c, unit, spec, me, device).map_err(db_err)?.map_err(|why| crate::util::err_p(onedesk_protocol::ErrorCode::Denied, &[("reason", why)]))?;
-    note_signer(c, unit, writer, me, device).map_err(db_err)?;
+    note_signer(c, unit, writer, me, device, None).map_err(db_err)?;
     for (k, v) in [("share.me", me.person.as_str()), ("share.device", device)] {
         c.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![k, v]).map_err(db_err)?;
     }

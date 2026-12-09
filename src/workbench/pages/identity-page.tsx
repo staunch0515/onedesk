@@ -683,13 +683,14 @@ function OrgMembers({ org, name }: { org: string; name: string }) {
     setAdding(true);
   };
   const columns: TableColumn<OrgMember>[] = [
-    { key: "name", header: t("orgMembers.member"), render: (m) => m.memberName },
-    { key: "title", header: t("orgMembers.title"), render: (m) => m.title },
+    { key: "name", header: t("orgMembers.member"), width: "sm", render: (m) => m.memberName },
+    { key: "title", header: t("orgMembers.title"), width: "sm", render: (m) => m.title },
     { key: "may", header: t("orgMembers.may"), render: (m) => m.may.map((x) => t(`org.may.${x}` as "org.may.publish")).join(t("org.join")) },
-    { key: "until", header: t("orgMembers.until"), render: (m) => (m.revokedAt != null ? t("orgMembers.revoked", { at: dateTime(m.revokedAt) }) : m.until != null ? dateTime(m.until) : t("orgMembers.noEnd")) },
+    { key: "until", header: t("orgMembers.until"), width: "sm", render: (m) => (m.revokedAt != null ? t("orgMembers.revoked", { at: dateTime(m.revokedAt) }) : m.until != null ? dateTime(m.until) : t("orgMembers.noEnd")) },
     {
       key: "act",
       header: "",
+      width: "lg",
       render: (m) =>
         m.revokedAt == null ? (
           <Pane direction="row" gap="xs">

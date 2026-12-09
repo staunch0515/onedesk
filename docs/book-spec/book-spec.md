@@ -3097,7 +3097,9 @@ D803（整树续，代替上一段的后两句）：一卷的 `hash` 管整棵�
 - `submit/<本库号>/<10 位号数>`：成员交给主机的一件（`onedesk-submit/1`）：`unit`、`w`、`n`、`mv`、`seen`（见过主机的流水到第几号）、`chain`（同一件事的前一件）、`op`（`{ "type": "save", target, create?, base, values }`、`{ "type": "event", target, event, context }`、`{ "type": "run", target, action, input, params }`、`{ "type": "move", target, parent, before }` 或 `{ "type": "delete", target }`；`create` 是 `{ kind, parent, pluginVersion }`，新建的编号由交的一方定）、`at`。
 - `back/<主机的本库号>/<起>-<止>`：主机的回执（`onedesk-back/1`）：每件 `{ w, n, result: "posted" | "returned", entries?, code?, params?, text? }`；退回的 `text` 是用交的人的语言写的一句理由，不靠插件也读得懂。
 
-这些文件和同步箱的文件一样签名、加密（书钥）。
+- `asks/<设备指纹>-<单位指纹>`（D849）：单位的成员还没有书钥时留的请求，不加密：`{ "format": "onedesk-share-ask/1", unit, device, signature }`，`signature` 是以单位名义签的签名块（带成员证和单位身份卡，动作 `sync`），签的是 `onedesk-share-ask/1\n<单元编号>\n<设备指纹>\n`。保管设备核对成员证没作废、成员表有这个“单位 + 职务”的行，就给那台设备发书钥。
+
+这些文件（`asks/` 以外）和同步箱的文件一样签名、加密（书钥）。以单位名义写的人，文件用成员证签（成员证要有 `books`，动作 `sync` 按 `books` 查）；读的一方把单位和职务记在这个本库号上。单位作废了成员证（作废单在单位身份卡里），保管设备写新一版：行不变，`cutoffs` 截断用那张成员证签的本库号，书钥换新。
 
 ### 31.6 邀请
 

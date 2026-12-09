@@ -128,7 +128,7 @@ impl Inner {
             let host_seen = m.writer.as_ref().and_then(|w| self.writer_of_device(unit, w).ok().flatten()).and_then(|w| seen.get(&w).copied()).unwrap_or(0);
             let item = Submit { format: share::SUBMIT_FORMAT.into(), unit: unit.into(), w: me.into(), n: seq, mv: mv.clone(), seen: host_seen, chain, op, at: now_ms() };
             let path = share::submit_path(unit, me, seq);
-            let bytes = self.seal_box_file(key, &path, &serde_json::to_vec(&item).map_err(internal)?)?;
+            let bytes = self.seal_unit_file(unit, key, &path, &serde_json::to_vec(&item).map_err(internal)?)?;
             store.write(&path, bytes).await?;
             self.sync_local(vec![("UPDATE submits SET status = 'submitted' WHERE unit = ?1 AND writer = ?2 AND seq = ?3".into(), vec![V::Text(unit.into()), V::Text(me.into()), V::Integer(seq)])]).await?;
             r.sent += 1;
@@ -217,7 +217,7 @@ impl Inner {
         let to = from;
         let back = Back { format: share::BACK_FORMAT.into(), unit: unit.into(), host: me.into(), items: items.clone() };
         let path = share::back_path(unit, me, from, to);
-        let bytes = self.seal_box_file(key, &path, &serde_json::to_vec(&back).map_err(internal)?)?;
+        let bytes = self.seal_unit_file(unit, key, &path, &serde_json::to_vec(&back).map_err(internal)?)?;
         store.write(&path, bytes).await?;
         let mut stmts = Vec::new();
         for it in &items {

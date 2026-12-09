@@ -409,13 +409,24 @@ impl Inner {
                 let hash = content_hash(&row, &kept);
                 let at = now_ms();
                 // Stage 2: signed by this device when it belongs to a person (no person: an unsigned stamp, as before).
-                let sig = match self.sealer(None, "stamp") {
+                // D849 (D741): in a shared book this person writes in an organisation's name, in that name — the
+                // membership must allow `stamp` (the book's table already said the change is theirs to make).
+                #[cfg(feature = "sync")]
+                let org = self.read(|c| crate::units::unit_of(c, id)).ok().and_then(|u| self.share_me_in(&u).ok()).and_then(|(a, _)| a.org.map(|(o, _)| o));
+                #[cfg(not(feature = "sync"))]
+                let org: Option<String> = None;
+                let sealed = self.sealer(org.as_deref(), "stamp");
+                if org.is_some() {
+                    sealed.as_ref().map_err(Clone::clone)?;
+                }
+                let sig = match sealed {
                     Ok(sealer) => {
                         let msg = stamp_message(id, &hash, &label, &signer, at);
                         let mut block = onedesk_formats::seal::make_block(&sealer, msg.as_bytes(), false).map_err(format_error)?;
+                        let member = block.member.as_ref().and_then(|d| onedesk_formats::identity::open_membership(d).ok()).map(|m| m.id);
                         // The stamp's time is the one in its own message.
                         block.at = at;
-                        block.signature = onedesk_formats::seal::Sealer::sign(&sealer, &onedesk_formats::seal::message(&block.as_root, at, &sealer.device_id, None, msg.as_bytes())).map_err(format_error)?;
+                        block.signature = onedesk_formats::seal::Sealer::sign(&sealer, &onedesk_formats::seal::message(&block.as_root, at, &sealer.device_id, member.as_deref(), msg.as_bytes())).map_err(format_error)?;
                         Some(StampSig { at, key: sealer.root_key.clone(), name: onedesk_formats::seal::Sealer::name(&sealer), hash, signature: String::new(), seal: Some(serde_json::to_string(&block).map_err(internal)?) })
                     }
                     Err(_) => None,

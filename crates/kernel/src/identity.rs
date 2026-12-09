@@ -242,9 +242,17 @@ impl Inner {
         if let Some(p) = self.person().filter(|p| same(&p.root, root)) {
             return Some(p);
         }
-        let id = self.read(|c| contact_with(c, root)).ok().flatten()?;
-        let row = self.read(|c| store::get(c, &id)).ok().flatten()?;
-        stored_person(&row)
+        // D849: an organisation's card kept with the identity (its seal or a membership is here) — newer than a
+        // contact's often (a revocation), so the two are merged.
+        let org = self.person_store().and_then(|s| s.org_person(root));
+        let contact = self.read(|c| contact_with(c, root)).ok().flatten().and_then(|id| self.read(|c| store::get(c, &id)).ok().flatten()).and_then(|row| stored_person(&row));
+        match (contact, org) {
+            (Some(mut c), Some(o)) => {
+                let _ = c.merge(&o);
+                Some(c)
+            }
+            (c, o) => c.or(o),
+        }
     }
 
     /// Who a public key (a root) is, as this workspace knows it.

@@ -45,11 +45,43 @@ impl Inner {
         Ok((Actor { person: p.root.clone(), org: None }, sealer.device_id.clone()))
     }
 
+    /// D849 (stage 7 §13): this person as `unit`'s members table names them — themself, or else a member of an
+    /// organisation it names (by its title), with a membership that keeps books and is not revoked.
+    pub(crate) fn share_me_in(&self, unit: &str) -> KResult<(Actor, String)> {
+        let (me, device) = self.share_me()?;
+        let Some((m, _)) = self.read(|c| crate::members::latest(c, unit))? else { return Ok((me, device)) };
+        if share::named(&m, &me, &same) {
+            return Ok((me, device));
+        }
+        for ms in self.person_store().map(|s| s.book_memberships()).unwrap_or_default() {
+            let a = Actor { person: me.person.clone(), org: Some((ms.org.clone(), ms.title.clone())) };
+            if share::named(&m, &a, &same) {
+                return Ok((a, device));
+            }
+        }
+        Ok((me, device))
+    }
+
+    /// A file of `unit`'s box sealed as this person is named there (in an organisation's name when so, D849).
+    pub(crate) fn seal_unit_file(&self, unit: &str, key: &UnitKey, path: &str, payload: &[u8]) -> KResult<Vec<u8>> {
+        let org = self.share_me_in(unit).ok().and_then(|(a, _)| a.org.map(|(o, _)| o));
+        let sealer = self.sealer(org.as_deref(), "sync")?;
+        boxfile::seal_file(&sealer, key, path, payload).map_err(|e| internal(format!("{e:?}")))
+    }
+
     /// `host.units.members.set` (attachment A §2.3): the next members version of `unit`, by this device (its keeper).
     pub(crate) async fn share_members_set(&self, unit: &str, spec: crate::members::Spec) -> KResult<Value> {
-        let (me, device) = self.share_me()?;
+        let (mut me, device) = self.share_me_in(unit)?;
+        // D849 (D741): an organisation as the custodian — whoever sets it up holds a membership that keeps its books.
+        if let Some(share::Who::Org { org, title }) = &spec.custodian {
+            if me.org.is_none() {
+                if let Some(ms) = self.person_store().and_then(|s| s.book_memberships().into_iter().find(|m| same(&m.org, org) && (title.is_empty() || &m.title == title))) {
+                    me.org = Some((ms.org, ms.title));
+                }
+            }
+        }
         let out = self
-            .execute(crate::pipeline::Actor::User, crate::pipeline::Command::UnitMembers { unit: unit.into(), spec: Box::new(spec), person: me.person, device })
+            .execute(crate::pipeline::Actor::User, crate::pipeline::Command::UnitMembers { unit: unit.into(), spec: Box::new(spec), person: me.person, org: me.org, device })
             .await?;
         if out.report["rotate"] == true {
             // Somebody lost every right: the next round with the box turns the key over (共-27).
@@ -221,7 +253,7 @@ impl Inner {
         .await?;
         let me = self.my_writer()?;
         let (actor, device) = self.share_me()?;
-        self.execute(crate::pipeline::Actor::Core, crate::pipeline::Command::ShareSigner { unit: unit.into(), writer: me.clone(), person: actor.person, device }).await?;
+        self.execute(crate::pipeline::Actor::Core, crate::pipeline::Command::ShareSigner { unit: unit.into(), writer: me.clone(), person: actor.person, device, org: None, member: None }).await?;
         Ok(json!({ "unit": unit }))
     }
 
@@ -495,6 +527,11 @@ impl Inner {
     /// A file of a shared box opened with a kept key of its epoch (fetching keys when none opens it), signed by
     /// somebody who may sign there: `(signer, device, payload)`.
     pub(crate) async fn share_open(&self, store: &dyn BoxStore, unit: &str, path: &str, bytes: &[u8]) -> KResult<Result<(Actor, String, Vec<u8>), (&'static str, Value)>> {
+        Ok(self.share_open_as(store, unit, path, bytes).await?.map(|(a, d, p, _)| (a, d, p)))
+    }
+
+    /// [`Inner::share_open`], with the membership signed with when in an organisation's name (D849).
+    async fn share_open_as(&self, store: &dyn BoxStore, unit: &str, path: &str, bytes: &[u8]) -> KResult<Result<(Actor, String, Vec<u8>, Option<String>), (&'static str, Value)>> {
         let bad = || ("badBoxFile", json!({ "file": path }));
         let Ok(epoch) = boxfile::epoch_of(bytes) else { return Ok(Err(bad())) };
         let known = |root: &str| self.known_person(root);
@@ -503,15 +540,23 @@ impl Inner {
                 break;
             }
             for k in self.keys_of_epoch(unit, epoch)? {
-                if let Ok((_, signing, payload)) = boxfile::open_file(&k, path, bytes, &known) {
+                if let Ok((block, signing, payload)) = boxfile::open_file(&k, path, bytes, &known) {
                     let onedesk_formats::Signing::Valid { by: Some(b), .. } = signing else { return Ok(Err(bad())) };
-                    // Signed in an organisation's name: the membership's title (stage 7 §13).
-                    let org = b.org.clone().map(|o| (o, String::new()));
+                    // Signed in an organisation's name: the membership's title (stage 7 §13); the organisation's card
+                    // it carries is kept when newer (how a revocation travels, D849).
+                    let ms = block.member.as_ref().and_then(|d| onedesk_formats::identity::open_membership(d).ok());
+                    let org = b.org.clone().map(|o| (o, ms.as_ref().map(|m| m.title.clone()).unwrap_or_default()));
+                    if let (Some(c), Some(s)) = (&b.org_card, self.person_store()) {
+                        if let Ok(o) = onedesk_formats::card2::Person::open(c) {
+                            let _l = crate::person_rpc::lock(&s)?;
+                            let _ = s.keep_org_card(&o);
+                        }
+                    }
                     let a = Actor { person: b.person.clone(), org };
                     if !self.share_signer_ok(unit, &a, &b.device)? {
                         return Ok(Err(("notMember", json!({ "file": path }))));
                     }
-                    return Ok(Ok((a, b.device.clone(), payload)));
+                    return Ok(Ok((a, b.device.clone(), payload, ms.map(|m| m.id))));
                 }
             }
         }
@@ -541,6 +586,8 @@ impl Inner {
         let mut r = Round::default();
         let me = self.my_writer()?;
         let Some(mut key) = self.share_key(store, unit, &me).await? else {
+            // A member of an organisation the book names asks its keeper for the key (D849).
+            self.share_ask(store, unit).await?;
             r.notice("waitingForKey", json!({ "unit": unit }));
             return Ok(r);
         };
@@ -557,7 +604,8 @@ impl Inner {
             }
             // Older keys go to whoever is a member now too (they open what is in the box from before); a key turned
             // over for a leaver never reaches them (they are no member any more).
-            let devices = self.member_devices(unit)?;
+            let mut devices = self.member_devices(unit)?;
+            devices.extend(self.share_asked(store, unit).await?);
             for (_, issuer, k) in self.unit_keys(unit)? {
                 let issuer = if issuer.is_empty() { me.clone() } else { issuer };
                 self.share_issue(store, unit, &issuer, &k, &devices).await?;
@@ -586,6 +634,16 @@ impl Inner {
             }
         }
         self.execute(crate::pipeline::Actor::Core, crate::pipeline::Command::SharePlace { unit: unit.into() }).await?;
+        if let Ok((a, device)) = self.share_me_in(unit) {
+            if let Some((org, _)) = &a.org {
+                let member = self.person_store().and_then(|s| s.book_memberships().into_iter().find(|m| same(&m.org, org))).map(|m| m.id);
+                let cmd = crate::pipeline::Command::ShareSigner { unit: unit.into(), writer: me.clone(), person: a.person.clone(), device, org: a.org.clone(), member };
+                self.execute(crate::pipeline::Actor::Core, cmd).await?;
+            }
+        }
+        if self.keeper_here(unit)? {
+            self.share_cut_revoked(unit, &mut r).await?;
+        }
         // The host posts what was handed in (attachment B §4), then sends what it wrote.
         if self.read(|c| crate::members::latest(c, unit))?.and_then(|(m, _)| m.writer).is_some() && !self.master_elsewhere(unit)? {
             self.host_round(store, unit, &me, &key, &mut r).await?;
@@ -611,7 +669,7 @@ impl Inner {
                 let (from, to) = (chunk[0].0, chunk[chunk.len() - 1].0);
                 let seg = Segment { f: fmt::FORMAT, unit: unit.into(), w: me.into(), from, to, entries: entries.into_iter().map(Value::Object).collect() };
                 let path = boxfile::segment_path(unit, me, from, to);
-                let bytes = self.seal_box_file(key, &path, &serde_json::to_vec(&seg).map_err(internal)?)?;
+                let bytes = self.seal_unit_file(unit, key, &path, &serde_json::to_vec(&seg).map_err(internal)?)?;
                 store.write(&path, bytes).await?;
                 done = to;
                 r.sent += chunk.len();
@@ -623,7 +681,7 @@ impl Inner {
         wrote.insert(unit.to_string(), done);
         let t = Tips { f: 1, w: me.into(), device: sealer.device_id.clone(), at: now_ms().to_string(), wrote, acks: vec![], moved: None };
         let path = tips_path(me);
-        let bytes = self.seal_box_file(key, &path, &serde_json::to_vec(&t).map_err(internal)?)?;
+        let bytes = self.seal_unit_file(unit, key, &path, &serde_json::to_vec(&t).map_err(internal)?)?;
         store.replace(&path, bytes).await
     }
 
@@ -647,8 +705,8 @@ impl Inner {
             let Some(bytes) = store.read(&name).await? else { continue };
             // A writer's files always come from one device (the first seen for it here).
             let known: Option<String> = self.read(|c| c.query_row("SELECT device FROM share_signers WHERE unit = ?1 AND writer = ?2", [unit, w], |x| x.get(0)).optional())?;
-            let (device, upto) = match self.share_open(store, unit, &name, &bytes).await? {
-                Ok((signer, device, payload)) => {
+            let (device, upto) = match self.share_open_as(store, unit, &name, &bytes).await? {
+                Ok((signer, device, payload, member)) => {
                     let Ok(t) = serde_json::from_slice::<Tips>(&payload) else { continue };
                     if t.w != w {
                         continue;
@@ -657,7 +715,8 @@ impl Inner {
                         r.notice("badBoxFile", json!({ "file": name }));
                         continue;
                     }
-                    self.execute(crate::pipeline::Actor::Core, crate::pipeline::Command::ShareSigner { unit: unit.into(), writer: w.into(), person: signer.person.clone(), device: device.clone() }).await?;
+                    let cmd = crate::pipeline::Command::ShareSigner { unit: unit.into(), writer: w.into(), person: signer.person.clone(), device: device.clone(), org: signer.org.clone(), member };
+                    self.execute(crate::pipeline::Actor::Core, cmd).await?;
                     (device, t.wrote.get(unit).copied().unwrap_or(0))
                 }
                 // Tips under a key this copy was not given (it was removed, the key turned over): the segments it can
@@ -725,6 +784,71 @@ impl Inner {
         Ok(())
     }
 
+    /// D849: a member of an organisation, with no key of `unit` yet, asks its keeper for one — a request in the box
+    /// signed in each organisation's name this person keeps books for (the keeper takes the one its table names).
+    async fn share_ask(&self, store: &dyn BoxStore, unit: &str) -> KResult<()> {
+        let Some(s) = self.person_store() else { return Ok(()) };
+        for ms in s.book_memberships() {
+            let Ok(sealer) = self.sealer(Some(&ms.org), "sync") else { continue };
+            let path = ask_path(unit, &sealer.device_id, &ms.org);
+            if store.read(&path).await?.is_some() {
+                continue;
+            }
+            let block = onedesk_formats::seal::make_block(&sealer, &ask_message(unit, &sealer.device_id), true).map_err(|e| internal(format!("{e:?}")))?;
+            let doc = json!({ "format": ASK_FORMAT, "unit": unit, "device": sealer.device_id, "signature": block });
+            store.write(&path, serde_json::to_vec(&doc).map_err(internal)?).await?;
+        }
+        Ok(())
+    }
+
+    /// D849: the devices that asked for `unit`'s key in the name of an organisation its newest version names (with
+    /// the membership's title), the membership not revoked: `(device, root, box key)` as [`Inner::member_devices`].
+    async fn share_asked(&self, store: &dyn BoxStore, unit: &str) -> KResult<Vec<(String, String, String)>> {
+        let Some((m, _)) = self.read(|c| crate::members::latest(c, unit))? else { return Ok(vec![]) };
+        let known = |root: &str| self.known_person(root);
+        let mut out = Vec::new();
+        for name in store.list(&format!("{unit}/asks/")).await? {
+            if !boxfile::is_ours(&name) {
+                continue;
+            }
+            let Some(bytes) = store.read(&name).await? else { continue };
+            let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else { continue };
+            let (Some(device), Ok(block)) = (doc["device"].as_str(), serde_json::from_value::<onedesk_formats::seal::SealFile>(doc["signature"].clone())) else { continue };
+            if doc["format"] != ASK_FORMAT || doc["unit"] != unit {
+                continue;
+            }
+            let onedesk_formats::Signing::Valid { by: Some(b), .. } = onedesk_formats::seal::verify_block(&block, &ask_message(unit, device), boxfile::ACTION, &known) else { continue };
+            let Some(ms) = block.member.as_ref().and_then(|d| onedesk_formats::identity::open_membership(d).ok()) else { continue };
+            if b.revoked_later || !same(&b.device, device) {
+                continue;
+            }
+            let a = Actor { person: b.person.clone(), org: Some((ms.org.clone(), ms.title.clone())) };
+            if !share::named(&m, &a, &same) {
+                continue;
+            }
+            let card = b.card.as_ref().and_then(|c| onedesk_formats::card2::Person::open(c).ok()).or_else(|| self.known_person(&b.person));
+            if let Some(card) = card.filter(|c| same(&c.root, &b.person)) {
+                out.extend(live_devices(&card).into_iter().filter(|(d, _, _)| same(d, device)));
+            }
+        }
+        Ok(out)
+    }
+
+    /// D849: the keeper cuts off the writers whose membership their organisation revoked (its card here says so): a
+    /// new version with the same rows, the cutoffs, and the key turned over.
+    async fn share_cut_revoked(&self, unit: &str, r: &mut Round) -> KResult<()> {
+        let writers = self.read(|c| crate::members::org_writers(c, unit))?;
+        let ids: Vec<String> = writers.into_iter().filter(|(org, id)| self.known_person(org).is_some_and(|o| o.revoked_at("member", id).is_some())).map(|(_, id)| id).collect();
+        let Some((m, _)) = self.read(|c| crate::members::latest(c, unit))? else { return Ok(()) };
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let spec = crate::members::Spec { rows: m.rows.clone(), cut_members: ids.clone(), ..Default::default() };
+        let rep = self.share_members_set(unit, spec).await?;
+        r.notice("membershipRevoked", json!({ "unit": unit, "v": rep["v"], "memberships": ids }));
+        Ok(())
+    }
+
     /// A joining copy builds the unit from the keeper's newest snapshot (D727) and keeps it as its base (D744).
     async fn share_join_snapshot(&self, store: &dyn BoxStore, unit: &str, r: &mut Round) -> KResult<()> {
         let mut names: Vec<String> = store.list(&format!("{unit}/snap/")).await?.into_iter().filter(|n| boxfile::is_ours(n)).collect();
@@ -758,8 +882,19 @@ impl Inner {
         let ts = format!("{:016x}", now_ms());
         let snap = self.read(|c| super::snapshot::take(c, unit, &me, &ts))?;
         let path = super::snapshot::snap_path(unit, &ts, &me);
-        let bytes = self.seal_box_file(&key, &path, &serde_json::to_vec(&snap).map_err(internal)?)?;
+        let bytes = self.seal_unit_file(unit, &key, &path, &serde_json::to_vec(&snap).map_err(internal)?)?;
         store.write(&path, bytes).await?;
         Ok(true)
     }
+}
+
+/// D849: a member's request for a unit's key, in an organisation's name.
+const ASK_FORMAT: &str = "onedesk-share-ask/1";
+
+fn ask_path(unit: &str, device: &str, org: &str) -> String {
+    format!("{unit}/asks/{}-{}", compact(device), compact(org))
+}
+
+fn ask_message(unit: &str, device: &str) -> Vec<u8> {
+    format!("{ASK_FORMAT}\n{unit}\n{}\n", compact(device)).into_bytes()
 }

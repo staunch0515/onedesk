@@ -339,5 +339,11 @@
   "members.field.host": "正本の場所",
   "members.field.host.hint": "空なら対等。ホストのデバイス番号を入れると正本制。",
   "members.field.remind": "ホストがオフラインのとき何日で知らせるか",
-  "members.field.note": "この版の説明"
+  "members.field.note": "この版の説明",
+  "members.field.orgs": "組織のメンバー",
+  "members.field.orgs.hint": "この組織のこの役職のメンバー証を持つ人（役職が空なら役職を問わない）。先に組織の ID カードを連絡先に加えてください。",
+  "members.col.org": "組織",
+  "members.col.title": "役職",
+  "members.field.custodianOrg": "組織が保管",
+  "members.field.custodianOrg.hint": "空欄なら自分で保管します。組織を選ぶと「適用」には組織の帳簿を管理できるメンバー証が必要です。"
 }

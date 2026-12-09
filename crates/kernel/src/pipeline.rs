@@ -388,7 +388,7 @@ pub enum Command {
     #[cfg(feature = "sync")]
     LoadSnapshot(Box<Value>),
     /// Stage 7 (attachment A §8): who signed a writer's files of a shared unit (the first device seen stays).
-    ShareSigner { unit: String, writer: String, person: String, device: String },
+    ShareSigner { unit: String, writer: String, person: String, device: String, org: Option<(String, String)>, member: Option<String> },
     /// Stage 7 §6.6 (D723): this person leaves a shared book — it goes from here (its originals stay, 共-7a).
     ShareLeave { unit: String },
     /// Stage 7 §22 item 7 (D764), for the random tests only: `unit` built again from its journal, taking the entries
@@ -398,7 +398,7 @@ pub enum Command {
     /// person's own shelf).
     SharePlace { unit: String },
     /// Stage 7 (D722): the next members version of a shared unit, written by its keeper for the user.
-    UnitMembers { unit: String, spec: Box<crate::members::Spec>, person: String, device: String },
+    UnitMembers { unit: String, spec: Box<crate::members::Spec>, person: String, org: Option<(String, String)>, device: String },
     /// Stage 4 §14.3: the workspace's name as this copy has it now (`workspace.json`, which the main process
     /// rewrites on a rename): kept in the database and passed on (`aux name`) when it changed.
     WorkspaceName { name: String },
@@ -1032,9 +1032,15 @@ impl Writer {
                     Outcome { changed: rep.taken > 0, report: rep.json(), ..Default::default() }
                 }
                 Command::ResolveConflict { proposal, accept } => cx.resolve_conflict(&proposal, accept)?,
-                Command::ShareSigner { unit, writer, person, device } => {
-                    let a = onedesk_formats::share::Actor { person, org: None };
-                    crate::members::note_signer(cx.tx, &unit, &writer, &a, &device).map_err(db_err)?;
+                Command::ShareSigner { unit, writer, person, device, org, member } => {
+                    if writer == self.journal.writer {
+                        if let Some(o) = &org {
+                            let v = serde_json::to_string(o).map_err(crate::util::internal)?;
+                            cx.tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", rusqlite::params![format!("share.org.{unit}"), v]).map_err(db_err)?;
+                        }
+                    }
+                    let a = onedesk_formats::share::Actor { person, org };
+                    crate::members::note_signer(cx.tx, &unit, &writer, &a, &device, member.as_deref()).map_err(db_err)?;
                     Outcome::default()
                 }
                 Command::ShareLeave { unit } => {
@@ -1078,8 +1084,8 @@ impl Writer {
                     *cx.journal.borrow_mut() = Default::default();
                     Outcome::default()
                 }
-                Command::UnitMembers { unit, spec, person, device } => {
-                    let me = onedesk_formats::share::Actor { person, org: None };
+                Command::UnitMembers { unit, spec, person, org, device } => {
+                    let me = onedesk_formats::share::Actor { person, org };
                     let p = crate::members::write(&cx, &self.journal.writer, &unit, &spec, &me, &device)?;
                     let report = json!({ "v": p.members.v, "added": p.added, "removed": p.removed, "narrowed": p.narrowed, "rotate": p.rotate,
                                          "cutoffs": p.members.cutoffs });

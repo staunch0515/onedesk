@@ -957,6 +957,18 @@ async fn migration_0045_adds_empty_shared_book_tables_and_old_entries_name_no_me
     assert_rows_kept(&db, &u.want, &[], "0045");
 }
 
+/// 0046 (stage 7 §13, D849): who signed a shared box's writer gets the membership it signed with; rows from before
+/// have none (signed in one's own name).
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0046_gives_share_signers_an_empty_membership() {
+    let u = upgrade_sample(V_1_1_0).await;
+    let db = u.db();
+    db.execute("INSERT INTO share_signers (unit, writer, person, device, org, title, member) VALUES ('u', 'w', 'p', 'd', 'o', '会计', 'm1')", []).unwrap();
+    let m: Option<String> = db.query_row("SELECT member FROM share_signers WHERE writer = 'w'", [], |r| r.get(0)).unwrap();
+    assert_eq!(m.as_deref(), Some("m1"));
+    assert_rows_kept(&db, &u.want, &[], "0046");
+}
+
 /* ------------------------------------------------------------------ every version, with data */
 
 /// From every published version `k`, a database holding what an app of that version could have written (only the

@@ -1,6 +1,6 @@
 {
   "id": "org.onedesk.book",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "upgradesFrom": ">=0.1.0, <0.1.6",
   "apiVersion": "2",
   "name": "plugin.name",
@@ -307,6 +307,8 @@
         "newName": "kind.members.new",
         "defaults": {
           "people": [],
+          "orgs": [],
+          "custodianOrg": "",
           "duties": [],
           "place": "",
           "host": "",

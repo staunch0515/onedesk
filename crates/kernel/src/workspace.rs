@@ -64,6 +64,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     // docs/blueprint/stages/6-5-matching.md §15.1 (D708).
     ("0044_matching", include_str!("../migrations/0044_matching.sql")),
     ("0045_shared_books", include_str!("../migrations/0045_shared_books.sql")),
+    ("0046_share_signer_member", include_str!("../migrations/0046_share_signer_member.sql")),
 ];
 
 /// `workspace.json`: what can be known about a workspace without opening its database. The kernel writes it

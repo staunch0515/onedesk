@@ -445,6 +445,9 @@ impl Store {
                 let (m, d) = self.memberships().into_iter().find(|(m, _)| same(&m.org, o) && same(&m.member, &p.root)).ok_or(IdError::Invalid("notMember"))?;
                 m.allows(action, now()).map_err(|r| IdError::Invalid(r.code()))?;
                 let card = self.org_card(o).ok_or(IdError::Invalid("notMember"))?;
+                if Person::open(&card).ok().and_then(|c| c.revoked_at("member", &m.id)).is_some() {
+                    return Err(IdError::Invalid("memberRevoked"));
+                }
                 Some((d, card, m))
             }
         };
@@ -1234,6 +1237,17 @@ impl Store {
     /// The card of an organisation known here.
     pub fn org_person(&self, org: &str) -> Option<Person> {
         self.org_card(org).and_then(|c| Person::open(&c).ok())
+    }
+
+    /// D849: the memberships this person may keep shared books with (`books`), not revoked by the card here.
+    pub fn book_memberships(&self) -> Vec<Membership> {
+        let Some(me) = self.me() else { return vec![] };
+        self.memberships()
+            .into_iter()
+            .map(|(m, _)| m)
+            .filter(|m| same(&m.member, &me.root) && m.allows("books", now()).is_ok())
+            .filter(|m| !self.org_person(&m.org).is_some_and(|o| o.revoked_at("member", &m.id).is_some()))
+            .collect()
     }
 
     /// An organisation's root brought here with its recovery code (its card must be known: `card`).

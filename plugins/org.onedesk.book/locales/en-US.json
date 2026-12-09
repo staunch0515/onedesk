@@ -339,5 +339,11 @@
   "members.field.host": "Master copy on",
   "members.field.host.hint": "Empty: peers. A host's device id: the host keeps the master copy.",
   "members.field.remind": "Remind when the host is offline this many days",
-  "members.field.note": "Note on this version"
+  "members.field.note": "Note on this version",
+  "members.field.orgs": "Organisations' members",
+  "members.field.orgs.hint": "Whoever holds a membership of the organisation with this title (empty: any title). Add the organisation's card to your contacts first.",
+  "members.col.org": "Organisation",
+  "members.col.title": "Title",
+  "members.field.custodianOrg": "Kept by an organisation",
+  "members.field.custodianOrg.hint": "Leave empty to keep it yourself. With an organisation, “Apply” needs a membership of it that keeps its books."
 }
