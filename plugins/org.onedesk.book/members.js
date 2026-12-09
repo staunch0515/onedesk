@@ -11,7 +11,8 @@ import { say } from "./words.js";
 export const MEMBERS = full("members");
 const BOOK = full("book");
 /** The changes a duty may be given for any kind (attachment A §2.1); a kind's own `acts` come after. */
-export const CHANGES = ["create", "edit", "move", "delete", "stamp", "propose"];
+/** `submit` (D852): hand changes and acts in to the host of a master copy (attachment B §4). */
+export const CHANGES = ["create", "edit", "move", "delete", "stamp", "propose", "submit"];
 const ANY = "*";
 const MAX_PEOPLE = 500;
 

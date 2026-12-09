@@ -41,6 +41,30 @@ async fn shared() -> (Vec<Pc>, std::sync::Arc<Folder>, tempfile::TempDir, String
     (pcs, bx, tmp, book, page)
 }
 
+/// D853: two moves on two copies close a loop of pages inside the shared book. Every copy puts the page moved last at
+/// the book's root, whichever of the two moves it came to first, and the pages stay in the book.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loop_made_on_two_copies_stays_in_the_book() {
+    let (pcs, bx, _tmp, book, page) = shared().await;
+    let (a, b, c) = (&pcs[0], &pcs[1], &pcs[2]);
+    let p = make(&b.d.c, "page", "P", Some(&book)).await;
+    let q = make(&b.d.c, "page", "Q", Some(&page)).await;
+    settle(&[a, b, c], &bx, &book).await;
+    // Ann puts Chapter 1 under P; then Bo puts P under Q (below Chapter 1): a loop of three.
+    a.d.c.ok("tree.move", json!({ "tree": "resources", "key": page, "target": p, "position": "inside" })).await;
+    b.d.c.ok("tree.move", json!({ "tree": "resources", "key": p, "target": q, "position": "inside" })).await;
+    settle(&[a, b, c], &bx, &book).await;
+    for pc in [a, b, c] {
+        for id in [&page, &p, &q] {
+            let unit: String = pc.db().query_row("SELECT unit FROM resources WHERE id = ?1", [id], |r| r.get(0)).unwrap();
+            assert_eq!(&unit, &book, "person {}: {id} left the book", pc.person);
+        }
+        let parent: Option<String> = pc.db().query_row("SELECT parent_id FROM resources WHERE id = ?1", [&p], |r| r.get(0)).unwrap();
+        assert_eq!(parent.as_deref(), Some(book.as_str()), "person {}: P, moved last, at the book's root", pc.person);
+    }
+    assert_same(&[a, b, c], &book);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn members_join_and_an_editor_edits_while_a_reader_cannot() {
     let (pcs, bx, _tmp, book, page) = shared().await;
@@ -178,6 +202,14 @@ async fn in_a_master_copy_a_save_is_handed_in_and_posted_by_the_host() {
     assert_eq!(status, "returned", "{back}");
     assert!(back.contains("noRight"), "{back}");
     assert_eq!(text(a, &page).as_deref(), Some("Bo's words"));
+    // 7-0 (D850): what was handed in and what came back are originals, on both sides, each kept once.
+    let whats = |pc: &Pc| -> Vec<(String, i64)> { pc.db().prepare("SELECT what, count(*) FROM originals WHERE what IN ('submit', 'back') GROUP BY what ORDER BY what").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect() };
+    for pc in [a, b, c] {
+        let got = whats(pc);
+        assert!(got.iter().any(|(w, n)| w == "submit" && *n >= 1) && got.iter().any(|(w, n)| w == "back" && *n >= 1), "person {}: {got:?}", pc.person);
+    }
+    let digests: i64 = a.db().query_row("SELECT count(*) - count(DISTINCT digest) FROM originals", [], |r| r.get(0)).unwrap();
+    assert_eq!(digests, 0);
 }
 
 /// Attachment B §4.2–§4.4 (D742, D755): an act clicked by a member of a master copy is handed in; the host clicks it

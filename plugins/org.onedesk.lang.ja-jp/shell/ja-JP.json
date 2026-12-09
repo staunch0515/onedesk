@@ -1919,5 +1919,8 @@
   "kernel.error.invalid.notHolder": "このパソコンにはこの組織の印章がありません。",
   "kernel.error.invalid.memberFile": "メンバー証のファイルではありません。",
   "kernel.error.invalid.notForMe": "このメンバー証はほかの人宛てです。",
-  "kernel.error.invalid.memberRevoked": "このメンバー証は無効にされています。"
+  "kernel.error.invalid.memberRevoked": "このメンバー証は無効にされています。",
+  "original.submit": "ホストに渡した件",
+  "original.back": "ホストの受領書",
+  "original.invite": "共有の帳簿への招待"
 }

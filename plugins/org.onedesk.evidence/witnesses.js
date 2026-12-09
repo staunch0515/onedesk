@@ -15,7 +15,8 @@ import { tokenOfResponse, tsaRequest, nonce } from "./tsa.js";
 import { say, str } from "./text.js";
 
 export const WITNESS = "onedesk.witness/1";
-export const KINDS = ["tsa", "registry", "colleague"];
+/** `members` (stage 7 §12, D850): everybody a shared book's members table names, each asked as a colleague. */
+export const KINDS = ["tsa", "registry", "colleague", "members"];
 const MIN = 60 * 1000;
 export const RETRY_OFFLINE = 15 * MIN;
 export const RETRY_SENT = 15 * MIN;
@@ -47,9 +48,44 @@ export function witnessesOf(b) {
     if (r.kind === "tsa" && /^https?:\/\/[^\s/]+/i.test(url)) id = `tsa:${url}`;
     if (r.kind === "registry") id = "registry";
     if (r.kind === "colleague" && who) id = `colleague:${who}`;
+    const book = str(r.book).trim();
+    if (r.kind === "members" && book) id = `members:${book}`;
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    out.push({ id, kind: r.kind, name: str(r.name).trim(), url, who });
+    out.push({ id, kind: r.kind, name: str(r.name).trim(), url, who, ...(r.kind === "members" ? { book } : {}) });
+  }
+  return out;
+}
+
+const fpKey = (s) => str(s).replace(/\s+/g, "").toUpperCase();
+
+/**
+ * The list with each `members` row turned into colleagues (stage 7 §12, D850): the people the book's newest members
+ * version names (and its custodian), this person left out, each once. A book not shared (or not readable) gives none.
+ */
+export async function expandMembers(ctx, list) {
+  const out = [];
+  const seen = new Set(list.filter((w) => w.kind === "colleague").map((w) => fpKey(w.who)));
+  const me = fpKey(ctx.actor && ctx.actor.person);
+  for (const w of list) {
+    if (w.kind !== "members") {
+      out.push(w);
+      continue;
+    }
+    let m = null;
+    try {
+      m = await ctx.host.units.members.get(w.book);
+    } catch {
+      m = null;
+    }
+    if (!m) continue;
+    const people = [m.custodian, ...(Array.isArray(m.rows) ? m.rows.map((r) => r && r.who) : [])].filter((x) => x && typeof x.person === "string").map((x) => x.person);
+    for (const p of people) {
+      const k = fpKey(p);
+      if (!k || k === me || seen.has(k)) continue;
+      seen.add(k);
+      out.push({ id: `colleague:${p}`, kind: "colleague", name: "", url: "", who: p, from: w.id });
+    }
   }
   return out;
 }
@@ -67,6 +103,7 @@ export const othersTaken = (info) => ((info && info.witnesses) || []).filter((w)
 export function nameOf(ctx, w, people) {
   if (w.name) return w.name;
   if (w.kind === "registry") return say(ctx, "witness.registry");
+  if (w.kind === "members") return say(ctx, "witness.members", { book: `${w.book.slice(0, 8)}…` });
   if (w.kind === "colleague") {
     const p = (people || []).find((x) => x.key === w.who);
     return p ? p.name : `${w.who.slice(0, 12)}…`;
@@ -173,7 +210,7 @@ async function askColleague(ctx, w, info, reg, vol, rec, now, people) {
  * due again (or null).
  */
 export async function askAll(ctx, reg, { now, force }) {
-  const list = witnessesOf(reg.body || {});
+  const list = await expandMembers(ctx, witnessesOf(reg.body || {}));
   const vols = (await ctx.host.resources.list({ kind: "volume", parent: reg.id })).filter((v) => v.body && v.body.volume);
   let people = [];
   try {
@@ -226,7 +263,7 @@ export async function askAll(ctx, reg, { now, force }) {
 
 /** When a witness of one of the register's volumes is next due to be asked again (null: none waits). */
 export async function nextDue(ctx, reg) {
-  const ids = new Set(witnessesOf(reg.body || {}).map((w) => w.id));
+  const ids = new Set((await expandMembers(ctx, witnessesOf(reg.body || {}))).map((w) => w.id));
   const vols = (await ctx.host.resources.list({ kind: "volume", parent: reg.id })).filter((v) => v.body && v.body.volume);
   let next = null;
   for (const v of vols) {

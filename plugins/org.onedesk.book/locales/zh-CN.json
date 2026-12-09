@@ -333,6 +333,7 @@
   "members.change.delete": "删除",
   "members.change.stamp": "盖章",
   "members.change.propose": "提修订提案",
+  "members.change.submit": "交给主机",
   "members.field.place": "共用箱",
   "members.field.place.hint": "共用箱在你电脑上的位置（存放位置里的一项）。",
   "members.field.box.hint": "这本书的共用箱：存放位置里的一项（比如坚果云里共享的文件夹）。",

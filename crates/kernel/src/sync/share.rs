@@ -118,6 +118,8 @@ impl Inner {
                     return Err(denied("foreignKind"));
                 }
                 let inv: share::Invite = extra.get("invite").cloned().and_then(|v| serde_json::from_value(v).ok()).ok_or_else(|| invalid("notInvite"))?;
+                #[cfg(feature = "letters")]
+                self.keep_json_original(crate::originals::INVITE, &extra["invite"]).await?;
                 let custodian = match &inv.custodian {
                     share::Who::Person { person } => person.clone(),
                     share::Who::Org { org, .. } => org.clone(),
@@ -847,6 +849,44 @@ impl Inner {
         let rep = self.share_members_set(unit, spec).await?;
         r.notice("membershipRevoked", json!({ "unit": unit, "v": rep["v"], "memberships": ids }));
         Ok(())
+    }
+
+    /// D850 (stage 7 §12): a box file kept as an original — its name and bytes as they were.
+    #[cfg(feature = "letters")]
+    pub(crate) async fn keep_box_original(&self, what: &'static str, unit: &str, path: &str, bytes: &[u8]) -> KResult<()> {
+        let doc = json!({ "format": crate::originals::BOX_ORIGINAL, "unit": unit, "path": path, "file": onedesk_formats::keys::hex(bytes) });
+        self.keep_json_original(what, &doc).await
+    }
+
+    /// D850: a JSON original kept once, as this workspace's (not the shared unit's: a member of a master copy writes
+    /// nothing in it).
+    #[cfg(feature = "letters")]
+    pub(crate) async fn keep_json_original(&self, what: &'static str, doc: &Value) -> KResult<()> {
+        let text = serde_json::to_vec(doc).map_err(internal)?;
+        let digest = crate::blobs::hash(&text);
+        let kept: bool = self.read(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM originals WHERE digest = ?1 AND what = ?2)", [&digest, what], |r| r.get(0)))?;
+        if !kept {
+            self.keep_original_as(crate::pipeline::Actor::Core, what, None, &text, crate::blobs::TYPE_JSON).await?;
+        }
+        Ok(())
+    }
+
+    /// D850: a kept box file opened with this copy's keys of its book, its signature checked as when it came.
+    pub(crate) fn check_box_original(&self, bytes: &[u8]) -> onedesk_formats::Signing {
+        let bad = onedesk_formats::Signing::Invalid { why: onedesk_formats::Reason::BadSignature };
+        let Ok(doc) = serde_json::from_slice::<Value>(bytes) else { return bad };
+        let (Some(unit), Some(path), Some(file)) = (doc["unit"].as_str(), doc["path"].as_str(), doc["file"].as_str().and_then(onedesk_formats::keys::unhex)) else { return bad };
+        if doc["format"] != crate::originals::BOX_ORIGINAL {
+            return bad;
+        }
+        let Ok(epoch) = boxfile::epoch_of(&file) else { return bad };
+        let known = |root: &str| self.known_person(root);
+        for k in self.keys_of_epoch(unit, epoch).unwrap_or_default() {
+            if let Ok((_, signing, _)) = boxfile::open_file(&k, path, &file, &known) {
+                return signing;
+            }
+        }
+        onedesk_formats::Signing::Invalid { why: onedesk_formats::Reason::Missing("key") }
     }
 
     /// A joining copy builds the unit from the keeper's newest snapshot (D727) and keeps it as its base (D744).

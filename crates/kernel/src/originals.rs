@@ -34,7 +34,15 @@ pub const REVOCATION: &str = "revocation";
 /// 7-0 §6.2 (D830): an identity card as it came in (a contact's: imported, from a letter, a book, a mailbox), in its
 /// single-file form; each version once.
 pub const CARD: &str = "card";
-pub const WHATS: [&str; 13] = [LETTER_IN, LETTER_OUT, REPLY_IN, REPLY_OUT, PROPOSAL_IN, PROPOSAL_OUT, STAMP, PACKAGE_OUT, PACKAGE_IN, JOURNAL, PROOF, REVOCATION, CARD];
+/// Stage 7 §12 (D739, D850): a master copy's item handed in (`submit/`), the host's receipt (`back/`) — the box file as
+/// it was, with its name (`onedesk-box-original/1`) — and an invitation to a shared book (its JSON; the letter carrying
+/// it is kept as a letter).
+pub const SUBMIT: &str = "submit";
+pub const BACK: &str = "back";
+pub const INVITE: &str = "invite";
+pub const WHATS: [&str; 16] = [LETTER_IN, LETTER_OUT, REPLY_IN, REPLY_OUT, PROPOSAL_IN, PROPOSAL_OUT, STAMP, PACKAGE_OUT, PACKAGE_IN, JOURNAL, PROOF, REVOCATION, CARD, SUBMIT, BACK, INVITE];
+/// The format a box file is kept in as an original.
+pub const BOX_ORIGINAL: &str = "onedesk-box-original/1";
 
 /// The type its file is recorded with: a letter file (a zip).
 pub const TYPE: &str = "application/vnd.onedesk.letter+zip";
@@ -44,7 +52,7 @@ pub const TYPE_PACKAGE: &str = "application/vnd.onedesk.package+zip";
 /// The file name ending an original of `what` is written out with (7-0 §7.8 export).
 pub fn extension(what: &str) -> &'static str {
     match what {
-        STAMP | JOURNAL | REVOCATION => "json",
+        STAMP | JOURNAL | REVOCATION | SUBMIT | BACK | INVITE => "json",
         PROOF => "odproof",
         CARD => "odid",
         PACKAGE_OUT | PACKAGE_IN => "odpack",
@@ -123,7 +131,10 @@ impl Inner {
                     STAMP => self.recheck(&crate::stamps::check_base(&bytes, &|root: &str| self.known_person(root))),
                     // D834: a revocation is kept as its signed text, without the signature (D804), so like an account-page
                     // summary it is not checked here; the card it came on is.
-                    JOURNAL | REVOCATION => onedesk_formats::Signing::Unsigned,
+                    JOURNAL | REVOCATION | INVITE => onedesk_formats::Signing::Unsigned,
+                    // D850: a box file is opened with the book's keys here and its signature checked again.
+                    #[cfg(feature = "sync")]
+                    SUBMIT | BACK => self.recheck(&self.check_box_original(&bytes)),
                     // D830: a card is signed by its own root; its notes are checked with it.
                     CARD => match onedesk_formats::card2::read_any(&bytes) {
                         Ok(c) => {

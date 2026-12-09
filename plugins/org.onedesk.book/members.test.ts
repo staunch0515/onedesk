@@ -51,7 +51,7 @@ describe("the members page (stage 7 §6.2, D720)", () => {
   it("turns people and duties into a members table, per kind, with the kind's own acts; out of force and unknown people left out", async () => {
     const { host } = fakeHost();
     const [editor, reader] = defaultDuties(ctxOf(host)).map((d: any) => d.duty);
-    const duties = [...defaultDuties(ctxOf(host)), { duty: "Clerk", kind: "x.ledger:voucher", create: true, edit: true, acts: "post, audit" }];
+    const duties = [...defaultDuties(ctxOf(host)), { duty: "Clerk", kind: "x.ledger:voucher", create: true, edit: true, submit: true, acts: "post, audit" }];
     const body = {
       duties,
       people: [
@@ -64,7 +64,7 @@ describe("the members page (stage 7 §6.2, D720)", () => {
       note: "first",
     };
     const { spec, missing } = await specOf(ctxOf(host), body);
-    expect(spec.rows).toEqual([{ who: { person: BO }, kinds: { "*": ["create", "edit", "move", "propose"], "x.ledger:voucher": ["create", "edit", "act:post", "act:audit"] } }]);
+    expect(spec.rows).toEqual([{ who: { person: BO }, kinds: { "*": ["create", "edit", "move", "propose"], "x.ledger:voucher": ["create", "edit", "submit", "act:post", "act:audit"] } }]);
     expect(missing).toEqual(["nobody", "c-cy"]);
     expect(spec.remark).toBe("first");
     expect(spec.writer).toBeUndefined();

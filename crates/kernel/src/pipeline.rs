@@ -1034,6 +1034,11 @@ impl Writer {
                 Command::ResolveConflict { proposal, accept } => cx.resolve_conflict(&proposal, accept)?,
                 Command::ShareSigner { unit, writer, person, device, org, member } => {
                     if writer == self.journal.writer {
+                        // D852: who this copy writes shared books as — noted by every copy that takes part (it was
+                        // noted only by the keeper's "apply", so a host program, never the keeper, refused to post).
+                        for (k, v) in [("share.me", person.as_str()), ("share.device", device.as_str())] {
+                            cx.tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", rusqlite::params![k, v]).map_err(db_err)?;
+                        }
                         if let Some(o) = &org {
                             let v = serde_json::to_string(o).map_err(crate::util::internal)?;
                             cx.tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", rusqlite::params![format!("share.org.{unit}"), v]).map_err(db_err)?;

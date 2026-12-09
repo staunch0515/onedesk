@@ -4656,7 +4656,8 @@ pub struct OriginalInfo {
     /// The SHA-256 of the bytes (lower-case hex).
     pub digest: String,
     /// `letter-in`, `letter-out`, `reply-in`, `reply-out`, `proposal-in`, `proposal-out`, `stamp`, `package-out`,
-    /// `package-in`, `journal`, `proof`, `revocation` (D804: a revocation's signed text, as its card brought it).
+    /// `package-in`, `journal`, `proof`, `revocation` (D804: a revocation's signed text, as its card brought it),
+    /// `card`, and from stage 7 (D850) `submit`, `back`, `invite`.
     pub what: String,
     pub resource: Option<String>,
     pub at: i64,

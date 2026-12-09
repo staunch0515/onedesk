@@ -285,10 +285,11 @@ export async function renderRegister(ctx) {
         bind: "body.witnesses",
         hint: ctx.t("field.witnesses.hint"),
         columns: [
-          { name: "kind", label: ctx.t("col.wkind"), kind: "enum", options: ["tsa", "registry", "colleague"].map((v) => ({ value: v, label: ctx.t(`wkind.${v}`) })) },
+          { name: "kind", label: ctx.t("col.wkind"), kind: "enum", options: ["tsa", "registry", "colleague", "members"].map((v) => ({ value: v, label: ctx.t(`wkind.${v}`) })) },
           { name: "name", label: ctx.t("col.name"), kind: "text" },
           { name: "url", label: ctx.t("col.url"), kind: "text" },
           { name: "who", label: ctx.t("col.who"), kind: "enum", options: contacts.map((p) => ({ value: p.key, label: p.name })) },
+          { name: "book", label: ctx.t("col.book"), kind: "ref" },
         ],
       },
     ],
@@ -470,7 +471,7 @@ export async function wakeAction(ctx, input) {
 
 /* ------------------------------------------------------------------ a volume's page */
 
-const LEAF_WHATS = ["letter-in", "letter-out", "reply-in", "reply-out", "proposal-in", "proposal-out", "stamp", "package-out", "package-in", "journal", "proof", "revocation", "card"];
+const LEAF_WHATS = ["letter-in", "letter-out", "reply-in", "reply-out", "proposal-in", "proposal-out", "stamp", "package-out", "package-in", "journal", "proof", "revocation", "card", "submit", "back", "invite"];
 
 async function registerOf(ctx, res) {
   if (!res.parentId) return null;

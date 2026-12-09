@@ -136,10 +136,11 @@ fn gone(c: &Connection, id: &str) -> rusqlite::Result<bool> {
 /// [`chain_verdict`], then, for an entry of a shared unit, whether it counts by the members table (stage 7).
 fn verdict(c: &Connection, e: &Incoming, now: u64) -> rusqlite::Result<Verdict> {
     let v = chain_verdict(c, e, now)?;
-    let (Verdict::Take, Some(body)) = (&v, &e.body) else { return Ok(v) };
+    let judged = matches!(v, Verdict::Take | Verdict::Reject("notMade"));
+    let (true, Some(body)) = (judged, &e.body) else { return Ok(v) };
     let entry = crate::members::Entry { unit: &e.unit, writer: &e.writer, seq: e.seq, op: &e.op, rid: e.rid.as_deref(), body };
     Ok(match crate::members::judge(c, &entry, None)? {
-        crate::members::Judgement::Free | crate::members::Judgement::Counts => Verdict::Take,
+        crate::members::Judgement::Free | crate::members::Judgement::Counts => v,
         crate::members::Judgement::Wait(r) => Verdict::Wait(r),
         crate::members::Judgement::Reject(code) => Verdict::Reject(code),
     })
@@ -1229,10 +1230,22 @@ pub(crate) fn settle(c: &Connection, places: &BTreeSet<String>, notices: &mut Ve
         // Up the wanted parents: a tombstone or a loop puts it at the top of its unit. The top of a shared unit is its
         // root (D763): the top level of a workspace is that person's own, and a page put there would leave the book
         // on this copy alone.
+        //
+        // D851: the unit is the wanted parent's when that was purged (the purge records it), not the one the page
+        // stands in now — a page put at the top of the workspace while its book was one person's (before it was shared)
+        // stood outside the book since, and comes back to the book's root once the book is shared, as every other copy
+        // (which took the purge after the book was shared) put it. A book attached to a shared box counts as shared.
         let top: Option<String> = {
-            let unit: Option<String> = c.prepare_cached("SELECT unit FROM resources WHERE id = ?1")?.query_row([id], |r| r.get(0)).optional()?.flatten();
+            let gone_in: Option<String> = match &want_parent {
+                Some(p) => c.prepare_cached("SELECT unit FROM purged WHERE id = ?1")?.query_row([p], |r| r.get(0)).optional()?,
+                None => None,
+            };
+            let unit: Option<String> = match gone_in {
+                Some(u) => Some(u),
+                None => c.prepare_cached("SELECT unit FROM resources WHERE id = ?1")?.query_row([id], |r| r.get(0)).optional()?.flatten(),
+            };
             match unit {
-                Some(u) if u != *id && crate::members::is_shared(c, &u)? && exists(c, &u)? => Some(u),
+                Some(u) if u != *id && (crate::members::is_shared(c, &u)? || shared_here(c, &u)?) && exists(c, &u)? => Some(u),
                 _ => None,
             }
         };
@@ -1269,8 +1282,14 @@ pub(crate) fn settle(c: &Connection, places: &BTreeSet<String>, notices: &mut Ve
                         actual = top.clone();
                         notices.push(json!({ "code": "cycleFixed", "params": { "id": id } }));
                     } else if !done.contains(&newest.1) {
-                        // Another member moves: see to it too.
+                        // Another member moves: see to it first, then to this one again (D853). Put under its wanted
+                        // parent now, this one would close the loop in the table for a moment; the unit of a page in a
+                        // closed loop reads as the workspace's, and the member moving out would then go to the top of
+                        // the workspace instead of its book's root — on the copies that happened to come to it this way.
+                        done.remove(id);
+                        work.push(id.clone());
                         work.push(newest.1.clone());
+                        continue;
                     }
                 }
             }

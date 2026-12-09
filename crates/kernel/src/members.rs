@@ -64,7 +64,9 @@ pub fn signer(c: &Connection, unit: &str, writer: &str, me: Option<(&str, &Actor
         return Ok(Some((Actor { person, org: org.map(|o| (o, title.unwrap_or_default())) }, device)));
     }
     // A writer of this person's own computers (their own sync box carries it, D747): the workspace's owner.
-    let own: Option<String> = c.prepare_cached("SELECT device FROM writers WHERE writer = ?1")?.query_row([writer], |r| r.get(0)).optional()?;
+    // D852: a device known only by its local id (`local-…`, before its card came) is not known yet: nothing about
+    // it can be judged (the caller waits instead of refusing for good).
+    let own: Option<String> = c.prepare_cached("SELECT device FROM writers WHERE writer = ?1")?.query_row([writer], |r| r.get(0)).optional()?.filter(|d: &String| !d.starts_with("local-"));
     let owner = crate::identity::read_owner(c)?;
     Ok(match (own, owner) {
         (Some(device), Some((root, _))) => Some((Actor { person: root, org: None }, device)),
@@ -201,7 +203,11 @@ pub fn judge(c: &Connection, e: &Entry<'_>, me: Option<(&str, &Actor, &str)>) ->
         return Ok(if matches!(named_version(e.body), Ok(Some(_)) | Err(_)) { Judgement::Wait("members") } else { Judgement::Free });
     }
     // 1. Who signed it.
-    let Some((actor, device)) = signer(c, e.unit, e.writer, me)? else { return Ok(Judgement::Reject("unsigned")) };
+    let Some((actor, device)) = signer(c, e.unit, e.writer, me)? else {
+        // One of this person's own computers whose card has not come yet (D852): it will be known; others never are.
+        let own: bool = c.prepare_cached("SELECT EXISTS(SELECT 1 FROM writers WHERE writer = ?1)")?.query_row([e.writer], |r| r.get(0))?;
+        return Ok(if own { Judgement::Wait("signer") } else { Judgement::Reject("unsigned") });
+    };
     if unit_op {
         return judge_version(c, e, &actor, &device);
     }

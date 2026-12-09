@@ -129,7 +129,9 @@ impl Inner {
             let item = Submit { format: share::SUBMIT_FORMAT.into(), unit: unit.into(), w: me.into(), n: seq, mv: mv.clone(), seen: host_seen, chain, op, at: now_ms() };
             let path = share::submit_path(unit, me, seq);
             let bytes = self.seal_unit_file(unit, key, &path, &serde_json::to_vec(&item).map_err(internal)?)?;
-            store.write(&path, bytes).await?;
+            store.write(&path, bytes.clone()).await?;
+            #[cfg(feature = "letters")]
+            self.keep_box_original(crate::originals::SUBMIT, unit, &path, &bytes).await?;
             self.sync_local(vec![("UPDATE submits SET status = 'submitted' WHERE unit = ?1 AND writer = ?2 AND seq = ?3".into(), vec![V::Text(unit.into()), V::Text(me.into()), V::Integer(seq)])]).await?;
             r.sent += 1;
         }
@@ -144,6 +146,10 @@ impl Inner {
                 continue;
             }
             let Ok(back) = serde_json::from_slice::<Back>(&payload) else { continue };
+            #[cfg(feature = "letters")]
+            if back.items.iter().any(|i| i.w == me) {
+                self.keep_box_original(crate::originals::BACK, unit, &name, &bytes).await?;
+            }
             for it in back.items.iter().filter(|i| i.w == me) {
                 let item = serde_json::to_string(it).map_err(internal)?;
                 // The first time this copy reads that something of its own came back: the user is told, with why.
@@ -193,7 +199,11 @@ impl Inner {
                 let Some(bytes) = store.read(&name).await? else { break };
                 let item = match self.share_open(store, unit, &name, &bytes).await? {
                     Ok((actor, device, payload)) => match serde_json::from_slice::<Submit>(&payload) {
-                        Ok(s) if s.unit == unit && s.w == w && s.n == n => self.post_one(unit, me, &actor, &device, &s).await?,
+                        Ok(s) if s.unit == unit && s.w == w && s.n == n => {
+                            #[cfg(feature = "letters")]
+                            self.keep_box_original(crate::originals::SUBMIT, unit, &name, &bytes).await?;
+                            self.post_one(unit, me, &actor, &device, &s).await?
+                        }
                         _ => returned(&w, n, "badSubmit", Value::Null),
                     },
                     Err(("waitingForKey", _)) => break,
@@ -218,7 +228,9 @@ impl Inner {
         let back = Back { format: share::BACK_FORMAT.into(), unit: unit.into(), host: me.into(), items: items.clone() };
         let path = share::back_path(unit, me, from, to);
         let bytes = self.seal_unit_file(unit, key, &path, &serde_json::to_vec(&back).map_err(internal)?)?;
-        store.write(&path, bytes).await?;
+        store.write(&path, bytes.clone()).await?;
+        #[cfg(feature = "letters")]
+        self.keep_box_original(crate::originals::BACK, unit, &path, &bytes).await?;
         let mut stmts = Vec::new();
         for it in &items {
             stmts.push(("UPDATE posted SET receipt = ?4 WHERE unit = ?1 AND writer = ?2 AND seq = ?3".to_string(), vec![V::Text(unit.into()), V::Text(it.w.clone()), V::Integer(it.n), V::Integer(from)]));

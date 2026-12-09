@@ -871,7 +871,8 @@ impl Inner {
         };
         // Round 6 (D335): what the command does to the resources it touches.
         let change: Option<&'static str> = match &cmd {
-            Command::Create(_) | Command::Propose(_) => Some("created"),
+            // D852: one made with the id a member gave it (a master copy's host posting what was handed in) too.
+            Command::Create(_) | Command::CreateAs { .. } | Command::Propose(_) => Some("created"),
             #[cfg(feature = "transfer")]
             Command::Import(_) => Some("created"),
             #[cfg(feature = "letters")]
@@ -897,7 +898,7 @@ impl Inner {
             Command::ImportPackage(_) => Some("upserted"),
             _ => None,
         };
-        let plugin_state = matches!(&cmd, Command::Update { .. } | Command::Create(_) | Command::Grant { .. });
+        let plugin_state = matches!(&cmd, Command::Update { .. } | Command::Create(_) | Command::CreateAs { .. } | Command::Grant { .. });
         #[cfg(feature = "packages")]
         let package = matches!(&cmd, Command::ImportPackage(_));
         #[cfg(not(feature = "packages"))]
@@ -918,7 +919,7 @@ impl Inner {
                 })
                 .unwrap_or_default(),
             ),
-            Command::Create(_) | Command::Undelete { .. } => Some(vec![]),
+            Command::Create(_) | Command::CreateAs { .. } | Command::Undelete { .. } => Some(vec![]),
             Command::Review { steps, .. } => Some(
                 steps
                     .iter()

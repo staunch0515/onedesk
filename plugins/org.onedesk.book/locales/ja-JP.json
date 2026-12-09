@@ -333,6 +333,7 @@
   "members.change.delete": "削除",
   "members.change.stamp": "押印",
   "members.change.propose": "修正提案",
+  "members.change.submit": "ホストに提出",
   "members.field.place": "共有ボックス",
   "members.field.place.hint": "このコンピューター上の共有ボックスの場所（保存場所）。",
   "members.field.box.hint": "この本の共有ボックス（共有フォルダーなどの保存場所）。",

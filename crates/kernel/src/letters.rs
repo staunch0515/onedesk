@@ -754,7 +754,11 @@ impl Inner {
         // Stage 7 §6.6 (D723): an invitation to a shared book this device keeps the members of.
         let invite = match o.get("invite").filter(|v| !v.is_null()) {
             #[cfg(feature = "sync")]
-            Some(i) => Some(self.share_invite(i)?),
+            Some(i) => {
+                let inv = self.share_invite(i)?;
+                self.keep_json_original(crate::originals::INVITE, &inv).await?;
+                Some(inv)
+            }
             #[cfg(not(feature = "sync"))]
             Some(_) => return Err(invalid_params("invite")),
             None => None,

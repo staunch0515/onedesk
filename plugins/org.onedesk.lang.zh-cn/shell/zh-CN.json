@@ -1919,5 +1919,8 @@
   "kernel.error.invalid.notHolder": "这台电脑上没有这个单位的印章。",
   "kernel.error.invalid.memberFile": "这不是成员证文件。",
   "kernel.error.invalid.notForMe": "这张成员证是发给别人的。",
-  "kernel.error.invalid.memberRevoked": "这张成员证已经作废。"
+  "kernel.error.invalid.memberRevoked": "这张成员证已经作废。",
+  "original.submit": "交给主机的件",
+  "original.back": "主机的回执",
+  "original.invite": "共用的书的邀请"
 }

@@ -449,6 +449,22 @@ describe("the witnesses (7-0 §8)", () => {
     expect((await pages.volume.render(w2.ctx(v2.id))).view.find((n: any) => n.id === "state").text).toContain("no mailbox set up");
   });
 
+  it("a shared book's members (D850): each person its members list names is asked as a colleague, this person and the ones listed already left out", async () => {
+    // @ts-ignore plain JS module
+    const { witnessesOf, expandMembers, nameOf } = await import("./witnesses.js");
+    const list = witnessesOf({ witnesses: [BO, { kind: "members", book: "book1" }, { kind: "members", book: "book1" }, { kind: "members" }, { kind: "members", book: "nobook" }] });
+    expect(list.map((w: any) => w.id)).toEqual(["colleague:fp-bo", "members:book1", "members:nobook"]);
+    expect(nameOf({ t, locale: "en-US" }, list[1], [])).toBe("Members of book1…");
+    const get = vi.fn(async (id: string) => {
+      if (id !== "book1") throw new Error("notShared");
+      return { custodian: { person: "FP-ME" }, rows: [{ who: { person: "FP-BO" } }, { who: { person: "fp-cy" } }, { who: {} }, null] };
+    });
+    const ctx = { t, locale: "en-US", actor: { person: "fp-me" }, host: { units: { members: { get } } } };
+    const out = await expandMembers(ctx, list);
+    expect(out.map((w: any) => w.id)).toEqual(["colleague:fp-bo", "colleague:fp-cy"]);
+    expect(out[1]).toMatchObject({ kind: "colleague", who: "fp-cy", from: "members:book1" });
+  });
+
   it("a volume with as many witnesses as its rule wants is not asked about again, not even by witnesses added later", async () => {
     const w = world({ witnesses: [BO] });
     await pages.register.onEvent(w.ctx("rg"), "now");

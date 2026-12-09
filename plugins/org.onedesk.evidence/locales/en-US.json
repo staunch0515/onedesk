@@ -83,7 +83,7 @@
   "action.toggle": "Count / don't count",
   "col.min": "Witnesses besides you",
   "field.witnesses": "Whom to ask to witness each volume",
-  "field.witnesses.hint": "Each is asked once per volume; without a network, again a quarter of an hour later. A time-stamp service needs its address; a colleague, one of your checked contacts. Add, change or remove rows.",
+  "field.witnesses.hint": "Each is asked once per volume; without a network, again a quarter of an hour later. A time-stamp service needs its address; a colleague, one of your checked contacts. Add, change or remove rows. “A shared book's members”: everybody the book's members list names is asked, as colleagues.",
   "col.wkind": "Kind",
   "col.name": "Name",
   "col.url": "Address",
@@ -156,5 +156,11 @@
   "trust.checkFirst": "{name} is not a contact you checked. Check their card in your contacts first; then they count.",
   "trust.added": "{name} now counts as a witness.",
   "register.logBadHead": "The registry's log head is not signed by the registry's key, so it was not kept. Someone between this computer and the registry may have changed it; the check is tried again at the next volume.",
-  "register.logRetiredHead": "The registry signed its log head with a signature method retired on this computer, so the head proves nothing and was not kept. The registry has to change to a method still in use; until then its postmarks cannot be checked against its log."
+  "register.logRetiredHead": "The registry signed its log head with a signature method retired on this computer, so the head proves nothing and was not kept. The registry has to change to a method still in use; until then its postmarks cannot be checked against its log.",
+  "leaf.submit": "Item handed in to the host",
+  "leaf.back": "Host's receipt",
+  "leaf.invite": "Invitation to a shared book",
+  "wkind.members": "A shared book's members",
+  "col.book": "Book",
+  "witness.members": "Members of {book}"
 }

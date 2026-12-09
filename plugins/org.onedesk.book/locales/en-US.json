@@ -333,6 +333,7 @@
   "members.change.delete": "Delete",
   "members.change.stamp": "Stamp",
   "members.change.propose": "Propose",
+  "members.change.submit": "Hand in",
   "members.field.place": "Shared box",
   "members.field.place.hint": "Where the shared box is on your computer (a storage place).",
   "members.field.box.hint": "This book's shared box: a storage place (a shared folder, say).",
