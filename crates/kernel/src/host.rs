@@ -173,6 +173,8 @@ impl Inner {
             "wake.get", "letters.info", "letters.me",
             // 7-0 §7.8 (D621): the originals and proofs, read (a page lists them while it is drawn).
             "evidence.originals", "evidence.status", "evidence.trusted",
+            // D650: which copy this is, and the computer's name.
+            "host.device",
             // 7-0 §8.3 (D630): where the registry is.
             "network.registry",
             // Stage 7 (D722): a unit's members table, read.
@@ -269,6 +271,19 @@ impl Inner {
                 Ok(self.proposals_pending()?)
             }
             "resources" => self.host_resources(plugin, info, op, &args).await,
+            // D650 (voucher numbers §6): this copy's writer (本库号; new after a restore) and this computer's name.
+            // No permission (a read like `letters.me`); no fingerprint or other identity material.
+            "host" if op == "device" => {
+                if !plugin.manifest.requires.resources {
+                    return Err(denied("notRequested"));
+                }
+                let id: String = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'journal.writer'", [], |r| r.get(0)))?;
+                #[cfg(feature = "identity")]
+                let name = self.person_store().and_then(|s| s.device_file()).map(|d| d.name).filter(|n| !n.is_empty());
+                #[cfg(not(feature = "identity"))]
+                let name: Option<String> = None;
+                Ok(json!({ "id": id, "name": name }))
+            }
             // D487 §13 (K-g): a stored file written to a granted folder.
             #[cfg(feature = "files")]
             "files" if op == "writeBlob" => self.host_write_blob(plugin, info, &args).await,
@@ -457,8 +472,17 @@ impl Inner {
         }
     }
 
+    /// Who writes what a plugin call writes: the plugin, or — in a run the host does for a member of a master copy —
+    /// that member (stage 7 D765).
+    pub(crate) fn writes_as(&self, plugin: &Plugin, info: &CallInfo) -> crate::pipeline::Actor {
+        match &info.acting_for {
+            Some(who) => crate::pipeline::Actor::Person { who: who.clone() },
+            None => plugin.actor(),
+        }
+    }
+
     async fn host_resources(&self, plugin: &Plugin, info: &CallInfo, op: &str, args: &Value) -> KResult<Value> {
-        let actor = plugin.actor();
+        let actor = self.writes_as(plugin, info);
         // D336: what an event handler writes raises no event for the same plugin.
         let quiet = info.event.then_some(plugin.id.as_str());
         match op {

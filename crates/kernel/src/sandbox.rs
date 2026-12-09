@@ -123,6 +123,9 @@ pub struct CallInfo {
     pub env_id: Option<String>,
     /// Set for action invocations: progress goes to this run.
     pub run_id: Option<String>,
+    /// Stage 7 (D765): the host doing what a member of a master copy handed in: what the call writes is that member's
+    /// (`<root>/<device>`).
+    pub acting_for: Option<String>,
     /// D301: a pure computation (`migrate`): writing host calls are refused.
     pub pure: bool,
     /// The resource the call is about (its saved secret references are usable, D318).
@@ -713,6 +716,7 @@ const BOOTSTRAP: &str = r#"
         readFrom: c("storage.readFrom"),
       }),
       settings: Object.freeze({ get: c("settings.get") }),
+      device: c("host.device"),
       util: Object.freeze({ sleep: c("util.sleep"), collate: c("util.collate"), verify: c("util.verify") }),
       packages: Object.freeze({ publish: c("packages.publish"), reprint: c("packages.reprint"),
         requestImport: c("packages.requestImport"), changes: c("packages.changes") }),
@@ -721,7 +725,7 @@ const BOOTSTRAP: &str = r#"
       proposals: Object.freeze({ create: c("proposals.create"), pending: c("proposals.pending") }),
       wake: Object.freeze({ set: c("wake.set"), get: c("wake.get") }),
       units: Object.freeze({ members: Object.freeze({ get: c("units.members.get"), set: c("units.members.set"), plan: c("units.members.plan") }),
-        status: c("units.status"), places: c("units.places"), join: c("units.join"), leave: c("units.leave"), now: c("units.now") }),
+        status: c("units.status"), places: c("units.places"), join: c("units.join"), leave: c("units.leave"), now: c("units.now"), attach: c("units.attach") }),
       evidence: Object.freeze({ originals: c("evidence.originals"), volume: c("evidence.volume"), attest: c("evidence.attest"),
         witness: c("evidence.witness"), export: c("evidence.export"), status: c("evidence.status"), attestFor: c("evidence.attestFor"),
         trusted: c("evidence.trusted"), trust: c("evidence.trust"), distrust: c("evidence.distrust") }),

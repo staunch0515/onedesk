@@ -1790,6 +1790,8 @@
   "proposing.sendNow": "寄出",
   "proposing.sent": "已寄出：{path}",
   "proposal.byReader": "读者",
+  "proposal.byRetracted": "{name}离开以后写的修改，未生效，采纳了才算",
+  "proposal.byRetractedUnknown": "写的人离开以后写的修改，未生效，采纳了才算",
   "proposal.incoming": "{name}寄来的修改，对着《{title}》第 {edition} 版第 {printing} 次印刷。",
   "proposal.unchecked": "对方的身份还没核对过。",
   "proposal.repliedAt": "已于 {at} 寄回信。",

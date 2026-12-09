@@ -20,6 +20,10 @@ name = "server"
 path = "tests/server.rs"
 
 [[test]]
+name = "host_server"
+path = "tests/host_server.rs"
+
+[[test]]
 name = "web_vectors"
 path = "tests/web_vectors.rs"
 

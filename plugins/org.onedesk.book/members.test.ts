@@ -11,7 +11,6 @@ function fakeHost(opts: { current?: any; keeperHere?: boolean } = {}) {
   const rows = new Map<string, any>([
     ["b1", { id: "b1", kind: "org.onedesk.book:book", name: "Handbook", parentId: null, body: {} }],
     ["m1", { id: "m1", kind: "org.onedesk.book:members", parentId: "b1", body: {} }],
-    ["c-bo", { id: "c-bo", kind: "core:contact", body: { fingerprint: BO } }],
     ["p1", { id: "p1", kind: "org.onedesk.book:page", parentId: "b1", body: {} }],
   ]);
   const host = {
@@ -33,11 +32,14 @@ function fakeHost(opts: { current?: any; keeperHere?: boolean } = {}) {
       places: async () => [{ id: "pl1", name: "坚果云", kind: "x.store:folder" }],
       join: async (...a: any[]) => void calls.push(["join", ...a]),
       leave: async (u: string) => void calls.push(["leave", u]),
+      attach: async (...a: any[]) => void calls.push(["attach", ...a]),
     },
     letters: {
       mailboxes: async () => [{ id: "mb", name: "信箱" }],
       write: async (...a: any[]) => void calls.push(["write", ...a]),
       info: async () => null,
+      // Contacts are the kernel's: read through letters, only checked ones count.
+      contacts: async () => [{ id: "c-bo", name: "Bo", fingerprint: BO, checked: true }, { id: "c-cy", name: "Cy", fingerprint: "CY", checked: false }],
     },
   };
   return { host, rows, calls };
@@ -57,12 +59,13 @@ describe("the members page (stage 7 §6.2, D720)", () => {
         { person: "c-bo", duty: "Clerk" },
         { person: ANN, duty: reader, to: "2000-01-01" },
         { person: "nobody", duty: reader },
+        { person: "c-cy", duty: reader },
       ],
       note: "first",
     };
     const { spec, missing } = await specOf(ctxOf(host), body);
     expect(spec.rows).toEqual([{ who: { person: BO }, kinds: { "*": ["create", "edit", "move", "propose"], "x.ledger:voucher": ["create", "edit", "act:post", "act:audit"] } }]);
-    expect(missing).toEqual(["nobody"]);
+    expect(missing).toEqual(["nobody", "c-cy"]);
     expect(spec.remark).toBe("first");
     expect(spec.writer).toBeUndefined();
   });
@@ -85,6 +88,8 @@ describe("the members page (stage 7 §6.2, D720)", () => {
     const m = { ...rows.get("m1"), body: { duties: defaultDuties(ctxOf(host)), people: [{ person: "c-bo", duty: editor }], place: "pl1" } };
     await membersEvent(ctxOf(host, m), "apply");
     expect(calls.find((c) => c[0] === "set")[2].rows[0].who.person).toBe(BO);
+    // The first apply puts the book into the box chosen on the page (D766).
+    expect(calls).toContainEqual(["attach", "b1", "pl1"]);
     host.units.members.get = async () => ({ v: 1, keeperHere: true });
     await membersEvent(ctxOf(host, m), "invite");
     const w = calls.find((c) => c[0] === "write");
@@ -95,7 +100,7 @@ describe("the members page (stage 7 §6.2, D720)", () => {
   it("a received copy with an invitation offers join with a place", async () => {
     const { host, calls } = fakeHost();
     host.letters.info = async () => ({ invite: { title: "Handbook", duty: "Editor", box: { label: "坚果云" }, joined: false } }) as any;
-    const copy = { id: "m9", kind: "org.onedesk.book:members", copy: true, parentId: null, body: {} };
+    const copy = { id: "m9", kind: "org.onedesk.book:members", parentId: "inbox", body: {} };
     const r = await renderMembers(ctxOf(host, copy));
     checkView(r.view);
     expect(r.actions).toEqual(["join"]);

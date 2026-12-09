@@ -252,12 +252,26 @@ pub enum SubmitOp {
         #[serde(default)]
         params: Value,
     },
+    /// Moving a page (D765): `parent` (`null`: the top of the unit) and the page it goes `before` (`null`: last).
+    Move {
+        target: String,
+        #[serde(default)]
+        parent: Option<String>,
+        #[serde(default)]
+        before: Option<String>,
+    },
+    /// Deleting a page (D765): into the waste basket, as on the page; for good is the host's own business.
+    Delete { target: String },
 }
 
 impl SubmitOp {
     pub fn target(&self) -> &str {
         match self {
-            SubmitOp::Save { target, .. } | SubmitOp::Event { target, .. } | SubmitOp::Run { target, .. } => target,
+            SubmitOp::Save { target, .. }
+            | SubmitOp::Event { target, .. }
+            | SubmitOp::Run { target, .. }
+            | SubmitOp::Move { target, .. }
+            | SubmitOp::Delete { target } => target,
         }
     }
 }

@@ -166,7 +166,9 @@ pub fn judge(c: &Connection, e: &Entry<'_>, me: Option<(&str, &Actor, &str)>) ->
     let unit_op = e.op == share::UNIT_OP && e.body.get("what").and_then(Value::as_str) == Some(share::MEMBERS);
     let shared = is_shared(c, e.unit)?;
     if !shared && !unit_op {
-        return Ok(Judgement::Free);
+        // D844: one that names a members version was written in a shared unit whose table has not come here yet (a
+        // made-up order, a box whose files came out of order): it waits for that version instead of counting unchecked.
+        return Ok(if matches!(named_version(e.body), Ok(Some(_)) | Err(_)) { Judgement::Wait("members") } else { Judgement::Free });
     }
     // 1. Who signed it.
     let Some((actor, device)) = signer(c, e.unit, e.writer, me)? else { return Ok(Judgement::Reject("unsigned")) };

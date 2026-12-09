@@ -168,7 +168,9 @@ export function ProposalPage({ tab, descriptor }: { tab: TabState; descriptor: P
   const statusTone = view.status === "accepted" ? "success" : open || view.status === "sent" ? "info" : "neutral";
   const out = view.outgoing;
   const inc = view.incoming;
-  const who = inc ? inc.from.name : proposerText(t, view.proposer);
+  // Stage 7 §7.4 (D768): written in a shared book after its writer was removed from it.
+  const gone = view.retracted;
+  const who = inc ? inc.from.name : gone ? (gone.name ? t("proposal.byRetracted", { name: gone.name }) : t("proposal.byRetractedUnknown")) : proposerText(t, view.proposer);
   const canReply = !!inc && !open && !inc.repliedAt && inc.reply !== "off" && !!client.proposal;
   const all = (decision: ProposalDecision["decision"]) =>
     review(

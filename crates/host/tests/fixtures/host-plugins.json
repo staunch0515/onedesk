@@ -1,0 +1,5 @@
+{
+  "_": "The real plugins the host end-to-end test drives (host_server.rs). Kept here: the host's code and tests name no plugin (hard rule 1).",
+  "folder": "org.onedesk.box.folder",
+  "book": "org.onedesk.book"
+}

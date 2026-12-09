@@ -50,16 +50,22 @@ function inForce(p, day) {
   return (!p.from || String(p.from) <= day) && (!p.to || String(p.to) >= day);
 }
 
-/** The root fingerprint of a contact (a person's row names a contact). */
-async function fingerprintOf(ctx, contact) {
+/**
+ * The root fingerprint of a contact (a person's row names a contact): contacts are the kernel's, read through
+ * `host.letters.contacts` (only checked ones count, §6.3). `cache` holds the list for one page.
+ */
+async function fingerprintOf(ctx, contact, cache) {
   if (typeof contact !== "string" || !contact) return null;
   if (contact.split(" ").length === 8) return contact;
-  try {
-    const c = await ctx.host.resources.get(contact);
-    return c && c.body && typeof c.body.fingerprint === "string" ? c.body.fingerprint : null;
-  } catch {
-    return null;
+  if (!cache.list) {
+    try {
+      cache.list = (await ctx.host.letters.contacts()) || [];
+    } catch {
+      cache.list = [];
+    }
   }
+  const c = cache.list.find((x) => x && x.id === contact);
+  return c && c.checked && typeof c.fingerprint === "string" ? c.fingerprint : null;
 }
 
 /**
@@ -81,11 +87,12 @@ export async function specOf(ctx, body) {
     g[kind] = [...new Set([...(g[kind] || []), ...changes])];
   }
   const day = today();
+  const cache = {};
   const rows = [];
   const missing = [];
   for (const p of rowsOf(body.people).slice(0, MAX_PEOPLE)) {
     if (!inForce(p, day)) continue;
-    const fp = await fingerprintOf(ctx, p.person);
+    const fp = await fingerprintOf(ctx, p.person, cache);
     if (!fp) {
       missing.push(String(p.person || ""));
       continue;
@@ -157,12 +164,13 @@ async function renderInvite(ctx, e) {
 export async function renderMembers(ctx) {
   const e = ctx.resource;
   const b = (e && e.body) || {};
-  if (e && e.copy) {
+  const book = await bookOf(ctx, e);
+  const view = [];
+  // Not in a book: a received copy in an invitation letter, filed wherever letters go.
+  if (!book && e) {
     const inv = await renderInvite(ctx, e);
     if (inv) return inv;
   }
-  const book = await bookOf(ctx, e);
-  const view = [];
   if (!book) {
     view.push({ type: "text", id: "alone", text: say(ctx, "members.alone"), tone: "muted" });
     return { view, actions: ["save"] };
@@ -260,8 +268,12 @@ export async function membersEvent(ctx, event) {
     if (current && !current.keeperHere) return { message: say(ctx, "members.elsewhere") };
     const { spec } = await specOf(ctx, b);
     const out = await ctx.host.units.members.set(book.id, spec);
-    // The first time: the book's box is the place chosen on the page.
-    await ctx.host.resources.update(e.id, { "body.applied": { v: out.v, at: Date.now() } });
+    // The first time: the book's box is the place chosen on the page (D766).
+    const status = await ctx.host.units.status(book.id).catch(() => null);
+    if (b.place && !(status && status.box)) await ctx.host.units.attach(book.id, b.place);
+    // A note on the page. In a master copy whose host is another device this copy writes nothing (D843): the list
+    // counts all the same.
+    await ctx.host.resources.update(e.id, { "body.applied": { v: out.v, at: Date.now() } }).catch(() => null);
     return { message: say(ctx, "members.applied", { v: out.v }) };
   }
   if (event === "invite") {
@@ -269,7 +281,7 @@ export async function membersEvent(ctx, event) {
     if (!current) return { message: say(ctx, "members.invite.first") };
     const boxes = await ctx.host.letters.mailboxes().catch(() => []);
     if (!boxes.length) return { message: say(ctx, "members.invite.noMailbox") };
-    const invited = Array.isArray(b.invited) ? b.invited : [];
+    const invited = Array.isArray(b.invited) ? [...b.invited] : [];
     const day = today();
     let sent = 0;
     for (const p of rowsOf(b.people)) {
@@ -285,7 +297,7 @@ export async function membersEvent(ctx, event) {
       invited.push(p.person);
       sent += 1;
     }
-    await ctx.host.resources.update(e.id, { "body.invited": invited });
+    await ctx.host.resources.update(e.id, { "body.invited": invited }).catch(() => null);
     return { message: say(ctx, "members.invite.sent", { n: sent }) };
   }
   if (event === "leave") {

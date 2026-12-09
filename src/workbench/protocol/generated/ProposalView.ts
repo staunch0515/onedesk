@@ -2,6 +2,7 @@
 import type { ProposalIncoming } from "./ProposalIncoming";
 import type { ProposalItemView } from "./ProposalItemView";
 import type { ProposalOutgoing } from "./ProposalOutgoing";
+import type { ProposalRetracted } from "./ProposalRetracted";
 
 export type ProposalView = { id: string, title: string, comment: string, proposer: string, 
 /**
@@ -16,4 +17,8 @@ outgoing?: ProposalOutgoing,
 /**
  * Stage 6 §9.5 (D577): a proposal a reader sent (proposer `person:<fingerprint>`).
  */
-incoming?: ProposalIncoming, };
+incoming?: ProposalIncoming, 
+/**
+ * Stage 7 §7.4 (D768): changes written in a shared book after their writer was removed from it; not in force.
+ */
+retracted?: ProposalRetracted, };

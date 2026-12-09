@@ -271,13 +271,22 @@ fn tamper(pc: &Pc, book: &str) {
     pc.db().execute("UPDATE unit_members SET data = json_set(data, '$.rows', json(?1)) WHERE unit = ?2", [&all, book]).unwrap();
 }
 
-/// Stage 7 §14.1: Ann keeps the book; Bo edits pages; Cy only proposes; Dee joins part way and is removed part way
-/// (often while offline); Eve's program is changed and writes what she may not. Random changes, members tables, rounds,
-/// people offline. At the end: the honest copies are the same; nothing of Eve's counts anywhere; what Dee wrote after
-/// her removal is a proposal everywhere, every entry of it; Dee never gets the key after; nothing waits for ever.
+/// Stage 7 §14.1: Ann keeps the book (two computers, the keeper is the first); Bo edits pages (two computers); Cy only
+/// proposes; Dee joins part way and is removed part way (often while offline); Eve's program is changed: it writes what
+/// she may not, turns its clock back and writes in Ann's name. After her removal Dee's program turns its clock back too.
+/// Random changes, members tables, rounds, computers offline. At the end: the honest copies are the same, whatever the
+/// order they took things in; nothing of Eve's counts anywhere; what Dee wrote after her removal is a proposal
+/// everywhere, every entry of it; Dee never gets the key after; nothing waits for ever.
 async fn people_at_random(seed: u64, steps: usize) {
-    let pcs = people(&["Ann", "Bo", "Cy", "Dee", "Eve"]).await;
-    let (a, b, c, d, e) = (&pcs[0], &pcs[1], &pcs[2], &pcs[3], &pcs[4]);
+    let mut pcs = people(&["Ann", "Bo", "Cy", "Dee", "Eve"]).await;
+    let a2 = second(&pcs[0]).await;
+    let b2 = second(&pcs[1]).await;
+    pcs.push(a2);
+    pcs.push(b2);
+    introduce(&pcs).await;
+    let (a, b, c, d, e, a2, b2) = (&pcs[0], &pcs[1], &pcs[2], &pcs[3], &pcs[4], &pcs[5], &pcs[6]);
+    const DEE: usize = 3;
+    const EVE: usize = 4;
     let tmp = tempfile::tempdir().unwrap();
     let bx = Folder::new(&tmp.path().join("share"));
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
@@ -291,12 +300,12 @@ async fn people_at_random(seed: u64, steps: usize) {
     a.k().share_members_set(&book, spec(&base(&bo_full))).await.unwrap();
     a.k().share_attach(&*bx, &book, "the shared folder", None, &a.root()).await.unwrap();
     round(a, &bx, &book).await;
-    for pc in [b, c, e] {
+    for pc in [b, c, e, a2, b2] {
         pc.k().share_attach(&*bx, &book, "the shared folder", None, &a.root()).await.unwrap();
     }
-    settle(&[a, b, c, e], &bx, &book).await;
+    settle(&[a, b, c, e, a2, b2], &bx, &book).await;
     let (join_at, remove_at) = (steps / 4 + rng.below(steps / 8 + 1), steps / 2 + rng.below(steps / 8 + 1));
-    let mut offline = [false; 5];
+    let mut offline = [false; 7];
     let mut bo = bo_full.clone();
     let mut dee_in = false;
     for i in 0..steps {
@@ -304,26 +313,37 @@ async fn people_at_random(seed: u64, steps: usize) {
             let mut list = base(&bo);
             list.push((d.root(), dee.clone()));
             a.k().share_members_set(&book, spec(&list)).await.unwrap();
+            note(a, &book);
             round(a, &bx, &book).await;
             d.k().share_attach(&*bx, &book, "the shared folder", None, &a.root()).await.unwrap();
+            note(d, &book);
             dee_in = true;
         }
         if i == remove_at {
             // Removed; half the time while she is offline and writing.
-            offline[3] = rng.chance(50);
+            offline[DEE] = rng.chance(50);
             a.k().share_members_set(&book, spec(&base(&bo))).await.unwrap();
+            note(a, &book);
         }
-        let who = rng.below(5);
-        if who == 3 && !dee_in {
+        let who = rng.below(7);
+        if who == DEE && !dee_in {
             continue;
         }
         let pc = &pcs[who];
         match rng.below(100) {
             0..=54 => {
-                if who == 4 {
+                if who == EVE {
                     tamper(pc, &book);
                 }
                 member_change(pc, &book, &mut rng, i).await;
+                // The changed programs: a clock turned back, a name not one's own.
+                if who == EVE && rng.chance(30) {
+                    forge(pc, &book, rng.chance(50).then(|| a.root()).as_deref());
+                }
+                if who == DEE && i > remove_at && rng.chance(50) {
+                    forge(pc, &book, None);
+                }
+                note(pc, &book);
             }
             55..=84 => {
                 if !offline[who] {
@@ -331,25 +351,29 @@ async fn people_at_random(seed: u64, steps: usize) {
                 }
             }
             85..=92 => {
-                if who != 3 || i < remove_at {
+                if who != DEE || i < remove_at {
                     offline[who] = !offline[who];
                 }
             }
             _ => {
-                // Ann narrows or widens Bo.
+                // Ann (the keeper) narrows or widens Bo.
                 bo = if bo == bo_full { bo_narrow.clone() } else { bo_full.clone() };
                 let mut list = base(&bo);
                 if dee_in && i < remove_at {
                     list.push((d.root(), dee.clone()));
                 }
                 a.k().share_members_set(&book, spec(&list)).await.unwrap();
+                note(a, &book);
             }
         }
     }
     // Everybody comes back.
-    let all: Vec<&Pc> = pcs.iter().filter(|p| p.person != 3 || dee_in).collect();
+    let all: Vec<&Pc> = pcs.iter().filter(|p| p.person != DEE || dee_in).collect();
     settle(&all, &bx, &book).await;
-    let honest = [a, b, c];
+    let honest = [a, b, c, a2, b2];
+    if std::env::var("SHARE_DEBUG").is_ok() {
+        eprintln!("seed {seed}: refused on Ann's copy {:?}", refused(a, &book));
+    }
     assert_same(&honest, &book);
     for pc in honest {
         // 2. Nothing Eve wrote counts (she may only propose, and only edits): every entry of her writers is refused.
@@ -365,14 +389,21 @@ async fn people_at_random(seed: u64, steps: usize) {
             assert!(props.iter().any(|(pw, f, t)| pw == w && f <= n && n <= t), "seed {seed}: person {}: {w}#{n} past the cutoff is in no proposal ({props:?})", pc.person);
         }
         // 5. Nothing waits for ever; the self-check agrees.
-        let waiting: i64 = pc.db().query_row("SELECT count(*) FROM journal_waiting", [], |r| r.get(0)).unwrap();
-        assert_eq!(waiting, 0, "seed {seed}: entries left waiting on person {}", pc.person);
+        let waiting: Vec<(String, i64, String)> =
+            pc.db().prepare("SELECT writer, seq, reason FROM journal_waiting ORDER BY writer, seq").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
+        assert!(waiting.is_empty(), "seed {seed}: {} entries left waiting on person {}, first {:?}", waiting.len(), pc.person, &waiting[..waiting.len().min(5)]);
     }
     // 4. Dee never has the key turned after her removal.
     if dee_in {
         let epochs = |pc: &Pc| -> Vec<i64> { pc.db().prepare("SELECT epoch FROM unit_keys WHERE unit = ?1").unwrap().query_map([&book], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
         let newest = *epochs(a).iter().max().unwrap();
         assert!(!epochs(d).contains(&newest), "seed {seed}: Dee has the newest key: {:?}", epochs(d));
+    }
+    // 6. §22 item 7 (D764): each honest copy built again from its journal in the order every other one received it, and
+    // in made-up orders, comes out the same.
+    for pc in honest {
+        let shuffles = std::env::var("ONEDESK_PEOPLE_SHUFFLES").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
+        same_whatever_the_order(pc, &honest, &book, seed, shuffles).await;
     }
 }
 
@@ -393,4 +424,58 @@ async fn people_at_random_the_long_run() {
         eprintln!("seed {seed}");
         people_at_random(seed, steps).await;
     }
+}
+
+/// §22 item 7 (found by the long run, seed 5): Ann deletes a page and then deletes it for good; meanwhile Bo, who saw
+/// the deletion, puts the page back and makes a new page under it. Ann takes Bo's new page after her permanent
+/// deletion, Bo takes the permanent deletion after his new page: both copies have the new page, in the book, at its top.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_made_under_one_deleted_for_good_meanwhile_stays_in_the_book_whatever_comes_first() {
+    let (pcs, bx, _tmp, book, page) = shared().await;
+    let (a, b, c) = (&pcs[0], &pcs[1], &pcs[2]);
+    let spec = json!({ "rows": rows(&[
+        (&b.root(), json!({ PAGE: ["create", "edit", "move", "delete", "propose"] })),
+        (&c.root(), json!({ "*": ["propose"] })),
+    ]) });
+    a.k().share_members_set(&book, spec).await.unwrap();
+    a.d.c.ok("resource.delete", json!({ "id": page })).await;
+    settle(&[a, b, c], &bx, &book).await;
+    // Apart: Ann deletes it for good; Bo puts it back and makes a page under it.
+    a.d.c.ok("resource.purge", json!({ "id": page })).await;
+    b.d.c.ok("resource.undelete", json!({ "id": page })).await;
+    let made = b.d.c.ok("page.save", json!({ "target": format!("new:{PAGE}?parent={page}"), "changes": { "name": "under it" } })).await;
+    let q = made["page"]["resourceId"].as_str().unwrap().to_string();
+    // Ann's first to Cy, Bo's first to Ann's… each takes the other's after its own.
+    round(a, &bx, &book).await;
+    round(c, &bx, &book).await;
+    round(b, &bx, &book).await;
+    settle(&[a, b, c], &bx, &book).await;
+    for pc in [a, b, c] {
+        let unit: Option<String> = pc.db().query_row("SELECT unit FROM resources WHERE id = ?1", [&q], |r| r.get(0)).ok();
+        assert_eq!(unit.as_deref(), Some(book.as_str()), "person {}: the new page is in the book", pc.person);
+    }
+    assert_same(&[a, b, c], &book);
+    same_whatever_the_order(c, &[a, b, c], &book, 7, 4).await;
+}
+
+/// For debugging a made-up-order failure of the random tests: the copy they dumped (`ONEDESK_PEOPLE_DUMP`) built again
+/// in the order they wrote down. `ONEDESK_REPLAY_DIR`: the `ws-<person>-<seed>` folder; `ONEDESK_REPLAY_JSON`: the
+/// `replay-<person>-<seed>.json` file.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "debugging only: ONEDESK_REPLAY_DIR and ONEDESK_REPLAY_JSON"]
+async fn replay_from_a_dump() {
+    let dir = std::path::PathBuf::from(std::env::var("ONEDESK_REPLAY_DIR").unwrap());
+    let order: Value = serde_json::from_slice(&std::fs::read(std::env::var("ONEDESK_REPLAY_JSON").unwrap()).unwrap()).unwrap();
+    let (_ds, plugins) = devices::devices(1).await;
+    let tmp = tempfile::tempdir().unwrap();
+    common::copy_dir(&dir, tmp.path());
+    let env = common::open_with(tmp, &plugins, common::config_for(&plugins));
+    let unit = order["unit"].as_str().unwrap();
+    let before = env.kernel.digests().unwrap().get(unit).cloned();
+    let batches: Vec<Vec<(String, i64)>> = serde_json::from_value(order["batches"].clone()).unwrap();
+    let got = env.kernel.share_replay(unit, batches).await.unwrap();
+    let db = rusqlite::Connection::open(env.kernel.db_path()).unwrap();
+    let waiting: Vec<String> = db.prepare("SELECT writer || '#' || seq || ':' || reason FROM journal_waiting").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    eprintln!("before {before:?}\nafter {got:?}\nwaiting {waiting:?}");
+    assert_eq!(got, before);
 }

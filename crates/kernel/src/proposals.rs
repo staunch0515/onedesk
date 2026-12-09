@@ -338,6 +338,11 @@ impl Inner {
             review_comment: s("reviewComment"),
             outgoing,
             incoming,
+            retracted: (s("source").as_deref() == Some(crate::share_rebuild::SOURCE)).then(|| {
+                let person = s("person");
+                let name = person.as_deref().and_then(|p| if crate::identity::among(&self.my_roots(), p) { self.person().map(|me| me.name) } else { self.contact_name(p) });
+                onedesk_protocol::ProposalRetracted { person, name }
+            }),
         })
     }
 

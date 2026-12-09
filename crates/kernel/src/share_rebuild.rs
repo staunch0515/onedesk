@@ -68,6 +68,17 @@ fn rebuild_inner(cx: &Tx<'_>, st: &mut State, unit: &str, rep: &mut Report) -> K
         .into_iter()
         .flatten()
         .collect();
+    // What was waiting waits again (D764): `clear` empties the waiting list of the unit, and an entry whose turn had
+    // not come would otherwise be lost here until the box offered it again.
+    let mut entries = entries;
+    let waits: Vec<(Vec<u8>, bool)> = c
+        .prepare("SELECT data, packed FROM journal_waiting WHERE unit = ?1")
+        .map_err(db_err)?
+        .query_map([unit], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)?;
+    entries.extend(waits.into_iter().filter_map(|(d, p)| onedesk_formats::journal::unpack(&d, p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())));
     // Where the unit's root stands is the business of the unit above (同-7), or of this person (a shared book on their
     // shelf): kept as it is.
     let root: Option<(Option<String>, String)> =
@@ -98,6 +109,48 @@ fn rebuild_inner(cx: &Tx<'_>, st: &mut State, unit: &str, rep: &mut Report) -> K
     }
     propose(c, unit, cx.at).map_err(db_err)?;
     rep.notices.push(json!({ "code": "retracted", "params": { "unit": unit } }));
+    Ok(())
+}
+
+/// Stage 7 §22 item 7 (D764), for the random tests: `unit` built again as a copy would have built it receiving its
+/// journal's entries batch by batch in the order given — another copy's arrival order, recorded by the test. The members
+/// versions go too and come back from their entries, so a cutoff arriving part way takes back what it takes back then.
+/// Entries no batch names come first, in one batch. Two honest copies must agree whatever the order (同-43).
+pub(crate) fn replay(cx: &Tx<'_>, st: &mut State, unit: &str, batches: &[Vec<(String, i64)>]) -> KResult<()> {
+    let c: &Connection = cx.tx;
+    let mut entries: std::collections::BTreeMap<(String, i64), Value> = c
+        .prepare("SELECT writer, seq, ts, op, rid, f, data, packed, prev, hash FROM journal WHERE unit = ?1")
+        .map_err(db_err)?
+        .query_map([unit], |x| {
+            let data: Vec<u8> = x.get(6)?;
+            let key: (String, i64) = (x.get(0)?, x.get(1)?);
+            Ok((key, crate::apply::wire_row(unit.to_string(), x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?, x.get(4)?, x.get(5)?, &data, x.get(7)?, x.get(8)?, x.get(9)?)))
+        })
+        .map_err(db_err)?
+        .filter_map(|r| r.ok().and_then(|(k, v)| v.map(|v| (k, v))))
+        .collect();
+    let named: std::collections::BTreeSet<&(String, i64)> = batches.iter().flatten().collect();
+    let first: Vec<Value> = entries.iter().filter(|(k, _)| !named.contains(k)).map(|(_, v)| v.clone()).collect();
+    clear(cx, unit)?;
+    for q in ["DELETE FROM unit_members WHERE unit = ?1", "DELETE FROM unit_cutoffs WHERE unit = ?1"] {
+        c.execute(q, [unit]).map_err(db_err)?;
+    }
+    #[cfg(feature = "sync")]
+    {
+        let base: Option<Vec<u8>> = c.query_row("SELECT base FROM unit_share WHERE unit = ?1", [unit], |r| r.get(0)).optional().map_err(db_err)?.flatten();
+        if let Some(b) = base.and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+            crate::sync::snapshot::load(cx, &b)?;
+        }
+    }
+    if !first.is_empty() {
+        crate::apply::apply(cx, st, &first)?;
+    }
+    for batch in batches {
+        let these: Vec<Value> = batch.iter().filter_map(|k| entries.remove(k)).collect();
+        if !these.is_empty() {
+            crate::apply::apply(cx, st, &these)?;
+        }
+    }
     Ok(())
 }
 
@@ -167,6 +220,8 @@ pub(crate) fn propose(c: &Connection, unit: &str, at: i64) -> rusqlite::Result<(
         if have.contains(id) {
             continue;
         }
+        // Named after the book (D768): the shell says whose changes they are and that they are not in force.
+        let title: String = c.query_row("SELECT name FROM resources WHERE id = ?1", [unit], |r| r.get(0)).optional()?.unwrap_or_default();
         let person = es.iter().find_map(|(_, _, _, b)| b.get("by").and_then(|b| b.get("person")).and_then(Value::as_str).filter(|p| !p.is_empty()).map(String::from));
         let mut items = Vec::new();
         for (_, op, rid, b) in es {
@@ -193,8 +248,8 @@ pub(crate) fn propose(c: &Connection, unit: &str, at: i64) -> rusqlite::Result<(
         c.execute(
             "INSERT INTO resources (id, kind, tree, parent_id, ord, name, description, tags, body, origin, state, rev, created_at, created_by,
                                     updated_at, updated_by, unit, unit_root)
-             VALUES (?1, ?2, ?3, NULL, 'a0', '', '', '[]', ?4, 'original', 'ok', 1, ?5, 'sync', ?5, 'sync', ?6, 0)",
-            params![id, store::KIND_PROPOSAL, store::TREE_PROPOSALS, body.to_string(), at, unit],
+             VALUES (?1, ?2, ?3, NULL, 'a0', ?7, '', '[]', ?4, 'original', 'ok', 1, ?5, 'sync', ?5, 'sync', ?6, 0)",
+            params![id, store::KIND_PROPOSAL, store::TREE_PROPOSALS, body.to_string(), at, unit, title],
         )?;
     }
     Ok(())

@@ -645,7 +645,8 @@ async fn resource_changes_of_its_own_kinds_in_order_after_commit() {
     let a = new_cmd(c, "A", "").await;
     let l = log_len(c, "test.cmd", 1).await;
     assert_eq!(l[0]["event"], "resource.changed");
-    assert_eq!(l[0]["e"], json!({ "id": a, "kind": "test.cmd:cmd", "change": "created" }));
+    // D847: and who made it (no person on this test computer: null).
+    assert_eq!(l[0]["e"], json!({ "id": a, "kind": "test.cmd:cmd", "change": "created", "by": null }));
     assert_eq!(l[0]["count"], 1, "delivered after the commit: the handler sees the new resource");
     c.ok("page.save", json!({ "target": format!("resource:{a}"), "changes": { "body.text": "x" } })).await;
     c.ok("resource.delete", json!({ "id": a })).await;
@@ -660,7 +661,7 @@ async fn resource_changes_of_its_own_kinds_in_order_after_commit() {
     let t = t["page"]["resourceId"].as_str().unwrap().to_string();
     c.ok("command.execute", json!({ "id": "node.newGroup", "context": { "tree": "resources", "args": { "name": "G" } } })).await;
     let other = log_len(c, "test.other", 1).await;
-    assert_eq!(other, vec![json!({ "id": t, "kind": "test.other:thing", "change": "created" })]);
+    assert_eq!(other, vec![json!({ "id": t, "kind": "test.other:thing", "change": "created", "by": null })]);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(storage(c, "test.cmd", "log").await.as_array().unwrap().len(), 6);
     assert_eq!(storage(c, "test.other", "log").await.as_array().unwrap().len(), 1);

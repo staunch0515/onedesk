@@ -202,6 +202,9 @@ pub(crate) struct Inner {
     pub activations: AtomicU64,
     pub me: Weak<Inner>,
     pub runs_active: crate::runs::ActiveRuns,
+    /// Stage 7 (D765): runs the host does for a member of a master copy: run id → (`<root>/<device>`, `ctx.actor`).
+    /// What such a run writes is that member's.
+    pub(crate) acting: std::sync::Mutex<HashMap<String, (String, Value)>>,
     /// Stage 4.5 §10.3 (D563): outputs marked “not kept”, by run, in memory only (the newest `runs::EPHEMERAL_KEPT`).
     pub ephemeral: std::sync::Mutex<std::collections::VecDeque<(String, serde_json::Value)>>,
     /// D567: the content of “not kept” file outputs, by run (the newest `datafile::HELD_FILES`).
@@ -333,6 +336,7 @@ impl Kernel {
             activations: AtomicU64::new(0),
             me: me.clone(),
             runs_active: Default::default(),
+            acting: Default::default(),
             ephemeral: Default::default(),
             held_files: Default::default(),
             #[cfg(feature = "sync")]
@@ -797,6 +801,14 @@ impl Kernel {
         Ok(self.inner.share_round(store, unit).await?.json())
     }
 
+    /// Stage 7 §22 item 7 (D764), for the random tests only: builds `unit` again taking its journal batch by batch in
+    /// the order given (another copy's arrival order); returns the unit's digest then.
+    #[doc(hidden)]
+    pub async fn share_replay(&self, unit: &str, batches: Vec<Vec<(String, i64)>>) -> KResult<Option<String>> {
+        self.inner.execute(crate::pipeline::Actor::User, crate::pipeline::Command::ShareReplay { unit: unit.into(), batches }).await?;
+        Ok(self.digests()?.get(unit).cloned())
+    }
+
     /// Stage 7 (D727): the keeper writes a snapshot of the shared unit into its box.
     #[cfg(feature = "sync")]
     pub async fn share_snapshot(&self, store: &dyn crate::sync::BoxStore, unit: &str) -> KResult<bool> {
@@ -841,6 +853,21 @@ impl Inner {
                 None => Actor::User,
             },
             other => other,
+        };
+        // D847: who made the change, for `resource.changed` — `{ person, name }` like `ctx.actor` (the member a master
+        // copy posts for, too); null for a plugin, a sync, the kernel.
+        let by = match &actor {
+            Actor::Person { who } => {
+                let root = who.split('/').next().unwrap_or_default();
+                let me = self.actor_ctx();
+                if me.get("person").and_then(Value::as_str) == Some(root) {
+                    me
+                } else {
+                    json!({ "person": root, "name": Value::Null })
+                }
+            }
+            Actor::User => self.actor_ctx(),
+            _ => Value::Null,
         };
         // Round 6 (D335): what the command does to the resources it touches.
         let change: Option<&'static str> = match &cmd {
@@ -979,7 +1006,7 @@ impl Inner {
                     "upserted" => "updated",
                     c => c,
                 };
-                self.deliver(pid, crate::events::RESOURCE_CHANGED, json!({ "id": r.id, "kind": r.kind, "change": c }));
+                self.deliver(pid, crate::events::RESOURCE_CHANGED, json!({ "id": r.id, "kind": r.kind, "change": c, "by": by }));
             }
         }
         Ok(out)
@@ -1035,6 +1062,12 @@ impl Inner {
                 let row = self.live_row(&p.id)?;
                 if self.hidden_tree(&row) {
                     return Err(not_found("resource"));
+                }
+                // Stage 7 (D765): in a master copy a member's deletion is handed in.
+                #[cfg(feature = "sync")]
+                if let Some(unit) = self.master_unit_of(&row.id)? {
+                    Box::pin(self.submit_op(&unit, onedesk_formats::share::SubmitOp::Delete { target: row.id })).await?;
+                    return Ok(Value::Null);
                 }
                 self.execute(Actor::User, Command::Delete { id: row.id }).await?;
                 Ok(Value::Null)
@@ -1853,6 +1886,29 @@ impl Inner {
             Ok(d) => d,
             Err(message) => return Ok(TreeMoveResult { handled: Some(true), message: Some(message) }),
         };
+        // Stage 7 (D765): in a master copy a member's move is handed in: where to, as a parent and the page it goes before.
+        #[cfg(feature = "sync")]
+        if let Some(unit) = self.master_unit_of(&row.id)? {
+            let (parent, before) = self.read(|c| -> rusqlite::Result<(Option<String>, Option<String>)> {
+                let parent_of = |id: &str| c.query_row("SELECT parent_id FROM resources WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0));
+                Ok(match &dest {
+                    MoveDest::Inside(p) => (p.clone(), None),
+                    MoveDest::Before(t) => (parent_of(t)?, Some(t.clone())),
+                    MoveDest::After(t) => {
+                        let p = parent_of(t)?;
+                        let next: Option<String> = rusqlite::OptionalExtension::optional(c
+                            .query_row(
+                                "SELECT id FROM resources WHERE parent_id IS ?1 AND deleted_at IS NULL AND ord > (SELECT ord FROM resources WHERE id = ?2) AND id <> ?3 ORDER BY ord LIMIT 1",
+                                rusqlite::params![p, t, row.id],
+                                |r| r.get(0),
+                            ))?;
+                        (p, next)
+                    }
+                })
+            })?;
+            Box::pin(self.submit_op(&unit, onedesk_formats::share::SubmitOp::Move { target: row.id, parent, before })).await?;
+            return Ok(TreeMoveResult::default());
+        }
         self.execute(Actor::User, Command::Move { id: row.id, dest }).await?;
         Ok(TreeMoveResult::default())
     }

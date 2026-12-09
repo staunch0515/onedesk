@@ -12,6 +12,7 @@ impl Inner {
         let v = |x: Result<Value, serde_json::Error>| x.map_err(internal);
         let out = match m {
             method_s5::SYNC_STATUS => return v(serde_json::to_value(self.sync_status()?)),
+            method_s5::SHARE_LIST => self.share_list()?,
             method_s5::SYNC_SETUP => {
                 let p: SyncSetupParams = parse(params)?;
                 self.sync_setup_box(&p.box_id).await?;
@@ -26,8 +27,20 @@ impl Inner {
                     joined: r["joined"].as_bool(),
                 }))?
             }
+            // Stage 7 §6.6 (D767): “Sync now” also does a round with each shared book's box; with no box of one's
+            // own it does only that.
             method_s5::SYNC_NOW => {
-                self.sync_now().await?;
+                let shared = self.share_places()?;
+                let own = self.box_in_use()?.is_some();
+                if shared.is_empty() || own {
+                    Box::pin(self.sync_now()).await?;
+                }
+                // D843: a shared book kept by this person whose box is a storage place here is connected first.
+                let _one = self.sync_state.busy.lock().await;
+                let adopted = Box::pin(self.share_adopt()).await?;
+                if !shared.is_empty() || adopted > 0 {
+                    Box::pin(self.share_now_all()).await?;
+                }
                 Value::Null
             }
             method_s5::SYNC_HAND_OFF => {

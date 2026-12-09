@@ -1790,6 +1790,8 @@
   "proposing.sendNow": "送る",
   "proposing.sent": "送りました：{path}",
   "proposal.byReader": "読者",
+  "proposal.byRetracted": "{name}さんが抜けた後に書いた変更。採用されるまで有効ではありません",
+  "proposal.byRetractedUnknown": "書いた人が抜けた後の変更。採用されるまで有効ではありません",
   "proposal.incoming": "{name} さんからの修正提案（「{title}」第 {edition} 版第 {printing} 刷に対して）。",
   "proposal.unchecked": "相手の本人確認はまだです。",
   "proposal.repliedAt": "{at} に返事を送りました。",

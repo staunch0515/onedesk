@@ -6,7 +6,8 @@
 import { NONE, say } from "./common.js";
 import { embedItem, embedSheet, renderItem, renderSheet } from "./item.js";
 import { catalogEntries, catalogEvent, renderCatalog, renderRegister, renderSetup } from "./pages.js";
-import { numberVoucher, postAction, renderVoucher, voucherEvent } from "./voucher.js";
+import { postAction, renderVoucher, voucherEvent } from "./voucher.js";
+import { numberOnOpen, numberVoucher, registerEvent } from "./numbers.js";
 import { exportAction, renderSummary, summaryEvent } from "./summary.js";
 import { ROLES } from "./roles.js";
 import { letterKeep, letterReply, letterTasks, letterTodo, sendAction } from "./letter.js";
@@ -21,7 +22,7 @@ export default {
     host.pages.handle("item", { render: renderItem });
     host.pages.handle("sheet", { render: renderSheet });
     host.pages.handle("voucher", { render: renderVoucher, onEvent: voucherEvent });
-    host.pages.handle("vouchers", { render: renderRegister });
+    host.pages.handle("vouchers", { render: renderRegister, onEvent: registerEvent });
     host.pages.handle("summary", { render: renderSummary, onEvent: summaryEvent });
 
     host.actions.handle("post", postAction);
@@ -49,6 +50,8 @@ export default {
       return { output: NONE, data: { lines } };
     });
 
+    // Voucher numbers (D650–D654): the register gives them; the copy that gives them catches up when it opens.
     host.events.on("resource.changed", numberVoucher);
+    host.events.on("workspace.opened", numberOnOpen);
   },
 };

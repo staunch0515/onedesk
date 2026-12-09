@@ -397,7 +397,7 @@ export default {
 
 `input` 是运行时的输入快照：页面的绑定值（`{ "body.text": "…" }`，**不含密钥字段**）；结果区动作还有 `input.runId`。取值顺序建议：`input` → `ctx.draft` → `ctx.resource.body`（见 §12 示例的 `textOf`）。
 
-返回值只能有 `output`、`summary`、`failed`、`data`、`ephemeral`（“不留”的输出用户也能在结果区存成自己选的文件，`run.export` 取工作进程内存里那份，D566）：
+返回值只能有 `output`、`summary`、`failed`、`data`、`refuse`、`ephemeral`（“不留”的输出用户也能在结果区存成自己选的文件，`run.export` 取工作进程内存里那份，D566）：
 
 | 键 | 说明 |
 |---|---|
@@ -405,6 +405,7 @@ export default {
 | `summary` | 可选 `{ rows?, message? }`（`message` 是纯文字，自己翻译） |
 | `failed` | 可选 `{ message }`：标记运行失败但保留 `output`/`summary`（例如程序非零退出但有有用输出）；不给 `output` 时保留最后一次部分输出。`message` 最长 2000 字 |
 | `data` | 可选，任意 JSON（≤ 1 MB），只交给 `actions.call` / `interfaces.call` 的调用方，不随运行保存（D441） |
+| `refuse` | 阶段 7（D765）：`{ code, params?, message }`，“这件事不能做”，运行算失败、显示 `message`；正本制里主机替成员做这个动作时，这一件退回，`message` 写进回执（和页面事件的 `refuse` 一样，§5.3） |
 | `ephemeral` | 阶段 4.5b（D563）：`true` = **不留**。结果区照常显示（标“不留”），历史里只记这一次运行（状态、时间、摘要），输出不写进数据库和结果文件，只在工作进程内存里（最近 50 个），工作进程停了就没了。不能和数据文件（`output.file`）一起用。对方声明不让保存的内容用它；`summary.message` 照样会保存，别把那些内容写进去 |
 
 动作输入、参数、输出各不超过 8 MB。抛出错误即运行失败（§10）。
@@ -444,7 +445,7 @@ export default {
 
 ### 5.8 事件 `host.events.on(name, async (ctx, event) => …)`
 
-只能订阅 `contributes.events` 里的。事件处理函数不能联网、不能运行程序、不能改文件（`notInRun`）；它写的资源不会再触发本插件的事件。
+只能订阅 `contributes.events` 里的（`workspace.opened` 写在 `activation` 里）。`resource.changed` 的 `event` 是 `{ id, kind, change, by }`：`change` 是 `created`、`updated`、`deleted` 等；`by`（阶段 7，D847）是谁改的，`{ person, name }`，和 `ctx.actor` 一样（正本制里主机替成员入账时是那个成员，`name` 可能是 `null`），插件、同步、内核改的是 `null`。事件处理函数不能联网、不能运行程序、不能改文件（`notInRun`）；它写的资源不会再触发本插件的事件。
 
 ---
 
@@ -584,6 +585,10 @@ export default {
 所有方法都返回 Promise。失败时抛出 `Error`，带 `code`（`conflict`、`denied`、`invalid`、`notFound`、`invalidParams`、`unknownMethod`、`pluginError` …）和 `params`（如 `params.reason`）。“仅运行中”= 只能在动作的执行里调用，其他地方被拒 `denied/notInRun`。
 
 不同设备上的 OneDesk 带的部分不一样（阶段 4，D535）：手机和服务器上可能没有 `files`、`process`、`network`、`packages`、`letters`、`listing`、`transfer`、`code`、`tools`、`plugins` 这几类宿主接口里的某些，调用时抛 `unsupported`。要在多种设备上用的插件，遇到 `unsupported` 就告诉用户“这台设备上不能做”，别当成出错。
+
+**device**（D650）
+
+`device()` → `{ id, name }`：这一份库是哪一份、这台电脑叫什么。`id` 是本库号（每份库不同，同步不过去；同一份库重开不变；从备份恢复或换了库时会变），`name` 是“我的设备”里这台电脑的名字（还没领身份时 `null`，插件自己写“这台电脑”）。凡是“一处一份”的事用它，例如账簿的单据簿每台电脑一本（D652）。纯计算里也能读；能读资源（`requires.resources`）的插件就能用，不另要权限；不给指纹或别的身份资料。
 
 **resources**（自己的 kind 无需权限）
 
@@ -761,6 +766,12 @@ export default {
 - `members.get(unit)` → 当前一版成员表 `{ v, after, custodian, keeper, writer, rows, cutoffs, remark, hash, keeperHere }`；一个人的书是 `null`。纯计算里也能读。
 - `members.plan(unit, { rows, writer?, custodian?, keeper?, remark? })` → `{ v, added, removed, narrowed, rotate, cutoffs }`：生效前预览（多了谁、少了谁、谁收窄了、要不要换书钥）。
 - `members.set(unit, { rows, writer?, custodian?, keeper?, remark? })` → `{ v, added, removed, narrowed, rotate, cutoffs }`：写新一版。只在**保管设备**上（否则 `denied/notKeeper`）、只由保管人（`denied/notCustodian`）、只在用户的操作里（页面事件、命令、运行；事件处理函数、纯计算里 `denied/notInRun`，AI 里 `denied/aiReadOnly`）。`rows` 每行 `{ who: { person } | { org, title }, kinds: { <类型或 "*">: [<修改>] } }`，修改是 `create`、`edit`、`move`、`delete`、`stamp`、`propose`、`submit`、`act:<名字>`，别的是 `denied/badChange`。`writer` 填一台设备的编号就是正本制（只有它写），`null` 是对等。保管人永远全权，不用写在表里。
+- `status(unit)` → `{ box, label, joinedAt, leftAt, sent, lastRound, keeperHere, submits, master, masterHere }`：本机和这本书的共用箱的关系；没共用过是 `null`。`master`：这本书有正本（成员表写了正本在哪台），`masterHere`：正本就在本机（D845；账簿的单据簿只在这里开号）。纯计算里也能读。
+- `places()` → `[{ id, name, kind }]`：本机能做共用箱的存放位置（实现 `onedesk.store/1` 的插件的**所有**类型的资源，同步箱那种类型也算，D843）。
+- `attach(unit, place)`（D766）→ `{ unit, round }`：保管人第一次“生效”以后，把书放进 `place` 这个存放位置做共用箱，马上对一次账。只在保管设备上（`denied/notKeeper`）、只在用户的操作里。
+- `join(信里的页, { place, parent? })` → 加入那封邀请信请的书；`place` 是本机指向同一个共用箱的存放位置。只在用户的操作里；信不是本插件的 `denied/foreignKind`，不是邀请 `invalid/notInvite`。
+- `leave(unit)` → 退出共用：书从本机拿掉（原件照留）。保管设备不能退（`invalid/keeperCannotLeave`）。只在用户的操作里。
+- `now(unit)` → 和这本书的共用箱马上对一轮。只在用户的操作里。`attach`、`join`、`leave`、`now` 和后台的对账一次只做一轮（D767）。
 
 **wake**（阶段 6，D578，补-28；只对**自己这个资源**，它的类型要 `wakes: true`，否则 `denied/notWakes`）：
 - `get()` → `{ at, device, here, now }`：闹钟在什么时候（毫秒，没有是 `null`）、在哪台设备响、是不是本机；`now` 是内核的钟（测试里可以拨），按它算“今天”。页面、纯计算里也能用。

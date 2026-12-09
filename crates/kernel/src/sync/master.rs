@@ -46,6 +46,21 @@ impl Inner {
         Ok(self.act_of(&row, Some(event), None).is_some().then_some(unit))
     }
 
+    /// The master copy resource `id` is in, when this device is a member's and not its writer (D765).
+    pub(crate) fn master_unit_of(&self, id: &str) -> KResult<Option<String>> {
+        let Ok(unit) = self.read(|c| crate::units::unit_of(c, id)) else { return Ok(None) };
+        Ok(self.master_elsewhere(&unit)?.then_some(unit))
+    }
+
+    /// The unit of resource `id` when its action `action` is one its kind declares in `acts` and a member of a master
+    /// copy ran it (handed in, D765); `None`: run here as always.
+    pub(crate) fn run_handed_in(&self, id: &str, action: &str) -> KResult<Option<String>> {
+        let Some(unit) = self.master_unit_of(id)? else { return Ok(None) };
+        let Some(row) = self.read(|c| crate::store::get(c, id))? else { return Ok(None) };
+        let short = action.rsplit(':').next().unwrap_or(action);
+        Ok((self.act_of(&row, None, Some(action)).is_some() || self.act_of(&row, None, Some(short)).is_some()).then_some(unit))
+    }
+
     /// `act:<name>` of the kind's `acts` entry for an event or an action of `row`'s kind.
     pub(crate) fn act_of(&self, row: &crate::store::Row, event: Option<&str>, action: Option<&str>) -> Option<String> {
         let (_, decl) = self.registry.kind_at(&row.kind, row.plugin_version.as_deref())?;
@@ -227,31 +242,123 @@ impl Inner {
             }
         }
         let target = s.op.target().to_string();
-        let in_unit = self.read(|c| crate::units::unit_of(c, &target)).is_ok_and(|u| u == unit);
-        let Some(row) = self.read(|c| crate::store::get(c, &target))?.filter(|_| in_unit) else { return Ok(returned(w, n, "notFound", Value::Null)) };
-        let change = match &s.op {
-            SubmitOp::Save { .. } => "edit".to_string(),
-            SubmitOp::Event { event, .. } => self.act_of(&row, Some(event), None).unwrap_or_else(|| "edit".into()),
-            SubmitOp::Run { action, .. } => self.act_of(&row, None, Some(action)).unwrap_or_else(|| "edit".into()),
+        let in_unit = |id: &str| self.read(|c| crate::units::unit_of(c, id)).is_ok_and(|u| u == unit);
+        // A page made and handed in (D765): it is not here yet; its kind and parent say what it is, and the parent is in
+        // the unit (the unit's root when none is given).
+        let made = match &s.op {
+            SubmitOp::Save { create: Some(c), .. } => Some(c.clone()),
+            _ => None,
         };
-        let may = |m: &share::Members, change: &str| share::may(m, actor, &row.kind, change, &|a, b| same(a, b));
+        let (kind, row) = match &made {
+            Some(c) => {
+                let kind = c.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
+                let parent = c.get("parent").and_then(Value::as_str).unwrap_or(unit).to_string();
+                if self.read(|c| crate::store::get(c, &parent))?.is_none() || !in_unit(&parent) {
+                    return Ok(returned(w, n, "notFound", Value::Null));
+                }
+                if self.read(|c| crate::store::get_any(c, &target))?.is_some() {
+                    return Ok(returned(w, n, "idTaken", Value::Null));
+                }
+                (kind, None)
+            }
+            None => {
+                let Some(row) = self.read(|c| crate::store::get(c, &target))?.filter(|_| in_unit(&target)) else { return Ok(returned(w, n, "notFound", Value::Null)) };
+                (row.kind.clone(), Some(row))
+            }
+        };
+        let change = match (&s.op, &row) {
+            (SubmitOp::Save { .. }, None) => "create".to_string(),
+            (SubmitOp::Save { .. }, Some(_)) => "edit".to_string(),
+            (SubmitOp::Event { event, .. }, Some(r)) => self.act_of(r, Some(event), None).unwrap_or_else(|| "edit".into()),
+            (SubmitOp::Run { action, .. }, Some(r)) => self.act_of(r, None, Some(action)).unwrap_or_else(|| "edit".into()),
+            (SubmitOp::Move { .. }, _) => "move".to_string(),
+            (SubmitOp::Delete { .. }, _) => "delete".to_string(),
+            _ => return Ok(returned(w, n, "badSubmit", Value::Null)),
+        };
+        let may = |m: &share::Members, change: &str| share::may(m, actor, &kind, change, &|a, b| same(a, b));
         if !(may(&then, "submit") && may(&current, "submit") && may(&then, &change) && may(&current, &change)) {
             return Ok(returned(w, n, "noRight", Value::Null));
         }
         let before: i64 = self.read(|c| c.query_row("SELECT COALESCE(max(seq), 0) FROM journal WHERE unit = ?1 AND writer = ?2", [unit, me], |x| x.get(0)))?;
         let who = crate::pipeline::Actor::Person { who: format!("{}/{}", actor.person, device) };
+        let name = self.contact_name(&actor.person).unwrap_or_default();
+        let actor_ctx = json!({ "person": actor.person, "name": name });
         let done: KResult<Option<Value>> = match &s.op {
+            SubmitOp::Save { values, create: Some(c), .. } => {
+                let mut changes = match crate::pipeline::Changes::from_bind_map(&values.clone().into_iter().collect()) {
+                    Ok(ch) => ch,
+                    Err(_) => return Ok(returned(w, n, "badSubmit", Value::Null)),
+                };
+                let Some((plugin, decl)) = self.registry.kind(&kind) else { return Ok(returned(w, n, "needPlugin", json!({ "kind": kind }))) };
+                let mut body = decl.defaults.clone();
+                for (k, v) in std::mem::take(&mut changes.body) {
+                    if !v.is_null() {
+                        body.insert(k, v);
+                    }
+                }
+                let parent = c.get("parent").and_then(Value::as_str).unwrap_or(unit).to_string();
+                let new = crate::pipeline::NewResource {
+                    kind: kind.clone(),
+                    tree: None,
+                    parent: Some(parent),
+                    name: changes.name.clone().filter(|x| !x.trim().is_empty()).unwrap_or_else(|| decl.new_name.as_deref().map(|k| plugin.text(k, None)).unwrap_or_else(|| kind.clone())),
+                    description: changes.description.clone().unwrap_or_default(),
+                    tags: changes.tags.clone().unwrap_or_default(),
+                    body,
+                    plugin_version: Some(plugin.version.clone()),
+                };
+                self.execute(who, crate::pipeline::Command::CreateAs { id: target.clone(), n: new }).await.map(|_| None)
+            }
             SubmitOp::Save { values, .. } => match crate::pipeline::Changes::from_bind_map(&values.clone().into_iter().collect()) {
                 Ok(changes) => self.execute(who, crate::pipeline::Command::Update { id: target.clone(), changes, basis: None, overwrite: vec![] }).await.map(|_| None),
                 Err(_) => return Ok(returned(w, n, "badSubmit", Value::Null)),
             },
+            SubmitOp::Move { parent, before: b, .. } => {
+                let dest = match (b, parent) {
+                    (Some(b), _) => crate::pipeline::MoveDest::Before(b.clone()),
+                    (None, p) => crate::pipeline::MoveDest::Inside(Some(p.clone().unwrap_or_else(|| unit.to_string()))),
+                };
+                let ok = match &dest {
+                    crate::pipeline::MoveDest::Before(x) | crate::pipeline::MoveDest::After(x) | crate::pipeline::MoveDest::Inside(Some(x)) => in_unit(x),
+                    crate::pipeline::MoveDest::Inside(None) => false,
+                };
+                if !ok {
+                    return Ok(returned(w, n, "notFound", Value::Null));
+                }
+                self.execute(who, crate::pipeline::Command::Move { id: target.clone(), dest }).await.map(|_| None)
+            }
+            SubmitOp::Delete { .. } => self.execute(who, crate::pipeline::Command::Delete { id: target.clone() }).await.map(|_| None),
+            SubmitOp::Run { action, input, params, .. } => {
+                // The action as the member ran it (attachment B §4.2 step 5): their `ctx.actor`; what it writes is theirs.
+                let p = onedesk_protocol::RunStartParams {
+                    tab_id: format!("host:{w}/{n}"),
+                    target: format!("resource:{target}"),
+                    resource_id: Some(target.clone()),
+                    action: action.clone(),
+                    env_id: None,
+                    input: input.as_object().cloned().unwrap_or_default().into_iter().collect(),
+                    params: params.as_object().cloned().unwrap_or_default().into_iter().filter_map(|(k, v)| v.as_str().map(|v| (k, v.to_string()))).collect(),
+                    locale: None,
+                    result_run: None,
+                };
+                match self.run_for(p, format!("{}/{}", actor.person, device), actor_ctx.clone()).await? {
+                    (_, Some(r)) if r.status == "success" => Ok(None),
+                    (_, Some(r)) => {
+                        let err = r.error.clone().unwrap_or(Value::Null);
+                        match err.get("refuse").filter(|x| x.is_object()) {
+                            Some(refuse) => Ok(Some(refuse.clone())),
+                            None => Ok(Some(json!({ "code": "runFailed", "params": { "status": r.status }, "message": err.get("message").cloned().unwrap_or(Value::Null) }))),
+                        }
+                    }
+                    (_, None) => Ok(Some(json!({ "code": "runFailed", "params": { "status": "timeout" } }))),
+                }
+            }
             SubmitOp::Event { event, context, .. } => {
                 // The page event as the member clicked it (attachment B §4.2 step 5): their `ctx.actor`, their
                 // context; what it puts into the page is saved as theirs.
                 let cx: onedesk_protocol::PageContext = serde_json::from_value(context.clone()).unwrap_or_default();
-                let name = self.contact_name(&actor.person).unwrap_or_default();
                 let p = onedesk_protocol::PageEventParams { target: format!("resource:{target}"), event: event.clone(), context: Some(cx) };
-                match self.page_event_as(p, None, Some(json!({ "person": actor.person, "name": name }))).await {
+                match self.page_event_as(p, None, Some((actor_ctx.clone(), format!("{}/{}", actor.person, device)))).await {
                     Ok((_, Some(refuse))) => Ok(Some(refuse)),
                     Ok((out, None)) => match out.changes.filter(|c| !c.is_empty()) {
                         Some(ch) => match crate::pipeline::Changes::from_bind_map(&ch) {
@@ -263,8 +370,6 @@ impl Inner {
                     Err(e) => Err(e),
                 }
             }
-            // Actions handed in: a later step (attachment B §4.2).
-            SubmitOp::Run { .. } => return Ok(returned(w, n, "notYet", json!({ "type": op_type(&s.op) }))),
         };
         match done {
             Ok(None) => {
@@ -296,10 +401,4 @@ fn label_text(v: Option<&Value>) -> String {
     s.chars().take(500).collect()
 }
 
-fn op_type(op: &SubmitOp) -> &'static str {
-    match op {
-        SubmitOp::Save { .. } => "save",
-        SubmitOp::Event { .. } => "event",
-        SubmitOp::Run { .. } => "run",
-    }
-}
+

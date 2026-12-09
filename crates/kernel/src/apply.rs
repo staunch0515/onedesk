@@ -113,6 +113,12 @@ fn exists(c: &Connection, id: &str) -> rusqlite::Result<bool> {
     c.prepare_cached("SELECT 1 FROM resources WHERE id = ?1")?.query_row([id], |_| Ok(())).optional().map(|x| x.is_some())
 }
 
+/// D844: whether this copy takes part in `unit` through a shared box (its members table may not be here yet): its
+/// journal is then never blanked, as a shared unit's is not.
+fn shared_here(c: &Connection, unit: &str) -> rusqlite::Result<bool> {
+    c.prepare_cached("SELECT 1 FROM unit_share WHERE unit = ?1")?.query_row([unit], |_| Ok(())).optional().map(|x| x.is_some())
+}
+
 pub(crate) fn purged(c: &Connection, id: &str) -> rusqlite::Result<bool> {
     c.prepare_cached("SELECT 1 FROM purged WHERE id = ?1")?.query_row([id], |_| Ok(())).optional().map(|x| x.is_some())
 }
@@ -227,7 +233,7 @@ fn keep(c: &Connection, e: &Incoming) -> rusqlite::Result<()> {
         if let Some(id) = &e.rid {
             // Not in a shared unit (D760): its journal is what every copy judges by and builds again from (D744), and
             // every member has its entries in the shared box anyway.
-            if e.op != "purge" && purged(c, id)? && !crate::members::is_shared(c, &e.unit)? {
+            if e.op != "purge" && purged(c, id)? && !crate::members::is_shared(c, &e.unit)? && !shared_here(c, &e.unit)? {
                 c.prepare_cached("UPDATE journal SET data = ?3, packed = 0 WHERE unit = ?1 AND rid = ?2 AND op <> 'purge'")?
                     .execute(params![e.unit, id, fmt::PURGED.as_bytes()])?;
             } else if e.op == "aux" {
@@ -518,8 +524,21 @@ fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult
     if e.op == onedesk_formats::share::UNIT_OP {
         // Stage 7: a members version (it counts: `verdict` said so).
         if let Ok(m) = onedesk_formats::share::read_members(body) {
+            let first = !crate::members::is_shared(c, &e.unit).map_err(db_err)?;
             if !crate::members::take_version(c, &e.unit, &e.ts, &m).map_err(db_err)?.is_empty() {
                 t.retract.insert(e.unit.clone());
+            }
+            // D844: the first version here, after other writers' entries were taken unchecked: built again, so they
+            // are judged by it as on every copy that had it first.
+            if first {
+                let others: bool = c
+                    .prepare_cached("SELECT EXISTS(SELECT 1 FROM journal WHERE unit = ?1 AND writer <> ?2 AND refused IS NULL AND op <> ?3)")
+                    .map_err(db_err)?
+                    .query_row(params![e.unit, e.writer, onedesk_formats::share::UNIT_OP], |r| r.get(0))
+                    .map_err(db_err)?;
+                if others {
+                    t.retract.insert(e.unit.clone());
+                }
             }
         }
         return Ok(());
@@ -540,7 +559,7 @@ fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult
                 rep.notices.push(json!({ "code": "needPlugin", "params": { "id": id, "kind": k, "version": body.get("pluginVersion") } }));
             }
             if !exists(c, id).map_err(db_err)? {
-                create(cx, id, body, &e.ts, None)?;
+                create(cx, &e.unit, id, body, &e.ts, None)?;
                 t.places.insert(id.to_string());
             }
         }
@@ -549,7 +568,7 @@ fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult
             for item in body.get("items").and_then(Value::as_array).into_iter().flatten() {
                 let Some(iid) = item.get("id").and_then(Value::as_str) else { continue };
                 if !exists(c, iid).map_err(db_err)? && !purged(c, iid).map_err(db_err)? {
-                    create(cx, iid, item.as_object().unwrap_or(&Map::new()), &e.ts, Some(item))?;
+                    create(cx, &e.unit, iid, item.as_object().unwrap_or(&Map::new()), &e.ts, Some(item))?;
                     t.places.insert(iid.to_string());
                 }
             }
@@ -649,7 +668,7 @@ fn list(v: Option<&Value>) -> Vec<String> {
 }
 
 /// A resource made from an entry (`create`) or from an `in` item.
-fn create(cx: &Tx<'_>, id: &str, body: &Map<String, Value>, ts: &str, item: Option<&Value>) -> KResult<()> {
+fn create(cx: &Tx<'_>, unit: &str, id: &str, body: &Map<String, Value>, ts: &str, item: Option<&Value>) -> KResult<()> {
     let c: &Connection = cx.tx;
     let s = |k: &str| body.get(k).and_then(Value::as_str).map(String::from);
     let place = body.get("place").cloned().unwrap_or(Value::Null);
@@ -688,6 +707,12 @@ fn create(cx: &Tx<'_>, id: &str, body: &Map<String, Value>, ts: &str, item: Opti
         row.parent_id = None;
     }
     cx.insert(&row)?;
+    // In a shared unit (D764) it stays in the unit it was written in: `settle` puts it at the unit's top, as it does a
+    // page whose parent is deleted for good after it was made. Made at the workspace's top level, it would leave the
+    // book on this copy alone, depending on which came first.
+    if orphan && unit != id && crate::members::is_shared(c, unit).map_err(db_err)? && exists(c, unit).map_err(db_err)? {
+        c.prepare_cached("UPDATE resources SET unit = ?2 WHERE id = ?1").map_err(db_err)?.execute(params![id, unit]).map_err(db_err)?;
+    }
     if orphan {
         c.prepare_cached("INSERT OR REPLACE INTO field_heads (resource_id, field, ts, value) VALUES (?1, 'place', '0', ?2)")
             .map_err(db_err)?
@@ -797,7 +822,7 @@ fn purge(cx: &Tx<'_>, unit: &str, ts: &str, ids: &[String], t: &mut Touched) -> 
             }
         }
         c.prepare_cached("INSERT INTO purged (id, ts, unit) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, unit = excluded.unit WHERE excluded.ts < purged.ts").map_err(db_err)?.execute(params![id, ts, unit]).map_err(db_err)?;
-        if !crate::members::is_shared(c, unit).map_err(db_err)? {
+        if !crate::members::is_shared(c, unit).map_err(db_err)? && !shared_here(c, unit).map_err(db_err)? {
             c.prepare_cached("UPDATE journal SET data = ?2, packed = 0 WHERE rid = ?1 AND op <> 'purge'").map_err(db_err)?.execute(params![id, fmt::PURGED.as_bytes()]).map_err(db_err)?;
         }
         t.places.remove(id);

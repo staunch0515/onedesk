@@ -177,6 +177,7 @@ export type * from "./ProposalIncoming";
 export type * from "./ProposalItemView";
 export type * from "./ProposalOutgoing";
 export type * from "./ProposalReplyParams";
+export type * from "./ProposalRetracted";
 export type * from "./ProposalReviewParams";
 export type * from "./ProposalRoute";
 export type * from "./ProposalSendParams";

@@ -169,7 +169,8 @@ fn main() -> ExitCode {
         }
         None => None,
     };
-    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    // D840: 8 MiB a thread — a debug build's request futures go deep (2 MiB, the default, was near the edge).
+    let rt = match tokio::runtime::Builder::new_multi_thread().thread_stack_size(8 << 20).enable_all().build() {
         Ok(rt) => rt,
         Err(e) => return fail(format!("runtime: {e}")),
     };

@@ -42,7 +42,7 @@ impl Inner {
         if let Some(id) = p.target.strip_prefix("resource:") {
             if let Some(unit) = self.act_handed_in(id, &p.event)? {
                 let context = serde_json::to_value(p.context.clone().unwrap_or_default()).map_err(internal)?;
-                self.submit_op(&unit, onedesk_formats::share::SubmitOp::Event { target: id.into(), event: p.event.clone(), context }).await?;
+                Box::pin(self.submit_op(&unit, onedesk_formats::share::SubmitOp::Event { target: id.into(), event: p.event.clone(), context })).await?;
                 return Ok(PageEventResult { changes: None, message: None, params: None, apply: None });
             }
         }
@@ -50,7 +50,7 @@ impl Inner {
     }
 
     /// A page event, done as `actor` (`ctx.actor`; none: this computer's person). With what the plugin refused, if it did.
-    pub(crate) async fn page_event_as(&self, p: PageEventParams, client: Option<String>, actor: Option<Value>) -> KResult<(PageEventResult, Option<Value>)> {
+    pub(crate) async fn page_event_as(&self, p: PageEventParams, client: Option<String>, actor: Option<(Value, String)>) -> KResult<(PageEventResult, Option<Value>)> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct EventOut {
@@ -87,6 +87,10 @@ impl Inner {
         ctx["envId"] = json!(cx.env_id);
         ctx["params"] = crate::pages::ctx_params(&cx);
         // Stage 7 (D742): who is doing it.
+        let (actor, acting_for) = match actor {
+            Some((a, who)) => (Some(a), Some(who)),
+            None => (None, None),
+        };
         ctx["actor"] = actor.unwrap_or_else(|| self.actor_ctx());
         // D393: the row a row action was clicked on.
         if cx.row.as_ref().is_some_and(|r| r.chars().count() > crate::reach::MAX_ROW_KEY) {
@@ -96,7 +100,7 @@ impl Inner {
             ctx["row"] = json!(row);
         }
         let resource_id = ctx["resource"]["id"].as_str().map(String::from);
-        let info = CallInfo { client, env_id: cx.env_id.clone(), resource_id, page_event: true, clicked: true, locale: cx.locale.clone(), ..Default::default() };
+        let info = CallInfo { client, env_id: cx.env_id.clone(), resource_id, page_event: true, clicked: true, locale: cx.locale.clone(), acting_for, ..Default::default() };
         let out = self
             .call_version(plugin, "pages", &page, "onEvent", json!([ctx, p.event]), info, None, None)
             .await

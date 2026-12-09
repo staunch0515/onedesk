@@ -1785,6 +1785,8 @@ export const enUS = {
   "proposing.sendNow": "Send",
   "proposing.sent": "Sent: {path}",
   "proposal.byReader": "A reader",
+  "proposal.byRetracted": "Written by {name} after leaving the book; not in force unless accepted",
+  "proposal.byRetractedUnknown": "Written after its writer left the book; not in force unless accepted",
   "proposal.incoming": "{name} sent these changes, made against edition {edition}, printing {printing} of “{title}”.",
   "proposal.unchecked": "Their identity was not checked with them.",
   "proposal.repliedAt": "Answer sent on {at}.",

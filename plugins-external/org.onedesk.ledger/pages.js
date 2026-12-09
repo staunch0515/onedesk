@@ -1,8 +1,8 @@
 // The setup page (账簿启用表), the catalog (存货目录, the ledger's contents), the register of vouchers (单据簿).
 
-import { bodyNow, bookAbove, contentsOf, full, IFACE, PLUGIN, say, setupOf, str } from "./common.js";
+import { bodyNow, bookAbove, contentsOf, IFACE, PLUGIN, say, setupOf, str } from "./common.js";
 import { balanceOf } from "./posting.js";
-import { stateOf } from "./voucher.js";
+import { registerView } from "./numbers.js";
 import { stockState } from "./item.js";
 import { ROLES } from "./roles.js";
 
@@ -34,6 +34,8 @@ export async function renderSetup(ctx) {
         f("method", "enum", { options: ["moving", "fifo"].map((v) => ({ value: v, label: ctx.t(`method.${v}`) })), ...(posted ? { readOnly: true, hint: ctx.t("field.method.locked") } : {}) }),
         f("qtyDecimals", "number"),
         f("amountDecimals", "number"),
+        f("allowShort", "enum", { options: ["no", "yes"].map((v) => ({ value: v, label: ctx.t(`allowShort.${v}`) })) }),
+        f("selfAudit", "enum", { options: ["auto", "deny", "allow"].map((v) => ({ value: v, label: ctx.t(`selfAudit.${v}`) })) }),
         f("keepers", "longtext", { placeholder: ctx.t("field.keepers.placeholder") }),
         f("handover", "longtext", { placeholder: ctx.t("field.handover.placeholder") }),
       ],
@@ -108,23 +110,8 @@ export async function catalogEntries(ctx, input) {
 
 export async function renderRegister(ctx) {
   const res = ctx.resource || {};
-  if (!res.id) return { view: [{ type: "text", id: "new", text: say(ctx, "register.new"), tone: "muted" }] };
-  const all = [];
-  const walk = async (id) => {
-    const r = await ctx.host.resources.tree(id, { limit: 2000 });
-    for (const n of r.nodes) if (["receipt", "issue", "count"].some((k) => n.kind === full(k))) all.push(n);
-  };
-  await walk(res.id);
-  const rows = [];
-  const targets = [];
-  for (const n of all) {
-    const v = await ctx.host.resources.get(n.id);
-    if (!v) continue;
-    const st = stateOf(ctx, v);
-    const kind = v.kind.slice(v.kind.lastIndexOf(":") + 1);
-    rows.push([str(v.body.date), str(v.body.no), say(ctx, `kind.${kind}`), str(v.body.summary), st.reversed ? say(ctx, "status.reversed") : st.posted ? say(ctx, "status.posted") : st.audited ? say(ctx, "status.audited") : say(ctx, "status.draft")]);
-    targets.push(`resource:${v.id}`);
-  }
-  if (rows.length === 0) return { view: [{ type: "text", id: "empty", text: say(ctx, "register.empty"), tone: "muted" }] };
-  return { view: [{ type: "table", id: "vouchers", columns: ["date", "no", "kind", "summary", "state"].map((k) => ({ key: k, label: say(ctx, `register.${k}`) })), rows, rowTargets: targets }] };
+  if (!res.id) return { view: [{ type: "text", id: "new", text: say(ctx, "register.new"), tone: "muted" }], actions: [] };
+  const r = await registerView(ctx, res);
+  if (!r) return { view: [{ type: "text", id: "alone", text: say(ctx, "voucher.alone"), tone: "muted" }], actions: [] };
+  return r;
 }

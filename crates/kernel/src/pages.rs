@@ -1014,6 +1014,23 @@ impl Inner {
             Target::New { kind, parent } => {
                 let (plugin, decl) = self.registry.kind(&kind).ok_or_else(|| not_found("kind"))?;
                 self.kind_writable(&kind)?;
+                // Stage 7 (D765): made by a member in a master copy: handed in with an id of this copy's making (the
+                // host makes it with that id); nothing is made here.
+                #[cfg(feature = "sync")]
+                if let Some(pid) = parent.as_deref() {
+                    let unit = self.read(|c| crate::units::unit_of(c, pid))?;
+                    if self.master_elsewhere(&unit)? {
+                        if !self.secret_fields(&kind, Some(&plugin.version)).iter().all(|f| !p.changes.contains_key(f)) {
+                            return Err(invalid("secretInMasterCopy"));
+                        }
+                        let id = crate::util::new_id();
+                        let create = serde_json::json!({ "kind": kind, "parent": pid, "pluginVersion": plugin.version });
+                        let op = onedesk_formats::share::SubmitOp::Save { target: id, create: Some(create), base: Value::Null, values: p.changes.clone().into_iter().collect() };
+                        Box::pin(self.submit_op(&unit, op)).await?;
+                        let cx = PageContext { draft: None, ..cx };
+                        return Ok(PageSaveResult { page: self.resolve(&p.target, cx, client).await? });
+                    }
+                }
                 // Secret field values are written once the resource has an id (below).
                 let secret_fields = self.secret_fields(&kind, Some(&plugin.version));
                 let mut raw = p.changes.clone();

@@ -101,6 +101,10 @@ struct ActionOut {
     /// Stage 4.5 §10.3 (D563): the output is shown but never kept (history, files, log).
     #[serde(default)]
     ephemeral: Option<bool>,
+    /// Stage 7 (D758, D765): the action will not do it — `{ code, params, message }`. Shown as the run's error; the
+    /// host posting a member's run returns the item with it.
+    #[serde(default)]
+    refuse: Option<Value>,
     /// Round 18 (D441): for whoever called the action (`interfaces.call`, `actions.call`); a run ignores it.
     #[serde(default)]
     #[allow(dead_code)]
@@ -112,6 +116,18 @@ struct ActionOut {
 #[serde(deny_unknown_fields)]
 struct FailedIn {
     message: String,
+    /// Stage 7 (D765): from the action's `refuse`.
+    #[serde(skip)]
+    refuse: Option<Value>,
+}
+
+/// A plugin's message (a text, or a label in several languages: the first there is) as one text.
+fn label_message(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Object(o)) => o.get("zh-CN").or_else(|| o.get("en-US")).or_else(|| o.values().next()).and_then(Value::as_str).unwrap_or_default().to_string(),
+        _ => String::new(),
+    }
 }
 
 /// D435: the longest `failed.message` kept (characters); longer ones are cut.
@@ -339,7 +355,62 @@ impl Inner {
 
     /// `run_start_as`; `scheduled`: the kernel runs it because a resource's alarm rang (stage 6 §10.2, D578) — source
     /// `scheduled`, written by the kernel, nobody at the page.
-    pub(crate) async fn run_start_from(&self, mut p: RunStartParams, client: Option<String>, ai: Option<&str>, scheduled: bool) -> KResult<String> {
+    pub(crate) async fn run_start_from(&self, p: RunStartParams, client: Option<String>, ai: Option<&str>, scheduled: bool) -> KResult<String> {
+        self.run_start_full(p, client, ai, scheduled, None).await
+    }
+
+    /// Stage 7 (D765): the host runs an action a member of a master copy handed in, as that member (`who`:
+    /// `<root>/<device>`, `actor`: their `ctx.actor`); returns the run's id once it ended (`None`: still running after
+    /// the action's time ran out).
+    pub(crate) async fn run_for(&self, p: RunStartParams, who: String, actor: Value) -> KResult<(String, Option<store::RunRow>)> {
+        let id = self.run_start_full(p, None, None, false, Some((who, actor))).await?;
+        let until = Instant::now() + self.cfg.action_timeout + std::time::Duration::from_secs(5);
+        let row = loop {
+            let row = self.read(|c| store::run_get(c, &id))?;
+            if row.as_ref().is_some_and(|r| r.status != "running") || Instant::now() > until {
+                break row.filter(|r| r.status != "running");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        self.acting.lock().unwrap().remove(&id);
+        Ok((id, row))
+    }
+
+    async fn run_start_full(&self, mut p: RunStartParams, client: Option<String>, ai: Option<&str>, scheduled: bool, acting: Option<(String, Value)>) -> KResult<String> {
+        // Stage 7 (D765): a member of a master copy running one of the kind's `acts`: handed in; the host runs it as
+        // them. The run here only says so (it ends at once, with nothing written).
+        #[cfg(feature = "sync")]
+        if let (Some(r), None, None, false) = (p.resource_id.clone(), ai, &acting, scheduled) {
+            if let Some(unit) = self.run_handed_in(&r, &p.action)? {
+                let op = onedesk_formats::share::SubmitOp::Run {
+                    target: r.clone(),
+                    action: p.action.rsplit(':').next().unwrap_or(&p.action).to_string(),
+                    input: Value::Object(p.input.clone().into_iter().collect()),
+                    params: serde_json::to_value(&p.params).map_err(internal)?,
+                };
+                let n = Box::pin(self.submit_op(&unit, op)).await?;
+                let id = new_id();
+                let row = RunRow {
+                    id: id.clone(),
+                    title: self.read(|c| store::get(c, &r))?.map(|x| x.name).unwrap_or_default(),
+                    icon: "send".into(),
+                    resource_id: Some(r),
+                    action: p.action.clone(),
+                    action_label: json!(p.action),
+                    tab_id: Some(p.tab_id.clone()),
+                    source: "manual".into(),
+                    status: "running".into(),
+                    params: json!({}),
+                    input: json!({}),
+                    in_task_panel: true,
+                    ..Default::default()
+                };
+                Box::pin(self.pipeline.execute(Actor::User, Command::RunInsert(Box::new(row)))).await?;
+                let summary = json!({ "handedIn": { "unit": unit, "n": n } });
+                Box::pin(self.run_end(&id, None, "success", Some(summary), None, None)).await;
+                return Ok(id);
+            }
+        }
         // Review #11 (D444): a result-area action runs in the environment of the run it was clicked
         // on, whatever the interface says — so the protections are those of that run's.
         if let Some(src) = &p.result_run {
@@ -358,6 +429,9 @@ impl Inner {
             return Err(e);
         }
         let id = new_id();
+        if let Some(a) = acting {
+            self.acting.lock().unwrap().insert(id.clone(), a);
+        }
         let res = match &p.resource_id {
             Some(r) => self.read(|c| store::get(c, r))?.filter(|r| !self.hidden_tree(r)),
             None => None,
@@ -505,7 +579,8 @@ impl Inner {
             ctx["ai"] = json!({ "client": c });
         }
         // Stage 7 (D742): who is doing it (nobody in an AI's run: it only proposes).
-        ctx["actor"] = if ai.is_some() { Value::Null } else { self.actor_ctx() };
+        let acting = self.acting.lock().unwrap().get(&id).cloned();
+        ctx["actor"] = if ai.is_some() { Value::Null } else { acting.as_ref().map(|(_, a)| a.clone()).unwrap_or_else(|| self.actor_ctx()) };
         if scheduled {
             ctx["scheduled"] = json!(true);
         }
@@ -534,6 +609,7 @@ impl Inner {
             client,
             env_id: p.env_id.clone(),
             run_id: Some(id.clone()),
+            acting_for: acting.map(|(who, _)| who),
             pure: false,
             resource_id: res.map(|r| r.id.clone()),
             ai: ai.is_some(),
@@ -563,7 +639,11 @@ impl Inner {
                         (None, Some(_)) => partial,
                         (None, None) => return Err("missing field `output`".to_string()),
                     };
-                    Ok((out, o.summary, o.failed, o.ephemeral == Some(true)))
+                    let failed = match (o.failed, &o.refuse) {
+                        (None, Some(r)) => Some(FailedIn { message: label_message(r.get("message")), refuse: Some(r.clone()) }),
+                        (f, _) => f,
+                    };
+                    Ok((out, o.summary, failed, o.ephemeral == Some(true)))
                 }) {
                     Ok((out, s, failed, eph)) => {
                         ephemeral = eph;
@@ -582,7 +662,11 @@ impl Inner {
                             // D435: an error, like a thrown one, with the output kept (scrubbed below).
                             Some(f) => {
                                 let message: String = f.message.chars().take(MAX_FAILED_MESSAGE).collect();
-                                ("error", Some(json!(summary)), Some(run_error("pluginError", message, None)), output)
+                                let mut err = run_error(if f.refuse.is_some() { "refused" } else { "pluginError" }, message, None);
+                                if let Some(r) = f.refuse {
+                                    err["refuse"] = r;
+                                }
+                                ("error", Some(json!(summary)), Some(err), output)
                             }
                             None => ("success", Some(json!(summary)), None, output),
                         }

@@ -3347,6 +3347,19 @@ pub struct ProposalView {
     pub outgoing: Option<ProposalOutgoing>,
     /// Stage 6 §9.5 (D577): a proposal a reader sent (proposer `person:<fingerprint>`).
     pub incoming: Option<ProposalIncoming>,
+    /// Stage 7 §7.4 (D768): changes written in a shared book after their writer was removed from it; not in force.
+    pub retracted: Option<ProposalRetracted>,
+}
+
+/// Stage 7 §7.4 (D768): whose changes a retracted proposal holds.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ProposalRetracted {
+    /// The writer's root fingerprint, and their name in the contacts here (none: not a contact).
+    pub person: Option<String>,
+    pub name: Option<String>,
 }
 
 /// Stage 6 §9.3 (D577).
@@ -4475,7 +4488,10 @@ pub mod method_s5 {
     pub const SYNC_PAIR_REQUESTS: &str = "sync.pairRequests";
     /// `SyncPairApproveParams` → `null`: agrees to a request whose check code the user compared.
     pub const SYNC_PAIR_APPROVE: &str = "sync.pairApprove";
-    pub const ALL: &[&str] = &[SYNC_STATUS, SYNC_SETUP, SYNC_JOIN, SYNC_NOW, SYNC_HAND_OFF, SYNC_TAKE_HAND_OFF, SYNC_PAIR_START, SYNC_PAIR_POLL, SYNC_PAIR_RECOVER, SYNC_PAIR_REQUESTS, SYNC_PAIR_APPROVE];
+    /// Stage 7 (D841): no params → the shared books here (not left), each `{ unit, name, label, box, joinedAt, sent,
+    /// lastRound, keeperHere, masterHere, submits, posted, lastPosted }` (`onedesk-server host status`).
+    pub const SHARE_LIST: &str = "share.list";
+    pub const ALL: &[&str] = &[SYNC_STATUS, SYNC_SETUP, SYNC_JOIN, SYNC_NOW, SYNC_HAND_OFF, SYNC_TAKE_HAND_OFF, SYNC_PAIR_START, SYNC_PAIR_POLL, SYNC_PAIR_RECOVER, SYNC_PAIR_REQUESTS, SYNC_PAIR_APPROVE, SHARE_LIST];
 }
 
 pub mod topic_s5 {

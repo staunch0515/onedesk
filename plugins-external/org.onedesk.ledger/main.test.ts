@@ -17,7 +17,11 @@ const k = (s: string) => `${L}:${s}`;
 type Res = { id: string; kind: string; name: string; parentId: string | null; body: Record<string, any>; stamps?: any[]; createdAt?: number };
 
 /** A ledger book: setup, register, two items; the host a ledger's code gets. */
-function world(method = "moving", items: Array<[string, string, number, number]> = [["screw", "螺丝 M6", 1000, 0.1], ["plate", "钢板", 10, 50]]) {
+function world(
+  method = "moving",
+  items: Array<[string, string, number, number]> = [["screw", "螺丝 M6", 1000, 0.1], ["plate", "钢板", 10, 50]],
+  dev: { id: string; name: string; tag?: string; units?: any } = { id: "copyA", name: "Office" },
+) {
   const res = new Map<string, Res>();
   const order: string[] = [];
   const add = (r: Res) => {
@@ -34,6 +38,8 @@ function world(method = "moving", items: Array<[string, string, number, number]>
   let failOn: string | null = null;
   const kids = (p: string) => order.filter((x) => res.get(x)?.parentId === p);
   const host = {
+    device: async () => ({ id: dev.id, name: dev.name }),
+    units: { status: async () => dev.units ?? null },
     params: { async get(n: string) { return n === "签名人" ? { found: true, value: "王会计", sourceName: "W" } : { found: false }; } },
     interfaces: {
       async list() { return [{ plugin: "x.book" }]; },
@@ -60,7 +66,7 @@ function world(method = "moving", items: Array<[string, string, number, number]>
         return { nodes: out, next: null };
       },
       async create(o: { kind: string; name?: string; body?: any; parent?: string }) {
-        const id = `n${++next}`;
+        const id = `${dev.tag ?? ""}n${++next}`;
         add({ id, kind: k(o.kind), name: o.name ?? o.kind, parentId: o.parent ?? null, body: structuredClone(o.body ?? {}), createdAt: next });
         return structuredClone(res.get(id));
       },
@@ -81,11 +87,20 @@ function world(method = "moving", items: Array<[string, string, number, number]>
   };
   const ctx = (id: string | null, extra: Record<string, any> = {}) => ({ t, locale: "zh-CN", host, params: {}, resource: id ? structuredClone(res.get(id)) : null, ...extra });
   const voucher = (kind: string, date: string, lines: any[], extra: Record<string, any> = {}) => {
-    const id = `v${++next}`;
+    const id = `${dev.tag ?? ""}v${++next}`;
     add({ id, kind: k(kind), name: id, parentId: "reg", body: { date, no: id, summary: "", lines, ...extra } });
     return id;
   };
-  return { res, ctx, voucher, opened, files, setFail: (id: string | null) => (failOn = id) };
+  /** Syncing (no events, as in the kernel): what `other` has that this copy has not, and the registers' keys. */
+  const take = (other: { res: Map<string, Res> }) => {
+    for (const [id, r] of other.res) {
+      const mine = res.get(id);
+      if (!mine) add(structuredClone(r));
+      else if (r.kind === k("vouchers")) Object.assign(mine.body, structuredClone(r.body));
+      else if (r.kind.endsWith(":receipt") || r.kind.endsWith(":issue")) Object.assign(mine.body, structuredClone(r.body));
+    }
+  };
+  return { res, ctx, voucher, opened, files, take, dev, setFail: (id: string | null) => (failOn = id) };
 }
 
 const P = registry(plugin);
@@ -129,10 +144,15 @@ describe("a stock ledger (D487 §27)", () => {
     expect(r1.p.failed).toBeUndefined();
     expect(bal(w, "screw")).toMatchObject({ qty: 1500, amount: 165 });
     expect(lines(w, "screw").map((l: any) => [l.type, l.inQty ?? null, l.balQty, l.balAmount])).toEqual([["open", null, 1000, 100], ["line", 500, 1500, 165]]);
-    // An issue more than on hand asks first.
+    // An issue more than on hand: refused by default (0.4.0, D738); allowed on the setup page, it asks first.
     const big = w.voucher("issue", "2026-11-04", [{ item: "screw", qty: 2000 }]);
+    const no = await P.pages.voucher.onEvent(w.ctx(big), "audit");
+    expect(no.refuse).toMatchObject({ code: "short", params: { item: "螺丝 M6", need: 2000, have: 1500 } });
+    expect(JSON.stringify(no.message)).toContain("不让记");
+    w.res.get("setup")!.body.allowShort = "yes";
     const warn = await P.pages.voucher.onEvent(w.ctx(big), "audit");
     expect(warn.params).toEqual({ "view.force": "1" });
+    w.res.get("setup")!.body.allowShort = "no";
     const ck = w.voucher("issue", "2026-11-05", [{ item: "screw", qty: 600 }]);
     await auditPost(w, ck);
     expect(lines(w, "screw").at(-1)).toMatchObject({ outQty: 600, outPrice: 0.11, outAmount: 66, balQty: 900, balAmount: 99 });
@@ -140,6 +160,8 @@ describe("a stock ledger (D487 §27)", () => {
     expect(JSON.stringify(await P.pages.voucher.onEvent(w.ctx(ck, { params: { reason: "x" } }), "revise"))).toContain("只能冲销");
     await P.pages.voucher.onEvent(w.ctx(ck), "reverse");
     const red = w.opened.at(-1)!.slice("resource:".length);
+    // the kernel tells the plugin it was made: the register numbers it (D651)
+    await P.events["resource.changed"](w.ctx(null), { change: "created", kind: w.res.get(red)!.kind, id: red });
     expect(w.res.get(red)!.body).toMatchObject({ reverses: ck, lines: [{ item: "screw", qty: -600 }] });
     await auditPost(w, red);
     expect(bal(w, "screw")).toMatchObject({ qty: 1500, amount: 165 });
@@ -300,6 +322,8 @@ describe("kept by the other party (stage 6 §7)", () => {
     expect((await P.actions.keep(w.ctx(ck), {})).data.facts).toEqual({ issuer: "原料库存账", number: ck, date: "2026-11-05", amount: "66.00" });
     await P.pages.voucher.onEvent(w.ctx(ck), "reverse");
     const red = w.opened.at(-1)!.slice("resource:".length);
+    // the kernel tells the plugin it was made: the register numbers it (D651)
+    await P.events["resource.changed"](w.ctx(null), { change: "created", kind: w.res.get(red)!.kind, id: red });
     w.res.get(red)!.body.no = "CK-202611-009";
     expect(await tasks(w, red)).toEqual([]);
     await auditPost(w, red);
@@ -347,5 +371,171 @@ describe("kept by the other party (stage 6 §7)", () => {
     expect(manifest.implements["onedesk.letter/1"]).toEqual({ actions: ["tasks", "todo", "reply", "keep"], kind: "receipt", kinds: ["issue"] });
     expect(manifest.contributes.actions.find((a: any) => a.id === "send").output).toBe("link");
     expect(manifest.contributes.kinds.find((x: any) => x.id === "issue").fields.partner.type).toBe("ref");
+  });
+});
+
+describe("voucher numbers (5-voucher-numbers.md, D650–D654)", () => {
+  const made = async (w: ReturnType<typeof world>, date: string, kind = "receipt") => {
+    const v = w.voucher(kind, date, [{ item: "screw", qty: 1, price: 1 }], { no: "" });
+    await P.events["resource.changed"](w.ctx(null), { change: "created", kind: k(kind), id: v });
+    return v;
+  };
+  const no = (w: ReturnType<typeof world>, id: string) => w.res.get(id)!.body.no;
+  const reg = (w: ReturnType<typeof world>) => w.res.get("reg")!.body;
+  const page = async (w: ReturnType<typeof world>) => P.pages.vouchers.render(w.ctx("reg"));
+  const B = { id: "copyB", name: "Laptop", tag: "b" };
+
+  it("one computer: numbers as before; a deleted voucher keeps its number; the register says why one is missing", async () => {
+    const w = world();
+    const [a, b] = [await made(w, "2026-12-02"), await made(w, "2026-12-03")];
+    expect([no(w, a), no(w, b)]).toEqual(["RK-202612-001", "RK-202612-002"]);
+    expect(reg(w)[`no-${b}`]).toMatchObject({ no: "RK-202612-002", pad: "copyA", kind: "receipt", month: "2026-12", seq: 2 });
+    expect(reg(w)["pad-copyA"]).toMatchObject({ mark: "", holder: "copyA", holderName: "Office" });
+    // deleted: the next one does not take its number
+    (w.res.get(b) as any).deleted = true;
+    expect(no(w, await made(w, "2026-12-04"))).toBe("RK-202612-003");
+    let p = await page(w);
+    let rows = p.view.find((x: any) => x.id === "vouchers").rows;
+    expect(rows.find((r: string[]) => r[1] === "RK-202612-002")[4]).toContain("回收站");
+    w.res.delete(b);
+    p = await page(w);
+    rows = p.view.find((x: any) => x.id === "vouchers").rows;
+    expect(rows.find((r: string[]) => r[1] === "RK-202612-002")[4]).toContain("已清除");
+    expect(p.actions).toEqual(["oneHere"]);
+    checkView(p.view);
+  });
+
+  it("two computers offline, the second with a pad taken before: never the same number", async () => {
+    const a = world();
+    const b = world(undefined, undefined, B);
+    await made(a, "2026-12-01");
+    b.take(a);
+    expect((await P.pages.vouchers.render(b.ctx("reg"))).actions).toContain("takePad");
+    await P.pages.vouchers.onEvent(b.ctx("reg"), "takePad");
+    expect(reg(b)["pad-copyB"]).toMatchObject({ mark: "B", holderName: "Laptop" });
+    a.take(b);
+    const fromA = [await made(a, "2026-12-05"), await made(a, "2026-12-06"), await made(a, "2026-12-07")];
+    const fromB = [await made(b, "2026-12-05"), await made(b, "2026-12-06"), await made(b, "2026-12-07")];
+    expect(fromA.map((x) => no(a, x))).toEqual(["RK-202612-002", "RK-202612-003", "RK-202612-004"]);
+    expect(fromB.map((x) => no(b, x))).toEqual(["RK-202612-B001", "RK-202612-B002", "RK-202612-B003"]);
+    a.take(b);
+    const p = await page(a);
+    expect(p.view.find((x: any) => x.id === "pads").rows.map((r: string[]) => [r[0], r[1]])).toEqual([["（无）", "这台电脑"], ["B", "Laptop"]]);
+    expect(JSON.stringify(p.view)).not.toContain("重号");
+  });
+
+  it("two computers taking their first pad offline at once: the first opened keeps the letter, the other's drafts get new numbers", async () => {
+    const a = world();
+    const b = world(undefined, undefined, B);
+    const va = await made(a, "2026-12-01");
+    const vb = await made(b, "2026-12-01");
+    expect([no(a, va), no(b, vb)]).toEqual(["RK-202612-001", "RK-202612-001"]);
+    reg(b)["pad-copyB"].opened = reg(a)["pad-copyA"].opened + 1;
+    reg(b)[`no-${vb}`].at = reg(a)[`no-${va}`].at + 1;
+    b.take(a);
+    a.take(b);
+    // both copies see the same: B's voucher is the second of that number
+    expect(JSON.stringify((await page(a)).view)).toContain("重号 2");
+    expect(JSON.stringify((await page(b)).view)).toContain("重号 2");
+    // saving B's draft there gives it a number from its own pad, now lettered, with the old letter kept
+    await P.events["resource.changed"](b.ctx(null), { change: "updated", kind: k("receipt"), id: vb });
+    expect(no(b, vb)).toBe("RK-202612-B001");
+    expect(reg(b)["pad-copyB"]).toMatchObject({ mark: "B", was: "" });
+    expect(no(b, va)).toBe("RK-202612-001");
+  });
+
+  it("old vouchers with one number: the earlier keeps it; a draft gets a new one; a signed one is noted, not changed", async () => {
+    const w = world();
+    const first = w.voucher("receipt", "2026-11-03", [{ item: "screw", qty: 1, price: 1 }], { no: "RK-202611-003" });
+    const draft = w.voucher("receipt", "2026-11-04", [{ item: "screw", qty: 1, price: 1 }], { no: "RK-202611-003" });
+    const signed = w.voucher("receipt", "2026-11-05", [{ item: "screw", qty: 1, price: 1 }], { no: "RK-202611-003" });
+    w.res.get(signed)!.stamps = [{ label: "审核", signer: "王会计", at: 1 }];
+    expect(JSON.stringify((await P.pages.voucher.render(w.ctx(draft))).view)).toContain("保存一下就换新号");
+    await P.events["resource.changed"](w.ctx(null), { change: "updated", kind: k("receipt"), id: draft });
+    expect(no(w, draft)).toBe("RK-202611-004");
+    await P.events["resource.changed"](w.ctx(null), { change: "updated", kind: k("receipt"), id: signed });
+    expect(no(w, signed)).toBe("RK-202611-003");
+    expect(reg(w)[`dup-${signed}`]).toMatchObject({ no: "RK-202611-003", nth: 2 });
+    expect(no(w, first)).toBe("RK-202611-003");
+    expect(JSON.stringify((await P.pages.voucher.render(w.ctx(signed))).view)).toContain("见单据簿");
+  });
+
+  it("numbers only on one computer: elsewhere a voucher waits, cannot be audited, and gets its number there", async () => {
+    const a = world();
+    const b = world(undefined, undefined, B);
+    await P.pages.vouchers.onEvent(a.ctx("reg"), "oneHere");
+    expect(reg(a)).toMatchObject({ strategy: "one", oneAt: "copyA", oneAtName: "Office" });
+    b.take(a);
+    const v = await made(b, "2026-12-08");
+    expect(no(b, v)).toBe("");
+    const said = JSON.stringify(await P.pages.voucher.onEvent(b.ctx(v), "audit"));
+    expect(said).toContain("还没有单号");
+    expect(said).toContain("Office");
+    a.take(b);
+    expect((await page(a)).actions).toEqual(["each", "numberNow"]);
+    await P.events["workspace.opened"](a.ctx(null), {});
+    expect(no(a, v)).toBe("RK-202612-001");
+    expect(reg(a)[`no-${v}`]).toMatchObject({ pad: "one" });
+  });
+
+  it("a book with its master copy on a host: only the host numbers", async () => {
+    const member = world(undefined, undefined, { ...B, units: { master: true, masterHere: false } });
+    const v = await made(member, "2026-12-09");
+    expect(no(member, v)).toBe("");
+    expect(JSON.stringify((await P.pages.voucher.render(member.ctx(v))).view)).toContain("主机入账时编号");
+    expect((await P.pages.vouchers.render(member.ctx("reg"))).actions).toEqual([]);
+    const host = world(undefined, undefined, { id: "hostCopy", name: "Host", tag: "h", units: { master: true, masterHere: true } });
+    host.take(member);
+    await P.events["resource.changed"](host.ctx(null), { change: "updated", kind: k("receipt"), id: v });
+    expect(no(host, v)).toBe("RK-202612-001");
+  });
+
+  it("pad letters go on past Z", async () => {
+    // @ts-ignore plain JS module
+    const { markAt } = await import("./numbers.js");
+    expect([0, 1, 2, 25, 26, 27, 51, 52].map(markAt)).toEqual(["", "B", "C", "Z", "AA", "AB", "AZ", "BA"]);
+  });
+});
+
+describe("ledger 0.4.0 in a shared book (D738)", () => {
+  const ann = { person: "rootAnn", name: "Ann" };
+  const bo = { person: "rootBo", name: "Bo" };
+
+  it("records the maker; the maker does not audit their own voucher when the book is shared", async () => {
+    const w = world(undefined, undefined, { id: "copyA", name: "Office", units: { box: "b" } });
+    const v = w.voucher("receipt", "2026-12-03", [{ item: "screw", qty: 5, price: 1 }], { no: "" });
+    await P.events["resource.changed"](w.ctx(null), { change: "created", kind: k("receipt"), id: v, by: ann });
+    expect(w.res.get(v)!.body.maker).toEqual(ann);
+    expect(w.res.get(v)!.body.no).toBe("RK-202612-001");
+    const self = await P.pages.voucher.onEvent(w.ctx(v, { actor: ann }), "audit");
+    expect(self.refuse).toMatchObject({ code: "selfAudit" });
+    expect(w.res.get(v)!.stamps ?? []).toEqual([]);
+    const other = await P.pages.voucher.onEvent(w.ctx(v, { actor: bo }), "audit");
+    expect(other.refuse).toBeUndefined();
+    expect(w.res.get(v)!.stamps!.length).toBe(1);
+    // the setup page may allow it
+    const v2 = w.voucher("receipt", "2026-12-04", [{ item: "screw", qty: 5, price: 1 }], { no: "", maker: ann });
+    w.res.get("setup")!.body.selfAudit = "allow";
+    expect((await P.pages.voucher.onEvent(w.ctx(v2, { actor: ann }), "audit")).refuse).toBeUndefined();
+  });
+
+  it("a book used alone lets the maker audit; posting below zero is refused unless allowed", async () => {
+    const w = world();
+    const v = w.voucher("issue", "2026-12-03", [{ item: "plate", qty: 4 }], { maker: ann });
+    expect((await P.pages.voucher.onEvent(w.ctx(v, { actor: ann }), "audit")).refuse).toBeUndefined();
+    // the stock went down meanwhile: posting is refused, with what is short
+    w.res.get("plate")!.body.openQty = 2;
+    const p = await P.actions.post(w.ctx(v), {});
+    expect(p.refuse).toMatchObject({ code: "short", params: { item: "钢板", need: 4, have: 2 } });
+    w.res.get("setup")!.body.allowShort = "yes";
+    expect((await P.actions.post(w.ctx(v), {})).failed).toBeUndefined();
+    expect(bal(w, "plate").qty).toBe(-2);
+  });
+
+  it("declares what may be granted apart, and which pages need one order", () => {
+    const kinds = Object.fromEntries(manifest.contributes.kinds.map((x: any) => [x.id, x]));
+    expect(kinds.receipt.acts.map((a: any) => a.name)).toEqual(["fill", "audit", "post", "reverse", "send"]);
+    expect(kinds.count.acts.map((a: any) => a.name)).toEqual(["fill", "audit", "post", "reverse"]);
+    for (const id of ["receipt", "issue", "count", "sheet", "vouchers", "summary"]) expect(kinds[id].order, id).toBe(true);
   });
 });

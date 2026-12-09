@@ -16,10 +16,36 @@ use crate::common::{config_for, copy_dir, open_with, plugins_with, Client, Env};
 
 pub const SHELF: &str = r#"
 export default { activate(host) {
+  // Stage 7 §14.2: posting an audited slip: the stock never goes below nothing; the number is the book's next.
+  host.actions.handle("post", async (ctx) => {
+    const r = ctx.resource;
+    const no = (code, en) => ({ refuse: { code, message: { "en-US": en } }, output: { type: "text", text: code } });
+    if (r.body.posted) return no("posted", "Posted already.");
+    if (!r.body.audited) return no("notAudited", "Not audited.");
+    const item = await ctx.host.resources.get(r.body.item);
+    if (!item) return no("noItem", "No such item.");
+    const have = item.body.stock || 0, after = have + (r.body.qty || 0);
+    if (after < 0) return no("short", "Short: " + have + " left, " + (-r.body.qty) + " wanted.");
+    let book = r.parentId ? await ctx.host.resources.get(r.parentId) : null;
+    while (book && book.kind !== "test.shelf:book") book = book.parentId ? await ctx.host.resources.get(book.parentId) : null;
+    const n = book ? (book.body.next || 1) : 0;
+    await ctx.host.resources.update(item.id, { "body.stock": after });
+    if (book) await ctx.host.resources.update(book.id, { "body.next": n + 1 });
+    await ctx.host.resources.update(r.id, { "body.posted": true, "body.no": n, "body.poster": (ctx.actor && ctx.actor.person) || "" });
+    return { output: { type: "text", text: "posted " + n } };
+  });
   host.pages.handle("p", {
     async render() { return { view: [] }; },
     async onEvent(ctx, event) {
       try {
+        // Stage 7 §14.2: a slip is audited by somebody else than its maker.
+        if (event === "audit" && ctx.resource.kind === "test.shelf:slip") {
+          const me = ctx.actor && ctx.actor.person;
+          if (me && me === ctx.resource.body.maker) return { refuse: { code: "selfAudit", message: { "en-US": "You made it; somebody else audits it." } } };
+          if (ctx.resource.body.audited) return { refuse: { code: "audited", message: { "en-US": "Audited already." } } };
+          await ctx.host.resources.update(ctx.resource.id, { "body.audited": me || "-" });
+          return {};
+        }
         if (event === "sign") await ctx.host.resources.stamp(ctx.resource.id, { label: "Signed", signer: "A" });
         if (event === "unsign") await ctx.host.resources.unstamp(ctx.resource.id, { reason: "again" });
         // Stage 7 (D742): not one's own — by who is doing it.
@@ -49,8 +75,13 @@ pub fn shelf() -> Value {
             { "id": "book", "label": "Book", "icon": "book", "tree": "resources", "page": "p", "accepts": ["*"], "draggable": true, "unit": true },
             { "id": "page", "label": "Page", "icon": "file", "tree": "resources", "page": "p", "accepts": ["*"], "draggable": true,
               "defaults": { "text": "", "n": 0 }, "fields": { "text": { "type": "longtext", "refs": true } },
-              "acts": [{ "name": "audit", "label": "audit", "event": "audit" }] }
-        ]
+              "acts": [{ "name": "audit", "label": "audit", "event": "audit" }] },
+            { "id": "item", "label": "Item", "icon": "box", "tree": "resources", "page": "p", "draggable": true, "defaults": { "stock": 0 } },
+            { "id": "slip", "label": "Slip", "icon": "file", "tree": "resources", "page": "p", "draggable": true,
+              "defaults": { "qty": 0 },
+              "acts": [{ "name": "audit", "label": "audit", "event": "audit" }, { "name": "post", "label": "post", "action": "post" }] }
+        ],
+        "actions": [{ "id": "post", "label": "post", "output": "text", "kinds": ["slip"] }]
     })
 }
 

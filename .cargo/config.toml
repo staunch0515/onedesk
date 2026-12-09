@@ -2,3 +2,6 @@
 # ts-rs: i64/u64 are plain JSON numbers (ids are strings; counters stay below 2^53).
 TS_RS_LARGE_INT = "number"
 TS_RS_EXPORT_DIR = { value = "src/workbench/protocol/generated", relative = true }
+# D840: test threads get 8 MiB, as the worker's threads do: an unoptimized kernel request goes deeper than the
+# default 2 MiB allows in the longest tests.
+RUST_MIN_STACK = "8388608"

@@ -112,6 +112,8 @@ describe("folder sync box", () => {
     // The folder a resource names counts only when it was given to the plugin here (another computer's path is not).
     expect(pickFolder({ body: { folder: "/Other" } }, [{ path: "/Box" }, { path: "/Other" }])).toBe("/Other");
     expect(pickFolder({ body: { folder: "/Users/someone-else/Box" } }, [{ path: "/Box" }])).toBe("/Box");
+    // Another computer: the same shared folder under another home is found by its name, not the first given.
+    expect(pickFolder({ body: { folder: "/Users/ann/Nutstore/Stock box" } }, [{ path: "/Users/host/Nutstore/Sync" }, { path: "/Users/host/Nutstore/Stock box" }])).toBe("/Users/host/Nutstore/Stock box");
   });
 
   it("renders its page with the granted folders to pick from", async () => {

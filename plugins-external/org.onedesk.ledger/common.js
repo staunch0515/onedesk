@@ -129,5 +129,9 @@ export async function setupOf(ctx, bookId) {
     closed: Array.isArray(b.closed) ? b.closed : [],
     started: str(b.started),
     unitName: str(b.unitName),
+    // 0.4.0 (D738): issuing more than is in stock — "no" (default) or "yes"; the maker auditing their own voucher —
+    // "auto" (not when the book is shared), "allow", "deny".
+    allowShort: b.allowShort === "yes",
+    selfAudit: b.selfAudit === "allow" || b.selfAudit === "deny" ? b.selfAudit : "auto",
   };
 }

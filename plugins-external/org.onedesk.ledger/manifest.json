@@ -1,7 +1,7 @@
 {
   "id": "org.onedesk.ledger",
-  "version": "0.2.2",
-  "upgradesFrom": ">=0.1.0, <0.2.2",
+  "version": "0.4.0",
+  "upgradesFrom": ">=0.1.0, <0.4.0",
   "apiVersion": "2",
   "name": "plugin.name",
   "description": "plugin.description",
@@ -13,6 +13,9 @@
     "resources": true,
     "files": true
   },
+  "activation": [
+    "workspace.opened"
+  ],
   "uses": [
     "onedesk.book/1",
     "onedesk.compose/1"
@@ -79,7 +82,9 @@
           "amountDecimals": 2,
           "keepers": "",
           "handover": "",
-          "closed": []
+          "closed": [],
+          "allowShort": "no",
+          "selfAudit": "auto"
         },
         "draggable": true,
         "accepts": []
@@ -133,7 +138,8 @@
         },
         "draggable": true,
         "accepts": [],
-        "embed": true
+        "embed": true,
+        "order": true
       },
       {
         "id": "receipt",
@@ -158,7 +164,34 @@
             "type": "ref",
             "label": "field.partner"
           }
-        }
+        },
+        "acts": [
+          {
+            "name": "fill",
+            "label": "act.fill"
+          },
+          {
+            "name": "audit",
+            "label": "act.audit",
+            "event": "audit"
+          },
+          {
+            "name": "post",
+            "label": "act.post",
+            "action": "post"
+          },
+          {
+            "name": "reverse",
+            "label": "act.reverse",
+            "event": "reverse"
+          },
+          {
+            "name": "send",
+            "label": "act.send",
+            "action": "send"
+          }
+        ],
+        "order": true
       },
       {
         "id": "issue",
@@ -183,7 +216,34 @@
             "type": "ref",
             "label": "field.partner"
           }
-        }
+        },
+        "acts": [
+          {
+            "name": "fill",
+            "label": "act.fill"
+          },
+          {
+            "name": "audit",
+            "label": "act.audit",
+            "event": "audit"
+          },
+          {
+            "name": "post",
+            "label": "act.post",
+            "action": "post"
+          },
+          {
+            "name": "reverse",
+            "label": "act.reverse",
+            "event": "reverse"
+          },
+          {
+            "name": "send",
+            "label": "act.send",
+            "action": "send"
+          }
+        ],
+        "order": true
       },
       {
         "id": "count",
@@ -200,7 +260,29 @@
           "lines": []
         },
         "draggable": true,
-        "accepts": []
+        "accepts": [],
+        "acts": [
+          {
+            "name": "fill",
+            "label": "act.fill"
+          },
+          {
+            "name": "audit",
+            "label": "act.audit",
+            "event": "audit"
+          },
+          {
+            "name": "post",
+            "label": "act.post",
+            "action": "post"
+          },
+          {
+            "name": "reverse",
+            "label": "act.reverse",
+            "event": "reverse"
+          }
+        ],
+        "order": true
       },
       {
         "id": "vouchers",
@@ -215,7 +297,8 @@
           "receipt",
           "issue",
           "count"
-        ]
+        ],
+        "order": true
       },
       {
         "id": "summary",
@@ -228,7 +311,8 @@
           "month": ""
         },
         "draggable": true,
-        "accepts": []
+        "accepts": [],
+        "order": true
       }
     ],
     "pages": [
@@ -340,7 +424,33 @@
       },
       {
         "id": "vouchers",
-        "actions": []
+        "actions": [
+          {
+            "id": "takePad",
+            "role": "event",
+            "label": "action.number.takePad",
+            "icon": "book-plus"
+          },
+          {
+            "id": "oneHere",
+            "role": "event",
+            "label": "action.number.oneHere",
+            "icon": "map-pin"
+          },
+          {
+            "id": "each",
+            "role": "event",
+            "label": "action.number.each",
+            "icon": "copy"
+          },
+          {
+            "id": "numberNow",
+            "role": "event",
+            "label": "action.number.numberNow",
+            "icon": "list-ordered"
+          }
+        ],
+        "recompute": true
       },
       {
         "id": "summary",

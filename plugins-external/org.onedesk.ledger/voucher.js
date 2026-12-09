@@ -2,10 +2,9 @@
 // (checked, then signed — a stamp, K6); posted into the items' ledger pages (another stamp); a posted one is never
 // changed: a red reversing voucher takes it back.
 
-import { allWords, bodyNow, bookAbove, contentsOf, full, monthOf, num, refOf, round, say, setupOf, str, today, VOUCHERS } from "./common.js";
+import { allWords, bodyNow, bookAbove, monthOf, num, refOf, round, say, setupOf, str, today } from "./common.js";
+import { numberNote } from "./numbers.js";
 import { balanceOf, ITEM, newPending, sendOut, sheetsOf, takeIn, undo, writeLines } from "./posting.js";
-
-const PREFIX = { receipt: "RK", issue: "CK", count: "PD" };
 
 /** Where a voucher stands, from its stamps: audited, posted, reversed. */
 export function stateOf(ctx, res) {
@@ -43,10 +42,11 @@ async function itemsById(ctx, ids, s) {
   return out;
 }
 
-function statusLine(ctx, res, body) {
+function statusLine(ctx, res, body, note) {
   const st = stateOf(ctx, res);
   const parts = [st.reversed ? say(ctx, "status.reversed") : st.posted ? say(ctx, "status.posted") : st.audited ? say(ctx, "status.audited") : say(ctx, "status.draft")];
   if (body.reverses) parts.push(say(ctx, "status.reversing", { no: str(body.reversesNo) }));
+  if (note) parts.push(note);
   return parts.join("　");
 }
 
@@ -56,7 +56,8 @@ export async function renderVoucher(ctx) {
   const body = bodyNow(ctx);
   const st = stateOf(ctx, res);
   const view = [];
-  if (res.id) view.push({ type: "text", id: "status", text: statusLine(ctx, res, body), tone: body.reverses ? "danger" : "muted" });
+  const note = res.id ? await numberNote(ctx, res) : null;
+  if (res.id) view.push({ type: "text", id: "status", text: statusLine(ctx, res, body, note), tone: body.reverses || note ? "danger" : "muted" });
   view.push({
     type: "form",
     id: "head",
@@ -195,7 +196,23 @@ async function audit(ctx) {
   if (!book) return { message: ctx.t("voucher.alone") };
   const s = await setupOf(ctx, book.id);
   if (!str(body.date)) return { message: ctx.t("audit.noDate") };
+  // D651: a voucher without a number is not a voucher yet (a paper one has it printed).
+  if (!str(body.no)) return { message: say(ctx, "audit.noNumber", { why: (await numberNote(ctx, res)) || "" }) };
   if (s.closed.includes(monthOf(body.date))) return { message: say(ctx, "audit.closed", { month: monthOf(body.date) }) };
+  // 0.4.0 (D738): the maker does not audit their own voucher (by default when the book is shared).
+  let deny = s.selfAudit === "deny";
+  if (s.selfAudit === "auto") {
+    try {
+      deny = !!(await ctx.host.units.status(book.id));
+    } catch {
+      deny = false;
+    }
+  }
+  const maker = body.maker && typeof body.maker === "object" ? str(body.maker.person) : "";
+  if (deny && maker && ctx.actor && str(ctx.actor.person) === maker) {
+    const message = say(ctx, "audit.selfAudit");
+    return { message, refuse: { code: "selfAudit", message } };
+  }
   const lines = linesOf(body);
   if (lines.length === 0) return { message: ctx.t("audit.noLines") };
   const items = await itemsById(ctx, lines.map((l) => l.item), s);
@@ -210,6 +227,12 @@ async function audit(ctx) {
     const need = new Map();
     for (const l of lines) need.set(l.item, (need.get(l.item) || 0) + num(l.qty));
     const short = [...need].filter(([id, q]) => q > items.get(id).bal.qty).map(([id, q]) => say(ctx, "audit.shortItem", { name: items.get(id).res.name, qty: q, bal: items.get(id).bal.qty }));
+    if (short.length && !s.allowShort) {
+      // 0.4.0 (D738): not to be posted at all; the setup page can allow it.
+      const [id, q] = [...need].find(([i, n]) => n > items.get(i).bal.qty);
+      const message = say(ctx, "short.refused", { list: short.join(say(ctx, "list.sep")) });
+      return { message, refuse: { code: "short", params: { item: items.get(id).res.name, need: q, have: items.get(id).bal.qty }, message } };
+    }
     if (short.length) return { params: { "view.force": "1" }, message: say(ctx, "audit.short", { list: short.join(say(ctx, "list.sep")) }) };
   }
   // A stocktake keeps the book quantity it was counted against.
@@ -294,6 +317,19 @@ export async function postAction(ctx) {
   if (s.closed.includes(monthOf(body.date))) return fail("audit.closed", { month: monthOf(body.date) });
   const kind = shortKind(res);
   const lines = linesOf(body);
+  // 0.4.0 (D738): a balance going below nothing is refused unless the setup page allows it.
+  if (kind === "issue" && !body.reverses && !s.allowShort) {
+    const need = new Map();
+    for (const l of lines) need.set(l.item, (need.get(l.item) || 0) + num(l.qty));
+    for (const [id, q] of need) {
+      const item = await ctx.host.resources.get(id);
+      const have = item ? balanceOf(item, s).qty : 0;
+      if (item && q > have) {
+        const text = say(ctx, "short.refused", { list: say(ctx, "audit.shortItem", { name: item.name, qty: q, bal: have }) });
+        return { output: { type: "text", text }, failed: { message: text }, refuse: { code: "short", params: { item: item.name, need: q, have }, message: text } };
+      }
+    }
+  }
   const signer = (await signerOf(ctx)) || say(ctx, "post.someone");
   const reversed = body.reverses ? await issuedAmounts(ctx, body.reverses, lines) : null;
   const pending = newPending();
@@ -358,27 +394,3 @@ export async function postAction(ctx) {
   return { output: { type: "text", text: say(ctx, "post.done", { n: lines.length }) } };
 }
 
-/**
- * A voucher gets the next number of its kind for its month (RK-202611-001) once it is in a book: when it is made
- * there, or when one made elsewhere is moved in. Outside a book there is nothing to count, so it stays unnumbered
- * (it used to get 001 every time).
- */
-export async function numberVoucher(ctx, event) {
-  if (!event || (event.change !== "created" && event.change !== "updated") || !VOUCHERS.some((k) => event.kind === full(k))) return;
-  const v = await ctx.host.resources.get(event.id);
-  if (!v || str(v.body && v.body.no)) return;
-  const kind = shortKind(v);
-  const date = str(v.body && v.body.date) || today();
-  const book = await bookAbove(ctx, v.id);
-  if (!book) return;
-  const c = await contentsOf(ctx, book.id);
-  const prefix = `${PREFIX[kind]}-${date.slice(0, 4)}${date.slice(5, 7)}-`;
-  let n = 0;
-  for (const node of c[kind] || []) {
-    if (node.id === v.id) continue;
-    const other = await ctx.host.resources.get(node.id);
-    const no = str(other && other.body && other.body.no);
-    if (no.startsWith(prefix)) n = Math.max(n, num(no.slice(prefix.length)));
-  }
-  await ctx.host.resources.update(v.id, { "body.no": `${prefix}${String(n + 1).padStart(3, "0")}`, ...(str(v.body && v.body.date) ? {} : { "body.date": date }) });
-}

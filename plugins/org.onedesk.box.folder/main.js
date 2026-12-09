@@ -20,11 +20,15 @@ export function tr(ctx, key, vars) {
 
 // The box's folder is a folder given to this plugin on this computer (同-21: given folders are this computer's; the
 // box's resource is the same on every computer, its folder is not). Of several, the one the resource names if it is
-// one of them, else the first.
+// one of them; else the one with the same folder name (a shared cloud folder is found under another home on another
+// computer, D843); else the first.
 export function pickFolder(resource, roots) {
   const paths = (roots || []).map((r) => (typeof r === "string" ? r : r && r.path)).filter(Boolean).map((p) => p.replace(/\/+$/, ""));
   const named = resource && resource.body && typeof resource.body.folder === "string" ? resource.body.folder.trim().replace(/\/+$/, "") : "";
   if (named && paths.includes(named)) return named;
+  const last = (p) => p.split("/").pop();
+  const same = named ? paths.filter((p) => last(p) === last(named)) : [];
+  if (same.length === 1) return same[0];
   if (paths.length > 0) return paths[0];
   throw new Error("noFolder");
 }

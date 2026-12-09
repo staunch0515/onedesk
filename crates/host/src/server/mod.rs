@@ -8,6 +8,7 @@
 
 pub mod admin;
 pub mod config;
+pub mod host;
 pub mod http;
 pub mod login;
 pub mod people;

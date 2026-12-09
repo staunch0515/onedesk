@@ -227,6 +227,8 @@ pub const MAX_ARTIFACTS_PER_RUN: i64 = 100;
 #[derive(Debug, Clone)]
 pub enum Command {
     Create(NewResource),
+    /// Stage 7 (D765): a resource made with the id given (the host posting what a member made and handed in).
+    CreateAs { id: String, n: NewResource },
     /// `overwrite`: fields the user chose to keep their own value for although they changed after
     /// `basis` (D374); they never count as a conflict.
     Update { id: String, changes: Changes, basis: Option<i64>, overwrite: Vec<String> },
@@ -389,6 +391,9 @@ pub enum Command {
     ShareSigner { unit: String, writer: String, person: String, device: String },
     /// Stage 7 §6.6 (D723): this person leaves a shared book — it goes from here (its originals stay, 共-7a).
     ShareLeave { unit: String },
+    /// Stage 7 §22 item 7 (D764), for the random tests only: `unit` built again from its journal, taking the entries
+    /// batch by batch in the order given (another copy's arrival order), as if this copy had received them so.
+    ShareReplay { unit: String, batches: Vec<Vec<(String, i64)>> },
     /// Stage 7 §6.6: a shared book's root stands where this person put it (not journaled; the root's place is each
     /// person's own shelf).
     SharePlace { unit: String },
@@ -725,6 +730,13 @@ impl Writer {
                     cx.not_under_local(n.parent.as_deref())?;
                     cx.create(n)?
                 }
+                Command::CreateAs { id, n } => {
+                    cx.not_under_local(n.parent.as_deref())?;
+                    if crate::store::get_any(cx.tx, &id).map_err(db_err)?.is_some() || crate::apply::purged(cx.tx, &id).map_err(db_err)? {
+                        return Err(invalid("idTaken"));
+                    }
+                    cx.create_with(n, Some(id))?
+                }
                 Command::Update { id, changes, basis, overwrite } => cx.update(&id, &changes, basis, &overwrite)?,
                 Command::Params { id, changes, basis, op } => cx.update_as(&id, &changes, basis, &[], "update", None, &op)?,
                 Command::Move { id, dest } => cx.move_to(&id, dest)?,
@@ -1038,6 +1050,11 @@ impl Writer {
                     cx.audit("share.leave", &unit, &json!({}))?;
                     Outcome { changed: true, ..Default::default() }
                 }
+                Command::ShareReplay { unit, batches } => {
+                    crate::share_rebuild::replay(&cx, &mut self.journal, &unit, &batches)?;
+                    *cx.journal.borrow_mut() = Default::default();
+                    Outcome { changed: true, ..Default::default() }
+                }
                 Command::SharePlace { unit } => {
                     let parent: Option<String> = cx
                         .tx
@@ -1151,7 +1168,7 @@ pub(crate) fn reindex(c: &Connection, r: &Row) -> rusqlite::Result<()> {
 
 fn describe(cmd: &Command) -> (String, String) {
     match cmd {
-        Command::Create(n) => ("resource.create".into(), n.kind.clone()),
+        Command::Create(n) | Command::CreateAs { n, .. } => ("resource.create".into(), n.kind.clone()),
         Command::Upsert { kind, .. } => ("resources.upsert".into(), kind.clone()),
         Command::Update { id, .. } => ("resource.update".into(), id.clone()),
         Command::Params { id, op, .. } => (op.clone(), id.clone()),
@@ -1206,6 +1223,7 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::ShareSigner { unit, .. } => ("share.signer".into(), unit.clone()),
         Command::SharePlace { unit } => ("share.place".into(), unit.clone()),
         Command::ShareLeave { unit } => ("share.leave".into(), unit.clone()),
+        Command::ShareReplay { unit, .. } => ("share.replay".into(), unit.clone()),
         Command::ConfirmLoosen { resource, .. } => ("policy.loosen".into(), resource.clone()),
         Command::TidyHistory { resource, .. } => ("history.tidy".into(), resource.clone().unwrap_or_default()),
         Command::ArchiveAudit { .. } => ("audit.archive".into(), String::new()),
@@ -1251,6 +1269,7 @@ fn describe(cmd: &Command) -> (String, String) {
 fn blocked_by_readonly(cmd: &Command) -> bool {
     match cmd {
         Command::Create(_)
+        | Command::CreateAs { .. }
         | Command::Move { .. }
         | Command::Delete { .. }
         | Command::Restore { .. }
@@ -1633,6 +1652,12 @@ impl Tx<'_> {
     }
 
     pub(crate) fn create(&mut self, n: NewResource) -> KResult<Outcome> {
+        self.create_with(n, None)
+    }
+
+    /// [`Self::create`] with the id given (stage 7 D765: a page a member of a master copy made and handed in keeps the
+    /// id the member's copy gave it, so what is handed in after it about the same page finds it).
+    pub(crate) fn create_with(&mut self, n: NewResource, id: Option<String>) -> KResult<Outcome> {
         if n.kind == KIND_GROUP && matches!(self.actor, Actor::Plugin { .. }) {
             self.permit_group(n.parent.as_deref())?;
         } else {
@@ -1659,7 +1684,7 @@ impl Tx<'_> {
             self.next_ord(tree.as_deref(), n.parent.as_deref())?
         };
         let row = Row {
-            id: new_id(),
+            id: id.clone().unwrap_or_else(new_id),
             kind: n.kind,
             plugin_version: n.plugin_version,
             ord,

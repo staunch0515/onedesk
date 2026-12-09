@@ -90,6 +90,8 @@ impl Inner {
                     share::Who::Person { person } => person.clone(),
                     share::Who::Org { org, .. } => org.clone(),
                 };
+                // One round with a box at a time (the background loop's too): two would write the same file (D767).
+                let _one = self.sync_state.busy.lock().await;
                 return self.share_join_place(place, &inv.unit, o.get("parent").and_then(Value::as_str), &custodian).await;
             }
             _ => {}
@@ -122,12 +124,34 @@ impl Inner {
             "status" => self.share_status(&unit),
             "leave" => {
                 user_act()?;
+                let _one = self.sync_state.busy.lock().await;
                 self.share_leave(&unit).await
+            }
+            // Stage 7 §6.6 (D766): the keeper's own copy uses a storage place here as the book's box —
+            // `attach(unit, place)`, once after the first "apply"; the first round puts the book there.
+            "attach" => {
+                user_act()?;
+                if !self.keeper_here(&unit)? {
+                    return Err(err_p(onedesk_protocol::ErrorCode::Denied, &[("reason", "notKeeper")]));
+                }
+                let place = args.get(1).and_then(Value::as_str).ok_or_else(|| invalid_params("place must be a string"))?;
+                let (m, _) = self.read(|c| crate::members::latest(c, &unit))?.ok_or_else(|| invalid("notShared"))?;
+                let custodian = match &m.custodian {
+                    share::Who::Person { person } => person.clone(),
+                    share::Who::Org { org, .. } => org.clone(),
+                };
+                let label = self.read(|c| crate::store::get(c, place))?.ok_or_else(|| not_found("place"))?.name;
+                let store = self.plugin_store(place)?;
+                let _one = self.sync_state.busy.lock().await;
+                let out = Box::pin(self.share_attach(&store, &unit, Some(place), &label, None, &custodian)).await?;
+                let r = Box::pin(self.share_round(&store, &unit)).await?;
+                Ok(json!({ "unit": out["unit"], "round": r.json() }))
             }
             "now" => {
                 user_act()?;
                 let place: Option<String> = self.read(|c| c.query_row("SELECT store FROM unit_share WHERE unit = ?1 AND left_at IS NULL", [&unit], |r| r.get(0)).optional())?.flatten();
                 let store = self.plugin_store(&place.ok_or_else(|| invalid("notShared"))?)?;
+                let _one = self.sync_state.busy.lock().await;
                 Ok(self.share_round(&store, &unit).await?.json())
             }
             _ => Err(err_p(onedesk_protocol::ErrorCode::UnknownMethod, &[("method", &format!("units.{op}"))])),
@@ -206,9 +230,46 @@ impl Inner {
     pub(crate) async fn share_join_place(&self, place: &str, unit: &str, parent: Option<&str>, custodian: &str) -> KResult<Value> {
         let label = self.read(|c| crate::store::get(c, place))?.ok_or_else(|| not_found("place"))?.name;
         let store = self.plugin_store(place)?;
-        let out = self.share_attach(&store, unit, Some(place), &label, parent, custodian).await?;
+        let out = Box::pin(self.share_attach(&store, unit, Some(place), &label, parent, custodian)).await?;
         let r = self.share_round(&store, unit).await?;
         Ok(json!({ "unit": out["unit"], "round": r.json() }))
+    }
+
+    /// Stage 7 (D843): another device of a book's custodian — the host of its master copy, a second computer — is
+    /// connected to the book's box by itself: a storage place here whose box says (`share.json`) it is the box of a
+    /// book this person keeps and that is not connected here yet (nor was left here). The book's entries in the
+    /// person's own sync box are sealed with the book key, which only the book's box hands out (D747), so the box is
+    /// how such a device learns of the book. Nothing is written into a box that is not a book's. Returns how many.
+    pub(crate) async fn share_adopt(&self) -> KResult<usize> {
+        let roots = self.my_roots();
+        if roots.is_empty() {
+            return Ok(0);
+        }
+        let (known, used): (BTreeSet<String>, BTreeSet<String>) = self.read(|c| -> rusqlite::Result<_> {
+            let known = c.prepare("SELECT unit FROM unit_share")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            let used = c.prepare("SELECT store FROM unit_share WHERE store IS NOT NULL")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            Ok((known, used))
+        })?;
+        let own = self.box_in_use()?;
+        let places: Vec<(String, String)> = match self.share_place_list()? {
+            Value::Array(a) => a.iter().filter_map(|p| Some((p["id"].as_str()?.to_string(), p["name"].as_str().unwrap_or_default().to_string()))).collect(),
+            _ => vec![],
+        };
+        let mut n = 0;
+        for (place, label) in places {
+            if used.contains(&place) || own.as_deref() == Some(place.as_str()) {
+                continue;
+            }
+            let Ok(store) = self.plugin_store(&place) else { continue };
+            let Ok(Some(b)) = store.read(share::SHARE_INFO).await else { continue };
+            let Ok(info) = serde_json::from_slice::<ShareInfo>(&b) else { continue };
+            if known.contains(&info.unit) || !crate::identity::among(&roots, &info.custodian) {
+                continue;
+            }
+            Box::pin(self.share_attach(&store, &info.unit, Some(&place), &label, None, &info.custodian)).await?;
+            n += 1;
+        }
+        Ok(n)
     }
 
     /// The shared books this copy takes part in through a storage place here.
@@ -278,8 +339,10 @@ impl Inner {
     fn share_place_list(&self) -> KResult<Value> {
         let iface = super::plugin_store::INTERFACE;
         let mut kinds = Vec::new();
+        // Every kind the store plugins keep (D843): the main one (a sync box) as well as the others (a mailbox).
         for p in self.implementers(iface) {
-            for k in &p.manifest.implements[iface].kinds {
+            let i = &p.manifest.implements[iface];
+            for k in i.kind.iter().chain(i.kinds.iter()) {
                 kinds.push(p.full(k));
             }
         }
@@ -301,7 +364,29 @@ impl Inner {
         })?;
         let Some((store, label, joined, left, sent)) = row else { return Ok(Value::Null) };
         let last: Option<i64> = self.read(|c| c.query_row("SELECT max(at) FROM audit WHERE op = 'share.round' AND object = ?1", [unit], |r| r.get(0)).optional())?.flatten();
-        Ok(json!({ "box": store, "label": label, "joinedAt": joined, "leftAt": left, "sent": sent, "lastRound": last, "keeperHere": self.keeper_here(unit)?, "submits": self.submit_status(unit)? }))
+        // D845: whether the book has a master copy, and whether it is here (a voucher register numbers only there).
+        let master = self.read(|c| crate::members::latest(c, unit))?.and_then(|(m, _)| m.writer).is_some();
+        let master_here = master && !self.master_elsewhere(unit)?;
+        Ok(json!({ "box": store, "label": label, "joinedAt": joined, "leftAt": left, "sent": sent, "lastRound": last, "keeperHere": self.keeper_here(unit)?, "submits": self.submit_status(unit)?, "master": master, "masterHere": master_here }))
+    }
+
+    /// Stage 7 (D841): every shared book here that was not left, with its status, its name, and — on the device that
+    /// keeps a master copy — how much was posted.
+    pub(crate) fn share_list(&self) -> KResult<Value> {
+        let units: Vec<String> = self.read(|c| c.prepare("SELECT unit FROM unit_share WHERE left_at IS NULL ORDER BY unit")?.query_map([], |r| r.get(0))?.collect())?;
+        let mut out = Vec::new();
+        for unit in units {
+            let mut v = self.share_status(&unit)?;
+            let name: Option<String> = self.read(|c| crate::store::get(c, &unit))?.map(|r| r.name);
+            let (posted, last): (i64, Option<i64>) =
+                self.read(|c| c.query_row("SELECT count(*), max(at) FROM posted WHERE unit = ?1", [&unit], |r| Ok((r.get(0)?, r.get(1)?))))?;
+            v["unit"] = json!(unit);
+            v["name"] = json!(name);
+            v["posted"] = json!(posted);
+            v["lastPosted"] = json!(last);
+            out.push(v);
+        }
+        Ok(Value::Array(out))
     }
 
     /// Whether this device keeps the members table of `unit`.
