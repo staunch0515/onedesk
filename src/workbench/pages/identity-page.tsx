@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Badge, Banner, Button, Checkbox, Dialog, DropdownMenu, FormField, IconButton, Input, LoadingState, Pane, Section, Select, Switch, Table, Text, type MenuEntry, type TableColumn } from "../../design";
 import { useI18n } from "../i18n";
-import type { PageDescriptor, Resource } from "../protocol";
+import type { OrgMember, PageDescriptor, Resource } from "../protocol";
 import type { AppIdentity, DeviceInfo, LoginRequest, PendingRootKey, RecoveryCard, SignedBy } from "../protocol/generated";
 import { useQuery, useWorkbench } from "../state/context";
 import type { TabState } from "../state/store";
@@ -657,6 +657,136 @@ function CodeDialog({ open, title, body, withNumber, onClose, onCode }: { open: 
   );
 }
 
+const MAY = ["publish", "stamp", "letters", "attest", "books"] as const;
+
+/** Stage 7 §13 (D740, D849): the members of an organisation whose seal is here — give one a membership (a title, what
+ * they may do in its name, until when), hand it over as a file, revoke it. */
+function OrgMembers({ org, name }: { org: string; name: string }) {
+  const { client, actions } = useWorkbench();
+  const { t, dateTime } = useI18n();
+  const save = useSavePath();
+  const [rows, setRows] = useState<OrgMember[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [contacts, setContacts] = useState<Array<{ id: string; name: string }>>([]);
+  const [contact, setContact] = useState("");
+  const [title, setTitle] = useState("");
+  const [may, setMay] = useState<string[]>(["books"]);
+  const [until, setUntil] = useState("");
+  const [revoking, setRevoking] = useState<OrgMember | null>(null);
+  const [reason, setReason] = useState("");
+  const reload = () => void client.identity?.orgMembers?.(org).then(setRows, actions.fail);
+  useEffect(reload, [org]);
+  const fileName = (m: { memberName: string; title: string }) => `${m.memberName}${m.title ? `-${m.title}` : ""} — ${name}.odmember.json`;
+  const handOver = (m: { id: string; memberName: string; title: string }) => save.ask(fileName(m), (path) => void client.identity?.orgMemberExport?.(org, m.id, path).catch(actions.fail));
+  const open = () => {
+    void client.tree.children("contacts", null).then((p) => setContacts(p.nodes.map((n) => ({ id: n.key, name: typeof n.label === "string" ? n.label : n.key }))), actions.fail);
+    setAdding(true);
+  };
+  const columns: TableColumn<OrgMember>[] = [
+    { key: "name", header: t("orgMembers.member"), render: (m) => m.memberName },
+    { key: "title", header: t("orgMembers.title"), render: (m) => m.title },
+    { key: "may", header: t("orgMembers.may"), render: (m) => m.may.map((x) => t(`org.may.${x}` as "org.may.publish")).join(t("org.join")) },
+    { key: "until", header: t("orgMembers.until"), render: (m) => (m.revokedAt != null ? t("orgMembers.revoked", { at: dateTime(m.revokedAt) }) : m.until != null ? dateTime(m.until) : t("orgMembers.noEnd")) },
+    {
+      key: "act",
+      header: "",
+      render: (m) =>
+        m.revokedAt == null ? (
+          <Pane direction="row" gap="xs">
+            <Button size="sm" icon="download" onClick={() => handOver(m)}>
+              {t("orgMembers.file")}
+            </Button>
+            <Button size="sm" variant="danger" onClick={() => setRevoking(m)}>
+              {t("orgMembers.revoke")}
+            </Button>
+          </Pane>
+        ) : null,
+    },
+  ];
+  return (
+    <Pane gap="sm">
+      {rows.length > 0 && <Table columns={columns} rows={rows} getRowKey={(m) => m.id} isRowMuted={(m) => m.revokedAt != null} />}
+      <Pane direction="row">
+        <Button size="sm" icon="user-plus" onClick={open}>
+          {t("orgMembers.add")}
+        </Button>
+      </Pane>
+      <Dialog
+        open={adding}
+        onOpenChange={(o) => !o && setAdding(false)}
+        size="sm"
+        title={t("orgMembers.addTitle", { org: name })}
+        description={t("orgMembers.addBody")}
+        footer={
+          <>
+            <Button onClick={() => setAdding(false)}>{t("common.cancel")}</Button>
+            <Button
+              variant="primary"
+              disabled={!contact || may.length === 0}
+              onClick={() => {
+                const u = until ? Date.parse(`${until}T23:59:59`) : undefined;
+                void client.identity
+                  ?.orgMemberIssue?.({ org, contact, title: title.trim(), may, ...(u ? { until: u } : {}) })
+                  .then((r) => {
+                    setAdding(false);
+                    reload();
+                    handOver({ id: r.id, memberName: contacts.find((c) => c.id === contact)?.name ?? "", title: title.trim() });
+                  }, actions.fail);
+              }}
+            >
+              {t("orgMembers.issue")}
+            </Button>
+          </>
+        }
+      >
+        <FormField label={t("orgMembers.member")} description={contacts.length === 0 ? t("orgMembers.noContacts") : undefined}>
+          <Select value={contact} onValueChange={setContact} options={contacts.map((c) => ({ value: c.id, label: c.name }))} />
+        </FormField>
+        <FormField label={t("orgMembers.title")}>
+          <Input value={title} placeholder={t("orgMembers.titleHint")} onChange={(e) => setTitle(e.target.value)} />
+        </FormField>
+        <FormField label={t("orgMembers.may")}>
+          <Pane gap="xs">
+            {MAY.map((x) => (
+              <Checkbox key={x} label={t(`org.may.${x}` as "org.may.publish")} checked={may.includes(x)} onCheckedChange={(c) => setMay(c ? [...may, x] : may.filter((y) => y !== x))} />
+            ))}
+          </Pane>
+        </FormField>
+        <FormField label={t("orgMembers.until")} description={t("orgMembers.untilHint")}>
+          <Input type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
+        </FormField>
+      </Dialog>
+      <Dialog
+        open={revoking !== null}
+        onOpenChange={(o) => !o && setRevoking(null)}
+        size="sm"
+        title={t("orgMembers.revokeTitle", { name: revoking?.memberName ?? "" })}
+        description={t("orgMembers.revokeBody")}
+        footer={
+          <>
+            <Button onClick={() => setRevoking(null)}>{t("common.cancel")}</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                const m = revoking!;
+                setRevoking(null);
+                void client.identity?.orgMemberRevoke?.(org, m.id, reason.trim()).then(setRows, actions.fail);
+              }}
+            >
+              {t("orgMembers.revoke")}
+            </Button>
+          </>
+        }
+      >
+        <FormField label={t("revoke.reason")}>
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} />
+        </FormField>
+      </Dialog>
+      {save.dialog}
+    </Pane>
+  );
+}
+
 /** Stage 2 (§1.7): the person on this computer — claim one, log in, the recovery card, my computers, organisations. */
 export function IdentityPage({ tab }: { tab: TabState }) {
   const { client, actions } = useWorkbench();
@@ -678,6 +808,16 @@ export function IdentityPage({ tab }: { tab: TabState }) {
   const [rotateReason, setRotateReason] = useState("suspected");
   const save = useSavePath();
   const importer = useImportCard();
+  const [askMember, setAskMember] = useState(false);
+  const takeFrom = (path: string) => void client.identity?.membershipAccept?.(path).then(reload, actions.fail);
+  const takeMembership = () => {
+    const pick = client.platform?.pickDocumentFile;
+    if (pick)
+      void pick().then((p) => {
+        if (p) takeFrom(p);
+      });
+    else setAskMember(true);
+  };
   const a = q.data;
   const p = a?.person;
   useEffect(() => {
@@ -865,14 +1005,17 @@ export function IdentityPage({ tab }: { tab: TabState }) {
             <Section title={t("org.title")} description={t("org.hint")}>
               <Pane gap="sm">
                 {a.orgs.map((o) => (
-                  <Pane key={o.fingerprint} direction="row" gap="sm" align="center">
-                    <Text weight="semibold">{o.name}</Text>
-                    <Text tone="muted" size="sm">
-                      {t("org.member", { may: o.may.map((m) => t(`org.may.${m}` as "org.may.publish")).join(t("org.join")) })}
-                    </Text>
-                    <Button size="sm" icon="download" onClick={() => save.ask(`${o.name}.odid`, (path) => void client.identity?.exportCard(path, o.fingerprint).catch(actions.fail))}>
-                      {t("org.export")}
-                    </Button>
+                  <Pane key={o.fingerprint} gap="xs">
+                    <Pane direction="row" gap="sm" align="center">
+                      <Text weight="semibold">{o.name}</Text>
+                      <Text tone="muted" size="sm">
+                        {o.may.length > 0 ? t("org.member", { may: o.may.map((m) => t(`org.may.${m}` as "org.may.publish")).join(t("org.join")) }) : t("org.notMember")}
+                      </Text>
+                      <Button size="sm" icon="download" onClick={() => save.ask(`${o.name}.odid`, (path) => void client.identity?.exportCard(path, o.fingerprint).catch(actions.fail))}>
+                        {t("org.export")}
+                      </Button>
+                    </Pane>
+                    {o.custodian && client.identity?.orgMembers && <OrgMembers org={o.fingerprint} name={o.name} />}
                   </Pane>
                 ))}
                 <Pane direction="row" gap="sm">
@@ -882,6 +1025,11 @@ export function IdentityPage({ tab }: { tab: TabState }) {
                   <Button icon="key-round" onClick={() => setCodeFor("org")}>
                     {t("org.joinWithCode")}
                   </Button>
+                  {client.identity?.membershipAccept && (
+                    <Button icon="badge-check" onClick={takeMembership}>
+                      {t("org.takeMembership")}
+                    </Button>
+                  )}
                 </Pane>
               </Pane>
             </Section>
@@ -1011,6 +1159,15 @@ export function IdentityPage({ tab }: { tab: TabState }) {
       </Dialog>
       {save.dialog}
       {importer.dialog}
+      <PathAsk
+        open={askMember}
+        title={t("org.takeMembership")}
+        onClose={() => setAskMember(false)}
+        onPath={(p) => {
+          setAskMember(false);
+          takeFrom(p);
+        }}
+      />
     </Frame>
   );
 }

@@ -40,6 +40,11 @@ pub const METHODS: &[&str] = &[
     method_id::DELETE,
     method_id::ORG_CREATE,
     method_id::ORG_JOIN,
+    method_id::ORG_MEMBERS,
+    method_id::ORG_MEMBER_ISSUE,
+    method_id::ORG_MEMBER_REVOKE,
+    method_id::ORG_MEMBER_EXPORT,
+    method_id::MEMBERSHIP_ACCEPT,
     method_id::ALGORITHMS,
     method_id::ALGORITHMS_TIGHTEN,
     method_id::ALGORITHMS_ACCEPT,
@@ -388,6 +393,51 @@ impl Inner {
                 }
                 changed(self)
             }
+            // Stage 7 §13 (D740, D849): memberships given to others, revoked, handed over, taken.
+            method_id::ORG_MEMBERS => {
+                let org = params.get("org").and_then(Value::as_str).ok_or_else(|| invalid_params("org"))?;
+                Ok(org_members(&store, org))
+            }
+            method_id::ORG_MEMBER_ISSUE => {
+                let s = |k: &str| params.get(k).and_then(Value::as_str).map(str::to_string);
+                let org = s("org").ok_or_else(|| invalid_params("org"))?;
+                let contact = s("contact").ok_or_else(|| invalid_params("contact"))?;
+                let row = self.read(|c| crate::store::get(c, &contact))?.filter(|r| r.kind == crate::store::KIND_CONTACT).ok_or_else(|| not_found("contact"))?;
+                let member = crate::identity::stored_person(&row).ok_or_else(|| invalid("noCard"))?;
+                let may: Vec<String> = serde_json::from_value(params.get("may").cloned().unwrap_or(json!([]))).map_err(|_| invalid_params("may"))?;
+                let until = params.get("until").and_then(Value::as_i64);
+                let doc = {
+                    let _l = lock(&store)?;
+                    store.issue_membership(&org, &member, &s("title").unwrap_or_default(), &may, until).map_err(id_error)?
+                };
+                let m = onedesk_formats::identity::open_membership(&doc).map_err(format_error)?;
+                Ok(json!({ "id": m.id }))
+            }
+            method_id::ORG_MEMBER_REVOKE => {
+                let org = params.get("org").and_then(Value::as_str).ok_or_else(|| invalid_params("org"))?;
+                let id = params.get("id").and_then(Value::as_str).ok_or_else(|| invalid_params("id"))?;
+                let at = params.get("at").and_then(Value::as_i64).unwrap_or_else(now_ms);
+                {
+                    let _l = lock(&store)?;
+                    store.revoke_membership(org, id, at, params.get("reason").and_then(Value::as_str).unwrap_or_default()).map_err(id_error)?;
+                }
+                Ok(org_members(&store, org))
+            }
+            method_id::ORG_MEMBER_EXPORT => {
+                let s = |k: &str| params.get(k).and_then(Value::as_str).ok_or_else(|| invalid_params(k));
+                let file = store.membership_file(s("org")?, s("id")?).map_err(id_error)?;
+                write_text(s("path")?, &serde_json::to_vec_pretty(&file).map_err(internal)?)?;
+                Ok(Value::Null)
+            }
+            method_id::MEMBERSHIP_ACCEPT => {
+                let path = params.get("path").and_then(Value::as_str).ok_or_else(|| invalid_params("path"))?;
+                let file: Value = serde_json::from_slice(&read_small(path, 1 << 20)?).map_err(|_| invalid("memberFile"))?;
+                {
+                    let _l = lock(&store)?;
+                    store.accept_membership(&file).map_err(id_error)?;
+                }
+                changed(self)
+            }
             method_id::ORG_JOIN => {
                 let card = card_of(&params)?;
                 let p = op(params)?;
@@ -496,4 +546,18 @@ fn params_card(p: &IdentityOpParams) -> Option<KResult<Person>> {
             AnyCard::V1(_) => Err(invalid("badCard")),
         }
     })())
+}
+
+/// D740: what an organisation issued, as the shell lists it.
+fn org_members(store: &Store, org: &str) -> Value {
+    Value::Array(
+        store
+            .issued_memberships(org)
+            .into_iter()
+            .map(|(m, _, revoked)| {
+                json!({ "id": m.id, "member": m.member, "memberName": m.member_name, "title": m.title, "may": m.may, "since": m.since,
+                        "until": m.until, "issued": m.issued, "revokedAt": revoked })
+            })
+            .collect(),
+    )
 }

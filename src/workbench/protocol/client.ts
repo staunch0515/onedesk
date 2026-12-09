@@ -356,6 +356,13 @@ export interface ProtocolClient {
     orgCreate(name: string): Promise<AppIdentity>;
     /** An organisation's seal brought to this computer with its recovery code (`card`: its card's text). */
     orgJoin(code: string, card: string): Promise<AppIdentity>;
+    /** Stage 7 §13 (D740, D849): memberships an organisation whose seal is here gave to others; give, revoke, hand
+     * over as a file; and, for the member, take one from such a file. */
+    orgMembers?(org: string): Promise<OrgMember[]>;
+    orgMemberIssue?(params: { org: string; contact: string; title: string; may: string[]; until?: number }): Promise<{ id: string }>;
+    orgMemberRevoke?(org: string, id: string, reason: string): Promise<OrgMember[]>;
+    orgMemberExport?(org: string, id: string, path: string): Promise<void>;
+    membershipAccept?(path: string): Promise<AppIdentity>;
     /** 7-5 §8.5: the algorithm status table in force here; stopping a lock early; accepting a loosening. */
     algorithms?(): Promise<AlgorithmsView>;
     algorithmsTighten?(name: string, status: "verifyOnly" | "retired", since?: number): Promise<AlgorithmsView>;
@@ -485,4 +492,17 @@ export interface ProtocolClient {
   events: {
     subscribe(topic: string, handler: EventHandler): () => void;
   };
+}
+
+/** Stage 7 §13 (D740): a membership an organisation issued, as `app.orgMembers` lists it. */
+export interface OrgMember {
+  id: string;
+  member: string;
+  memberName: string;
+  title: string;
+  may: string[];
+  since: number;
+  until: number | null;
+  issued: number;
+  revokedAt: number | null;
 }

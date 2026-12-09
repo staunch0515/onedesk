@@ -1,5 +1,5 @@
 import type { AlgorithmsView, AppIdentity, AssistProvider, ContactImportResult, LoginRequest, RecoveryCard, UpgradePlan, WorkspaceIdentity, PackageImportResult, PackageInfo, ProposalCount, ProposalCreateResult, ProposalDraftResult, ProposalSendResult, ProposalView, ResourceAt, BlobInfo, ConnectionState, EmbedActResult, EmbedResult, RefSuggestion, EventMessage, HelloResult, TreePage, SyncStatus, SyncJoinResult, PostStatus, PostCard, OriginalInfo, OriginalCheck, ReadableCheck } from "../generated";
-import type { ProtocolClient } from "../client";
+import type { OrgMember, ProtocolClient } from "../client";
 import type { ExportResult, ImportPreview, ImportResult, KnownParam, RefInfo, RunExportResult, InstallPreview, InstallRequest, PluginVersionParams, SecretInfo, UndoUpgradeResult, UpgradeResult, PageEventResult, PaletteCommand, PluginDetail, Run, ViewNode, TreeMoveResult, AuditFacets, AuditFilter, McpInfo, McpStatus, AuditRow, EnvOption, EnvView, HistoryEntry, ResolvedParam, ResultAction, SearchHit, CommandContext, CommandEffect, NewItem, PageContext, PageDescriptor, PageSaveResult, PluginGrants, Resource, TreeInfo, TreeNode, WorkspaceEntry, WorkspacesResult, WorkspaceInfo, LanguageInfo, ShellTexts, WorkspaceUsage, HistoryTidyResult, LoosenItem } from "../types";
 import { EventBus } from "./event-bus";
 import { KernelError } from "../errors";
@@ -208,6 +208,11 @@ export async function createKernelClient(transport: Transport, locale?: () => st
       delete: async () => void (await call("app.identityDelete", {})),
       orgCreate: (name) => call<AppIdentity>("app.orgCreate", { name }),
       orgJoin: (code, card) => call<AppIdentity>("app.orgJoin", { code, card }),
+      orgMembers: (org) => call<OrgMember[]>("app.orgMembers", { org }),
+      orgMemberIssue: (params) => call<{ id: string }>("app.orgMemberIssue", params),
+      orgMemberRevoke: (org, id, reason) => call<OrgMember[]>("app.orgMemberRevoke", { org, id, reason }),
+      orgMemberExport: async (org, id, path) => void (await call("app.orgMemberExport", { org, id, path })),
+      membershipAccept: (path) => call<AppIdentity>("app.membershipAccept", { path }),
       algorithms: () => call<AlgorithmsView>("app.algorithms", {}),
       algorithmsTighten: (name, status, since) => call<AlgorithmsView>("app.algorithmsTighten", { name, status, ...(since === undefined ? {} : { since }) }),
       algorithmsAccept: () => call<AlgorithmsView>("app.algorithmsAccept", {}),

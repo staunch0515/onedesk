@@ -113,7 +113,7 @@ pub fn worker_extras(cfg: &ServerConfig, dir: &Path, vault: Key32) -> WorkerExtr
     let env = vec![("TMPDIR".to_string(), dir.join(TMP).display().to_string())];
     // The root never comes onto a host (§8.4): the host only ever holds a device key the person's computer approved.
     use onedesk_protocol::method_id as id;
-    let refuse = [id::CREATE, id::UPGRADE, id::RECOVERY_JOIN, id::RECOVERY_CODE, id::RECOVERY_EXPORT, id::CUSTODIAN_JOIN, id::ROTATE_PREPARE, id::ROTATE, id::ORG_CREATE, id::DEVICE_REVOKE, id::LOGIN_APPROVE]
+    let refuse = [id::CREATE, id::UPGRADE, id::RECOVERY_JOIN, id::RECOVERY_CODE, id::RECOVERY_EXPORT, id::CUSTODIAN_JOIN, id::ROTATE_PREPARE, id::ROTATE, id::ORG_CREATE, id::ORG_MEMBER_ISSUE, id::ORG_MEMBER_REVOKE, id::DEVICE_REVOKE, id::LOGIN_APPROVE]
         .iter()
         .map(|m| m.to_string())
         .collect();

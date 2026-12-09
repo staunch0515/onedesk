@@ -161,3 +161,53 @@ describe("a contact (D487 §33)", () => {
     expect(await screen.findByText(new RegExp(`replaces the keys of ${OLD}.*retired`))).toBeTruthy();
   });
 });
+
+describe("members of an organisation (stage 7 §13, D740)", () => {
+  it("the holder of the seal lists, gives, hands over and revokes memberships; a member takes one from a file", async () => {
+    const ORG = "ORG1 ORG1";
+    const id: AppIdentity = { ...person("Zhang"), orgs: [{ name: "Acme", fingerprint: ORG, custodian: true, may: ["books"] }] };
+    let rows = [{ id: "m1", member: "B", memberName: "Bo", title: "会计", may: ["books"], since: 1, until: null, issued: 1, revokedAt: null as number | null }];
+    const identity = {
+      get: vi.fn(async () => id),
+      workspace: vi.fn(async () => ({ ownerIsMe: true })),
+      loginRequests: vi.fn(async () => []),
+      exportCard: vi.fn(async () => undefined),
+      orgMembers: vi.fn(async () => rows),
+      orgMemberIssue: vi.fn(async () => ({ id: "m2" })),
+      orgMemberExport: vi.fn(async () => undefined),
+      orgMemberRevoke: vi.fn(async () => (rows = [{ ...rows[0]!, revokedAt: 5 }])),
+      membershipAccept: vi.fn(async () => id),
+    };
+    const base = createMockClient({ fresh: true, quiet: true });
+    const client = kernelLikeClient(base, {
+      identity: identity as never,
+      contact: { importCard: vi.fn(), addCard: vi.fn(), confirmRotation: vi.fn(), setChecked: vi.fn(), exportCard: vi.fn() },
+      tree: { ...base.tree, children: vi.fn(async () => ({ nodes: [{ key: "c1", tree: "contacts", label: "Bo", icon: "id-card", kind: "core:contact", expandable: false, state: "ok" }], next: null })) } as never,
+      platform: { pickSaveFile: vi.fn(async () => "/tmp/bo.odmember.json"), pickDocumentFile: vi.fn(async () => "/tmp/mine.odmember.json") },
+    });
+    renderInShell(client, <IdentityPage tab={tab} />);
+    expect(await screen.findByText("Bo")).toBeTruthy();
+    expect(screen.getByText("会计")).toBeTruthy();
+    // give one
+    fireEvent.click(screen.getByRole("button", { name: "Give someone a membership…" }));
+    const d = await screen.findByRole("dialog");
+    expect(d.textContent).toContain("A membership of Acme");
+    expect((within(d).getByRole("button", { name: "Sign and save…" }) as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(within(d).getAllByRole("combobox").length).toBeGreaterThan(0));
+    fireEvent.click(within(d).getAllByRole("combobox")[0]!);
+    fireEvent.click(await screen.findByRole("option", { name: "Bo" }));
+    fireEvent.change(within(d).getByRole("textbox", { name: "Title" }), { target: { value: "出纳" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Sign and save…" }));
+    await waitFor(() => expect(identity.orgMemberIssue).toHaveBeenCalledWith({ org: ORG, contact: "c1", title: "出纳", may: ["books"] }));
+    await waitFor(() => expect(identity.orgMemberExport).toHaveBeenCalledWith(ORG, "m2", "/tmp/bo.odmember.json"));
+    // revoke
+    fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    const r = await screen.findByRole("dialog");
+    fireEvent.click(within(r).getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(identity.orgMemberRevoke).toHaveBeenCalledWith(ORG, "m1", ""));
+    expect(await screen.findByText(/^Revoked from/)).toBeTruthy();
+    // take one
+    fireEvent.click(screen.getByRole("button", { name: "Take a membership…" }));
+    await waitFor(() => expect(identity.membershipAccept).toHaveBeenCalledWith("/tmp/mine.odmember.json"));
+  });
+});

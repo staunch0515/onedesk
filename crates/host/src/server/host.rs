@@ -243,7 +243,7 @@ pub fn make_credential(out: &Path) -> Result<Key32, String> {
 pub async fn start(data: &Path, vault: Key32, plugins: Option<PathBuf>, worker: Option<PathBuf>) -> Result<Arc<Host>, String> {
     let d = dir(data);
     use onedesk_protocol::method_id as id;
-    let refuse = [id::CREATE, id::UPGRADE, id::RECOVERY_JOIN, id::RECOVERY_CODE, id::RECOVERY_EXPORT, id::CUSTODIAN_JOIN, id::ROTATE_PREPARE, id::ROTATE, id::ORG_CREATE, id::DEVICE_REVOKE, id::LOGIN_APPROVE]
+    let refuse = [id::CREATE, id::UPGRADE, id::RECOVERY_JOIN, id::RECOVERY_CODE, id::RECOVERY_EXPORT, id::CUSTODIAN_JOIN, id::ROTATE_PREPARE, id::ROTATE, id::ORG_CREATE, id::ORG_MEMBER_ISSUE, id::ORG_MEMBER_REVOKE, id::DEVICE_REVOKE, id::LOGIN_APPROVE]
         .iter()
         .map(|m| m.to_string())
         .collect();

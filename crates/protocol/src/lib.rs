@@ -4339,6 +4339,17 @@ pub mod method_id {
     pub const ORG_CREATE: &str = "app.orgCreate";
     /// `{ code, number }` → `AppIdentity`.
     pub const ORG_JOIN: &str = "app.orgJoin";
+    /// Stage 7 §13 (D740, D849): `{ org }` → `OrgMember[]` — the memberships this organisation (its root here) issued:
+    /// `{ id, member, memberName, title, may, since, until, issued, revokedAt }`, newest first.
+    pub const ORG_MEMBERS: &str = "app.orgMembers";
+    /// `{ org, contact, title, may, until? }` → `{ id }`: a membership given to a contact (their card known here).
+    pub const ORG_MEMBER_ISSUE: &str = "app.orgMemberIssue";
+    /// `{ org, id, at?, reason? }` → `OrgMember[]`: revoked from `at` (default now), in the organisation's card.
+    pub const ORG_MEMBER_REVOKE: &str = "app.orgMemberRevoke";
+    /// `{ org, id, path }` → `null`: the membership as a file to hand over (`onedesk-member-file/1`).
+    pub const ORG_MEMBER_EXPORT: &str = "app.orgMemberExport";
+    /// `{ path }` → `AppIdentity`: a membership file taken by its member.
+    pub const MEMBERSHIP_ACCEPT: &str = "app.membershipAccept";
     /// 7-5 §8.5 (D660): `{}` → `AlgorithmsView`: the algorithm status table in force here.
     pub const ALGORITHMS: &str = "app.algorithms";
     /// `AlgorithmsTightenParams` → `AlgorithmsView`: the user stops a lock early (only ever stricter).

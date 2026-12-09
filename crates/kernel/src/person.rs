@@ -43,6 +43,10 @@ pub const REGISTRY_FILE: &str = "registry.json";
 pub const UPGRADE_FILE: &str = "upgrade.json";
 pub const ORGS: &str = "orgs";
 pub const MEMBERSHIPS: &str = "memberships";
+/// D740: under `orgs/`, what each organisation whose root is here issued (`issued/<org>/<id>.json`).
+const ISSUED: &str = "issued";
+/// D740: the file a membership is handed over in.
+pub const MEMBER_FILE: &str = "onedesk-member-file/1";
 
 /// Why something about the identity cannot be done (the reason codes the shell words).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1088,6 +1092,150 @@ impl Store {
         Ok(org)
     }
 
+    /// D740 (stage 7 §13.2): an organisation whose root is here, with its root key to sign with.
+    fn org_root(&self, org: &str) -> IdResult<(Person, SeedSigner)> {
+        let (o, _) = self.orgs().into_iter().find(|(o, holds)| *holds && same(&o.root, org)).ok_or(IdError::Invalid("notHolder"))?;
+        let seed = self.seed(&org_account(&o.root))?.ok_or(IdError::Invalid("notHolder"))?;
+        Ok((o.clone(), SeedSigner::new(seed, o.name.clone())))
+    }
+
+    fn issued_dir(&self, org: &str) -> PathBuf {
+        Path::new(ORGS).join(ISSUED).join(notes::compact(org))
+    }
+
+    /// D740: a membership of `org` (its root is here) given to `member` — signed with the organisation's root, kept here
+    /// among what this organisation issued. `may` ⊆ the known rights; `until` (ms) when it ends.
+    pub fn issue_membership(&self, org: &str, member: &Person, title: &str, may: &[String], until: Option<i64>) -> IdResult<Doc> {
+        let (o, root) = self.org_root(org)?;
+        if member.kind == "org" {
+            return Err(IdError::Invalid("member"));
+        }
+        let title = clean_name(title, false)?;
+        let mut may: Vec<String> = may.iter().filter(|m| notes::MAY.contains(&m.as_str())).cloned().collect();
+        may.sort();
+        may.dedup();
+        if may.is_empty() || may.len() != may.iter().collect::<std::collections::BTreeSet<_>>().len() {
+            return Err(IdError::Invalid("may"));
+        }
+        if until.is_some_and(|u| u <= now()) {
+            return Err(IdError::Invalid("until"));
+        }
+        let mut id = [0u8; 16];
+        getrandom::fill(&mut id).map_err(|e| IdError::Keychain(e.to_string()))?;
+        let m = Membership {
+            id: hex(&id),
+            org: o.root.clone(),
+            org_key: o.root_key.clone(),
+            org_name: o.name.clone(),
+            member: member.root.clone(),
+            member_key: member.root_key.clone(),
+            member_name: member.name.clone(),
+            title,
+            may,
+            since: now() - 1,
+            until,
+            issued: now(),
+        };
+        let doc = Doc::make(&m, notes::MEMBER, &root)?;
+        self.write_atomic(&self.issued_dir(org).join(format!("{}.json", m.id)), &serde_json::to_vec_pretty(&doc).map_err(|e| IdError::Io(e.to_string()))?)?;
+        Ok(doc)
+    }
+
+    /// D740: what `org` issued here, newest first, each with when it was revoked (from the organisation's card).
+    pub fn issued_memberships(&self, org: &str) -> Vec<(Membership, Doc, Option<i64>)> {
+        let card = self.org_card(org).and_then(|c| Person::open(&c).ok());
+        let Ok(rd) = std::fs::read_dir(self.dir.join(self.issued_dir(org))) else { return vec![] };
+        let mut out: Vec<(Membership, Doc, Option<i64>)> = rd
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|e| read_json::<Doc>(&e.path()))
+            .filter_map(|d| notes::open_membership(&d).ok().map(|m| (m, d)))
+            .map(|(m, d)| {
+                let at = card.as_ref().and_then(|c| c.revoked_at("member", &m.id));
+                (m, d, at)
+            })
+            .collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.0.issued));
+        out
+    }
+
+    /// D740: a membership of `org` revoked from `at` (ms): a revocation signed by the organisation's root, put in its
+    /// card (shared boxes carry the card to the books it is named in, D849).
+    pub fn revoke_membership(&self, org: &str, id: &str, at: i64, reason: &str) -> IdResult<Person> {
+        let (mut o, root) = self.org_root(org)?;
+        if !self.issued_memberships(org).iter().any(|(m, _, _)| m.id == id) {
+            return Err(IdError::NotFound);
+        }
+        if o.revoked_at("member", id).is_some() {
+            return Ok(o);
+        }
+        let r = Revocation { root: o.root.clone(), root_key: o.root_key.clone(), target: "member".into(), id: id.to_string(), at, reason: reason.chars().take(200).collect(), issued: now() };
+        let doc = Doc::make(&r, notes::REVOKE, &root)?;
+        o.revoked.insert(doc.signature.clone(), (r, doc));
+        let later = root.later_all(&o.root_keys)?;
+        let refs: Vec<&dyn keys::Signer> = later.iter().map(|b| b.as_ref() as &dyn keys::Signer).collect();
+        let card = card2::make_also(&root, &refs, &o.body(now()))?;
+        let fresh = Person::open(&card)?;
+        self.write_atomic(&Path::new(ORGS).join(format!("{}.odid", notes::compact(&fresh.root))), &card2::to_bytes(&fresh.card))?;
+        Ok(fresh)
+    }
+
+    /// D740: the file a membership is handed over in (`onedesk-member-file/1`): the membership and the organisation's
+    /// card, so the member can check it without asking anyone.
+    pub fn membership_file(&self, org: &str, id: &str) -> IdResult<serde_json::Value> {
+        let (_, doc, _) = self.issued_memberships(org).into_iter().find(|(m, _, _)| m.id == id).ok_or(IdError::NotFound)?;
+        let card = self.org_card(org).ok_or(IdError::NotFound)?;
+        Ok(serde_json::json!({ "format": MEMBER_FILE, "membership": doc, "orgCard": card }))
+    }
+
+    /// D740: a membership handed over (`membership_file`) taken by its member: checked (signed by the organisation,
+    /// for this person, not revoked, not ended), kept with the organisation's card (a newer card than one here wins).
+    pub fn accept_membership(&self, file: &serde_json::Value) -> IdResult<Membership> {
+        if file.get("format").and_then(serde_json::Value::as_str) != Some(MEMBER_FILE) {
+            return Err(IdError::Invalid("memberFile"));
+        }
+        let me = self.current().ok_or(IdError::NoPerson)?.joined()?.clone();
+        let doc: Doc = serde_json::from_value(file["membership"].clone()).map_err(|_| IdError::Invalid("memberFile"))?;
+        let card: Card2 = serde_json::from_value(file["orgCard"].clone()).map_err(|_| IdError::Invalid("memberFile"))?;
+        let o = Person::open(&card)?;
+        let m = notes::open_membership(&doc).map_err(|_| IdError::Invalid("memberFile"))?;
+        if o.kind != "org" || !same(&m.org, &o.root) {
+            return Err(IdError::Invalid("memberFile"));
+        }
+        if !same(&m.member, &me.root) {
+            return Err(IdError::Invalid("notForMe"));
+        }
+        if o.revoked_at("member", &m.id).is_some() {
+            return Err(IdError::Invalid("memberRevoked"));
+        }
+        if m.until.is_some_and(|u| u <= now()) {
+            return Err(IdError::Invalid("memberExpired"));
+        }
+        self.keep_org_card(&o)?;
+        self.write_atomic(&Path::new(MEMBERSHIPS).join(format!("{}.json", m.id)), &serde_json::to_vec_pretty(&doc).map_err(|e| IdError::Io(e.to_string()))?)?;
+        Ok(m)
+    }
+
+    /// An organisation's card kept here when it is newer than the one here (a later serial): how a revocation reaches
+    /// this device (D849).
+    pub fn keep_org_card(&self, o: &Person) -> IdResult<bool> {
+        if o.kind != "org" {
+            return Ok(false);
+        }
+        if let Some(old) = self.org_card(&o.root).and_then(|c| Person::open(&c).ok()) {
+            if old.serial >= o.serial {
+                return Ok(false);
+            }
+        }
+        self.write_atomic(&Path::new(ORGS).join(format!("{}.odid", notes::compact(&o.root))), &card2::to_bytes(&o.card))?;
+        Ok(true)
+    }
+
+    /// The card of an organisation known here.
+    pub fn org_person(&self, org: &str) -> Option<Person> {
+        self.org_card(org).and_then(|c| Person::open(&c).ok())
+    }
+
     /// An organisation's root brought here with its recovery code (its card must be known: `card`).
     pub fn join_org(&self, code: &str, card: &Person) -> IdResult<()> {
         let seed = recovery::decode(code).map_err(|e| IdError::BadRecovery(if let recovery::RecoveryError::Group(n) = e { Some(n) } else { None }))?;
@@ -1414,6 +1562,40 @@ mod tests {
         let mut forged = fresh.clone();
         forged.member = Some(Doc::make(&m, notes::MEMBER, &root).unwrap());
         assert_eq!(member_algs(&forged), Err(onedesk_formats::Reason::BadSignature));
+    }
+
+    #[test]
+    fn a_membership_given_to_another_taken_used_and_revoked() {
+        let (_ta, a) = store();
+        let (_tb, b) = store();
+        a.create("Zhang", "", "Mac", None, &[]).unwrap();
+        let bo = b.create("Bo", "", "Laptop", None, &[]).unwrap();
+        let org = a.create_org("Acme").unwrap();
+        // only the rights there are; not to an organisation; not ended already
+        assert!(a.issue_membership(&org.root, &bo, "会计", &["fly".into()], None).is_err());
+        assert!(a.issue_membership(&org.root, &org, "", &["books".into()], None).is_err());
+        assert!(b.issue_membership(&org.root, &bo, "", &["books".into()], None).is_err(), "only where the root is");
+        let doc = a.issue_membership(&org.root, &bo, "会计", &["books".into(), "stamp".into()], None).unwrap();
+        let m = notes::open_membership(&doc).unwrap();
+        assert_eq!((m.title.as_str(), m.may.clone(), m.member_name.as_str()), ("会计", vec!["books".to_string(), "stamp".to_string()], "Bo"));
+        assert_eq!(a.issued_memberships(&org.root).len(), 1);
+        // handed over and taken: Bo signs in Acme's name
+        let file = a.membership_file(&org.root, &m.id).unwrap();
+        assert!(a.accept_membership(&file).is_err(), "not for Zhang");
+        b.accept_membership(&file).unwrap();
+        assert_eq!(b.orgs().into_iter().map(|(o, holds)| (o.name, holds)).collect::<Vec<_>>(), vec![("Acme".to_string(), false)]);
+        let s = b.sealer(Some(&org.root), "stamp").unwrap();
+        assert_eq!(s.root, org.root);
+        assert!(b.sealer(Some(&org.root), "publish").is_err(), "not a right of this membership");
+        // revoked: in Acme's card, with a later serial; Bo's copy learns it from the newer card
+        let fresh = a.revoke_membership(&org.root, &m.id, 5, "left").unwrap();
+        assert_eq!(fresh.revoked_at("member", &m.id), Some(5));
+        assert!(fresh.serial > org.serial);
+        assert_eq!(a.issued_memberships(&org.root)[0].2, Some(5));
+        assert!(b.keep_org_card(&fresh).unwrap());
+        assert!(!b.keep_org_card(&org).unwrap(), "an older card does not win");
+        assert_eq!(b.org_person(&org.root).unwrap().revoked_at("member", &m.id), Some(5));
+        assert!(b.accept_membership(&a.membership_file(&org.root, &m.id).unwrap()).is_err(), "a revoked one is not taken again");
     }
 
     #[test]
