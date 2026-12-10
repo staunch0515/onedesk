@@ -181,8 +181,11 @@ fn chain_verdict(c: &Connection, e: &Incoming, now: u64) -> rusqlite::Result<Ver
     }
     let Some(body) = &e.body else { return Ok(Verdict::Take) };
     let Some(id) = &e.rid else { return Ok(Verdict::Take) };
+    // A side record about a resource (a stamp, a favourite…) needs it too.
+    let needs_self = !matches!(e.op.as_str(), "create" | "in" | "purge" | "out");
     if gone(c, id)? {
-        return Ok(Verdict::Take);
+        // D855: never made counts before permanently deleted, as on the copies that judged this before the deletion came.
+        return Ok(if needs_self && not_made(c, &e.unit, id)? { Verdict::Reject("notMade") } else { Verdict::Take });
     }
     // What it needs must be here (§12.1 step 6): the resource, or a new one's parent; a place's parent.
     let parent_of = |v: Option<&Value>| v.and_then(|p| p.get("parent")).and_then(Value::as_str).map(String::from);
@@ -192,12 +195,17 @@ fn chain_verdict(c: &Connection, e: &Incoming, now: u64) -> rusqlite::Result<Ver
         _ => None,
     };
     if let Some(p) = needs_parent {
-        if !exists(c, &p)? && !gone(c, &p)? {
-            return Ok(if not_made(c, &e.unit, &p)? { Verdict::Reject("notMade") } else { Verdict::Wait("missing") });
+        if !exists(c, &p)? {
+            // D855: a parent never made (only by entries that do not count) is that whether or not it was since
+            // permanently deleted: which of the two this copy learnt first must not decide.
+            if not_made(c, &e.unit, &p)? {
+                return Ok(Verdict::Reject("notMade"));
+            }
+            if !gone(c, &p)? {
+                return Ok(Verdict::Wait("missing"));
+            }
         }
     }
-    // A side record about a resource (a stamp, a favourite…) waits for it too.
-    let needs_self = !matches!(e.op.as_str(), "create" | "in" | "purge" | "out");
     if needs_self && !exists(c, id)? {
         return Ok(if not_made(c, &e.unit, id)? { Verdict::Reject("notMade") } else { Verdict::Wait("missing") });
     }
@@ -300,9 +308,12 @@ pub(crate) fn apply(cx: &Tx<'_>, st: &mut State, incoming: &[Value]) -> KResult<
     loop {
         let mut progress = false;
         let mut rest = Vec::new();
-        // Oldest first within a chain; any order across chains.
+        // Oldest first: by time across chains (D856: what made a page is judged before what was made under it or
+        // deleted it, which every honest copy wrote after it), by number within a chain (an entry whose clock was
+        // turned back waits a round for the one before it).
         queue.sort_by(|a, b| (&a.unit, &a.writer, a.seq).cmp(&(&b.unit, &b.writer, b.seq)));
         queue.dedup_by(|a, b| a.unit == b.unit && a.writer == b.writer && a.seq == b.seq);
+        queue.sort_by(|a, b| (&a.ts, &a.unit, &a.writer, a.seq).cmp(&(&b.ts, &b.unit, &b.writer, b.seq)));
         for e in queue {
             match verdict(c, &e, now).map_err(db_err)? {
                 Verdict::Skip => {
@@ -328,6 +339,12 @@ pub(crate) fn apply(cx: &Tx<'_>, st: &mut State, incoming: &[Value]) -> KResult<
                     if code == "afterCutoff" {
                         // What came after a cutoff becomes a proposal here as on every copy (§7.4), taken first or not.
                         touched.cut.insert(e.unit.clone());
+                    }
+                    // D856: what made a page, not counting, came after the page's permanent deletion was taken here: what
+                    // was made under it meanwhile was taken as under a deleted page, where the copies that had this first
+                    // refused it (`notMade`). Built again, in order of time, as they did.
+                    if matches!(e.op.as_str(), "create" | "in") && e.rid.as_deref().map(|id| purged(c, id)).transpose().map_err(db_err)? == Some(true) {
+                        touched.retract.insert(e.unit.clone());
                     }
                     progress = true;
                 }

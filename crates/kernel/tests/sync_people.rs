@@ -41,6 +41,62 @@ async fn shared() -> (Vec<Pc>, std::sync::Arc<Folder>, tempfile::TempDir, String
     (pcs, bx, tmp, book, page)
 }
 
+/// D856: Bo, removed, makes a page inside Ann's page P after his cutoff; Cy takes it before she hears of the cutoff and
+/// makes a page under it (then moves that out); Dee deletes P for good, Bo's page with it. Ann's copy built again from
+/// her journal with Bo's page arriving after Dee's deletion and Cy's page, and before them, comes out the same: Cy's page
+/// does not count either way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_never_made_and_then_purged_is_judged_alike_whichever_came_first() {
+    let pcs = people(&["Ann", "Bo", "Cy", "Dee"]).await;
+    let (a, b, c, d) = (&pcs[0], &pcs[1], &pcs[2], &pcs[3]);
+    introduce(&pcs).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = Folder::new(&tmp.path().join("share"));
+    let book = make(&a.d.c, "book", "Handbook", None).await;
+    let editor = json!({ PAGE: ["create", "edit", "move", "delete"] });
+    let all = json!({ "rows": rows(&[(&b.root(), editor.clone()), (&c.root(), editor.clone()), (&d.root(), editor.clone())]) });
+    a.k().share_members_set(&book, all).await.unwrap();
+    a.k().share_attach(&*bx, &book, "the shared folder", None, &a.root()).await.unwrap();
+    round(a, &bx, &book).await;
+    for pc in [b, c, d] {
+        pc.k().share_attach(&*bx, &book, "the shared folder", None, &a.root()).await.unwrap();
+    }
+    let p = make(&a.d.c, "page", "P", Some(&book)).await;
+    settle(&[a, b, c, d], &bx, &book).await;
+    // Ann takes Bo off (not sent yet); Bo, not knowing, makes a page; Cy and Dee take it.
+    let rest = json!({ "rows": rows(&[(&c.root(), editor.clone()), (&d.root(), editor.clone())]) });
+    a.k().share_members_set(&book, rest).await.unwrap();
+    let x = make(&b.d.c, "page", "Bo's late page", Some(&p)).await;
+    round(b, &bx, &book).await;
+    round(c, &bx, &book).await;
+    let y = make(&c.d.c, "page", "Cy's page under it", Some(&x)).await;
+    c.d.c.ok("tree.move", json!({ "tree": "resources", "key": y, "target": book, "position": "inside" })).await;
+    round(c, &bx, &book).await;
+    round(d, &bx, &book).await;
+    d.d.c.ok("resource.delete", json!({ "id": p })).await;
+    d.d.c.ok("resource.purge", json!({ "id": p })).await;
+    settle(&[a, b, c, d], &bx, &book).await;
+    let verdict = |pc: &Pc| -> Option<String> {
+        pc.db().query_row("SELECT refused FROM journal WHERE unit = ?1 AND rid = ?2 AND op = 'create'", [&book, &y], |r| r.get(0)).unwrap()
+    };
+    for pc in [a, c, d] {
+        assert_eq!(verdict(pc).as_deref(), Some("notMade"), "person {}: Cy's page under Bo's does not count", pc.person);
+    }
+    assert_same(&[a, c, d], &book);
+    let want = digest(a, &book);
+    // Ann's journal again: Dee's deletion, then Cy's page, then Bo's (purge before create); and Bo's first.
+    let chains: Vec<(String, i64)> = a.db().prepare("SELECT writer, seq FROM journal WHERE unit = ?1 ORDER BY writer, seq").unwrap().query_map([&book], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+    let writer_of = |id: &str| -> String { a.db().query_row("SELECT writer FROM journal WHERE rid = ?1 AND op = 'create'", [id], |r| r.get(0)).unwrap() };
+    let (bo, cy) = (writer_of(&x), writer_of(&y));
+    let of = |w: &str| -> Vec<(String, i64)> { chains.iter().filter(|(x, _)| x == w).cloned().collect() };
+    let others: Vec<(String, i64)> = chains.iter().filter(|(w, _)| *w != bo && *w != cy).cloned().collect();
+    for (what, batches) in [("purge, then Cy's, then Bo's", vec![others.clone(), of(&cy), of(&bo)]), ("Bo's first", vec![of(&bo), of(&cy), others.clone()])] {
+        let got = a.k().share_replay(&book, batches).await.unwrap();
+        assert_eq!(got, want, "{what}");
+        assert_eq!(verdict(a).as_deref(), Some("notMade"), "{what}");
+    }
+}
+
 /// D853: two moves on two copies close a loop of pages inside the shared book. Every copy puts the page moved last at
 /// the book's root, whichever of the two moves it came to first, and the pages stay in the book.
 #[tokio::test(flavor = "multi_thread")]
