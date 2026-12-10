@@ -1240,9 +1240,20 @@ pub(crate) fn settle(c: &Connection, places: &BTreeSet<String>, notices: &mut Ve
                 Some(p) => c.prepare_cached("SELECT unit FROM purged WHERE id = ?1")?.query_row([p], |r| r.get(0)).optional()?,
                 None => None,
             };
+            // D854: otherwise the unit of the newest entry that put it where it wants to be (made or moved it), which
+            // every copy has alike; the unit the row stands in now depends on the order this copy settled things (a
+            // page of a loop closed for a moment reads as the workspace's), and only last of all is it asked.
+            let placed_in = || -> rusqlite::Result<Option<String>> {
+                c.prepare_cached("SELECT unit FROM journal WHERE rid = ?1 AND op IN ('create', 'place', 'in') AND refused IS NULL ORDER BY ts DESC LIMIT 1")?
+                    .query_row([id], |r| r.get(0))
+                    .optional()
+            };
             let unit: Option<String> = match gone_in {
                 Some(u) => Some(u),
-                None => c.prepare_cached("SELECT unit FROM resources WHERE id = ?1")?.query_row([id], |r| r.get(0)).optional()?.flatten(),
+                None => match placed_in()? {
+                    Some(u) => Some(u),
+                    None => c.prepare_cached("SELECT unit FROM resources WHERE id = ?1")?.query_row([id], |r| r.get(0)).optional()?.flatten(),
+                },
             };
             match unit {
                 Some(u) if u != *id && (crate::members::is_shared(c, &u)? || shared_here(c, &u)?) && exists(c, &u)? => Some(u),
