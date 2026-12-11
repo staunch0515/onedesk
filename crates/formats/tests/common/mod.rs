@@ -31,11 +31,11 @@ pub fn shared() -> Value {
 }
 
 /// Which test file checks which samples (by the start of the name).
-pub const GROUPS: &[(&str, &[&str])] = &[("samples", &["v1-", "signed-plugin."]), ("samples_v2", &["v2-"]), ("samples_alg", &["alg-"]), ("samples_proof", &["proof-"]), ("samples_rotation", &["rot-"]), ("samples_refs", &["refs-"])];
+pub const GROUPS: &[(&str, &[&str])] = &[("samples", &["v1-", "signed-plugin."]), ("samples_v2", &["v2-"]), ("samples_alg", &["alg-"]), ("samples_proof", &["proof-"]), ("samples_rotation", &["rot-"]), ("samples_refs", &["refs-"]), ("samples_hybrid", &["hy-"])];
 
 /// The files in `tests/data` that are not samples (as `tools/odcheck` leaves them out): the answers, and what the
 /// samples were made from. Folders hold samples with answers of their own (`readable/`, `tsa/`).
-pub const NOT_SAMPLES: &[&str] = &["README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json", "proof-expected.json", "proof-journal.json", "proof-ahead-revocation.json", "proof-witness-expected.json", "rot-expected.json", "refs-expected.json"];
+pub const NOT_SAMPLES: &[&str] = &["README.md", "expected.json", "v2-expected.json", "keys.json", "verify-expected.json", "proof-expected.json", "proof-journal.json", "proof-ahead-revocation.json", "proof-witness-expected.json", "rot-expected.json", "refs-expected.json", "hy-keys.json", "hy-expected.json"];
 
 pub fn group_of(name: &str) -> Vec<&'static str> {
     GROUPS.iter().filter(|(_, starts)| starts.iter().any(|s| name.starts_with(s))).map(|(g, _)| *g).collect()
@@ -153,13 +153,14 @@ fn plugin_package(bytes: &[u8]) -> Value {
 
 fn sealed(bytes: &[u8]) -> Value {
     match envelope::header(bytes) {
-        Ok((h, _)) => json!({ "status": "sealed", "recipients": h.to.len() }),
+        // 8-0 §6 (spec §32.2): each item's suite, as written outside.
+        Ok((h, _)) => json!({ "status": "sealed", "recipients": h.to.len(), "suites": h.to.iter().map(|t| h.suite_of(t)).collect::<Vec<_>>() }),
         Err(e) => err(e),
     }
 }
 
 /// A single signed note on its own (spec §12.5): which one it is, and who signed it.
-fn receipt(bytes: &[u8]) -> Value {
+fn receipt(bytes: &[u8], g: &Given) -> Value {
     let Ok(d) = serde_json::from_slice::<Doc>(bytes) else { return refused(&Reason::BadJson) };
     let ok = |domain: &str, signer: String| json!({ "status": "valid", "receipt": domain, "signer": signer });
     if let Ok(p) = notes::open_pair(&d) {
@@ -176,6 +177,15 @@ fn receipt(bytes: &[u8]) -> Value {
     }
     if let Ok(m) = notes::open_membership(&d) {
         return ok(notes::MEMBER, m.org);
+    }
+    // 8-0 §7.2 (spec §32.3): a later-box request, against its device's certificate in a card the reader brings.
+    if let Ok(r) = d.body::<notes::LaterBoxRequest>() {
+        if let Some(c) = g.cards.iter().flat_map(|p| p.devices.values()).find(|(c, _)| notes::same(&c.device, &r.device)) {
+            return match notes::open_later_box(&d, &c.0) {
+                Ok(r) => ok(notes::LATER_BOX, r.device),
+                Err(e) => err(e),
+            };
+        }
     }
     refused(&Reason::BadSignature)
 }
@@ -225,12 +235,14 @@ fn check(name: &str, g: &Given) -> Value {
     let ext = name.rsplit('.').next().unwrap();
     match ext {
         "odid" => card(&bytes),
+        // 8-0 (spec §13.7, §32.2): a sealed letter is read from the outside, as an envelope.
+        "odletter" if matches!(envelope::header(&bytes), Ok(_) | Err(FormatError { reason: Reason::TooNewAlg(_), .. })) => sealed(&bytes),
         "odpack" | "odletter" => pkg(&bytes, g),
         "odplugin" => plugin_package(&bytes),
         "odenv" => sealed(&bytes),
         "odproof" => proof_record(&bytes, g),
         "json" if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v.get("seal").is_some()) => table(&bytes),
-        "json" => receipt(&bytes),
+        "json" => receipt(&bytes, g),
         _ => panic!("{name}: a kind of sample these tests cannot check"),
     }
 }

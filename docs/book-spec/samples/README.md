@@ -49,3 +49,20 @@
 | `rot-algorithms.json` | 一份演习用的现状表（§28.4），样本自己的出版者签的：签名有效，四项如写 |
 | `rot-proof-renewed.odproof` | `proof-letter.odproof` 用演习摘要 `test-sha256` 续的一层（§26.2、§26.3 的整树续，D803）：只认第一代的读成 `tooNew`，认演习的有效、两层、时间仍是里层的 |
 | `rot-org-card.odid`、`rot-org-early.odletter`、`rot-org-forged.odletter`、`rot-org-full.odletter` | 单位的新锁（D805）：带新根钥匙的单位的卡，和以单位名义签的三封信——成员证在单位拿到新锁以前签发、以后签发没带 `also`（伪造的样子，认演习的拒绝）、以后签发带了 `also` |
+
+## 混合加密（§32）
+
+新锁 `xwing-hkdf-sha256-chacha20poly1305`（X-Wing），只写一次（2026-12-11）。一个人两台电脑：“Old Mac”只有第一代的收信钥匙，“New Mac”另有 X-Wing 的（`boxKeys`）。两台的收信私钥是**公开的样本钥匙**（`hy-keys.json`），只用于打开这些样本。
+
+| 文件 | 是什么 |
+|---|---|
+| `hy-keys.json` | 两台样本设备的收信私钥（第一代和 X-Wing），公开的 |
+| `hy-card.odid` | New Mac 的设备证带 `boxKeys` 的身份卡：8-0 以前的读者照旧有效（新键忽略） |
+| `hy-mixed.odenv` | 给两台：Old Mac 一项第一代、New Mac 一项新锁。外面是第一代，旧读者的 Old Mac 照旧打得开 |
+| `hy-new.odenv` | 全是新锁：旧读者说 `tooNew`（`alg`） |
+| `hy-letter.odletter` | 新锁封的来件，里面是 New Mac 签的来件 |
+| `hy-keyfile.odenv` | 同步箱的钥匙文件（Old Mac 发给 New Mac，新锁；单元 `hy-unit`、书钥号 2） |
+| `hy-later-box.json` | New Mac 请保管电脑写进新锁钥匙的 `onedesk-later-box/1`，对照 `hy-card.odid` 有效 |
+| `hy-bad-enc.odenv`、`hy-bad-swap.odenv`、`hy-bad-twice.odenv`、`hy-bad-suite.odenv` | 改过的：New Mac 那项 `enc` 改一个字节；两项的设备对调；两项都写成 Old Mac；那项的 `suite` 写成 `test-kem`。打开分别是“不是给你的”“不是给你的”、`schema`、`tooNew` |
+| `hy-expected.json` | 每份用样本钥匙打开的结果（`after80`）和 8-0 以前的读者的结果（`before80`） |
+| `hy-vector.json` | §32.1 的测试向量（固定种子、固定封装随机数、固定内容钥匙） |

@@ -1,0 +1,210 @@
+{
+  "epoch": 2,
+  "namingKey": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+  "new": "1F8C 42EF 57FB E86A F390 E50E BB0F 4100",
+  "note": "What each hy-* sample must check as (8-0 §12.2). `after80`: a reader that knows xwing-hkdf-sha256-chacha20poly1305, opening with hy-keys.json. `before80`: a reader before 8-0 (OneDesk 9636e1e), which knows only the first generation, from the outside and, where it has an item it can open, opened. `vector`: spec §32.1's vector is tests/data/hy/hy-vector.json.",
+  "old": "9290 8AA5 C5D8 93F6 38C8 4564 B495 09BA",
+  "person": "8695 B89C 1399 117F 2636 1CB6 3ED5 71FB",
+  "text": "混合加密样本 hybrid sample",
+  "unit": "hy-unit",
+  "unitKey": "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
+  "after80": [
+    {
+      "file": "hy-mixed.odenv",
+      "device": "9290 8AA5 C5D8 93F6 38C8 4564 B495 09BA",
+      "expect": {
+        "status": "opened",
+        "suite": "x25519-hkdf-sha256-chacha20poly1305",
+        "text": "混合加密样本 hybrid sample"
+      }
+    },
+    {
+      "file": "hy-mixed.odenv",
+      "device": "1F8C 42EF 57FB E86A F390 E50E BB0F 4100",
+      "expect": {
+        "status": "opened",
+        "suite": "xwing-hkdf-sha256-chacha20poly1305",
+        "text": "混合加密样本 hybrid sample"
+      }
+    },
+    {
+      "file": "hy-new.odenv",
+      "device": "9290 8AA5 C5D8 93F6 38C8 4564 B495 09BA",
+      "expect": {
+        "status": "notForYou"
+      }
+    },
+    {
+      "file": "hy-new.odenv",
+      "device": "1F8C 42EF 57FB E86A F390 E50E BB0F 4100",
+      "expect": {
+        "status": "opened",
+        "suite": "xwing-hkdf-sha256-chacha20poly1305",
+        "text": "混合加密样本 hybrid sample"
+      }
+    },
+    {
+      "file": "hy-letter.odletter",
+      "device": "1F8C 42EF 57FB E86A F390 E50E BB0F 4100",
+      "expect": {
+        "letter": "sample-hybrid-letter",
+        "signer": "8695 B89C 1399 117F 2636 1CB6 3ED5 71FB",
+        "status": "opened",
+        "suite": "xwing-hkdf-sha256-chacha20poly1305"
+      }
+    },
+    {
+      "file": "hy-keyfile.odenv",
+      "device": "1F8C 42EF 57FB E86A F390 E50E BB0F 4100",
+      "expect": {
+        "epoch": 2,
+        "key": "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
+        "signed": true,
+        "status": "opened",
+        "suite": "xwing-hkdf-sha256-chacha20poly1305",
+        "unit": "hy-unit"
+      }
+    },
+    {
+      "file": "hy-keyfile.odenv",
+      "device": "9290 8AA5 C5D8 93F6 38C8 4564 B495 09BA",
+      "expect": {
+        "status": "notForYou"
+      }
+    },
+    {
+      "file": "hy-bad-enc.odenv",
+      "device": "9290 8AA5 C5D8 93F6 38C8 4564 B495 09BA",
+      "expect": {
+        "status": "opened",
+        "suite": "x25519-hkdf-sha256-chacha20poly1305",
+        "text": "混合加密样本 hybrid sample"
+      }
+    },
+    {
+      "file": "hy-bad-enc.odenv",
+      "device": "1F8C 42EF 57FB E86A F390 E50E BB0F 4100",
+      "expect": {
+        "status": "notForYou"
+      }
+    },
+    {
+      "file": "hy-bad-swap.odenv",
+      "device": "9290 8AA5 C5D8 93F6 38C8 4564 B495 09BA",
+      "expect": {
+        "status": "notForYou"
+      }
+    },
+    {
+      "file": "hy-bad-swap.odenv",
+      "device": "1F8C 42EF 57FB E86A F390 E50E BB0F 4100",
+      "expect": {
+        "status": "notForYou"
+      }
+    },
+    {
+      "file": "hy-bad-twice.odenv",
+      "device": "9290 8AA5 C5D8 93F6 38C8 4564 B495 09BA",
+      "expect": {
+        "reason": "schema",
+        "status": "invalid"
+      }
+    },
+    {
+      "file": "hy-bad-suite.odenv",
+      "device": "1F8C 42EF 57FB E86A F390 E50E BB0F 4100",
+      "expect": {
+        "name": "test-kem",
+        "status": "tooNew",
+        "what": "alg"
+      }
+    }
+  ],
+  "before80": {
+    "hy-bad-enc.odenv": {
+      "opened": {
+        "New Mac": {
+          "status": "notForYou"
+        },
+        "Old Mac": {
+          "bytes": 32,
+          "status": "opened"
+        }
+      },
+      "recipients": 2,
+      "status": "sealed",
+      "suite": "x25519-hkdf-sha256-chacha20poly1305"
+    },
+    "hy-bad-suite.odenv": {
+      "name": "xwing-hkdf-sha256-chacha20poly1305",
+      "status": "tooNew",
+      "what": "alg"
+    },
+    "hy-bad-swap.odenv": {
+      "opened": {
+        "New Mac": {
+          "status": "notForYou"
+        },
+        "Old Mac": {
+          "status": "notForYou"
+        }
+      },
+      "recipients": 2,
+      "status": "sealed",
+      "suite": "x25519-hkdf-sha256-chacha20poly1305"
+    },
+    "hy-bad-twice.odenv": {
+      "opened": {
+        "New Mac": {
+          "status": "notForYou"
+        },
+        "Old Mac": {
+          "bytes": 32,
+          "status": "opened"
+        }
+      },
+      "recipients": 2,
+      "status": "sealed",
+      "suite": "x25519-hkdf-sha256-chacha20poly1305"
+    },
+    "hy-card.odid": {
+      "devices": 2,
+      "signer": "8695 B89C 1399 117F 2636 1CB6 3ED5 71FB",
+      "status": "valid"
+    },
+    "hy-keyfile.odenv": {
+      "name": "xwing-hkdf-sha256-chacha20poly1305",
+      "status": "tooNew",
+      "what": "alg"
+    },
+    "hy-later-box.json": {
+      "reason": "notAKnownNote",
+      "status": "invalid"
+    },
+    "hy-letter.odletter": {
+      "name": "xwing-hkdf-sha256-chacha20poly1305",
+      "status": "tooNew",
+      "what": "alg"
+    },
+    "hy-mixed.odenv": {
+      "opened": {
+        "New Mac": {
+          "status": "notForYou"
+        },
+        "Old Mac": {
+          "bytes": 32,
+          "status": "opened"
+        }
+      },
+      "recipients": 2,
+      "status": "sealed",
+      "suite": "x25519-hkdf-sha256-chacha20poly1305"
+    },
+    "hy-new.odenv": {
+      "name": "xwing-hkdf-sha256-chacha20poly1305",
+      "status": "tooNew",
+      "what": "alg"
+    }
+  },
+  "before80Note": "Read with the format library of OneDesk 9636e1e (before 8-0) on 2026-12-11: outside (envelope::header, card2::read_any, the notes it knows) and, where the header opens, each device's first-generation sample key. `bytes`: the length of what opened (the text). A reader before 8-0 does not refuse two items for one device (hy-bad-twice): it opens the first; 8-0 says schema."
+}

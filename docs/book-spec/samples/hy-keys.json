@@ -1,0 +1,19 @@
+{
+  "devices": {
+    "1F8C 42EF 57FB E86A F390 E50E BB0F 4100": {
+      "keys": {
+        "x25519-hkdf-sha256-chacha20poly1305": "303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+        "xwing-hkdf-sha256-chacha20poly1305": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f"
+      },
+      "name": "New Mac"
+    },
+    "9290 8AA5 C5D8 93F6 38C8 4564 B495 09BA": {
+      "keys": {
+        "x25519-hkdf-sha256-chacha20poly1305": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"
+      },
+      "name": "Old Mac"
+    }
+  },
+  "note": "Public sample receiving keys of the hy-* samples (8-0 §12.2, spec §32.6), written once on 2026-12-11. Only for these samples: anyone can read them, nothing else opens with them. Each is the private key as spec §32.1 says (32 bytes, hex; for X-Wing the seed).",
+  "person": "8695 B89C 1399 117F 2636 1CB6 3ED5 71FB"
+}
