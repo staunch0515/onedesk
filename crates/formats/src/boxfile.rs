@@ -435,13 +435,13 @@ mod tests {
             fn device(&self) -> String {
                 "dev-b".into()
             }
-            fn open(&self, enc: &[u8], ct: &[u8], info: &[u8], aad: &[u8]) -> Result<Vec<u8>, FormatError> {
-                envelope::open_with(&self.0, enc, ct, info, aad)
+            fn open(&self, suite: &str, enc: &[u8], ct: &[u8], info: &[u8], aad: &[u8]) -> Result<Vec<u8>, FormatError> {
+                envelope::open_with_suite(suite, &self.0, enc, ct, info, aad)
             }
         }
         let k = UnitKey::new();
         let pkh = hex(&pk);
-        let f = key_file(&s, "unit-1", &k, &Recipient { device: "dev-b", root: "r", box_key: &pkh }).unwrap();
+        let f = key_file(&s, "unit-1", &k, &Recipient { device: "dev-b", root: "r", suite: envelope::SUITE, box_key: &pkh }).unwrap();
         let (back, _, signing) = open_key_file(&f, "unit-1", &Me(sk), &no_cards).unwrap();
         assert_eq!(back, k);
         assert!(matches!(signing, Signing::Valid { .. }));

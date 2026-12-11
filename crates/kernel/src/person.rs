@@ -269,8 +269,8 @@ impl envelope::BoxOpener for DeviceBox {
     fn device(&self) -> String {
         self.device.clone()
     }
-    fn open(&self, enc: &[u8], ciphertext: &[u8], info: &[u8], aad: &[u8]) -> Result<Vec<u8>, FormatError> {
-        envelope::open_with(&self.private, enc, ciphertext, info, aad)
+    fn open(&self, suite: &str, enc: &[u8], ciphertext: &[u8], info: &[u8], aad: &[u8]) -> Result<Vec<u8>, FormatError> {
+        envelope::open_with_suite(suite, &self.private, enc, ciphertext, info, aad)
     }
 }
 
@@ -817,7 +817,7 @@ impl Store {
         }
         let d = self.device_or_new(device_name)?;
         let seed = self.seed(SIGN_ACCOUNT)?.ok_or(IdError::NotJoined)?;
-        let req = PairRequest { number: number.to_string(), name: d.name.clone(), sign_key: d.sign_key.clone(), box_key: d.box_key.clone(), at: now() };
+        let req = PairRequest { number: number.to_string(), name: d.name.clone(), sign_key: d.sign_key.clone(), box_key: d.box_key.clone(), at: now(), box_keys: vec![] };
         let doc = Doc::make(&req, notes::PAIR, &SeedSigner::new(seed, d.name.clone()))?;
         Ok((doc, notes::check_code(&d.device)))
     }

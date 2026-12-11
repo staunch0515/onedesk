@@ -100,7 +100,7 @@ fn write_format_2_samples() {
     std::fs::write(dir().join("v2-org-card.odid"), card2::to_bytes(&org_card)).unwrap();
     let m = Membership { id: "a".repeat(32), org: org.fp(), org_key: org.public_key(), org_name: "OneDesk Sample".into(), member: root.fp(), member_key: root.public_key(), member_name: "Sample Person 样本".into(), title: String::new(), may: vec!["publish".into(), "stamp".into(), "letters".into()], since: 1_795_000_000_000, until: None, issued: 1_795_000_000_000 };
     let member = Doc::make(&m, notes::MEMBER, &org).unwrap();
-    let pair = PairRequest { number: "K7Q2M4XH".into(), name: "New Mac".into(), sign_key: laptop.public_key(), box_key: "33".repeat(32), at: 1_795_000_000_000 };
+    let pair = PairRequest { number: "K7Q2M4XH".into(), name: "New Mac".into(), sign_key: laptop.public_key(), box_key: "33".repeat(32), at: 1_795_000_000_000, box_keys: vec![] };
     std::fs::write(dir().join("v2-pair.json"), serde_json::to_vec_pretty(&Doc::make(&pair, notes::PAIR, &laptop).unwrap()).unwrap()).unwrap();
     // Plugin packages.
     let files = |id: &str| vec![("manifest.json".to_string(), serde_json::to_vec(&json!({ "id": id, "version": "0.1.0" })).unwrap()), ("main.js".to_string(), b"export default {};\n".to_vec())];
@@ -119,7 +119,7 @@ fn write_format_2_samples() {
     let v1 = package::read(&data("v1-student.odpack")).unwrap();
     std::fs::write(dir().join("v2-student.odpack"), package::write(&v1.pkg, &v1.blobs, Some(&person)).unwrap()).unwrap();
     // An envelope to the office Mac; its receiving key is kept beside it (a test key, nothing else opens with it).
-    let env = envelope::seal(&[envelope::Recipient { device: &mac.fp(), root: &root.fp(), box_key: &hex(&box_public) }], "样本信封 sample envelope".as_bytes()).unwrap();
+    let env = envelope::seal(&[envelope::Recipient { device: &mac.fp(), root: &root.fp(), suite: envelope::SUITE, box_key: &hex(&box_public) }], "样本信封 sample envelope".as_bytes()).unwrap();
     std::fs::write(dir().join("v2-envelope.odenv"), env).unwrap();
     let exp = json!({
         "note": "Format 2 samples (stage 2 §15), written once on 2026-11-28. The signing keys were never written down; the envelope's receiving key is a test key kept here so the sample can be opened.",
@@ -165,8 +165,8 @@ fn every_format_2_sample_reads_and_verifies() {
         fn device(&self) -> String {
             self.0.clone()
         }
-        fn open(&self, enc: &[u8], ct: &[u8], info: &[u8], aad: &[u8]) -> Result<Vec<u8>, FormatError> {
-            envelope::open_with(&self.1, enc, ct, info, aad)
+        fn open(&self, suite: &str, enc: &[u8], ct: &[u8], info: &[u8], aad: &[u8]) -> Result<Vec<u8>, FormatError> {
+            envelope::open_with_suite(suite, &self.1, enc, ct, info, aad)
         }
     }
     let k: [u8; 32] = keys::unhex(e["envelopeKey"].as_str().unwrap()).unwrap().try_into().unwrap();

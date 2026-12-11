@@ -465,7 +465,7 @@ impl Inner {
         // 7-0 §6.2 (D600): the stub — the signed letter or reply as it went, before its envelope.
         let original = data.clone();
         if !recipients.is_empty() {
-            let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, box_key: k }).collect();
+            let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, suite: onedesk_formats::envelope::SUITE, box_key: k }).collect();
             data = envelope::seal(&r, &data).map_err(format_error)?;
         }
         // A readable letter: the pages laid out by the window, the letter embedded, checked as a reader would

@@ -106,7 +106,7 @@ impl Browser {
 
     /// First time: the login request goes to the registry; the computer agrees with the check code.
     async fn ask_to_log_in(&self, number: &str, computer: &Host) {
-        let req = PairRequest { number: number.into(), name: "Chrome".into(), sign_key: self.public_key(), box_key: "07".repeat(32), at: server::now_ms() };
+        let req = PairRequest { number: number.into(), name: "Chrome".into(), sign_key: self.public_key(), box_key: "07".repeat(32), at: server::now_ms(), box_keys: vec![] };
         let doc = Doc::make(&req, PAIR, self).unwrap();
         let (status, v, _) = self.post("/api/login/pair", json!({ "request": doc })).await;
         assert_eq!(status, 200, "{v}");
@@ -219,7 +219,7 @@ async fn two_people_use_one_host_without_seeing_each_other_and_a_revoked_browser
     assert_eq!(a.get(&format!("/oauth/callback/c1?state={}&code=x", "ab".repeat(16))).await.0, 404);
     // Bob is not let in yet: his browser cannot even ask.
     let mut b = Browser::new(22, &base);
-    let req = PairRequest { number: bob.clone(), name: "Chrome".into(), sign_key: b.public_key(), box_key: "07".repeat(32), at: server::now_ms() };
+    let req = PairRequest { number: bob.clone(), name: "Chrome".into(), sign_key: b.public_key(), box_key: "07".repeat(32), at: server::now_ms(), box_keys: vec![] };
     let (s, v, _) = b.post("/api/login/pair", json!({ "request": Doc::make(&req, PAIR, &b).unwrap() })).await;
     assert_eq!((s, v["error"].as_str()), (403, Some("notAdmitted")));
     admin(&["add", &bob, "Bob"]);

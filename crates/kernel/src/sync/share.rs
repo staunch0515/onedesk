@@ -470,7 +470,7 @@ impl Inner {
             if have.contains(&compact(device)) {
                 continue;
             }
-            let bytes = boxfile::key_file(&sealer, unit, key, &Recipient { device, root, box_key }).map_err(|e| internal(format!("{e:?}")))?;
+            let bytes = boxfile::key_file(&sealer, unit, key, &Recipient { device, root, suite: onedesk_formats::envelope::SUITE, box_key }).map_err(|e| internal(format!("{e:?}")))?;
             if store.write(&key_path(unit, key.epoch, issuer, device), bytes).await? {
                 n += 1;
             }

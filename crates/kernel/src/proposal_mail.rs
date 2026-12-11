@@ -253,7 +253,7 @@ impl Inner {
         let recipients = self.letter_recipients(people)?;
         let who = self.sealer(None, "letters")?;
         let data = write_package(pkg, &[], Some(&who))?;
-        let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, box_key: k }).collect();
+        let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, suite: onedesk_formats::envelope::SUITE, box_key: k }).collect();
         let sealed = envelope::seal(&r, &data).map_err(format_error)?;
         Ok((data, sealed))
     }

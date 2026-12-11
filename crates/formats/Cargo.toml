@@ -15,7 +15,7 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std", "z
 flate2 = "1"
 crc32fast = "1"
 # Stage 2 (身-25, design §11, §17.3): encryption to a person's devices, RFC 9180 (MIT/Apache-2.0).
-hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "chacha", "getrandom"] }
+hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "chacha", "getrandom", "mlkem"] }
 # The content key of an envelope (already brought in by hpke; MIT/Apache-2.0).
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 getrandom = "0.3"

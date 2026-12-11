@@ -248,7 +248,7 @@ async fn the_table_only_tightens_by_itself_and_a_loosening_waits_for_the_user() 
     let v = li.ok("app.algorithms", json!({})).await;
     assert_eq!(row(&v, "ed25519")["status"], "inUse");
     assert_eq!(v["rootKeys"], json!(["ed25519"]));
-    assert_eq!(v["items"].as_array().unwrap().len(), 5, "the program's own: five, all in use (with 6.5's ballot stamp)");
+    assert_eq!(v["items"].as_array().unwrap().len(), 6, "the program's own: six, all in use (with 6.5's ballot stamp and 8-0's hybrid envelope, D860)");
     assert_eq!((row(&v, "rsabssa-sha384")["kind"].as_str(), row(&v, "rsabssa-sha384")["status"].as_str()), (Some("ballot"), Some("inUse")));
 
     // The official table: test-dup in use, ed25519 only verified. Stricter: taken at once.

@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use crate::b32;
 use crate::doc::Doc;
 use crate::error::{FormatError, Reason};
+use crate::envelope;
 use crate::keys;
 
 pub const DEVICE: &str = "onedesk-device/1";
@@ -19,6 +20,8 @@ pub const MEMBER: &str = "onedesk-member/1";
 pub const PAIR: &str = "onedesk-pair/1";
 /// 7-5 §9.1 (D661, spec §28.2): a device asks for its key of a later algorithm to go into its certificate.
 pub const LATER_KEY: &str = "onedesk-later-key/1";
+/// 8-0 §7.2 (D865, spec §32.3): a device asks for its receiving key of a later suite to go into its certificate.
+pub const LATER_BOX: &str = "onedesk-later-box/1";
 
 /// Longest device name (characters).
 pub const MAX_NAME: usize = 100;
@@ -117,18 +120,41 @@ impl DeviceCert {
     pub fn sign_keys(&self) -> Result<Vec<String>, FormatError> {
         self.listed("signKeys")
     }
-    /// `boxKeys`: read and kept, not used yet (7-5 §3.2).
+    /// `boxKeys`: the device's receiving keys of later suites (8-0 §7.1, D864), one per suite. Those of suites not
+    /// known here are kept as they are.
     pub fn box_keys(&self) -> Result<Vec<String>, FormatError> {
         self.listed("boxKeys")
+    }
+    /// Every receiving key of a suite known here: `(suite, key)`, the first generation's (`boxKey`) first.
+    pub fn receiving_keys(&self) -> Vec<(&'static str, String)> {
+        let mut out = vec![(envelope::SUITE, self.box_key.clone())];
+        for k in self.box_keys().unwrap_or_default() {
+            if let Some(s) = envelope::SUITES.iter().find(|s| envelope::suite_of_key(&k) == Some(**s)) {
+                out.push((s, k));
+            }
+        }
+        out
     }
     pub fn set_sign_keys(&mut self, keys: &[String]) {
         let items: Vec<KeyItem> = keys.iter().map(|k| KeyItem { key: k.clone() }).collect();
         self.rest.insert("signKeys".into(), serde_json::to_value(items).unwrap_or_default());
     }
+    /// D865: `boxKeys` written as `keys` (none: the key taken out).
+    pub fn set_box_keys(&mut self, keys: &[String]) {
+        if keys.is_empty() {
+            self.rest.remove("boxKeys");
+            return;
+        }
+        let items: Vec<KeyItem> = keys.iter().map(|k| KeyItem { key: k.clone() }).collect();
+        self.rest.insert("boxKeys".into(), serde_json::to_value(items).unwrap_or_default());
+    }
 
     fn check(self) -> Result<Self, FormatError> {
         self.sign_keys()?;
-        self.box_keys()?;
+        // 8-0 §7.1 (D864): a receiving key of a suite known here must be one of it.
+        if self.box_keys()?.iter().any(|k| envelope::suite_of_key(k).is_some_and(envelope::is_known_suite) && !envelope::is_box_key_known(k)) {
+            return Err(schema("device"));
+        }
         keys::known_algs(&[&self.root_key, &self.sign_key, &self.box_key])?;
         if !key_matches(&self.root, &self.root_key) || !key_matches(&self.device, &self.sign_key) || !is_box_key(&self.box_key) || !name_ok(&self.name) {
             return Err(schema("device"));
@@ -276,6 +302,9 @@ pub struct PairRequest {
     pub sign_key: String,
     pub box_key: String,
     pub at: i64,
+    /// 8-0 §7.2 item 5 (D865): the new device's receiving keys of later suites, written as a certificate's `boxKeys`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub box_keys: Vec<KeyItem>,
 }
 
 impl PairRequest {
@@ -289,6 +318,10 @@ impl PairRequest {
 pub fn open_pair(d: &Doc) -> Result<PairRequest, FormatError> {
     let p: PairRequest = d.body()?;
     if !keys::is_public_key(&p.sign_key) || !is_box_key(&p.box_key) || !name_ok(&p.name) || p.number.is_empty() {
+        return Err(schema("pair"));
+    }
+    let later = p.box_keys.iter().map(|k| k.key.as_str());
+    if p.box_keys.iter().any(|k| keys::named_alg(&k.key).is_none() || (envelope::suite_of_key(&k.key).is_some_and(envelope::is_known_suite) && !envelope::is_box_key_known(&k.key))) || !crate::doc::one_per_algorithm(later) {
         return Err(schema("pair"));
     }
     d.open::<PairRequest>(PAIR, &p.sign_key)?;
@@ -319,6 +352,31 @@ pub fn open_later_key(d: &Doc, cert: &DeviceCert) -> Result<LaterKeyRequest, For
     if seen.unknown || d.also.len() != 1 {
         return Err(schema("laterKey"));
     }
+    Ok(r)
+}
+
+/// 8-0 §7.2 (D865): a device's request to have its receiving key `key` of a later suite listed in its certificate.
+/// Signed by the device's signing key and, in `also`, by each of its later signing keys (V4a); a receiving key cannot
+/// sign, so it does not sign itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaterBoxRequest {
+    pub device: String,
+    pub key: String,
+    pub at: i64,
+}
+
+/// Opens a later-box request against the device's certificate. A suite not known here: `tooNew` (`alg`).
+pub fn open_later_box(d: &Doc, cert: &DeviceCert) -> Result<LaterBoxRequest, FormatError> {
+    let r: LaterBoxRequest = d.open(LATER_BOX, &cert.sign_key)?;
+    let suite = keys::named_alg(&r.key).ok_or_else(|| schema("laterBox"))?;
+    if !envelope::is_known_suite(suite) {
+        return Err(Reason::TooNewAlg(suite.to_string()).into());
+    }
+    if !same(&r.device, &cert.device) || suite == envelope::SUITE || !envelope::is_box_key_known(&r.key) {
+        return Err(schema("laterBox"));
+    }
+    d.check_also(LATER_BOX, &cert.sign_keys()?)?;
     Ok(r)
 }
 
@@ -376,7 +434,7 @@ mod tests {
         assert!(open_rotation(&Doc::make(&rot, ROTATE, &root).unwrap()).is_ok());
         assert_eq!(open_rotation(&Doc::make(&rot, ROTATE, &other).unwrap()).unwrap_err().reason, Reason::BadSignature);
 
-        let p = PairRequest { number: "K7Q2M4XH".into(), name: "New".into(), sign_key: dev.public_key(), box_key: "22".repeat(32), at: 1 };
+        let p = PairRequest { number: "K7Q2M4XH".into(), name: "New".into(), sign_key: dev.public_key(), box_key: "22".repeat(32), at: 1, box_keys: vec![] };
         assert!(open_pair(&Doc::make(&p, PAIR, &dev).unwrap()).is_ok());
         assert!(open_pair(&Doc::make(&p, PAIR, &other).unwrap()).is_err());
         let code = check_code(&p.device());
@@ -426,5 +484,59 @@ mod tests {
         assert!(open_rotation(&Doc::make(&rot(loose(&keys::fingerprint(&other.public_key()).unwrap()), other.public_key()), ROTATE, &root).unwrap()).is_ok());
         assert_eq!(open_rotation(&Doc::make(&rot(loose(&fp), root.public_key()), ROTATE, &root).unwrap()).unwrap_err().reason, Reason::Schema("rotation"));
         assert!(same("ABCD 1234", " abcd1234\t") && !same("ABCD 1234", "ABCD 1235"));
+    }
+
+    fn xwing(seed: u8) -> String {
+        envelope::box_public_of(envelope::XWING, &[seed; 32]).unwrap()
+    }
+
+    #[test]
+    fn box_keys_one_per_suite_and_of_the_right_shape() {
+        let (root, dev) = (TestSigner::new(1), TestSigner::new(2));
+        let mut c: DeviceCert = cert(&root, &dev, 5).body().unwrap();
+        c.set_box_keys(&[xwing(7)]);
+        let opened = open_device(&Doc::make(&c, DEVICE, &root).unwrap()).unwrap();
+        assert_eq!(opened.box_keys().unwrap(), vec![xwing(7)]);
+        assert_eq!(opened.receiving_keys(), vec![(envelope::SUITE, "11".repeat(32)), (envelope::XWING, xwing(7))]);
+        // Two of one suite.
+        c.set_box_keys(&[xwing(7), xwing(8)]);
+        assert_eq!(open_device(&Doc::make(&c, DEVICE, &root).unwrap()).unwrap_err().reason, Reason::Schema("device"));
+        // A known suite's key cut short.
+        c.set_box_keys(&[format!("{}:AAAA", envelope::XWING)]);
+        assert_eq!(open_device(&Doc::make(&c, DEVICE, &root).unwrap()).unwrap_err().reason, Reason::Schema("device"));
+        // A suite not known here: kept, not used.
+        c.set_box_keys(&["test-kem:AAAA".into()]);
+        let o = open_device(&Doc::make(&c, DEVICE, &root).unwrap()).unwrap();
+        assert_eq!((o.box_keys().unwrap().len(), o.receiving_keys().len()), (1, 1));
+        c.set_box_keys(&[]);
+        assert!(!c.rest.contains_key("boxKeys"));
+        // A login request may carry them.
+        let mut p = PairRequest { number: "K".into(), name: "New".into(), sign_key: dev.public_key(), box_key: "22".repeat(32), at: 1, box_keys: vec![KeyItem { key: xwing(3) }] };
+        assert_eq!(open_pair(&Doc::make(&p, PAIR, &dev).unwrap()).unwrap().box_keys[0].key, xwing(3));
+        p.box_keys.push(KeyItem { key: xwing(4) });
+        assert!(open_pair(&Doc::make(&p, PAIR, &dev).unwrap()).is_err(), "two of one suite");
+        p.box_keys = vec![KeyItem { key: "22".repeat(32) }];
+        assert!(open_pair(&Doc::make(&p, PAIR, &dev).unwrap()).is_err(), "the first generation is boxKey");
+    }
+
+    #[test]
+    fn a_later_box_request_opens_only_as_written() {
+        let (root, dev, other) = (TestSigner::new(1), TestSigner::new(2), TestSigner::new(3));
+        let c = open_device(&cert(&root, &dev, 5)).unwrap();
+        let req = |key: String| LaterBoxRequest { device: c.device.clone(), key, at: 9 };
+        assert_eq!(open_later_box(&Doc::make(&req(xwing(5)), LATER_BOX, &dev).unwrap(), &c).unwrap().key, xwing(5));
+        // Signed by another device, or as another note.
+        assert_eq!(open_later_box(&Doc::make(&req(xwing(5)), LATER_BOX, &other).unwrap(), &c).unwrap_err().reason, Reason::BadSignature);
+        assert_eq!(open_later_box(&Doc::make(&req(xwing(5)), LATER_KEY, &dev).unwrap(), &c).unwrap_err().reason, Reason::BadSignature);
+        // For another device; a key of the wrong length; the first generation's; a suite not known here.
+        let mut r = req(xwing(5));
+        r.device = keys::fingerprint(&other.public_key()).unwrap();
+        assert_eq!(open_later_box(&Doc::make(&r, LATER_BOX, &dev).unwrap(), &c).unwrap_err().reason, Reason::Schema("laterBox"));
+        assert_eq!(open_later_box(&Doc::make(&req(format!("{}:AAAA", envelope::XWING)), LATER_BOX, &dev).unwrap(), &c).unwrap_err().reason, Reason::Schema("laterBox"));
+        assert_eq!(open_later_box(&Doc::make(&req("22".repeat(32)), LATER_BOX, &dev).unwrap(), &c).unwrap_err().reason, Reason::Schema("laterBox"));
+        assert_eq!(open_later_box(&Doc::make(&req("test-kem:AAAA".into()), LATER_BOX, &dev).unwrap(), &c).unwrap_err().reason, Reason::TooNewAlg("test-kem".into()));
+        // `also` by a key the device does not list.
+        let d = Doc::make_also(&req(xwing(5)), LATER_BOX, &dev, &[&other]).unwrap();
+        assert_eq!(open_later_box(&d, &c).unwrap_err().reason, Reason::BadSignature);
     }
 }

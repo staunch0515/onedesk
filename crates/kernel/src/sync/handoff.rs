@@ -31,7 +31,7 @@ impl Inner {
         let doc = json!({ "format": 1, "workspace": self.ws.id, "name": name, "value": value, "from": sealer.device_id, "at": now_ms() }).to_string();
         let block = seal::make_block(&sealer, &message(doc.as_bytes()), true).map_err(|e| internal(format!("{e:?}")))?;
         let plain = json!({ "doc": doc, "seal": block }).to_string();
-        let bytes = envelope::seal(&[Recipient { device: &device, root: &root, box_key: &box_key }], plain.as_bytes()).map_err(|e| internal(format!("{e:?}")))?;
+        let bytes = envelope::seal(&[Recipient { device: &device, root: &root, suite: onedesk_formats::envelope::SUITE, box_key: &box_key }], plain.as_bytes()).map_err(|e| internal(format!("{e:?}")))?;
         let file = format!("inbox/{}/{me}-{}", compact(&device), new_id());
         store.write(&file, bytes).await?;
         self.sync_local(vec![(

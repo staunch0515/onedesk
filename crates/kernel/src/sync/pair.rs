@@ -178,7 +178,7 @@ impl Inner {
         let req = open_pair(&doc).map_err(|_| invalid("badBoxFile"))?;
         let p = s.admit(&doc, check).map_err(id_err)?;
         let plain = json!({ "format": 1, "card": card_text(&p)? }).to_string();
-        let bytes = envelope::seal(&[Recipient { device: &req.device(), root: &p.root, box_key: &req.box_key }], plain.as_bytes()).map_err(|e| internal(format!("{e:?}")))?;
+        let bytes = envelope::seal(&[Recipient { device: &req.device(), root: &p.root, suite: onedesk_formats::envelope::SUITE, box_key: &req.box_key }], plain.as_bytes()).map_err(|e| internal(format!("{e:?}")))?;
         let path = answer_path(&req.device());
         store.replace(&path, bytes).await?;
         self.sync_local(vec![(
@@ -396,7 +396,7 @@ impl Inner {
         }
         let signer = s.device_signer().map_err(id_err)?;
         let doc = Doc::make(&OwnTable { device: device.clone(), at: now_ms(), mine }, OWN_TABLE, &signer).map_err(|e| internal(format!("{e:?}")))?;
-        let to: Vec<Recipient> = live.iter().map(|(d, root, box_key)| Recipient { device: d, root, box_key }).collect();
+        let to: Vec<Recipient> = live.iter().map(|(d, root, box_key)| Recipient { device: d, root, suite: onedesk_formats::envelope::SUITE, box_key }).collect();
         let bytes = envelope::seal(&to, &serde_json::to_vec(&doc).map_err(internal)?).map_err(|e| internal(format!("{e:?}")))?;
         store.replace(&mine_path, bytes).await?;
         self.sync_local(vec![("INSERT INTO meta (key, value) VALUES ('sync.ownTable', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value".into(), vec![V::Text(stamp)])]).await?;

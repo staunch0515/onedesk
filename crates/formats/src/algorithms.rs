@@ -85,12 +85,13 @@ impl Table {
     }
 }
 
-/// The table that comes with the program: today's four, all in use.
+/// The table that comes with the program, all in use. D860: the hybrid envelope suite is in use from stage 8-0; the
+/// suites of one kind are listed oldest first (D862).
 pub fn builtin() -> Table {
     let e = |name: &str, kind| Entry { name: name.into(), kind, status: Status::InUse, since: 0 };
     Table {
         issued: 0,
-        items: vec![e("ed25519", Kind::Sign), e("x25519-hkdf-sha256-chacha20poly1305", Kind::Box), e("sha256", Kind::Hash), e("xchacha20poly1305", Kind::Content), e(crate::ballot::ALG, Kind::Ballot)],
+        items: vec![e("ed25519", Kind::Sign), e(crate::envelope::SUITE, Kind::Box), e(crate::envelope::XWING, Kind::Box), e("sha256", Kind::Hash), e("xchacha20poly1305", Kind::Content), e(crate::ballot::ALG, Kind::Ballot)],
     }
 }
 
