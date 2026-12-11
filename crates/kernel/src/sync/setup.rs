@@ -205,7 +205,17 @@ impl Inner {
             }
             names.push((unit.clone(), self.snapshots(store, unit).await?));
         }
-        let set = names.iter().filter_map(|(_, n)| n.first()).map(|n| super::snapshot::snap_key(n).to_string()).max();
+        // The newest set every unit that existed then is in (D886): a cloud drive may list only part of a set just
+        // written, and a unit loaded from another copy's older snapshot next to a newer set can lose what one says the
+        // other holds (an edit made in one unit to a resource since moved to another).
+        let keys: Vec<std::collections::BTreeSet<String>> = names.iter().map(|(_, ns)| ns.iter().map(|n| super::snapshot::snap_key(n).to_string()).collect()).collect();
+        let mut all: Vec<&String> = keys.iter().flatten().collect();
+        all.sort();
+        all.dedup();
+        let set = all.into_iter().rev().find(|k| keys.iter().all(|ks| ks.contains(*k) || ks.iter().all(|x| x > *k)))
+            .cloned()
+            // None whole any more (only the two newest of each unit stay): the newest, as before.
+            .or_else(|| names.iter().filter_map(|(_, n)| n.first()).map(|n| super::snapshot::snap_key(n).to_string()).max());
         let mut snaps = Vec::new();
         for (unit, ns) in &names {
             let Some(name) = ns.iter().find(|n| Some(super::snapshot::snap_key(n)) == set.as_deref()) else { continue };

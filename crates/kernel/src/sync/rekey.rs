@@ -277,6 +277,12 @@ impl Inner {
             if old.is_empty() {
                 continue;
             }
+            // Every device of the owner holds the current key (D885): one still on the old lock, the old lock stopped
+            // early, gets none and goes on writing with the older key, which must stay for whoever joins later.
+            let current: BTreeSet<String> = names.iter().filter_map(|n| key_name_parts(n)).filter(|(e, _, _)| *e == key.epoch).map(|(_, _, d)| d).collect();
+            if self.own_lock_devices().iter().any(|d| !current.contains(&onedesk_formats::identity::compact(&d.device))) {
+                continue;
+            }
             // Every copy that counts has written its tips since this copy had the current key.
             let since: Option<i64> = self.read(|c| c.query_row("SELECT MIN(since) FROM unit_keys WHERE unit = ?1 AND epoch = ?2", rusqlite::params![unit, key.epoch], |x| x.get(0)))?;
             let behind: i64 = self.read(|c| c.query_row("SELECT COUNT(*) FROM peers WHERE away = 0 AND cutoff IS NULL AND COALESCE(last_tips, 0) < ?1", [since.unwrap_or(i64::MAX)], |x| x.get(0)))?;
@@ -302,19 +308,22 @@ impl Inner {
                     epochs.push((n, e));
                 }
             }
-            // This copy's own snapshots in an older key go once one in the current key is there (it covers them).
+            // This copy's own snapshots in an older key go once this copy has one in the current key: its own newer
+            // snapshot covers them (what it holds only grows). Another copy's newer snapshot may cover less, and the
+            // segments an old one covered may be gone already (D884).
             let me = self.my_writer()?;
             let snap_dir = format!("{unit}/snap/");
-            let mut current_snap = epochs.iter().any(|(n, e)| n.starts_with(&snap_dir) && *e == key.epoch);
-            // Snapshots only in an older key (the key changed again after the last set was written): this copy
-            // writes one in the current key, so the old ones can go.
-            if !current_snap && epochs.iter().any(|(n, e)| n.starts_with(&snap_dir) && *e < key.epoch) {
+            let mine = |n: &String| n.starts_with(&snap_dir) && n.ends_with(&format!("-{me}"));
+            let current_snap = epochs.iter().any(|(n, e)| mine(n) && *e == key.epoch);
+            // Own snapshots only in an older key: this copy writes a set in the current key; the old ones go in a
+            // later pass, once the new one is listed (a cloud drive shows a new file late and a removal at once: in
+            // between a copy joining would find no snapshot of the unit, D884).
+            if !current_snap && epochs.iter().any(|(n, e)| mine(n) && *e < key.epoch) {
                 self.write_snapshot_set(store).await?;
-                current_snap = true;
             }
             let mut used = BTreeSet::new();
             for (n, e) in &epochs {
-                if current_snap && *e < key.epoch && n.starts_with(&snap_dir) && n.ends_with(&format!("-{me}")) {
+                if current_snap && *e < key.epoch && mine(n) {
                     store.remove(n).await?;
                     continue;
                 }

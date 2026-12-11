@@ -1323,7 +1323,9 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
     // 8-0: after the maintenance the box is all in the new lock: every key file of the units' current keys is, and a
     // copy taken now opens nothing with every device's first-generation key; a copy taken before opened only through
     // the old lock's key files (what it read it read through them).
-    for _ in 0..3 {
+    // (A copy whose old snapshot is the unit's last in an older key writes a new one, and removes the old one in a later
+    // pass, once the new one is listed: D884.)
+    for _ in 0..6 {
         for d in &all {
             d.kernel().sync_maintain(&*bx, 90).await.unwrap();
         }
@@ -1341,7 +1343,25 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
         units.entry(name.split("/keys/").next().unwrap().to_string()).or_default().entry(epoch).or_default().extend(h.to.iter().map(|t| h.suite_of(t).to_string()));
     }
     for (u, epochs) in &units {
-        assert_eq!(epochs.len(), 1, "seed {seed}: unit {u} keeps key files of older epochs: {epochs:?}");
+        if epochs.len() != 1 {
+            // What still uses an older epoch, and who has key files of which.
+            let mut why = String::new();
+            for (name, bytes) in bx.bytes() {
+                if !name.starts_with(&format!("{u}/")) || !onedesk_formats::boxfile::is_ours(&name) {
+                    continue;
+                }
+                if name.contains("/keys/") {
+                    why.push_str(&format!("\n  {name}"));
+                } else if let Ok(e) = onedesk_formats::boxfile::epoch_of(&bytes) {
+                    why.push_str(&format!("\n  {name} epoch {e}"));
+                }
+            }
+            for d in &all {
+                let id = people(&d.env.tmp.path().join("identity"), &d.kernel().secrets_for_test()).device_file().unwrap().device;
+                why.push_str(&format!("\n  {} = {}", d.name, onedesk_formats::identity::compact(&id)));
+            }
+            panic!("seed {seed}: unit {u} keeps key files of older epochs: {epochs:?}{why}");
+        }
         assert!(epochs.values().all(|s| s.iter().all(|x| x == onedesk_formats::envelope::XWING)), "seed {seed}: unit {u}: {epochs:?}");
     }
     let ours: Vec<(String, Vec<u8>)> = bx.bytes().into_iter().filter(|(n, _)| onedesk_formats::boxfile::is_ours(n)).collect();

@@ -128,11 +128,21 @@ pub fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap() {
         let e = e.unwrap();
+        // macOS's `._` files on the exFAT disk come and go by themselves; they are no one's.
+        if e.file_name().to_string_lossy().starts_with("._") {
+            continue;
+        }
         let t = to.join(e.file_name());
         if e.file_type().unwrap().is_dir() {
             copy_dir(&e.path(), &t);
         } else {
-            std::fs::copy(e.path(), &t).unwrap();
+            // A file that went in between (a database's journal while it is open) is not copied.
+            match std::fs::copy(e.path(), &t) {
+                Err(x) if x.kind() == std::io::ErrorKind::NotFound => {}
+                r => {
+                    r.unwrap();
+                }
+            }
         }
     }
 }
