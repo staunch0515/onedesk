@@ -168,7 +168,10 @@ impl DeviceCert {
 /// for it, see `seal::verify_block`), but an `also` it carries must be whole: every known root key, none else. Whether
 /// some key was of an algorithm not known here.
 pub fn check_device_also(cert: &DeviceCert, d: &Doc, root_keys: &[String]) -> Result<bool, FormatError> {
-    if cert.sign_keys()?.is_empty() && cert.box_keys()?.is_empty() && d.also.is_empty() {
+    // 8-0 (D876): receiving keys (`boxKeys`) alone ask for nothing here — they sign nothing, and the card's own `also`
+    // vouches for the certificates it lists. Otherwise every signature made before the person got a later root key would
+    // stop counting once the device lists the new lock.
+    if cert.sign_keys()?.is_empty() && (d.also.is_empty() || !cert.box_keys()?.is_empty()) {
         return Ok(false);
     }
     let seen = d.check_also(DEVICE, root_keys)?;

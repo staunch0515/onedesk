@@ -76,6 +76,7 @@ pub mod retention;
 pub mod platform;
 mod plugin_dirs;
 pub mod identity;
+pub mod locks;
 pub mod person;
 pub mod algorithms;
 mod person_rpc;

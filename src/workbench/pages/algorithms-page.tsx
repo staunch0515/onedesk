@@ -70,6 +70,21 @@ export function AlgorithmsPage({ tab }: { tab: TabState }) {
                 ))}
               </Pane>
             </Section>
+            {v.devices && v.devices.length > 0 && (
+              <Section title={t("algorithms.devices")}>
+                <Pane gap="xs">
+                  {v.devices.every((d) => d.modern) ? (
+                    <Text>{t("algorithms.devicesAll", { count: v.devices.length })}</Text>
+                  ) : (
+                    v.devices
+                      .filter((d) => !d.modern)
+                      .map((d) => (
+                        <Text key={d.device}>{t(d.suite ? "algorithms.deviceOld" : "algorithms.deviceNone", { name: d.name })}</Text>
+                      ))
+                  )}
+                </Pane>
+              </Section>
+            )}
             <Section title={t("algorithms.rootKeys")}>
               <Text>{v.rootKeys.join(", ")}</Text>
             </Section>

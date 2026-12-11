@@ -28,6 +28,16 @@ pub const BOX_ACCOUNT: &str = "#device/box";
 pub fn later_account(alg: &str) -> String {
     format!("{SIGN_ACCOUNT}/{alg}")
 }
+/// 8-0 §7.2 (D866): this device's receiving key of the later suite `suite` (the first generation's is [`BOX_ACCOUNT`]).
+pub fn box_account(suite: &str) -> String {
+    format!("{BOX_ACCOUNT}/{suite}")
+}
+
+/// D866 (8-0 §7.5): a receiving key of `suite` this device no longer lists, kept only to open what was sealed to it.
+fn retired_box_account(suite: &str, at: i64) -> String {
+    format!("{}/{at}", box_account(suite))
+}
+
 /// The keychain account of a workspace's identity from before stage 2.
 pub const LEGACY_SUFFIX: &str = "/#identity";
 
@@ -259,10 +269,20 @@ impl seal::Sealer for DeviceSealer {
     }
 }
 
-/// This device's receiving key, opening envelopes (身-25; nothing uses it before stage 5).
+/// This device's receiving keys, opening envelopes (身-25): the first generation's and, from 8-0 (D866), one of each
+/// later suite it has, with the ones it replaced (they only open).
 pub struct DeviceBox {
     device: String,
-    private: [u8; 32],
+    keys: Vec<(&'static str, [u8; 32])>,
+}
+
+impl DeviceBox {
+    /// The suites this device holds a key of.
+    pub fn suites(&self) -> Vec<&'static str> {
+        let mut v: Vec<&'static str> = self.keys.iter().map(|(s, _)| *s).collect();
+        v.dedup();
+        v
+    }
 }
 
 impl envelope::BoxOpener for DeviceBox {
@@ -270,7 +290,7 @@ impl envelope::BoxOpener for DeviceBox {
         self.device.clone()
     }
     fn open(&self, suite: &str, enc: &[u8], ciphertext: &[u8], info: &[u8], aad: &[u8]) -> Result<Vec<u8>, FormatError> {
-        envelope::open_with_suite(suite, &self.private, enc, ciphertext, info, aad)
+        self.keys.iter().filter(|(s, _)| *s == suite).find_map(|(s, k)| envelope::open_with_suite(s, k, enc, ciphertext, info, aad).ok()).ok_or_else(|| onedesk_formats::Reason::BadSignature.into())
     }
 }
 
@@ -625,11 +645,142 @@ impl Store {
         Ok(s)
     }
 
-    /// This device's receiving key.
+    /// This device's receiving keys: the first generation's, and each later suite's kept here (the current one first,
+    /// then those it replaced, newest first; D866).
     pub fn device_box(&self) -> IdResult<DeviceBox> {
         let d = self.device_file().ok_or(IdError::NoPerson)?;
-        let private = self.seed(BOX_ACCOUNT)?.ok_or(IdError::NotJoined)?;
-        Ok(DeviceBox { device: d.device, private })
+        let mut keys = vec![(envelope::SUITE, self.seed(BOX_ACCOUNT)?.ok_or(IdError::NotJoined)?)];
+        for suite in envelope::SUITES.iter().filter(|s| **s != envelope::SUITE) {
+            if let Some(k) = self.seed(&box_account(suite))? {
+                keys.push((suite, k));
+            }
+            let mut old: Vec<String> = self.secrets.0.list(&format!("{}/", box_account(suite))).map_err(IdError::Keychain)?;
+            old.sort_by(|a, b| b.cmp(a));
+            for a in old {
+                if let Some(k) = self.seed(&a)? {
+                    keys.push((suite, k));
+                }
+            }
+        }
+        Ok(DeviceBox { device: d.device, keys })
+    }
+
+    /// 8-0 §7.2 (D865): the later envelope suites the table in force has in use that this program knows: the ones this
+    /// device should have a receiving key of.
+    pub fn box_suites_wanted(&self) -> Vec<&'static str> {
+        let t = self.alg_state().in_force();
+        let in_use = t.in_use(onedesk_formats::algorithms::Kind::Box, now());
+        envelope::SUITES.iter().copied().filter(|s| *s != envelope::SUITE && in_use.contains(s)).collect()
+    }
+
+    /// This device's receiving key of `suite` (public, as a certificate writes it), made on first use and kept in the
+    /// keychain.
+    pub fn own_box_key(&self, suite: &str) -> IdResult<String> {
+        let account = box_account(suite);
+        if let Some(k) = self.seed(&account)? {
+            return envelope::box_public_of(suite, &k).ok_or(IdError::Invalid("suite"));
+        }
+        let (private, public) = envelope::new_box_key_of(suite).ok_or_else(|| IdError::Format(onedesk_formats::Reason::TooNewAlg(suite.to_string()).into()))?;
+        self.set_seed(&account, &private)?;
+        Ok(public)
+    }
+
+    /// D874 (8-0 §7.6): a new receiving key of `suite` for this device; the one it had is kept under another account,
+    /// only to open what was sealed to it. No button asks for this; the custodian lists the new key as any other.
+    pub fn replace_box_key(&self, suite: &str) -> IdResult<String> {
+        let account = box_account(suite);
+        if let Some(old) = self.seed(&account)? {
+            self.set_seed(&retired_box_account(suite, now()), &old)?;
+            self.secrets.0.delete(&account).map_err(IdError::Keychain)?;
+        }
+        self.own_box_key(suite)
+    }
+
+    /// This device's receiving keys of the suites wanted (made now if missing): what a certificate it signs itself, or a
+    /// login request, lists in `boxKeys`.
+    fn own_box_keys(&self) -> IdResult<Vec<String>> {
+        self.box_suites_wanted().into_iter().map(|s| self.own_box_key(s)).collect()
+    }
+
+    /// 8-0 §7.2 (D865): asks for this device's receiving key of `suite` to go into its certificate (signed by its
+    /// signing key and its later ones; the custodian admits it, [`Store::admit_later_box`]).
+    pub fn later_box_request(&self, suite: &str) -> IdResult<Doc> {
+        let cur = self.current().ok_or(IdError::NoPerson)?;
+        let p = cur.joined()?;
+        let (cert, _) = p.devices.get(&cur.device.device).ok_or(IdError::NotJoined)?;
+        let key = self.own_box_key(suite)?;
+        let dev = self.device_signer()?;
+        let later = self.own_later(cert)?;
+        let refs: Vec<&dyn keys::Signer> = later.iter().map(|b| b.as_ref() as &dyn keys::Signer).collect();
+        let r = notes::LaterBoxRequest { device: cert.device.clone(), key, at: now() };
+        Ok(Doc::make_also(&r, notes::LATER_BOX, &dev, &refs)?)
+    }
+
+    /// The custodian lists a device's receiving key of a later suite in its certificate (replacing one of the same
+    /// suite, D874). Already there: nothing changes.
+    pub fn admit_later_box(&self, request: &Doc) -> IdResult<Person> {
+        let root = self.root()?;
+        let p = self.me().ok_or(IdError::NoPerson)?;
+        let r: notes::LaterBoxRequest = request.body()?;
+        let (cert, _) = p.devices.values().find(|(c, _)| notes::same(&c.device, &r.device)).cloned().ok_or(IdError::NotFound)?;
+        if p.revoked_at("device", &cert.device).is_some() {
+            return Err(IdError::DeviceRevoked);
+        }
+        notes::open_later_box(request, &cert)?;
+        self.with_box_key(&root, p, &cert, &r.key)
+    }
+
+    /// Writes `cert` again with `key` among its receiving keys of later suites (one per suite), signed by every root key.
+    fn with_box_key(&self, root: &SeedSigner, mut p: Person, cert: &DeviceCert, key: &str) -> IdResult<Person> {
+        let mut ks = cert.box_keys()?;
+        if ks.iter().any(|k| k == key) {
+            return Ok(p);
+        }
+        ks.retain(|k| keys::alg_of(k) != keys::alg_of(key));
+        ks.push(key.to_string());
+        let mut c = cert.clone();
+        c.set_box_keys(&ks);
+        c.issued = now();
+        let doc = self.sign_cert(root, &p.root_keys, &c)?;
+        p.devices.insert(c.device.clone(), (notes::open_device(&doc)?, doc));
+        self.resign(root, &p)
+    }
+
+    /// 8-0 §7.2 item 4 (D865), on the custodian: this device's own receiving key of each wanted suite goes straight
+    /// into its certificate. Elsewhere, or nothing to add: `None`.
+    pub fn follow_box(&self) -> IdResult<Option<Person>> {
+        if !self.custodian() {
+            return Ok(None);
+        }
+        let mut out = None;
+        for suite in self.box_suites_wanted() {
+            let p = self.me().ok_or(IdError::NoPerson)?;
+            let cur = self.current().ok_or(IdError::NoPerson)?;
+            let Some((cert, _)) = p.devices.get(&cur.device.device).cloned() else { continue };
+            let key = self.own_box_key(suite)?;
+            if cert.box_keys()?.contains(&key) {
+                continue;
+            }
+            let root = self.root()?;
+            out = Some(self.with_box_key(&root, p, &cert, &key)?);
+        }
+        Ok(out)
+    }
+
+    /// 8-0 §7.2: the later suites this device should list but its certificate does not (yet) list with the key it
+    /// holds — what it asks the custodian for, one at a time.
+    pub fn box_keys_missing(&self) -> IdResult<Vec<&'static str>> {
+        let cur = self.current().ok_or(IdError::NoPerson)?;
+        let p = cur.joined()?;
+        let (cert, _) = p.devices.get(&cur.device.device).ok_or(IdError::NotJoined)?;
+        let listed = cert.box_keys()?;
+        let mut out = vec![];
+        for s in self.box_suites_wanted() {
+            if !listed.contains(&self.own_box_key(s)?) {
+                out.push(s);
+            }
+        }
+        Ok(out)
     }
 
     /* ---------------------------------------------------------------- writing (main process only) */
@@ -726,8 +877,8 @@ impl Store {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn cert_for(&self, root: &SeedSigner, root_fp: &str, root_keys: &[RootKey], name: &str, sign_key: &str, box_key: &str, since: i64) -> IdResult<Doc> {
-        let c = DeviceCert {
+    fn cert_for(&self, root: &SeedSigner, root_fp: &str, root_keys: &[RootKey], name: &str, sign_key: &str, box_key: &str, box_keys: &[String], since: i64) -> IdResult<Doc> {
+        let mut c = DeviceCert {
             root: root_fp.to_string(),
             root_key: keys::Signer::public_key(root),
             device: keys::fingerprint(sign_key).ok_or(IdError::Invalid("signKey"))?,
@@ -738,6 +889,14 @@ impl Store {
             issued: now(),
             former_ids: vec![], ..Default::default()
         };
+        // 8-0 (D865): the receiving keys of later suites this program knows, one per suite.
+        let mut later: Vec<String> = vec![];
+        for k in box_keys {
+            if envelope::is_box_key_known(k) && keys::named_alg(k).is_some() && !later.iter().any(|x| keys::alg_of(x) == keys::alg_of(k)) {
+                later.push(k.clone());
+            }
+        }
+        c.set_box_keys(&later);
         self.sign_cert(root, root_keys, &c)
     }
 
@@ -775,7 +934,7 @@ impl Store {
             previous.push(Doc::make(&r, notes::ROTATE, &o)?);
         }
         let mut d = self.device_or_new(device_name)?;
-        let cert = self.cert_for(&root, &fp, &[], &d.name, &d.sign_key, &d.box_key, now())?;
+        let cert = self.cert_for(&root, &fp, &[], &d.name, &d.sign_key, &d.box_key, &self.own_box_keys()?, now())?;
         self.set_seed(ROOT_ACCOUNT, &seed)?;
         let body = CardBody { kind: "person".into(), name, org, root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices: vec![cert], revoked: vec![], previous, member_of: vec![], ..Default::default() };
         let p = Person::open(&card2::make(&root, &body)?)?;
@@ -817,7 +976,9 @@ impl Store {
         }
         let d = self.device_or_new(device_name)?;
         let seed = self.seed(SIGN_ACCOUNT)?.ok_or(IdError::NotJoined)?;
-        let req = PairRequest { number: number.to_string(), name: d.name.clone(), sign_key: d.sign_key.clone(), box_key: d.box_key.clone(), at: now(), box_keys: vec![] };
+        // 8-0 §7.2 item 5 (D865): its receiving keys of later suites go with the request.
+        let box_keys = self.own_box_keys()?.into_iter().map(|key| notes::KeyItem { key }).collect();
+        let req = PairRequest { number: number.to_string(), name: d.name.clone(), sign_key: d.sign_key.clone(), box_key: d.box_key.clone(), at: now(), box_keys };
         let doc = Doc::make(&req, notes::PAIR, &SeedSigner::new(seed, d.name.clone()))?;
         Ok((doc, notes::check_code(&d.device)))
     }
@@ -830,7 +991,8 @@ impl Store {
         }
         let root = self.root()?;
         let mut p = self.me().ok_or(IdError::NoPerson)?;
-        let cert = self.cert_for(&root, &p.root, &p.root_keys, &req.name, &req.sign_key, &req.box_key, now())?;
+        let later: Vec<String> = req.box_keys.iter().map(|k| k.key.clone()).collect();
+        let cert = self.cert_for(&root, &p.root, &p.root_keys, &req.name, &req.sign_key, &req.box_key, &later, now())?;
         let c = notes::open_device(&cert)?;
         p.devices.insert(c.device.clone(), (c, cert));
         self.resign(&root, &p)
@@ -895,6 +1057,14 @@ impl Store {
         }
         let key = root.later(alg)?.public_key();
         p.root_keys.push(RootKey { key, since: now() });
+        // D792: a certificate listing keys of later algorithms is signed by every root key; since 8-0 most list a
+        // receiving key of the new lock, so each such one is signed again with the new root key too.
+        let listing: Vec<DeviceCert> = p.devices.values().map(|(c, _)| c.clone()).filter(|c| !c.sign_keys().unwrap_or_default().is_empty() || !c.box_keys().unwrap_or_default().is_empty()).collect();
+        for mut c in listing {
+            c.issued = now();
+            let doc = self.sign_cert(&root, &p.root_keys, &c)?;
+            p.devices.insert(c.device.clone(), (notes::open_device(&doc)?, doc));
+        }
         self.resign(&root, &p)
     }
 
@@ -920,7 +1090,7 @@ impl Store {
         let root = SeedSigner::new(seed, base.name.clone());
         let mut d = self.device_or_new(device_name)?;
         if !base.devices.contains_key(&d.device) {
-            let cert = self.cert_for(&root, &fp, &base.root_keys, &d.name, &d.sign_key, &d.box_key, now())?;
+            let cert = self.cert_for(&root, &fp, &base.root_keys, &d.name, &d.sign_key, &d.box_key, &self.own_box_keys()?, now())?;
             let c = notes::open_device(&cert)?;
             base.devices.insert(c.device.clone(), (c, cert));
         }
@@ -1271,6 +1441,10 @@ impl Store {
         }
         for a in [ROOT_ACCOUNT, SIGN_ACCOUNT, BOX_ACCOUNT] {
             self.secrets.0.delete(a).map_err(IdError::Keychain)?;
+        }
+        // 8-0 (D866): every receiving key of a later suite, current or replaced.
+        for a in self.secrets.0.list(&format!("{BOX_ACCOUNT}/")).unwrap_or_default() {
+            let _ = self.secrets.0.delete(&a);
         }
         for (o, _) in self.orgs() {
             let _ = self.secrets.0.delete(&org_account(&o.root));
@@ -1625,5 +1799,110 @@ mod tests {
         assert_eq!((fingerprint, name, by.person_name), (org.root.clone(), "OneDesk".to_string(), "Zhang".to_string()));
         assert!(a.sealer(Some("NOT AN ORG"), "publish").is_err());
         assert_eq!(a.recovery_code(Some(&org.root)).unwrap().len(), 13);
+    }
+
+    fn xwing_of(p: &Person, device: &str) -> Option<String> {
+        p.devices.get(device).and_then(|(c, _)| c.box_keys().unwrap().into_iter().find(|k| envelope::suite_of_key(k) == Some(envelope::XWING)))
+    }
+
+    /// An old OneDesk's login request: no `boxKeys`.
+    fn old_request(b: &Store, name: &str) -> (Doc, String) {
+        let (req, check) = b.pair_request("K7Q2M4XH", name).unwrap();
+        let mut r: PairRequest = req.body().unwrap();
+        r.box_keys.clear();
+        let d = b.device_file().unwrap();
+        let signer = SeedSigner::new(b.seed(SIGN_ACCOUNT).unwrap().unwrap(), d.name.clone());
+        (Doc::make(&r, notes::PAIR, &signer).unwrap(), check)
+    }
+
+    /// 8-0 §7.7: the custodian lists its own receiving key of the new lock at once; a new device's request brings its
+    /// own, listed in its first certificate; a device without it asks (`onedesk-later-box/1`) and the custodian lists it.
+    #[test]
+    fn the_new_lock_goes_into_every_certificate() {
+        let (_t, a) = store();
+        let p = a.create("Zhang", "", "Mac A", None, &[]).unwrap();
+        let adev = a.device_file().unwrap().device;
+        assert_eq!(xwing_of(&p, &adev), Some(a.own_box_key(envelope::XWING).unwrap()), "the custodian's own, from the start");
+        assert_eq!(a.follow_box().unwrap(), None, "nothing left to add");
+        assert!(a.box_keys_missing().unwrap().is_empty());
+
+        // A new device of this version: its first certificate lists it.
+        let (_t2, b) = store();
+        let (req, check) = b.pair_request("K7Q2M4XH", "Mac B").unwrap();
+        let after = a.admit(&req, &check).unwrap();
+        let bdev = b.device_file().unwrap().device;
+        assert_eq!(xwing_of(&after, &bdev), Some(b.own_box_key(envelope::XWING).unwrap()));
+        b.join_with_card(&after).unwrap();
+        assert!(b.box_keys_missing().unwrap().is_empty());
+
+        // An old one: none; once updated it asks, and the custodian lists it (one more serial).
+        let (_t3, c) = store();
+        let (req, check) = old_request(&c, "Old laptop");
+        let after = a.admit(&req, &check).unwrap();
+        let cdev = c.device_file().unwrap().device;
+        assert_eq!(xwing_of(&after, &cdev), None);
+        c.join_with_card(&after).unwrap();
+        assert_eq!(c.box_keys_missing().unwrap(), vec![envelope::XWING]);
+        let ask = c.later_box_request(envelope::XWING).unwrap();
+        let listed = a.admit_later_box(&ask).unwrap();
+        assert_eq!(listed.serial, after.serial + 1);
+        assert_eq!(xwing_of(&listed, &cdev), Some(c.own_box_key(envelope::XWING).unwrap()));
+        assert_eq!(a.admit_later_box(&ask).unwrap().serial, listed.serial, "already there: nothing changes");
+        c.merge_own(&listed).unwrap();
+        assert!(c.box_keys_missing().unwrap().is_empty());
+    }
+
+    /// 8-0 §7.7: requests not as they must be are refused, nothing written.
+    #[test]
+    fn a_forged_later_box_request_is_refused() {
+        let (_t, a) = store();
+        a.create("Zhang", "", "Mac A", None, &[]).unwrap();
+        let (_t2, b) = store();
+        let (req, check) = old_request(&b, "Mac B");
+        let p = a.admit(&req, &check).unwrap();
+        b.join_with_card(&p).unwrap();
+        let bdev = b.device_file().unwrap().device;
+        let good = b.later_box_request(envelope::XWING).unwrap();
+        let body: notes::LaterBoxRequest = good.body().unwrap();
+        // Signed by another device.
+        let (_t3, x) = store();
+        x.pair_request("X", "Stranger").unwrap();
+        let other = SeedSigner::new(x.seed(SIGN_ACCOUNT).unwrap().unwrap(), "Stranger");
+        let forged = Doc::make(&body, notes::LATER_BOX, &other).unwrap();
+        assert!(a.admit_later_box(&forged).is_err());
+        // A key of the wrong length; a suite not known here.
+        let signer = b.device_signer().unwrap();
+        let short = notes::LaterBoxRequest { key: format!("{}:AAAA", envelope::XWING), ..body.clone() };
+        assert!(a.admit_later_box(&Doc::make(&short, notes::LATER_BOX, &signer).unwrap()).is_err());
+        let unknown = notes::LaterBoxRequest { key: "test-kem:AAAA".into(), ..body.clone() };
+        assert!(a.admit_later_box(&Doc::make(&unknown, notes::LATER_BOX, &signer).unwrap()).is_err());
+        assert_eq!(xwing_of(&a.me().unwrap(), &bdev), None, "nothing written");
+        // A revoked device.
+        a.revoke(&bdev, now(), "lost", None).unwrap();
+        assert_eq!(a.admit_later_box(&good).unwrap_err(), IdError::DeviceRevoked);
+    }
+
+    /// 8-0 §7.6 (D874): a replaced key still opens what was sealed to it; new envelopes go to the new one only.
+    #[test]
+    fn a_replaced_receiving_key_still_opens_the_old_envelopes() {
+        let (_t, a) = store();
+        let p = a.create("Zhang", "", "Mac A", None, &[]).unwrap();
+        let adev = a.device_file().unwrap().device;
+        let old_key = xwing_of(&p, &adev).unwrap();
+        let root_fp = p.root.clone();
+        let seal_to = |k: &str, pt: &[u8]| envelope::seal(&[envelope::Recipient { device: &adev, root: &root_fp, suite: envelope::XWING, box_key: k }], pt).unwrap();
+        let old = seal_to(&old_key, b"before");
+        let new_key = a.replace_box_key(envelope::XWING).unwrap();
+        assert_ne!(new_key, old_key);
+        let root = a.root().unwrap();
+        let (cert, _) = a.me().unwrap().devices.get(&adev).cloned().unwrap();
+        let p = a.with_box_key(&root, a.me().unwrap(), &cert, &new_key).unwrap();
+        assert_eq!(xwing_of(&p, &adev), Some(new_key.clone()));
+        let opener = a.device_box().unwrap();
+        assert_eq!(envelope::open(&old, &opener).unwrap(), b"before");
+        let new = seal_to(&new_key, b"after");
+        assert_eq!(envelope::open(&new, &opener).unwrap(), b"after");
+        // The old private key only opens: the device's newest is the new one.
+        assert_eq!(a.own_box_key(envelope::XWING).unwrap(), new_key);
     }
 }

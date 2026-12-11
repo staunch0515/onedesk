@@ -2,6 +2,7 @@
 import type { SyncBoxKind } from "./SyncBoxKind";
 import type { SyncBoxResource } from "./SyncBoxResource";
 import type { SyncDevice } from "./SyncDevice";
+import type { SyncEncryption } from "./SyncEncryption";
 import type { SyncHandOff } from "./SyncHandOff";
 import type { SyncUnit } from "./SyncUnit";
 
@@ -33,4 +34,8 @@ missingKinds: Array<string>,
 /**
  * Handed secrets waiting for this user (a different value is here): `[file, name]`.
  */
-handOffs: Array<SyncHandOff>, };
+handOffs: Array<SyncHandOff>, 
+/**
+ * 8-0 §8.4, §9 (D868, D869): the box's encryption, as the last round found it.
+ */
+encryption?: SyncEncryption, };

@@ -48,3 +48,26 @@ describe("joining from the sync box", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 });
+
+/** 8-0 §8.4, §9.3: the box's encryption in one line on the status page. */
+describe("the box's encryption", () => {
+  const inUse = (encryption: SyncStatus["encryption"]): SyncStatus => ({ ...joining, joining: false, boxId: "b1", lastAt: 1, lastOk: true, encryption });
+  const base = { newest: "xwing-hkdf-sha256-chacha20poly1305", waiting: [], leftOut: [], oldFiles: 0, oldBytes: 0, reencryptOff: false };
+
+  it("waits for a computer to update, and says which", async () => {
+    setup(inUse({ ...base, waiting: ["Old laptop"] }), true);
+    await waitFor(() => expect(screen.getByText("Encryption: waiting for “Old laptop” to update OneDesk before the box moves to the new method.")).toBeTruthy());
+    expect(screen.getByText("Encrypt old files again when idle")).toBeTruthy();
+  });
+
+  it("old files left with re-encrypting off, and a computer left out as a warning", async () => {
+    setup(inUse({ ...base, oldFiles: 3, oldBytes: 30, reencryptOff: true, rekeyedAt: 1 }), true);
+    await waitFor(() => expect(screen.getByText("Encryption: 3 old file(s) (1 MB) still use the old method (encrypting them again is off).")).toBeTruthy());
+    expect(screen.getByText(/cloud drive's trash/)).toBeTruthy();
+  });
+
+  it("a computer left out is a warning", async () => {
+    setup(inUse({ ...base, leftOut: ["Old laptop"] }), true);
+    await waitFor(() => expect(screen.getByText("“Old laptop” must update OneDesk to go on syncing: the old encryption method is stopped.")).toBeTruthy());
+  });
+});

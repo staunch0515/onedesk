@@ -9,6 +9,7 @@
  *  2b. crates/formats depends only on its six packages, and only it reads or writes zip files (stage 1 §3.10).
  *  3. src/workbench must not import plugins/; only main.tsx may import protocol/mock.
  *  3d. crates/kernel/src: system calls only in platform/ (stage 4 §16.3).
+ *  3f. an envelope `Recipient` is built only in crates/kernel/src/locks.rs (8-0 §8.1).
  *  4. plugins/<id> and plugins-external/<id>: no imports outside the package, no browser/sandbox-absent globals
  *     (the rule itself is in plugin-rules.mjs, shared with `pnpm plugin:check`).
  */
@@ -209,6 +210,21 @@ for (const crate of ["kernel", "worker", "host"]) {
     if (f === join(root, "crates/kernel/src/sandbox.rs")) continue;
     const code = readFileSync(f, "utf8").replace(/\/\/.*$/gm, "");
     if (/\bAsyncContext\b/.test(code)) errors.push(`${rel(f)}: 不要直接用 AsyncContext，用 sandbox::SharedContext（两份同时放掉会让 QuickJS 中止进程）`);
+  }
+}
+
+// ---- 3f: 8-0 §8.1 (D867): one place picks each device's lock. Outside tests, only crates/kernel/src/locks.rs builds an
+// envelope `Recipient`; everything else goes through `locks::seal` / `locks::key_file`.
+{
+  const locks = join(root, "crates/kernel/src/locks.rs");
+  for (const crate of ["kernel", "worker", "host"]) {
+    for (const f of walk(join(root, "crates", crate, "src"), /\.rs$/)) {
+      if (f === locks) continue;
+      const raw = readFileSync(f, "utf8");
+      const cut = raw.indexOf("#[cfg(test)]");
+      const code = (cut >= 0 ? raw.slice(0, cut) : raw).replace(/\/\/.*$/gm, "");
+      if (/\bRecipient\s*\{/.test(code)) errors.push(`${rel(f)}: 加密的收件设备只在 crates/kernel/src/locks.rs 里挑（8-0 §8.1）：用 locks::seal / locks::key_file`);
+    }
   }
 }
 

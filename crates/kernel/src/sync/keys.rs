@@ -5,8 +5,6 @@
 use std::collections::BTreeSet;
 
 use onedesk_formats::boxfile::{self, UnitKey};
-use onedesk_formats::card2::Person;
-use onedesk_formats::envelope::Recipient;
 use onedesk_formats::identity::compact;
 use rusqlite::OptionalExtension;
 
@@ -97,12 +95,6 @@ impl Inner {
         Ok(self.unit_keys(unit)?.into_iter().next().map(|(_, i, k)| (i, k)))
     }
 
-    /// The devices of the workspace's owner that are not revoked: (device id, root, receiving key).
-    pub(crate) fn owner_devices(&self) -> Vec<(String, String, String)> {
-        let Some(p) = self.person() else { return vec![] };
-        live_devices(&p)
-    }
-
     /// Takes the key files for this device in `unit` that are not kept yet. Returns how many it took.
     pub(crate) async fn fetch_keys(&self, store: &dyn BoxStore, unit: &str) -> KResult<usize> {
         let Some(s) = self.person_store() else { return Err(invalid("noIdentity")) };
@@ -146,12 +138,15 @@ impl Inner {
             .map(|(_, _, d)| d)
             .collect();
         let mut n = 0;
-        for (device, root, box_key) in self.owner_devices() {
-            if have.contains(&compact(&device)) {
+        for d in self.own_lock_devices() {
+            if have.contains(&compact(&d.device)) {
                 continue;
             }
-            let bytes = boxfile::key_file(&sealer, unit, key, &Recipient { device: &device, root: &root, suite: onedesk_formats::envelope::SUITE, box_key: &box_key }).map_err(|e| internal(format!("{e:?}")))?;
-            if store.write(&key_path(unit, key.epoch, issuer, &device), bytes).await? {
+            // 8-0 §8.3 (D867): the lock picked for it; a device with only the old lock, that lock out of use, gets no
+            // key (it says it must update to go on syncing).
+            let Ok(to) = self.pick_device(&d) else { continue };
+            let bytes = crate::locks::key_file(&sealer, unit, key, &to).map_err(|e| internal(format!("{e:?}")))?;
+            if store.write(&key_path(unit, key.epoch, issuer, &d.device), bytes).await? {
                 n += 1;
             }
         }
@@ -186,13 +181,4 @@ impl Inner {
     pub(crate) fn has_unit_key(&self, unit: &str) -> KResult<bool> {
         self.read(|c| c.query_row("SELECT 1 FROM unit_keys WHERE unit = ?1 LIMIT 1", [unit], |_| Ok(())).optional().map(|x| x.is_some()))
     }
-}
-
-/// The devices of a person that are not revoked: (device id, root, receiving key).
-pub fn live_devices(p: &Person) -> Vec<(String, String, String)> {
-    p.devices
-        .values()
-        .filter(|(d, _)| p.revoked_at("device", &d.device).is_none())
-        .map(|(d, _)| (d.device.clone(), d.root.clone(), d.box_key.clone()))
-        .collect()
 }

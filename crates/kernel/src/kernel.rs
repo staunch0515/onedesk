@@ -413,7 +413,8 @@ impl Kernel {
                 }
                 // Round 16 (X13): after the switches, so the version that answers is the one in use.
                 me.workspace_opened();
-
+                // 8-0 §7.2 item 2: the custodian's own receiving key of each later suite in use.
+                me.follow_box_here();
             });
         }
         // Stage 4 §18.1: the audit of the years before last goes to its yearly files — a while after opening, so

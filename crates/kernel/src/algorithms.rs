@@ -178,7 +178,22 @@ impl Inner {
         if let Some(p) = store.me() {
             root_keys.extend(p.root_keys.iter().map(|k| onedesk_formats::keys::alg_of(&k.key).to_string()));
         }
-        AlgorithmsView { items, loosened: s.loosened(), log, root_keys }
+        // 8-0 §8.4: each of this person's computers and the lock it gets things in.
+        let newest = t.in_use(alg::Kind::Box, now_ms()).into_iter().filter_map(onedesk_formats::envelope::suite_rank).max();
+        let devices = store
+            .me()
+            .map(|p| {
+                crate::locks::devices_of(&p, &Default::default())
+                    .iter()
+                    .map(|d| {
+                        let suite = crate::locks::pick_one(d, &t, now_ms()).map(|x| x.suite.to_string());
+                        let modern = suite.as_deref().and_then(onedesk_formats::envelope::suite_rank) == newest && newest.is_some();
+                        onedesk_protocol::DeviceLock { device: d.device.clone(), name: d.device_name.clone(), suite, modern }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        AlgorithmsView { items, loosened: s.loosened(), log, root_keys, devices }
     }
 
     /// A table changed here: the page and everyone watching the identity are told.
@@ -193,6 +208,12 @@ impl Inner {
         for o in orgs {
             let summary = serde_json::json!({ "org": o.fingerprint, "algs": o.algs, "members": o.members });
             let _ = self.execute(crate::pipeline::Actor::Core, crate::pipeline::Command::Audit { op: "identity.orgLaterKey".into(), object: o.name, summary }).await;
+        }
+        // 8-0 §7.2 item 2: and its receiving key of a later suite now in use.
+        if store.custodian() {
+            if let Err(e) = store.follow_box() {
+                eprintln!("onedesk: the new lock could not be added to this device: {e:?}");
+            }
         }
         if let Ok(a) = self.app_identity() {
             self.emit_identity_changed(&a);

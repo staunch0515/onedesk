@@ -184,6 +184,8 @@ impl Inner {
         // Stage 5 §27: devices logging in through the box (their cards first, so their keys follow at once).
         self.pair_round(store, &mut r).await?;
         self.issue_to_new_devices(store, &me).await?;
+        // 8-0 §9 (D868, D869): the box's keys and old files move to the new lock.
+        self.suite_round(store, &me, &mut r).await?;
         let acks_seen: Vec<(String, Vec<String>)> = tips.iter().map(|(w, (_, t))| (w.clone(), t.acks.clone())).collect();
         let acks = self.handle_inbox(store, &me, &acks_seen, &mut r).await?;
         self.push(store, &me, &ws, &acks, &mut r, &mut moved).await?;
@@ -219,7 +221,9 @@ impl Inner {
     /// devices that have none of its epoch yet — the old epochs too: the box still holds snapshots and segments written
     /// with them (a snapshot made just before a rotation), which a joining device must open (§25.14 item 3).
     async fn issue_to_new_devices(&self, store: &dyn BoxStore, me: &str) -> KResult<()> {
-        let mut devices: Vec<String> = self.owner_devices().into_iter().map(|(d, _, _)| d).collect();
+        // 8-0: a device counts again when its locks change (one left out while the old lock was stopped early gets its
+        // keys once it has the new one).
+        let mut devices: Vec<String> = self.own_lock_devices().into_iter().map(|d| format!("{} {}", d.device, d.keys.iter().map(|(s, _)| *s).collect::<Vec<_>>().join(","))).collect();
         devices.sort();
         // "2:": noted since every epoch is issued; a copy that noted the devices when only the current key went out
         // issues the older ones once.

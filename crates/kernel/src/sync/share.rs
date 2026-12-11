@@ -21,7 +21,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use onedesk_formats::boxfile::{self, Segment, Tips, UnitKey};
-use onedesk_formats::envelope::Recipient;
 use onedesk_formats::identity::{compact, same};
 use onedesk_formats::journal as fmt;
 use onedesk_formats::share::{self, Actor, ShareInfo};
@@ -29,7 +28,7 @@ use rusqlite::types::Value as V;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Map, Value};
 
-use super::keys::{key_name_parts, key_path, live_devices};
+use super::keys::{key_name_parts, key_path};
 use super::round::Round;
 use super::{tips_path, BoxStore};
 use crate::kernel::Inner;
@@ -431,7 +430,7 @@ impl Inner {
 
     /// The devices that get the book key of `unit`: every live device of every person named in the newest version
     /// (and the custodian). Without a version (a member joining): none.
-    fn member_devices(&self, unit: &str) -> KResult<Vec<(String, String, String)>> {
+    fn member_devices(&self, unit: &str) -> KResult<Vec<crate::locks::Device>> {
         let Some((m, _)) = self.read(|c| crate::members::latest(c, unit))? else { return Ok(vec![]) };
         let mut people: Vec<String> = m.rows.iter().filter_map(|r| match &r.who {
             share::Who::Person { person } => Some(person.clone()),
@@ -447,7 +446,7 @@ impl Inner {
                 continue;
             }
             if let Some(card) = self.known_person(&p) {
-                out.extend(live_devices(&card));
+                out.extend(self.lock_devices(&card));
             }
         }
         // The host of a master copy is a device of the custodian (it is in the custodian's card already).
@@ -455,7 +454,7 @@ impl Inner {
     }
 
     /// Writes `key` (issued by `issuer`) for each of `devices` that has none of that epoch from that issuer.
-    async fn share_issue(&self, store: &dyn BoxStore, unit: &str, issuer: &str, key: &UnitKey, devices: &[(String, String, String)]) -> KResult<usize> {
+    async fn share_issue(&self, store: &dyn BoxStore, unit: &str, issuer: &str, key: &UnitKey, devices: &[crate::locks::Device]) -> KResult<usize> {
         let sealer = self.sealer(None, "sync")?;
         let have: BTreeSet<String> = store
             .list(&format!("{unit}/keys/"))
@@ -466,12 +465,14 @@ impl Inner {
             .map(|(_, _, d)| d)
             .collect();
         let mut n = 0;
-        for (device, root, box_key) in devices {
-            if have.contains(&compact(device)) {
+        for d in devices {
+            if have.contains(&compact(&d.device)) {
                 continue;
             }
-            let bytes = boxfile::key_file(&sealer, unit, key, &Recipient { device, root, suite: onedesk_formats::envelope::SUITE, box_key }).map_err(|e| internal(format!("{e:?}")))?;
-            if store.write(&key_path(unit, key.epoch, issuer, device), bytes).await? {
+            // 8-0 §8.3: a device with only the old lock, the old lock out of use, gets no key (it must update).
+            let Ok(to) = self.pick_device(d) else { continue };
+            let bytes = crate::locks::key_file(&sealer, unit, key, &to).map_err(|e| internal(format!("{e:?}")))?;
+            if store.write(&key_path(unit, key.epoch, issuer, &d.device), bytes).await? {
                 n += 1;
             }
         }
@@ -593,6 +594,7 @@ impl Inner {
             r.notice("waitingForKey", json!({ "unit": unit }));
             return Ok(r);
         };
+        let mut rekeyed = false;
         // The keeper: a new key when somebody left (共-27, attachment A §7), then every key to every member's device.
         if self.keeper_here(unit)? {
             if self.meta(&format!("sync.shareRotate.{unit}"))?.is_some() {
@@ -608,6 +610,16 @@ impl Inner {
             // over for a leaver never reaches them (they are no member any more).
             let mut devices = self.member_devices(unit)?;
             devices.extend(self.share_asked(store, unit).await?);
+            // 8-0 §9.2 (D868): every member's computer has the new lock: a new key, given only in it; a snapshot in it
+            // follows this round.
+            if self.share_suite_due(store, unit, key.epoch, &devices).await? {
+                self.share_push(store, unit, &me, &key, &mut r).await?;
+                key = key.next();
+                self.keep_unit_key(unit, &me, &key).await?;
+                self.note_rekey(unit, key.epoch).await?;
+                r.notice("rekeyed", json!({ "unit": unit, "epoch": key.epoch }));
+                rekeyed = true;
+            }
             for (_, issuer, k) in self.unit_keys(unit)? {
                 let issuer = if issuer.is_empty() { me.clone() } else { issuer };
                 self.share_issue(store, unit, &issuer, &k, &devices).await?;
@@ -615,7 +627,7 @@ impl Inner {
         } else {
             // A member gives the keys it has to its own new computers (attachment A §7 row 4).
             if let Some(p) = self.person() {
-                let mine = live_devices(&p);
+                let mine = self.lock_devices(&p);
                 for (_, issuer, k) in self.unit_keys(unit)? {
                     let issuer = if issuer.is_empty() { me.clone() } else { issuer };
                     self.share_issue(store, unit, &issuer, &k, &mine).await?;
@@ -623,6 +635,9 @@ impl Inner {
             }
         }
         self.share_push(store, unit, &me, &key, &mut r).await?;
+        if rekeyed {
+            self.share_snapshot(store, unit).await?;
+        }
         // A master copy (§8): a member hands in and reads the host's answers.
         if self.master_elsewhere(unit)? {
             self.submit_round(store, unit, &me, &key, &mut r).await?;
@@ -805,7 +820,7 @@ impl Inner {
 
     /// D849: the devices that asked for `unit`'s key in the name of an organisation its newest version names (with
     /// the membership's title), the membership not revoked: `(device, root, box key)` as [`Inner::member_devices`].
-    async fn share_asked(&self, store: &dyn BoxStore, unit: &str) -> KResult<Vec<(String, String, String)>> {
+    async fn share_asked(&self, store: &dyn BoxStore, unit: &str) -> KResult<Vec<crate::locks::Device>> {
         let Some((m, _)) = self.read(|c| crate::members::latest(c, unit))? else { return Ok(vec![]) };
         let known = |root: &str| self.known_person(root);
         let mut out = Vec::new();
@@ -830,7 +845,7 @@ impl Inner {
             }
             let card = b.card.as_ref().and_then(|c| onedesk_formats::card2::Person::open(c).ok()).or_else(|| self.known_person(&b.person));
             if let Some(card) = card.filter(|c| same(&c.root, &b.person)) {
-                out.extend(live_devices(&card).into_iter().filter(|(d, _, _)| same(d, device)));
+                out.extend(self.lock_devices(&card).into_iter().filter(|d| same(&d.device, device)));
             }
         }
         Ok(out)

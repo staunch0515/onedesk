@@ -58,7 +58,7 @@ impl Inner {
     }
 }
 
-fn contact_with(conn: &Connection, fp: &str) -> rusqlite::Result<Option<String>> {
+pub(crate) fn contact_with(conn: &Connection, fp: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT id FROM resources WHERE kind = ?1 AND deleted_at IS NULL AND json_extract(body, '$.fingerprint') = ?2",
         // Kept the canonical way (checked when the contact was made); asked for however it came (D781).
@@ -528,6 +528,12 @@ impl Inner {
         let mut body = JsonMap::new();
         if pins != pinned {
             body.insert("rootKeys".to_string(), json!(pins));
+        }
+        // 8-0 §7.4 (D864): the receiving keys of later suites seen for each device are pinned: a card that comes later
+        // without one is taken, but sealing to that device keeps using the one seen.
+        let mut box_pins = row.as_ref().map(crate::locks::pins_of).unwrap_or_default();
+        if crate::locks::pin(&mut box_pins, p, p.serial >= merged.serial) {
+            body.insert("boxSuites".to_string(), json!(box_pins));
         }
         if pending != waiting {
             body.insert("rootKeysPending".to_string(), if pending.is_empty() { Value::Null } else { json!(pending) });

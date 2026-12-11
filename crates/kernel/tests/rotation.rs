@@ -368,7 +368,7 @@ async fn the_release_place_s_table_comes_with_its_list() {
     assert_eq!(r["ok"]["algorithms"], "taken", "{r}");
     assert_eq!(row(&c.ok("app.algorithms", json!({})).await, "test-dup")["status"], "inUse");
     let r = act(&c, "listing.read", json!([{ "path": list, "algorithms": out.join("algorithms.json").display().to_string() }])).await;
-    assert_eq!(r["ok"]["algorithms"], "stale");
+    assert_eq!(r["ok"]["algorithms"], "stale", "{r}");
 }
 
 /* ------------------------------------------------------------------ 7-5 §9.1: the three steps on one device */

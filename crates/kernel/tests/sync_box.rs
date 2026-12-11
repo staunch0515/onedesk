@@ -163,6 +163,35 @@ fn admit(first: &(PathBuf, SecretStoreHandle), dir: &Path, secrets: &SecretStore
     a.merge_own(&joined).unwrap();
 }
 
+/// 8-0 §14 step 6: `n` devices of one person, the second and later logged in with a OneDesk from before 8-0 (no
+/// receiving key of the new lock in their certificates; the first holds the root and has it).
+pub async fn person_partly_old(n: usize) -> Person {
+    use onedesk_formats::doc::Doc;
+    use onedesk_formats::identity::{PairRequest, PAIR};
+    let (ds, plugins) = devices::devices(n).await;
+    let mut secrets = Vec::new();
+    let first_dir = ds[0].env.tmp.path().join("identity");
+    let first_s = ds[0].kernel().secrets_for_test();
+    let a = people(&first_dir, &first_s);
+    a.create("Me", "", "d0", None, &[]).unwrap();
+    secrets.push(first_s.clone());
+    for (i, d) in ds.iter().enumerate().skip(1) {
+        let s = d.kernel().secrets_for_test();
+        let b = people(&d.env.tmp.path().join("identity"), &s);
+        let (req, check) = b.pair_request("K7Q2M4XH", &format!("d{i}")).unwrap();
+        let mut r: PairRequest = req.body().unwrap();
+        r.box_keys.clear();
+        let req = Doc::make(&r, PAIR, &b.device_signer().unwrap()).unwrap();
+        a.admit(&req, &check).unwrap();
+        secrets.push(s);
+    }
+    let all = a.me().unwrap();
+    for d in &ds[1..] {
+        people(&d.env.tmp.path().join("identity"), &d.kernel().secrets_for_test()).join_with_card(&all).unwrap();
+    }
+    Person { ds, plugins, first: (first_dir, first_s), secrets }
+}
+
 /// `n` devices of one person sharing a copy of one workspace (stage 4's harness, plus identities).
 pub async fn person(n: usize) -> Person {
     let (ds, plugins) = devices::devices(n).await;
@@ -1026,7 +1055,7 @@ async fn with_the_recovery_card_a_new_computer_logs_itself_in_and_the_first_take
     assert_eq!(name.as_deref(), Some("Written on the first"));
     // Its card leaves the box once it has its keys.
     b.kernel().sync_now().await.unwrap();
-    let left: Vec<String> = std::fs::read_dir(folder.join("pair")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with("0000")).collect();
+    let left: Vec<String> = std::fs::read_dir(folder.join("pair")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with("0000") && !n.ends_with("-own-card")).collect();
     assert!(left.is_empty(), "{left:?}");
 }
 
@@ -1177,16 +1206,36 @@ fn check_round(r: &Value, all: &[&Device], seed: u64, i: usize, who: &str) {
             }
 }
 
+/// 8-0 §14 step 6: a device that is still "old" asks for nothing (a request set aside makes it wait); "installing the
+/// new version" takes that away, and it asks for its key of the new lock through the box by itself.
+fn hold_back(dir: &Path, d: &Device, hold: bool) {
+    let id = people(&d.env.tmp.path().join("identity"), &d.kernel().secrets_for_test()).device_file().unwrap().device;
+    let f = dir.join("pair").join(format!("{}-later-aside", onedesk_formats::identity::compact(&id)));
+    if hold {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, b"{}").unwrap();
+    } else {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
 async fn through_the_box_at_random(seed: u64, steps: usize) {
-    let mut p = person(3).await;
+    let mut p = person_partly_old(3).await;
     let minutes: Option<u64> = std::env::var("ONEDESK_SOAK_MINUTES").ok().and_then(|m| m.parse().ok());
     let tmp = tempfile::tempdir().unwrap();
     let dir = std::env::var("ONEDESK_SOAK_DIR").map(|d| PathBuf::from(d).join(format!("onedesk-soak-{seed}"))).unwrap_or_else(|_| tmp.path().join("box"));
     let bx = FolderBox::cloudy(&dir, 1);
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    for d in &p.ds {
+    p.ds[0].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    // 8-0: the two others start "old".
+    let mut old = [false, true, true];
+    for d in &p.ds[1..] {
+        hold_back(&dir, d, true);
         d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
     }
+    let attacker: Vec<OldKey> = p.ds.iter().map(|d| old_key(d, &people(&d.env.tmp.path().join("identity"), &d.kernel().secrets_for_test()))).collect();
+    let mut stopped = false;
+    let mut copies: Vec<Vec<(String, Vec<u8>)>> = Vec::new();
     let started = std::time::Instant::now();
     let mut joined: Option<Device> = None;
     let mut i = 0;
@@ -1214,6 +1263,24 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
             let k = rng.below(p.ds.len());
             p.ds[k].kernel().sync_maintain(&*bx, 90).await.unwrap();
         }
+        // 8-0: a device gets the new version; the first stops the old lock early (once); someone copies the box.
+        if rng.chance(1) {
+            let k = rng.below(p.ds.len());
+            if old[k] {
+                hold_back(&dir, &p.ds[k], false);
+                old[k] = false;
+            }
+        }
+        if !stopped && rng.chance(1) && rng.chance(30) {
+            let id = people(&p.first.0, &p.first.1);
+            let mut st = id.alg_state();
+            st.tighten(onedesk_formats::envelope::SUITE, onedesk_formats::algorithms::Status::VerifyOnly, 1);
+            id.save_alg_state(&st).unwrap();
+            stopped = true;
+        }
+        if rng.chance(1) && copies.len() < 3 {
+            copies.push(bx.bytes());
+        }
         if let Some(c) = &joined {
             if rng.chance(20) {
                 let r = round(c, &bx).await;
@@ -1240,12 +1307,49 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
             }
         }
     }
+    // Every device has the new version by the end.
+    for (k, d) in p.ds.iter().enumerate() {
+        if old[k] {
+            hold_back(&dir, d, false);
+        }
+    }
     let mut all: Vec<&Device> = p.ds.iter().collect();
     if let Some(c) = &joined {
         all.push(c);
     }
     for _ in 0..3 {
         settle(&all, &bx).await;
+    }
+    // 8-0: after the maintenance the box is all in the new lock: every key file of the units' current keys is, and a
+    // copy taken now opens nothing with every device's first-generation key; a copy taken before opened only through
+    // the old lock's key files (what it read it read through them).
+    for _ in 0..3 {
+        for d in &all {
+            d.kernel().sync_maintain(&*bx, 90).await.unwrap();
+        }
+        settle(&all, &bx).await;
+    }
+    // Per unit: the key files of the current epoch all in the new lock, none of an older one left (the cloud drive's
+    // own litter, conflict copies and `._` files, is not the box's: like its bin, §9.3).
+    let mut units: BTreeMap<String, BTreeMap<u32, std::collections::BTreeSet<String>>> = BTreeMap::new();
+    for (name, bytes) in bx.bytes() {
+        if !name.contains("/keys/") || !onedesk_formats::boxfile::is_ours(&name) {
+            continue;
+        }
+        let Some((epoch, _, _)) = onedesk_kernel::sync::keys::key_name_parts(&name) else { continue };
+        let (h, _) = onedesk_formats::envelope::header(&bytes).unwrap();
+        units.entry(name.split("/keys/").next().unwrap().to_string()).or_default().entry(epoch).or_default().extend(h.to.iter().map(|t| h.suite_of(t).to_string()));
+    }
+    for (u, epochs) in &units {
+        assert_eq!(epochs.len(), 1, "seed {seed}: unit {u} keeps key files of older epochs: {epochs:?}");
+        assert!(epochs.values().all(|s| s.iter().all(|x| x == onedesk_formats::envelope::XWING)), "seed {seed}: unit {u}: {epochs:?}");
+    }
+    let ours: Vec<(String, Vec<u8>)> = bx.bytes().into_iter().filter(|(n, _)| onedesk_formats::boxfile::is_ours(n)).collect();
+    assert_eq!(harvest(&ours, &attacker), (0, 0), "seed {seed}: the copy after opens with the old keys");
+    for c in &copies {
+        let c: Vec<(String, Vec<u8>)> = c.iter().filter(|(n, _)| onedesk_formats::boxfile::is_ours(n)).cloned().collect();
+        let (k, read) = harvest(&c, &attacker);
+        assert!(read == 0 || k > 0, "seed {seed}");
     }
     if std::env::var("ONEDESK_SYNC_DEBUG").is_ok() {
         for d in &all[1..] {
@@ -1271,7 +1375,8 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn three_copies_at_random_through_a_cloudy_box_end_the_same() {
-    for seed in 1..=4 {
+    let seeds: Vec<u64> = std::env::var("ONEDESK_SEED").ok().and_then(|s| s.parse().ok()).map(|s| vec![s]).unwrap_or_else(|| (1..=4).collect());
+    for seed in seeds {
         through_the_box_at_random(seed, 160).await;
     }
 }
@@ -1995,4 +2100,200 @@ async fn a_copys_references_connect_alike_on_every_computer() {
     let b = p.ds.pop().unwrap();
     let b = reopen(b, &p.plugins).await;
     assert_eq!(ref_target(&b, intro), Some(units.into()));
+}
+
+/* ------------------------------------------------------------------ 8-0 §9: the box moves to the new lock */
+
+/// Two computers of one person: the first holds the root; the second logged in with a OneDesk from before 8-0 (its
+/// request listed no receiving key of the new lock). `old`: it also asks for none yet, as an old OneDesk would not (a
+/// request set aside makes this one wait).
+async fn one_new_one_old(old: bool) -> (Vec<Device>, People, People, Arc<FolderBox>, tempfile::TempDir) {
+    use onedesk_formats::doc::Doc;
+    use onedesk_formats::identity::{PairRequest, PAIR};
+    let (ds, _plugins) = devices::devices(2).await;
+    let id = |d: &Device| people(&d.env.tmp.path().join("identity"), &d.kernel().secrets_for_test());
+    let (ia, ib) = (id(&ds[0]), id(&ds[1]));
+    ia.create("Me", "", "Desk", None, &[]).unwrap();
+    let (req, check) = ib.pair_request("K7Q2M4XH", "Old laptop").unwrap();
+    let mut r: PairRequest = req.body().unwrap();
+    r.box_keys.clear();
+    let req = Doc::make(&r, PAIR, &ib.device_signer().unwrap()).unwrap();
+    let card = ia.admit(&req, &check).unwrap();
+    ib.join_with_card(&card).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    ds[0].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    if old {
+        let bdev = onedesk_formats::identity::compact(&ib.device_file().unwrap().device);
+        std::fs::create_dir_all(bx.dir.join("pair")).unwrap();
+        std::fs::write(bx.dir.join("pair").join(format!("{bdev}-later-aside")), b"{}").unwrap();
+    }
+    ds[1].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    (ds, ia, ib, bx, tmp)
+}
+
+/// The suites of every key file in the box, by epoch.
+fn key_suites(bx: &FolderBox) -> BTreeMap<u32, std::collections::BTreeSet<String>> {
+    let mut out: BTreeMap<u32, std::collections::BTreeSet<String>> = BTreeMap::new();
+    for (name, bytes) in bx.bytes() {
+        let Some((epoch, _, _)) = name.contains("/keys/").then(|| onedesk_kernel::sync::keys::key_name_parts(&name)).flatten() else { continue };
+        // A cloud drive's `._` litter is not an envelope.
+        let Ok((h, _)) = onedesk_formats::envelope::header(&bytes) else { continue };
+        out.entry(epoch).or_default().extend(h.to.iter().map(|t| h.suite_of(t).to_string()));
+    }
+    out
+}
+
+/// A first-generation receiving key, as whoever copied it off a computer would hold it.
+struct OldKey {
+    device: String,
+    seed: [u8; 32],
+}
+
+impl onedesk_formats::envelope::BoxOpener for OldKey {
+    fn device(&self) -> String {
+        self.device.clone()
+    }
+    fn open(&self, suite: &str, enc: &[u8], ct: &[u8], info: &[u8], aad: &[u8]) -> Result<Vec<u8>, onedesk_formats::FormatError> {
+        onedesk_formats::envelope::open_with_suite(suite, &self.seed, enc, ct, info, aad)
+    }
+}
+
+fn old_key(d: &Device, id: &People) -> OldKey {
+    let hex = d.kernel().secrets_for_test().0.get(onedesk_kernel::person::BOX_ACCOUNT).unwrap().unwrap();
+    let seed: [u8; 32] = (0..32).map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap()).collect::<Vec<_>>().try_into().unwrap();
+    OldKey { device: id.device_file().unwrap().device, seed }
+}
+
+/// What the holder of `keys` reads of a copy of the box: the book keys it opens, and how many content files those open.
+fn harvest(files: &[(String, Vec<u8>)], keys: &[OldKey]) -> (usize, usize) {
+    let mut unit_keys = Vec::new();
+    for (name, bytes) in files.iter().filter(|(n, _)| n.contains("/keys/")) {
+        let unit = name.split("/keys/").next().unwrap();
+        for k in keys {
+            if let Ok((key, _, _)) = onedesk_formats::boxfile::open_key_file(bytes, unit, k, &|_: &str| None) {
+                unit_keys.push(key);
+            }
+        }
+    }
+    let read = files.iter().filter(|(n, b)| !n.contains("/keys/") && unit_keys.iter().any(|k| onedesk_formats::boxfile::decrypt(k, n, b).is_ok())).count();
+    (unit_keys.len(), read)
+}
+
+async fn rounds(ds: &[&Device], bx: &FolderBox, n: usize) {
+    for _ in 0..n {
+        settle(ds, bx).await;
+        for d in ds {
+            d.kernel().sync_maintain(bx, 90).await.unwrap();
+        }
+    }
+}
+
+async fn status(d: &Device) -> Value {
+    d.c.ok("sync.status", json!({})).await
+}
+
+/// 8-0 §9.6: once both computers have the new lock the box gets new keys in it only (`rekey` in the log), is settled,
+/// its files are encrypted again and the old key files go. The drill: someone holding both computers' first-generation
+/// receiving keys reads everything of a copy of the box taken before, and nothing of one taken after.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_box_moves_to_the_new_lock_and_a_copy_taken_before_is_all_the_old_lock_opens() {
+    use onedesk_formats::envelope::{SUITE, XWING};
+    let (ds, ia, ib, bx, _tmp) = one_new_one_old(true).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend([0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0, 42]);
+    let info = a.c.call_as(Some("t"), "blob.put", json!({ "data": onedesk_kernel::secrets::base64(&png) })).await.unwrap();
+    let h = info["blob"].as_str().unwrap().to_string();
+    let page = make(&a.c, "page", "Before", None).await;
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": format!("secret before ![x](blob:{h})") } })).await;
+    rounds(&[a, b], &bx, 1).await;
+    assert_eq!(text(b, &page), Some(format!("secret before ![x](blob:{h})")));
+    // The old laptop's key went in the old lock; nothing changed key yet; the status page waits for it.
+    let suites = key_suites(&bx);
+    assert_eq!(suites.keys().copied().collect::<Vec<_>>(), vec![1]);
+    assert!(suites[&1].contains(SUITE) && suites[&1].contains(XWING), "{suites:?}");
+    let s = status(a).await;
+    assert_eq!(s["encryption"]["waiting"], json!(["Old laptop"]), "{s}");
+    let attacker = [old_key(a, &ia), old_key(b, &ib)];
+    let before = bx.bytes();
+    let (k, read) = harvest(&before, &attacker);
+    assert!(k > 0 && read > 0, "the drill is real: the copy from before opens ({k} keys, {read} files)");
+
+    // The laptop is updated: it asks for its key of the new lock through the box; then the box moves.
+    let bdev = onedesk_formats::identity::compact(&ib.device_file().unwrap().device);
+    std::fs::remove_file(bx.dir.join("pair").join(format!("{bdev}-later-aside"))).unwrap();
+    rounds(&[b, a, b], &bx, 1).await;
+    assert!(ia.me().unwrap().devices.values().all(|(c, _)| !c.box_keys().unwrap().is_empty()), "both list the new lock");
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "After" } })).await;
+    rounds(&[a, b], &bx, 3).await;
+    for d in [a, b] {
+        let n: i64 = d.db().query_row("SELECT count(*) FROM aux_log WHERE what = 'rekey' AND json_extract(data, '$.reason') = 'suite'", [], |r| r.get(0)).unwrap();
+        assert!(n >= 1, "a rekey record");
+    }
+    let suites = key_suites(&bx);
+    assert!(suites.values().all(|s| s.iter().all(|x| x == XWING)), "only the new lock is left: {suites:?}");
+    assert!(!suites.contains_key(&1), "the old key files are gone: {suites:?}");
+    let s = status(a).await;
+    assert_eq!((s["encryption"]["oldFiles"].as_f64(), s["encryption"]["waiting"].clone()), (Some(0.0), json!([])), "{s}");
+    assert!(s["encryption"]["rekeyedAt"].as_f64().is_some(), "{s}");
+    let name: String = b.db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    assert_eq!(name, "After");
+    assert_same(&ds);
+    // The drill, after: no key file opens with the first generation's keys, so nothing is read; and the keys taken
+    // from the copy before open nothing that is there now.
+    let after = bx.bytes();
+    assert_eq!(harvest(&after, &attacker), (0, 0));
+    let mut leaked = Vec::new();
+    for (name, bytes) in before.iter().filter(|(n, _)| n.contains("/keys/")) {
+        let unit = name.split("/keys/").next().unwrap();
+        for k in &attacker {
+            if let Ok((key, _, _)) = onedesk_formats::boxfile::open_key_file(bytes, unit, k, &|_: &str| None) {
+                leaked.push(key);
+            }
+        }
+    }
+    let opened: Vec<&String> = after.iter().filter(|(n, b)| leaked.iter().any(|k| onedesk_formats::boxfile::decrypt(k, n, b).is_ok())).map(|(n, _)| n).collect();
+    assert!(opened.is_empty(), "the old keys still open: {opened:?}");
+}
+
+/// 8-0 §9.6: an old computer holds the box back (the status page says so) and goes on syncing; once the first
+/// generation is stopped early the box moves anyway and the old one is told to update. With "encrypt old files again"
+/// off, only the keys change and the status counts the old files.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_computer_holds_the_box_back_until_the_old_lock_is_stopped() {
+    use onedesk_formats::algorithms::Status;
+    use onedesk_formats::envelope::SUITE;
+    let (ds, ia, _ib, bx, _tmp) = one_new_one_old(true).await;
+    let (a, b) = (&ds[0], &ds[1]);
+    a.c.ok("workspace.setConfig", json!({ "name": "sync.reencrypt", "value": "off" })).await;
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend([0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0, 7]);
+    let info = a.c.call_as(Some("t"), "blob.put", json!({ "data": onedesk_kernel::secrets::base64(&png) })).await.unwrap();
+    let h = info["blob"].as_str().unwrap().to_string();
+    let page = make(&a.c, "page", "P", None).await;
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": format!("![x](blob:{h})") } })).await;
+    rounds(&[a, b], &bx, 2).await;
+    let rekeys = |d: &Device| -> i64 { d.db().query_row("SELECT count(*) FROM aux_log WHERE what = 'rekey'", [], |r| r.get(0)).unwrap() };
+    assert_eq!(rekeys(a), 0, "held back by the old laptop");
+    b.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "From the old one" } })).await;
+    rounds(&[a, b], &bx, 1).await;
+    let name: String = a.db().query_row("SELECT name FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    assert_eq!(name, "From the old one", "it syncs as before");
+    // The first generation stopped early on the first computer: the box moves; the old laptop gets no new key.
+    let mut st = ia.alg_state();
+    assert!(st.tighten(SUITE, Status::VerifyOnly, 1));
+    ia.save_alg_state(&st).unwrap();
+    rounds(&[a], &bx, 1).await;
+    assert_eq!(rekeys(a), 1);
+    let suites = key_suites(&bx);
+    let newest = *suites.keys().max().unwrap();
+    assert!(!suites[&newest].contains(SUITE), "{suites:?}");
+    let s = status(a).await;
+    assert_eq!(s["encryption"]["leftOut"], json!(["Old laptop"]), "{s}");
+    // Encrypting again is off: the picture stays in the old key; the status counts it.
+    assert_eq!(s["encryption"]["reencryptOff"], json!(true), "{s}");
+    assert_eq!(s["encryption"]["oldFiles"].as_f64(), Some(1.0), "{s}");
+    let blob = bx.bytes().into_iter().find(|(n, _)| n.contains("/blob/")).unwrap();
+    assert_eq!(onedesk_formats::boxfile::epoch_of(&blob.1).unwrap(), 1);
 }

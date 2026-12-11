@@ -1,11 +1,20 @@
 import { useEffect, useState } from "react";
 import { Banner, Button, Dialog, FormField, Input, Pane, Section, Select, Textarea, useToast } from "../../design";
 import { useI18n } from "../i18n";
-import type { ProposalRoute, ProposalSendResult, ProposingInfo } from "../protocol/generated";
+import type { ProposalRoute, ProposalSendResult, ProposingInfo, SealedDevice } from "../protocol/generated";
 import { useWorkbench } from "../state/context";
 import { usePostStatus } from "./post-section";
 
 const FILE = "file";
+
+/**
+ * 8-0 §8.3 (D867): after sending, which computers got the old lock (`weak`) and which were left out (`skipped`); empty
+ * when every copy went in the new one.
+ */
+export function sealedNotes(t: ReturnType<typeof useI18n>["t"], weak: SealedDevice[], skipped: SealedDevice[]): string {
+  const list = (ds: SealedDevice[]) => ds.map((d) => t("send.device", { device: d.deviceName, person: d.personName })).join(", ");
+  return [weak.length ? t("send.weak", { devices: list(weak) }) : "", skipped.length ? t("send.skipped", { devices: list(skipped) }) : ""].filter(Boolean).join(" ");
+}
 
 /**
  * Stage 6 §9.4 (D577): how a proposal (or its answer) goes — through one of the mailboxes, or into a file the user hands
@@ -50,7 +59,8 @@ export function RouteDialog({ open, title, suggested, comment, onSend, onClose }
     try {
       const r = await onSend(route, note.trim());
       const where = r.path.startsWith("post:") ? boxes.find((b) => `post:${b.id}` === r.path)?.name ?? r.path : r.path;
-      toast({ tone: "success", title: t("proposing.sent", { path: where }) });
+      const notes = sealedNotes(t, r.weak ?? [], r.skipped ?? []);
+      toast({ tone: notes ? "warning" : "success", title: t("proposing.sent", { path: where }), ...(notes ? { description: notes, duration: 30_000 } : {}) });
       onClose();
     } catch (error) {
       actions.fail(error);

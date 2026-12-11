@@ -10,7 +10,6 @@
 
 use std::collections::BTreeMap;
 
-use onedesk_formats::envelope::{self, Recipient};
 use onedesk_protocol::*;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
@@ -249,13 +248,13 @@ impl Inner {
 
     /// Signed by this workspace and sealed for `people` (and this person's devices).
     /// The package signed, and sealed for `people`: (the signed bytes, kept as the original (7-0 §6.2), the sealed ones).
-    fn sealed(&self, pkg: &PackageFile, people: &[(String, String)]) -> KResult<(Vec<u8>, Vec<u8>)> {
-        let recipients = self.letter_recipients(people)?;
+    /// 8-0 §8 (D867): with the devices told about (`weak`, `skipped`).
+    fn sealed(&self, pkg: &PackageFile, people: &[(String, String)]) -> KResult<(Vec<u8>, Vec<u8>, crate::locks::Picked)> {
+        let picked = self.letter_recipients(people, true)?;
         let who = self.sealer(None, "letters")?;
         let data = write_package(pkg, &[], Some(&who))?;
-        let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, suite: onedesk_formats::envelope::SUITE, box_key: k }).collect();
-        let sealed = envelope::seal(&r, &data).map_err(format_error)?;
-        Ok((data, sealed))
+        let sealed = crate::locks::seal(&picked.to, &data).map_err(format_error)?;
+        Ok((data, sealed, picked))
     }
 
     fn package(&self, root: String, title: String, variant: &str, letter: LetterMeta) -> KResult<PackageFile> {
@@ -300,7 +299,7 @@ impl Inner {
         let proposal = json!({ "title": row.name, "comment": comment, "copy": out.get("copy"), "edition": out.get("edition"), "printing": out.get("printing"), "items": sent });
         let meta = LetterMeta { id: letter_id.clone(), subject: cut(&row.name), comment: comment.clone(), to: vec![fp.clone()], proposal: Some(proposal), ..Default::default() };
         let pkg = self.package(letter_id.clone(), row.name.clone(), "proposal", meta)?;
-        let (original, data) = self.sealed(&pkg, &people)?;
+        let (original, data, picked) = self.sealed(&pkg, &people)?;
         let path = self.post_or_file(&p.route, &people, &pkg, data).await?;
         let me = self.me()?.ok_or_else(|| invalid("noIdentity"))?;
         let letter = LetterRow {
@@ -327,7 +326,7 @@ impl Inner {
         body.insert("status".into(), json!(STATUS_SENT));
         body.insert("outgoing".into(), Value::Object(o));
         self.execute(Actor::User, Command::ProposalBody { id: row.id, body, description: Some(comment), op: "proposal.sent".into() }).await?;
-        Ok(ProposalSendResult { path })
+        Ok(ProposalSendResult { path, weak: picked.weak_devices(), skipped: picked.skipped_devices() })
     }
 
     /* ------------------------------------------------------------------ the publisher's side */
@@ -448,7 +447,7 @@ impl Inner {
         let meta = LetterMeta { id: new_id(), subject: cut(&row.name), in_reply_to: Some(letter.clone()), reply: Some(reply), ..Default::default() };
         let pkg = self.package(letter, row.name.clone(), "reply", meta)?;
         let people = vec![(s_of(&inc, "from"), s_of(&inc, "fromName"))];
-        let (original, data) = self.sealed(&pkg, &people)?;
+        let (original, data, picked) = self.sealed(&pkg, &people)?;
         let route = route.unwrap_or_else(|| ProposalRoute { post: Some(s_of(&inc, "via")).filter(|v| !v.is_empty()), file: None });
         let path = self.post_or_file(&route, &people, &pkg, data).await?;
         let mut i = inc.clone();
@@ -457,7 +456,7 @@ impl Inner {
         body.insert("incoming".into(), Value::Object(i));
         self.execute(Actor::User, Command::ProposalBody { id: row.id.clone(), body, description: None, op: "proposal.reply".into() }).await?;
         self.keep_original(Actor::User, crate::originals::REPLY_OUT, &row.id, &original).await?;
-        Ok(ProposalSendResult { path })
+        Ok(ProposalSendResult { path, weak: picked.weak_devices(), skipped: picked.skipped_devices() })
     }
 
     /* ------------------------------------------------------------------ the reader's side, the answer */

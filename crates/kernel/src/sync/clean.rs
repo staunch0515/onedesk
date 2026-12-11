@@ -158,6 +158,8 @@ impl Inner {
                 }
             }
         }
+        // 8-0 §9.3: the key files of an epoch nothing uses any more.
+        self.drop_unused_epochs(store).await?;
         Ok((snaps, removed, cleaned))
     }
 }

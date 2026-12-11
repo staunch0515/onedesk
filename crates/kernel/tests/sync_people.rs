@@ -567,3 +567,72 @@ async fn replay_from_a_dump() {
     eprintln!("before {before:?}\nafter {got:?}\nwaiting {waiting:?}");
     assert_eq!(got, before);
 }
+
+/// 8-0 §9.6: three people share a book; Cy's second computer logged in with a OneDesk from before 8-0 (no receiving
+/// key of the new lock). The keeper waits; once that computer has the new lock the book key changes, given only in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_keeper_moves_a_shared_book_to_the_new_lock_once_every_member_has_it() {
+    use onedesk_formats::doc::Doc;
+    use onedesk_formats::envelope::{SUITE, XWING};
+    use onedesk_formats::identity::{PairRequest, PAIR};
+    use onedesk_kernel::person::Store as People;
+    let mut pcs = people(&["Ann", "Bo", "Cy"]).await;
+    // Cy's old laptop.
+    let (mut ds, _) = devices::devices(1).await;
+    let d = ds.remove(0);
+    let dir = d.env.tmp.path().join("identity");
+    let s = d.kernel().secrets_for_test();
+    let old = People::new(dir.clone(), s.clone());
+    let (req, check) = old.pair_request("123456", "Cy's old laptop").unwrap();
+    let mut r: PairRequest = req.body().unwrap();
+    r.box_keys.clear();
+    let req = Doc::make(&r, PAIR, &old.device_signer().unwrap()).unwrap();
+    let cy = People::new(pcs[2].id_dir.clone(), pcs[2].secrets.clone());
+    old.join_with_card(&cy.admit(&req, &check).unwrap()).unwrap();
+    pcs.push(Pc { d, person: 2, id_dir: dir, secrets: s, arrived: Default::default() });
+    introduce(&pcs).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = Folder::new(&tmp.path().join("share"));
+    let (a, b, c, c2) = (&pcs[0], &pcs[1], &pcs[2], &pcs[3]);
+    let book = make(&a.d.c, "book", "Handbook", None).await;
+    let spec = json!({ "rows": rows(&[(&b.root(), json!({ PAGE: ["create", "edit"] })), (&c.root(), json!({ "*": ["propose"] }))]) });
+    a.k().share_members_set(&book, spec).await.unwrap();
+    a.k().share_attach(&*bx, &book, "the shared folder", None, &a.root()).await.unwrap();
+    round(a, &bx, &book).await;
+    for pc in [b, c, c2] {
+        pc.k().share_attach(&*bx, &book, "the shared folder", None, &a.root()).await.unwrap();
+    }
+    settle(&[a, b, c, c2], &bx, &book).await;
+    let suites = |epoch: u32| -> std::collections::BTreeSet<String> {
+        bx.bytes()
+            .into_iter()
+            .filter(|(n, _)| onedesk_kernel::sync::keys::key_name_parts(n).is_some_and(|(e, _, _)| e == epoch) && n.contains("/keys/"))
+            .flat_map(|(_, b)| {
+                let (h, _) = onedesk_formats::envelope::header(&b).unwrap();
+                h.to.iter().map(|t| h.suite_of(t).to_string()).collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let rekeys = |pc: &Pc| -> i64 { pc.db().query_row("SELECT count(*) FROM aux_log WHERE what = 'rekey'", [], |r| r.get(0)).unwrap() };
+    assert!(suites(1).contains(SUITE), "the old laptop's key in the old lock");
+    assert_eq!(rekeys(a), 0, "the keeper waits for it");
+    // The laptop is updated: Cy's first computer lists its new lock; everybody learns of it.
+    let ask = old_store(c2).later_box_request(XWING).unwrap();
+    cy.admit_later_box(&ask).unwrap();
+    introduce(&pcs).await;
+    settle(&[a, b, c, c2], &bx, &book).await;
+    assert_eq!(rekeys(a), 1, "the key moved");
+    assert_eq!(suites(2), [XWING.to_string()].into_iter().collect(), "only in the new lock");
+    // Everybody has the new key and goes on: a page by Bo reaches everyone.
+    let p = make(&b.d.c, "page", "After the move", Some(&book)).await;
+    settle(&[a, b, c, c2], &bx, &book).await;
+    for pc in [a, c, c2] {
+        let n: i64 = pc.db().query_row("SELECT count(*) FROM resources WHERE id = ?1", [&p], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "person {} has it", pc.person);
+    }
+    assert_same(&[a, b, c, c2], &book);
+}
+
+fn old_store(pc: &Pc) -> onedesk_kernel::person::Store {
+    onedesk_kernel::person::Store::new(pc.id_dir.clone(), pc.secrets.clone())
+}

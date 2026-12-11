@@ -670,3 +670,73 @@ async fn a_letters_references_point_to_its_own_pages_and_wait_for_the_rest() {
     assert_eq!((rules["state"].clone(), rules["away"]["name"].clone(), rules["away"]["title"].clone()), (json!("missing"), json!("Rules"), json!("Rules")), "{out}");
     assert_ne!(rules["target"]["id"], json!(namesake));
 }
+
+/// 8-0 §8.5: one side whose only computer here is "old" (its certificate lists no receiving key of the new lock; the
+/// person's other computer, a bare identity folder, holds the root and has the new lock).
+async fn side_with_an_old_computer(root: &Path, name: &str) -> (W, tempfile::TempDir) {
+    use onedesk_formats::doc::Doc;
+    use onedesk_formats::identity::{PairRequest, PAIR};
+    use onedesk_kernel::person::Store;
+    let env = open_with(tempfile::tempdir().unwrap(), root, config_for(root));
+    let c = Client::in_proc(env.kernel.clone());
+    c.hello().await;
+    let out = env.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    c.ok("plugin.grantFolder", json!({ "plugin": "test.mail", "path": out.display().to_string() })).await;
+    let desk_dir = tempfile::tempdir().unwrap();
+    let desk = Store::new(desk_dir.path().join("identity"), onedesk_kernel::secrets::SecretStoreHandle::memory().0);
+    desk.create(name, "", "Desk", None, &[]).unwrap();
+    let here = Store::new(env.tmp.path().join("identity"), env.kernel.secrets_for_test());
+    let (req, check) = here.pair_request("K7Q2M4XH", "Old laptop").unwrap();
+    let mut r: PairRequest = req.body().unwrap();
+    r.box_keys.clear();
+    let req = Doc::make(&r, PAIR, &here.device_signer().unwrap()).unwrap();
+    here.join_with_card(&desk.admit(&req, &check).unwrap()).unwrap();
+    (W { env, c, out }, desk_dir)
+}
+
+/// 8-0 §8.5 (D862, D863, D867): every computer gets the newest lock it has; an old one the old lock, said in `weak`;
+/// with the old lock stopped early it is left out (`skipped`). A letter opened in the old lock after it was retired is
+/// marked so; its signature still counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_letter_to_new_and_old_computers_says_which_got_the_old_lock() {
+    use onedesk_formats::envelope::{self, SUITE, XWING};
+    let ptmp = tempfile::tempdir().unwrap();
+    let root = plugins(ptmp.path());
+    let a = side(&root, "Jia").await;
+    let b = side(&root, "Yi").await;
+    let (c, _desk) = side_with_an_old_computer(&root, "Bing").await;
+    let page = make(&a.c, "page", None, "Quiz", json!({ "text": "2+2" })).await;
+    let sent = make(&a.c, "sent", None, "Homework", json!({})).await;
+    let to_b = know(&a, &b).await;
+    let to_c = know(&a, &c).await;
+    let path = a.out.join("one.odletter").display().to_string();
+    let w = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "to": [to_b, to_c], "subject": "Homework", "path": path }])).await;
+    let weak: Vec<&str> = w["ok"]["weak"].as_array().unwrap().iter().map(|d| d["deviceName"].as_str().unwrap()).collect();
+    assert_eq!(weak, vec!["Old laptop"], "{w}");
+    assert!(w["ok"].get("skipped").is_none(), "{w}");
+    let (h, _) = envelope::header(&std::fs::read(&path).unwrap()).unwrap();
+    let suites: Vec<&str> = h.to.iter().map(|t| h.suite_of(t)).collect();
+    // A's own computer, B's, C's desk: the new lock; C's old laptop: the old one.
+    assert_eq!(suites.iter().filter(|s| **s == SUITE).count(), 1, "{suites:?}");
+    assert_eq!(suites.iter().filter(|s| **s == XWING).count(), 3, "{suites:?}");
+    assert_eq!(b.c.ok("letter.inspect", json!({ "path": path })).await["suite"], XWING);
+    let seen = c.c.ok("letter.inspect", json!({ "path": path })).await;
+    assert_eq!((seen["suite"].as_str(), seen.get("weakSuite")), (Some(SUITE), None), "{seen}");
+    // C's computer retires the old lock from a day already past: what it opens in it is marked; the signature counts.
+    c.c.ok("app.algorithmsTighten", json!({ "name": SUITE, "status": "retired", "since": 1 })).await;
+    let seen = c.c.ok("letter.inspect", json!({ "path": path })).await;
+    // Opened (no inbox here is another matter), the signature checked.
+    assert_eq!((seen["weakSuite"].as_bool(), seen["refused"].as_str(), seen["from"]["name"].as_str()), (Some(true), Some("noInbox"), Some("Jia")), "{seen}");
+
+    // A stops the old lock early: the old laptop is left out, said so.
+    a.c.ok("app.algorithmsTighten", json!({ "name": SUITE, "status": "verifyOnly" })).await;
+    let path = a.out.join("two.odletter").display().to_string();
+    let w = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "to": [to_b, to_c], "subject": "Homework", "path": path }])).await;
+    let skipped: Vec<&str> = w["ok"]["skipped"].as_array().unwrap().iter().map(|d| d["deviceName"].as_str().unwrap()).collect();
+    assert_eq!(skipped, vec!["Old laptop"], "{w}");
+    let (h, _) = envelope::header(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(h.to.len(), 3);
+    assert!(h.to.iter().all(|t| h.suite_of(t) == XWING));
+    assert_eq!(c.c.ok("letter.inspect", json!({ "path": path })).await["refused"], "notForYou");
+}

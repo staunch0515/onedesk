@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Badge, Banner, Button, FormField, Input, Pane, Section, Text, Textarea, useToast } from "../../design";
+import { Badge, Banner, Button, FormField, Input, Pane, Section, Switch, Text, Textarea, useToast } from "../../design";
 import { useI18n } from "../i18n";
-import type { SyncStatus } from "../protocol/generated";
+import type { SyncEncryption, SyncStatus } from "../protocol/generated";
 import { useQuery, useWorkbench } from "../state/context";
 
 /** Stage 5 §17: the sync status, as the workspace page and the secrets page read it (topic `sync:status`). */
@@ -15,6 +15,36 @@ const PAIR_POLL_MS = 3000;
 /** A device id as people see it: its first characters. */
 export function shortDevice(id: string): string {
   return id.replace(/\s+/g, "").slice(0, 8).toLowerCase();
+}
+
+/** 8-0 §8.4, §9.3 (D869): the box's encryption in one line, and whether old files are encrypted again when idle. */
+function EncryptionLine({ e }: { e: SyncEncryption }) {
+  const { client, actions } = useWorkbench();
+  const { t, dateTime } = useI18n();
+  const mb = Math.max(1, Math.ceil((e.oldBytes ?? 0) / (1024 * 1024)));
+  const names = (v: string[]) => v.map((n) => `“${n}”`).join(", ");
+  const line =
+    e.leftOut.length > 0
+      ? t("sync.encryption.leftOut", { names: names(e.leftOut) })
+      : e.waiting.length > 0
+        ? t("sync.encryption.waiting", { names: names(e.waiting) })
+        : e.oldFiles > 0
+          ? t(e.reencryptOff ? "sync.encryption.oldOff" : "sync.encryption.old", { count: e.oldFiles, mb })
+          : e.rekeyedAt
+            ? t("sync.encryption.newSince", { at: dateTime(e.rekeyedAt) })
+            : t("sync.encryption.new");
+  return (
+    <Pane gap="xs">
+      {e.leftOut.length > 0 ? <Banner tone="warning">{line}</Banner> : <Text size="sm">{line}</Text>}
+      {e.rekeyedAt && <Text size="xs" tone="muted">{t("sync.encryption.trash")}</Text>}
+      <Switch
+        checked={!e.reencryptOff}
+        label={t("sync.encryption.reencrypt")}
+        description={t("sync.encryption.reencryptHint")}
+        onCheckedChange={(on) => void client.workspace.setConfig("sync.reencrypt", on ? "on" : "off").catch(actions.fail)}
+      />
+    </Pane>
+  );
 }
 
 /**
@@ -216,6 +246,7 @@ export function SyncSection() {
           <Button size="sm" variant="ghost" onClick={() => actions.open(`resource:${s.boxId}`)}>{t("sync.openBox")}</Button>
           <Button size="sm" icon="refresh-cw" disabled={busy} onClick={() => run(() => client.sync!.now!())}>{t("sync.now")}</Button>
         </Pane>
+        {s.encryption?.newest && <EncryptionLine e={s.encryption} />}
         {s.devices.length > 0 && (
           <Pane gap="xs">
             <Text size="sm" weight="medium">{t("sync.devices")}</Text>

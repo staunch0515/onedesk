@@ -2901,6 +2901,24 @@ pub struct AlgorithmsView {
     pub loosened: Vec<String>,
     pub log: Vec<AlgorithmLogLine>,
     pub root_keys: Vec<String>,
+    /// 8-0 §8.4 (D867): this person's computers (not revoked) and whether each has the newest lock things are
+    /// encrypted to it with ("3 have the new encryption" / "'Old laptop' not yet").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<DeviceLock>>", optional)]
+    pub devices: Vec<DeviceLock>,
+}
+
+/// 8-0 §8.4: one of the person's computers and the lock it is sealed to with now.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DeviceLock {
+    pub device: String,
+    pub name: String,
+    /// The suite it is sealed to with (none: none it has is in use, it must update).
+    pub suite: Option<String>,
+    /// It has a receiving key of the newest suite in use.
+    pub modern: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -3478,6 +3496,25 @@ pub struct ProposalReplyParams {
 pub struct ProposalSendResult {
     /// `post:<mailbox>`, or the file written.
     pub path: String,
+    /// 8-0 §8.4 (D867): devices sealed to with the old lock (their OneDesk not updated yet).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<SealedDevice>>", optional)]
+    pub weak: Vec<SealedDevice>,
+    /// 8-0 §8.4: devices left out, the old lock put out of use (they must update to read it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<SealedDevice>>", optional)]
+    pub skipped: Vec<SealedDevice>,
+}
+
+/// 8-0 §8.4 (D867): a device a sending tells about (`weak`, `skipped`); the shell words it by these names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SealedDevice {
+    pub person: String,
+    pub person_name: String,
+    pub device: String,
+    pub device_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -4900,6 +4937,29 @@ pub struct SyncStatus {
     pub missing_kinds: Vec<String>,
     /// Handed secrets waiting for this user (a different value is here): `[file, name]`.
     pub hand_offs: Vec<SyncHandOff>,
+    /// 8-0 §8.4, §9 (D868, D869): the box's encryption, as the last round found it.
+    #[serde(default)]
+    pub encryption: Option<SyncEncryption>,
+}
+
+/// 8-0 §9: "all new" / "N old files being encrypted again" / "waiting for 'Old laptop' to update".
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct SyncEncryption {
+    /// The newest lock in use (none: only the first generation's).
+    pub newest: Option<String>,
+    /// The owner's computers without it yet (names), while the old lock is still in use.
+    pub waiting: Vec<String>,
+    /// Those left out (the old lock stopped early): they must update to go on syncing.
+    pub left_out: Vec<String>,
+    /// Files still in an older key, and their size.
+    pub old_files: f64,
+    pub old_bytes: f64,
+    /// "Encrypt old files again when idle" is off.
+    pub reencrypt_off: bool,
+    /// When the box's keys last moved to the new lock.
+    pub rekeyed_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

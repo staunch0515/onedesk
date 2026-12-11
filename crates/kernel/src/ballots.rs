@@ -294,9 +294,8 @@ impl Inner {
         };
         let who = self.sealer(None, "letters")?;
         let data = write_package(&pkg, &[], Some(&who))?;
-        let recipients = self.letter_recipients(&[(to.to_string(), to_name.to_string())])?;
-        let r: Vec<onedesk_formats::envelope::Recipient> = recipients.iter().map(|(d, root, k)| onedesk_formats::envelope::Recipient { device: d, root, suite: onedesk_formats::envelope::SUITE, box_key: k }).collect();
-        let data = onedesk_formats::envelope::seal(&r, &data).map_err(format_error)?;
+        let picked = self.letter_recipients(&[(to.to_string(), to_name.to_string())], true)?;
+        let data = crate::locks::seal(&picked.to, &data).map_err(format_error)?;
         self.letter_to_mailbox(mailbox, &[(to.to_string(), to_name.to_string())], &pkg, data, None).await?;
         Ok(())
     }

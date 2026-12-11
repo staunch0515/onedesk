@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use crate::kernel::Inner;
 use crate::manifest::Plugin;
 use crate::packages::{write_package, PackRow, PackageFile, ReadPackage, ORIGIN_COPY};
-use onedesk_formats::envelope::{self, Recipient};
+use onedesk_formats::envelope;
 use onedesk_formats::Signing;
 use crate::pipeline::{Actor, Command, Outcome, Tx};
 use crate::sandbox::CallInfo;
@@ -448,15 +448,12 @@ impl Inner {
         if readable && !sealed_for.is_empty() {
             return Err(invalid("notReadable"));
         }
-        let mut recipients = self.letter_recipients(&sealed_for)?;
+        // 8-0 §8 (D867): the lock for each device; an anonymous reply only to the caller's devices (D702).
+        let picked = self.letter_recipients(&sealed_for, anon.is_none())?;
         // Signed by this workspace's identity (stage 1: `signature.json`, over the bytes as they are).
         // Stage 6.5 §9.4–§9.5 (D702): an anonymous reply by its one-time key, sealed for the caller's devices only.
         let mut data = match &anon {
-            Some((k, _)) => {
-                let mine: HashSet<String> = self.person().map(|p| live_devices(&p).into_iter().map(|(d, _, _)| d).collect()).unwrap_or_default();
-                recipients.retain(|(d, _, _)| !mine.contains(d));
-                onedesk_formats::package::write_anonymous(&pkg, &blobs, k).map_err(format_error)?
-            }
+            Some((k, _)) => onedesk_formats::package::write_anonymous(&pkg, &blobs, k).map_err(format_error)?,
             None => {
                 let who = self.sealer(None, "letters")?;
                 write_package(&pkg, &blobs, Some(&who))?
@@ -464,9 +461,8 @@ impl Inner {
         };
         // 7-0 §6.2 (D600): the stub — the signed letter or reply as it went, before its envelope.
         let original = data.clone();
-        if !recipients.is_empty() {
-            let r: Vec<Recipient> = recipients.iter().map(|(d, root, k)| Recipient { device: d, root, suite: onedesk_formats::envelope::SUITE, box_key: k }).collect();
-            data = envelope::seal(&r, &data).map_err(format_error)?;
+        if !picked.to.is_empty() {
+            data = crate::locks::seal(&picked.to, &data).map_err(format_error)?;
         }
         // A readable letter: the pages laid out by the window, the letter embedded, checked as a reader would
         // (§25.4) before it is written.
@@ -544,6 +540,8 @@ impl Inner {
         if let Some(c) = code {
             out["code"] = json!(c);
         }
+        // 8-0 §8.4: the devices sealed to with the old lock, and those left out.
+        picked.notes_into(&mut out);
         Ok(out)
     }
 
@@ -589,24 +587,32 @@ impl Inner {
         Err(invalid("notMailbox"))
     }
 
-    /// The devices a letter or reply for `people` (root fingerprint, name) is sealed to: each live device of each of
-    /// them and of the sender. None for nobody (a letter to anyone). Someone whose card is not here: `noCard`.
-    pub(crate) fn letter_recipients(&self, people: &[(String, String)]) -> KResult<Vec<(String, String, String)>> {
+    /// The devices a letter or reply for `people` (root fingerprint, name) is sealed to, and the lock of each (8-0 §8,
+    /// D867): each live device of each of them and, `with_me`, of the sender. Nobody: none (a letter to anyone).
+    /// Someone whose card is not here: `noCard`; someone with no device that can be sealed to: `noModernDevice`.
+    pub(crate) fn letter_recipients(&self, people: &[(String, String)], with_me: bool) -> KResult<crate::locks::Picked> {
         if people.is_empty() {
-            return Ok(vec![]);
+            return Ok(Default::default());
         }
-        let mut out = Vec::new();
+        let mut groups = Vec::new();
         for (fp, name) in people {
-            let devices = self.known_person(fp).map(|p| live_devices(&p)).unwrap_or_default();
+            let devices = self.known_person(fp).map(|p| self.lock_devices(&p)).unwrap_or_default();
             if devices.is_empty() {
                 return Err(no_card(name));
             }
-            out.extend(devices);
+            groups.push((name.clone(), devices));
         }
-        out.extend(self.person().map(|p| live_devices(&p)).unwrap_or_default());
-        let mut seen = HashSet::new();
-        out.retain(|(d, _, _)| seen.insert(d.clone()));
-        Ok(out)
+        if with_me {
+            if let Some(p) = self.person() {
+                groups.push((p.name.clone(), self.lock_devices(&p)));
+            }
+        } else if let Some(p) = self.person() {
+            let mine: HashSet<String> = live_devices(&p).into_iter().map(|(d, _, _)| d).collect();
+            for (_, ds) in groups.iter_mut() {
+                ds.retain(|d| !mine.contains(&d.device));
+            }
+        }
+        self.pick_groups(&groups)
     }
 
     /// Stage 6.5 §6.3 (D695): the call a plugin gives, as the letter will carry it: read and held to the rules (a list
@@ -1128,10 +1134,23 @@ impl Inner {
             Err(e) if e.reason.is_too_new() => return Err(format_error(e)),
             Err(_) => false,
         };
+        // 8-0 §8.4: the lock this device's item used; opened after it was retired, the panel says so (§8.2).
+        let mut suite: Option<String> = None;
         let bytes = if sealed {
-            let opened = self.person_store().and_then(|s| s.device_box().ok()).and_then(|b| envelope::open(&bytes, &b).ok());
+            let opened = match self.person_store().and_then(|s| s.device_box().ok()) {
+                Some(b) => match envelope::open_saying(&bytes, &b) {
+                    Ok(x) => Some(x),
+                    // This device's item in a lock a newer OneDesk knows: "update first", as a signature would say.
+                    Err(e) if e.reason.is_too_new() => return Err(format_error(e)),
+                    Err(_) => None,
+                },
+                None => None,
+            };
             match opened {
-                Some(b) => b,
+                Some((b, used)) => {
+                    suite = Some(used);
+                    b
+                }
                 None if inspect => {
                     return Ok(json!({ "kind": "letter", "subject": "", "comment": "", "due": null, "tasks": 0, "pages": 0, "from": null, "fromName": "",
                                       "sentAt": 0, "inReplyTo": null, "refused": "notForYou", "sealed": true, "places": [] }));
@@ -1157,6 +1176,12 @@ impl Inner {
         if inspect {
             let mut info = check.info;
             info["sealed"] = json!(sealed);
+            if let Some(used) = &suite {
+                info["suite"] = json!(used);
+                if self.algorithms().retired_from(used).is_some_and(|since| now_ms() >= since) {
+                    info["weakSuite"] = json!(true);
+                }
+            }
             if from_pdf {
                 info["readable"] = json!(true);
             }

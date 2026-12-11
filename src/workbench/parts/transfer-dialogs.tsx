@@ -458,6 +458,7 @@ function LetterDialog({ letter, path, busy, run, close }: { letter: LetterInfo |
             </FormField>
           )}
           {!reply && places.length === 1 && <Text size="sm" tone="muted">{t("letter.goesTo", { name: places[0]!.name })}</Text>}
+          {letter.weakSuite && <Banner tone="warning">{t("letter.weakSuite")}</Banner>}
           <Text size="xs" tone="muted">{t(letter.sealed ? "letter.sealed" : "letter.plain")}</Text>
         </Pane>
       )}

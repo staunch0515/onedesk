@@ -3,7 +3,7 @@
 //! into its keychain at its next round (when it has no value of that name yet; a different value waits for its user),
 //! says so in its tips (`acks`), and this device removes the file. Nothing of the value is in the database.
 
-use onedesk_formats::envelope::{self, BoxOpener, Recipient};
+use onedesk_formats::envelope::{self, BoxOpener};
 use onedesk_formats::identity::compact;
 use onedesk_formats::seal;
 use rusqlite::types::Value as V;
@@ -22,7 +22,8 @@ impl Inner {
     /// Hands secret `name` to device `to` (one of the owner's other devices) through the box.
     pub(crate) async fn hand_off(&self, store: &dyn BoxStore, name: &str, to: &str) -> KResult<String> {
         let value = self.secret_value(name)?.ok_or_else(|| not_found("secret"))?;
-        let (device, root, box_key) = self.owner_devices().into_iter().find(|(d, _, _)| compact(d) == compact(to)).ok_or_else(|| not_found("device"))?;
+        let d = self.own_lock_devices().into_iter().find(|d| compact(&d.device) == compact(to)).ok_or_else(|| not_found("device"))?;
+        let device = d.device.clone();
         let sealer = self.sealer(None, "sync")?;
         if compact(&device) == compact(&sealer.device_id) {
             return Err(invalid("thisDevice"));
@@ -31,7 +32,8 @@ impl Inner {
         let doc = json!({ "format": 1, "workspace": self.ws.id, "name": name, "value": value, "from": sealer.device_id, "at": now_ms() }).to_string();
         let block = seal::make_block(&sealer, &message(doc.as_bytes()), true).map_err(|e| internal(format!("{e:?}")))?;
         let plain = json!({ "doc": doc, "seal": block }).to_string();
-        let bytes = envelope::seal(&[Recipient { device: &device, root: &root, suite: onedesk_formats::envelope::SUITE, box_key: &box_key }], plain.as_bytes()).map_err(|e| internal(format!("{e:?}")))?;
+        // 8-0 §8.3: one device, its newest lock; only the old one and that out of use: refused, said why.
+        let bytes = crate::locks::seal(&[self.pick_device(&d)?], plain.as_bytes()).map_err(|e| internal(format!("{e:?}")))?;
         let file = format!("inbox/{}/{me}-{}", compact(&device), new_id());
         store.write(&file, bytes).await?;
         self.sync_local(vec![(

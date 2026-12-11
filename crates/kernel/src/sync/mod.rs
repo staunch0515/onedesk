@@ -25,6 +25,7 @@ pub mod keys;
 pub mod master;
 pub mod pair;
 pub mod plugin_store;
+pub mod rekey;
 pub mod revoke;
 pub mod round;
 pub mod rpc;

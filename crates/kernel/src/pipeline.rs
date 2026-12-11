@@ -1110,11 +1110,13 @@ impl Writer {
                 }
                 #[cfg(feature = "sync")]
                 Command::SyncAux { what, data } => {
-                    if what != "cutoff" {
+                    // 8-0 §9.2 (D868): `rekey`, a unit's key changed to the new lock.
+                    if what != "cutoff" && what != "rekey" {
                         return Err(invalid("notSyncAux"));
                     }
+                    let summary = if what == "rekey" { data.clone() } else { json!({}) };
                     cx.aux_workspace(None, &what, data)?;
-                    cx.audit("sync.cutoff", "workspace", &json!({}))?;
+                    cx.audit(&format!("sync.{what}"), "workspace", &summary)?;
                     Outcome { changed: true, ..Default::default() }
                 }
                 #[cfg(feature = "sync")]

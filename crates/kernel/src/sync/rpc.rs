@@ -158,6 +158,15 @@ impl Inner {
             devices,
             missing_kinds,
             hand_offs,
+            encryption: self.suite_state()?.map(|e| onedesk_protocol::SyncEncryption {
+                newest: e.newest,
+                waiting: e.waiting,
+                left_out: e.left_out,
+                old_files: e.old_files as f64,
+                old_bytes: e.old_bytes as f64,
+                reencrypt_off: e.reencrypt_off,
+                rekeyed_at: e.rekeyed_at.map(|x| x as f64),
+            }),
         })
     }
 }

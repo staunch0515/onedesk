@@ -83,6 +83,9 @@ export interface LetterInfo {
   refused?: string | null;
   /** Stage 6 (D571): the file was encrypted (only its recipients can open it). Not for this device: nothing else is said. */
   sealed?: boolean;
+  /** 8-0 §8.4: the lock this computer's copy was sealed with; `weakSuite`: opened after that lock was retired. */
+  suite?: string;
+  weakSuite?: boolean;
   places: Array<{ id: string; name: string }>;
 }
 
