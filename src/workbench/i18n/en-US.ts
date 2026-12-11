@@ -1320,7 +1320,7 @@ export const enUS = {
   "algorithms.title": "Signature and encryption methods",
   "algorithms.deviceNone": "“{name}” must update OneDesk to receive anything encrypted: none of its locks is still in use.",
   "algorithms.deviceOld": "“{name}” does not have the new encryption method yet: update OneDesk on it.",
-  "algorithms.devicesAll": "All {count} have the new encryption method.",
+  "algorithms.devicesAll": "All your computers ({count}) have the new encryption method.",
   "algorithms.devices": "Your computers",
   "algorithms.lead": "The kinds of lock OneDesk signs, encrypts and checks with, and whether each is still in use. A lock no longer safe is first only checked, then retired: what it signed counts only with a proof from before that day.",
   "algorithms.none": "Make your identity first: the table belongs to it.",

@@ -1,6 +1,6 @@
 /**
  * Stage 7 step 5 (docs/blueprint/stages/7-5-key-rotation.md, D660, D661) against the REAL kernel and the real inbox and
- * evidence plugins, two workspaces (the second only for the recipient's card): the “Signature methods” page lists each
+ * evidence plugins, two workspaces (the second only for the recipient's card): the “Signature and encryption methods” page lists each
  * lock and whether it is in use; the evidence register has “Renew before a lock retires (days)”. Two signed letters go
  * out; only the first is put into a volume, which a local registry postmarks right when “Make a volume now” is clicked
  * (D795; this computer's own signature proves no time to anyone else, D771). Then the first generation is retired (here by the kernel method the page's switch uses,
@@ -101,7 +101,7 @@ test("the signature methods page: each lock, in use", async ({ page }) => {
   await rpc(page, a, "app.identityCreate", { name: "Teacher Zhang" });
   await page.reload();
   await page.getByRole("button", { name: "Settings" }).first().click();
-  await page.getByRole("menuitem", { name: "Signature methods", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Signature and encryption methods", exact: true }).click();
   await expect(page.getByText("ed25519", { exact: true }).first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("sha256", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("switch", { name: "Stop using it now" }).first()).toBeVisible();
@@ -148,7 +148,7 @@ test("the first generation retired: neither letter can be confirmed, the registr
   await rpc(page, a, "app.algorithmsTighten", { name: "ed25519", status: "retired" });
   await page.reload();
   await page.getByRole("button", { name: "Settings" }).first().click();
-  await page.getByRole("menuitem", { name: "Signature methods", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Signature and encryption methods", exact: true }).click();
   await expect(page.getByText(/Retired from/).first()).toBeVisible({ timeout: 15_000 });
   await shot(page, "3-retired");
 

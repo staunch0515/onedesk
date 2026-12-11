@@ -1924,7 +1924,7 @@
   "original.back": "ホストの受領書",
   "original.invite": "共有の帳簿への招待",
   "algorithms.devices": "あなたのコンピュータ",
-  "algorithms.devicesAll": "{count} 台すべてが新しい暗号化方式を持っています。",
+  "algorithms.devicesAll": "あなたのコンピュータ（{count} 台）はすべて新しい暗号化方式を持っています。",
   "algorithms.deviceOld": "「{name}」はまだ新しい暗号化方式を持っていません：そのコンピュータで OneDesk を更新してください。",
   "algorithms.deviceNone": "「{name}」は OneDesk を更新しないと暗号化されたものを受け取れません：持っている鍵はどれももう使われていません。",
   "letter.weakSuite": "この文書の暗号化方式はもう安全ではなく、途中で読まれた可能性があります。署名は有効です：内容は変えられていません。",

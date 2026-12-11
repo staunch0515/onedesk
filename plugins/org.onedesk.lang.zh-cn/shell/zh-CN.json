@@ -1924,7 +1924,7 @@
   "original.back": "主机的回执",
   "original.invite": "共用的书的邀请",
   "algorithms.devices": "你的电脑",
-  "algorithms.devicesAll": "{count} 台都有新的加密方式。",
+  "algorithms.devicesAll": "你的电脑（{count} 台）都有新的加密方式。",
   "algorithms.deviceOld": "“{name}”还没有新的加密方式：在它上面更新 OneDesk。",
   "algorithms.deviceNone": "“{name}”要更新 OneDesk 才能收加密的东西：它的锁都不再用了。",
   "letter.weakSuite": "这份东西用的加密方式已经不安全，路上可能被人看过。签名照常有效：内容没被改过。",

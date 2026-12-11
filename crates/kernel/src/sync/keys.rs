@@ -114,6 +114,9 @@ impl Inner {
                 continue;
             }
             self.keep_unit_key(unit, &issuer, &key).await?;
+            // D882: a key taken after this copy last handed keys to new devices (the issuer did not know one of them
+            // yet) goes on to the devices that lack it, as the kept ones did.
+            self.issue_keys(store, unit, &issuer, &key).await?;
             n += 1;
         }
         Ok(n)

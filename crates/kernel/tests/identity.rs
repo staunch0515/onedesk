@@ -87,6 +87,9 @@ async fn a_person_is_made_by_the_user_and_the_keys_stay_in_the_keychain() {
     assert_eq!(fp.split(' ').count(), 8);
     assert_eq!((p["custodian"].clone(), p["recoveryConfirmed"].clone(), p["devices"].as_array().unwrap().len()), (json!(true), json!(false), 1));
     assert_eq!(p["devices"][0]["name"], "Mac A");
+    // 8-0 §8.4: the methods page's "your computers": this one, with the new lock.
+    let alg = w.c.ok("app.algorithms", json!({})).await;
+    assert_eq!((alg["devices"][0]["name"].as_str(), alg["devices"][0]["modern"].as_bool()), (Some("Mac A"), Some(true)), "{alg}");
     // The keys: three keychain entries no secret name can reach, none in the database or the folder.
     let accounts = w.keys.accounts();
     for acc in ["#person/root", "#device/sign", "#device/box"] {

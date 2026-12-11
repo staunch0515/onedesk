@@ -673,7 +673,7 @@ async fn a_letters_references_point_to_its_own_pages_and_wait_for_the_rest() {
 
 /// 8-0 §8.5: one side whose only computer here is "old" (its certificate lists no receiving key of the new lock; the
 /// person's other computer, a bare identity folder, holds the root and has the new lock).
-async fn side_with_an_old_computer(root: &Path, name: &str) -> (W, tempfile::TempDir) {
+async fn side_with_an_old_computer(root: &Path, name: &str, only_old: bool) -> (W, tempfile::TempDir) {
     use onedesk_formats::doc::Doc;
     use onedesk_formats::identity::{PairRequest, PAIR};
     use onedesk_kernel::person::Store;
@@ -692,6 +692,12 @@ async fn side_with_an_old_computer(root: &Path, name: &str) -> (W, tempfile::Tem
     r.box_keys.clear();
     let req = Doc::make(&r, PAIR, &here.device_signer().unwrap()).unwrap();
     here.join_with_card(&desk.admit(&req, &check).unwrap()).unwrap();
+    if only_old {
+        // The desk is lost: revoked from the laptop with the recovery code; only the old computer is left.
+        let code = desk.recovery_code(None).unwrap().join(" ");
+        let desk_id = desk.device_file().unwrap().device;
+        here.revoke(&desk_id, 0, "lost", Some(&code)).unwrap();
+    }
     (W { env, c, out }, desk_dir)
 }
 
@@ -705,11 +711,13 @@ async fn a_letter_to_new_and_old_computers_says_which_got_the_old_lock() {
     let root = plugins(ptmp.path());
     let a = side(&root, "Jia").await;
     let b = side(&root, "Yi").await;
-    let (c, _desk) = side_with_an_old_computer(&root, "Bing").await;
+    let (c, _desk) = side_with_an_old_computer(&root, "Bing", false).await;
+    let (d, _desk2) = side_with_an_old_computer(&root, "Ding", true).await;
     let page = make(&a.c, "page", None, "Quiz", json!({ "text": "2+2" })).await;
     let sent = make(&a.c, "sent", None, "Homework", json!({})).await;
     let to_b = know(&a, &b).await;
     let to_c = know(&a, &c).await;
+    let to_d = know(&a, &d).await;
     let path = a.out.join("one.odletter").display().to_string();
     let w = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "to": [to_b, to_c], "subject": "Homework", "path": path }])).await;
     let weak: Vec<&str> = w["ok"]["weak"].as_array().unwrap().iter().map(|d| d["deviceName"].as_str().unwrap()).collect();
@@ -739,4 +747,9 @@ async fn a_letter_to_new_and_old_computers_says_which_got_the_old_lock() {
     assert_eq!(h.to.len(), 3);
     assert!(h.to.iter().all(|t| h.suite_of(t) == XWING));
     assert_eq!(c.c.ok("letter.inspect", json!({ "path": path })).await["refused"], "notForYou");
+    // Ding has only the old computer: not sent, said whose (D867).
+    let path = a.out.join("three.odletter").display().to_string();
+    let e = a.c.probe("test.mail", "letters.write", json!([sent, { "pages": [page], "to": [to_b, to_d], "subject": "Homework", "path": path }])).await;
+    assert_eq!((reason(&e).as_str(), e["params"]["name"].as_str()), ("noModernDevice", Some("Ding")), "{e}");
+    assert!(!std::path::Path::new(&path).exists(), "nothing written");
 }
