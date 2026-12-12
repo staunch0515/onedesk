@@ -60,7 +60,12 @@ pub struct Snapshot {
     /// the snapshot stands for).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<(i64, String, String)>,
+    /// D887 (§28): written after the update that puts in `elsewhere` the rows this unit's entries changed in another
+    /// unit. A copy that joined from snapshots without it loads the units again from a whole set with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub renewed: bool,
 }
+
 
 /// Where a unit root placed in a snapshot's unit stands: (id, parent, ord, its place heads `[ts, value]`).
 pub type RootPlace = (String, Option<String>, String, Vec<(String, Option<String>)>);
@@ -78,16 +83,21 @@ pub(crate) fn snap_key(name: &str) -> &str {
 /// A unit's synced content as this copy has it now (read in one transaction).
 pub fn take(c: &rusqlite::Connection, unit: &str, writer: &str, ts: &str) -> rusqlite::Result<Snapshot> {
     let tx = c.unchecked_transaction()?;
-    let snap = take_in(&tx, unit, writer, ts, &[])?;
+    let snap = take_in(&tx, unit, writer, ts, &[], false)?;
     tx.finish()?;
     Ok(snap)
 }
 
 /// A whole set (§9.2, §25.12 item 15): every unit in `units` as this copy has them at one moment (one transaction).
 pub fn take_set(c: &rusqlite::Connection, units: &[String], writer: &str, ts: &str) -> rusqlite::Result<Vec<Snapshot>> {
+    take_set_as(c, units, writer, ts, false)
+}
+
+/// [`take_set`]; `before_d887`: as the version before D887 wrote them (the tests only).
+pub(crate) fn take_set_as(c: &rusqlite::Connection, units: &[String], writer: &str, ts: &str, before_d887: bool) -> rusqlite::Result<Vec<Snapshot>> {
     let tx = c.unchecked_transaction()?;
     let strays = strays(&tx, units)?;
-    let set = units.iter().map(|u| take_in(&tx, u, writer, ts, strays.get(u).map(Vec::as_slice).unwrap_or(&[]))).collect::<rusqlite::Result<Vec<_>>>()?;
+    let set = units.iter().map(|u| take_in(&tx, u, writer, ts, strays.get(u).map(Vec::as_slice).unwrap_or(&[]), before_d887)).collect::<rusqlite::Result<Vec<_>>>()?;
     tx.finish()?;
     Ok(set)
 }
@@ -125,7 +135,7 @@ fn strays(tx: &rusqlite::Connection, units: &[String]) -> rusqlite::Result<BTree
     Ok(out)
 }
 
-fn take_in(tx: &rusqlite::Connection, unit: &str, writer: &str, ts: &str, strays: &[String]) -> rusqlite::Result<Snapshot> {
+fn take_in(tx: &rusqlite::Connection, unit: &str, writer: &str, ts: &str, strays: &[String], before_d887: bool) -> rusqlite::Result<Snapshot> {
     let mut ids: Vec<String> = tx.prepare("SELECT id FROM resources WHERE unit = ?1 ORDER BY id")?.query_map([unit], |r| r.get(0))?.collect::<Result<_, _>>()?;
     let mut elsewhere: Vec<String> = strays.to_vec();
     ids.extend(strays.iter().cloned());
@@ -138,6 +148,22 @@ fn take_in(tx: &rusqlite::Connection, unit: &str, writer: &str, ts: &str, strays
             }
             ids.extend(moved.iter().cloned());
             elsewhere.extend(moved);
+        }
+    }
+    // D887 (§28): rows this unit's entries changed that now stand in another unit (moved out meanwhile). The other
+    // unit's snapshot may be from before those changes, and this one is not taken again after them: so they come with
+    // it too, and a copy loading both keeps, field by field, the newer.
+    let touched: Vec<String> = tx
+        .prepare_cached(
+            "SELECT DISTINCT j.rid FROM journal j JOIN resources r ON r.id = j.rid
+             WHERE j.unit = ?1 AND j.rid IS NOT NULL AND j.rid <> ?1 AND r.unit IS NOT ?1 AND j.op IN ('set', 'delete', 'undelete')",
+        )?
+        .query_map([unit], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in touched.into_iter().filter(|_| !before_d887) {
+        if !ids.contains(&id) {
+            ids.push(id.clone());
+            elsewhere.push(id);
         }
     }
     let mut rows = Vec::new();
@@ -212,7 +238,7 @@ fn take_in(tx: &rusqlite::Connection, unit: &str, writer: &str, ts: &str, strays
         places.push((id, parent, ord, hs));
     }
     let members = crate::members::all(tx, unit)?;
-    Ok(Snapshot { f: SNAPSHOT_FORMAT, unit: unit.into(), writer: writer.into(), ts: ts.into(), vector, tails, rows, heads, replaced, purged, aux, elsewhere, places, cover, members })
+    Ok(Snapshot { f: SNAPSHOT_FORMAT, unit: unit.into(), writer: writer.into(), ts: ts.into(), vector, tails, rows, heads, replaced, purged, aux, elsewhere, places, cover, members, renewed: !before_d887 })
 }
 
 impl Inner {
@@ -236,7 +262,8 @@ impl Inner {
         }
         let ts = format!("{:016x}", now_ms());
         let names: Vec<String> = keyed.iter().map(|(u, _)| u.clone()).collect();
-        let set = self.read(|c| take_set(c, &names, &me, &ts))?;
+        let old = self.sync_state.as_before_d887.load(std::sync::atomic::Ordering::SeqCst);
+        let set = self.read(|c| take_set_as(c, &names, &me, &ts, old))?;
         for ((unit, key), snap) in keyed.iter().zip(set) {
             let path = snap_path(unit, &ts, &me);
             let bytes = self.seal_box_file(key, &path, &serde_json::to_vec(&snap).map_err(internal)?)?;
@@ -354,6 +381,25 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
     // Joining, every unit is loaded (oldest snapshot first) and the later one wins. Otherwise (one unit taken later,
     // or started over) a resource this copy has in another unit stays as it is: that unit's entries made it so.
     let joining = data.get("joining").and_then(Value::as_bool) == Some(true);
+    // D888 (§28): what this copy deleted for good, or the snapshot says was, does not come back from it — a copy that had
+    // not seen the deletion yet wrote it. Made under it meanwhile on that copy, a row still comes (`settle` places it).
+    {
+        let mut gone: std::collections::BTreeSet<String> = snap.purged.iter().map(|(id, _)| id.clone()).collect();
+        let mut q = c.prepare_cached("SELECT 1 FROM purged WHERE id = ?1").map_err(db)?;
+        for id in snap.rows.iter().map(|r| &r.id).chain(snap.places.iter().map(|p| &p.0)) {
+            if q.exists([id]).map_err(db)? {
+                gone.insert(id.clone());
+            }
+        }
+        if !gone.is_empty() {
+            let rows_gone: Vec<String> = snap.rows.iter().filter(|r| gone.contains(&r.id)).map(|r| r.id.clone()).collect();
+            snap.rows.retain(|r| !rows_gone.contains(&r.id));
+            snap.heads.retain(|h| !rows_gone.contains(&h.0));
+            snap.replaced.retain(|h| !rows_gone.contains(&h.0));
+            snap.elsewhere.retain(|id| !rows_gone.contains(id));
+            snap.places.retain(|p| !gone.contains(&p.0));
+        }
+    }
     if data.get("placesOnly").and_then(Value::as_bool) == Some(true) {
         let moved = take_places(c, &snap.places)?;
         let mut notices = Vec::new();

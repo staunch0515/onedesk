@@ -85,6 +85,8 @@ impl Inner {
     /// are due, removes what every copy has and the snapshots beyond the newest two. Returns `(snapshots written,
     /// files removed, journal entries cleaned)`.
     pub(crate) async fn maintain(&self, store: &dyn BoxStore, me: &str, away_days: i64) -> KResult<(usize, usize, usize)> {
+        // D887 (§28): joined from snapshots written before the update: loaded again once a whole set after it is there.
+        self.rejoin_if_due(store).await?;
         self.mark_away(away_days).await?;
         // A round uses it to know whether this copy may have been counted as gone.
         self.sync_local(vec![(
@@ -105,8 +107,15 @@ impl Inner {
             let covered = self.snapshot_vector(store, unit).await?;
             due = due || self.snapshot_due(unit, me, covered.as_ref())?;
         }
+        // D887 (§28): snapshots written before it lack the rows their unit's entries changed elsewhere; a copy joining
+        // from them could miss such a change. Once after the update, this copy writes a whole set anew.
+        let renewed = self.sync_state.as_before_d887.load(std::sync::atomic::Ordering::SeqCst) || self.read(|c| c.query_row("SELECT 1 FROM meta WHERE key = 'sync.snapElsewhere'", [], |_| Ok(())).optional())?.is_some();
+        due = due || (!renewed && !units.is_empty());
         if due {
             snaps = self.write_snapshot_set(store).await?;
+            if !renewed && snaps > 0 {
+                self.sync_local(vec![("INSERT INTO meta (key, value) VALUES ('sync.snapElsewhere', '1') ON CONFLICT(key) DO NOTHING".into(), vec![])]).await?;
+            }
             for unit in &units {
                 let mut r = super::round::Round::default();
                 self.write_seen(store, me, unit, &mut r).await?;

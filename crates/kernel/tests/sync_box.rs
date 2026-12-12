@@ -1171,7 +1171,14 @@ fn explain(all: &[&Device], a: &[String], b: &[String]) -> String {
             let unit_now: Option<String> = db.query_row("SELECT unit FROM resources WHERE id = ?1", [id], |r| r.get(0)).ok();
             let seen: Vec<(String, String, i64)> = db.prepare("SELECT unit, writer, upto FROM journal_seen WHERE unit IN (SELECT DISTINCT unit FROM journal WHERE rid = ?1) ORDER BY unit, writer").unwrap().query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
             let waiting: Vec<(String, String, i64, String)> = db.prepare("SELECT unit, writer, seq, reason FROM journal_waiting ORDER BY unit, writer, seq LIMIT 5").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect();
-            msg.push_str(&format!("\n  [{}] {id} unit {unit_now:?} heads {heads:?} snapshots {snaps:?} cover {cover:?}\n     seen {seen:?}\n     waiting {waiting:?}", d.name));
+            let purged: Vec<(String, String, String)> = db.prepare("SELECT id, ts, unit FROM purged WHERE id = ?1 OR id IN (SELECT json_extract(value, '$.parent') FROM field_heads WHERE resource_id = ?1 AND field = 'place') OR id = (SELECT parent_id FROM resources WHERE id = ?1)").unwrap().query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
+            let row: Option<(Option<String>, String, Option<i64>)> = db.query_row("SELECT parent_id, ord, deleted_at FROM resources WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok();
+            let hv: Vec<(String, String, Option<String>)> = db.prepare("SELECT field, ts, value FROM field_heads WHERE resource_id = ?1 AND field IN ('place', 'deleted')").unwrap().query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
+            msg.push_str(&format!("\n  [{}] {id} unit {unit_now:?} heads {heads:?} snapshots {snaps:?} cover {cover:?}\n     row {row:?} hv {hv:?} purged {purged:?}\n     seen {seen:?}\n     waiting {waiting:?}", d.name));
+            if let Some(Some(par)) = row.as_ref().map(|r| r.0.clone()) {
+                let pj: Vec<String> = db.prepare("SELECT ts || ' ' || unit || ' ' || op || ' ' || writer || ' ' || seq || ' ' || CASE WHEN packed THEN 'packed' ELSE substr(CAST(data AS TEXT), 1, 120) END FROM journal WHERE rid = ?1 ORDER BY ts").unwrap().query_map([&par], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+                msg.push_str(&format!("\n     parent {par} exists {} journal {pj:?}", db.query_row("SELECT COUNT(*) FROM resources WHERE id = ?1", [&par], |r| r.get::<_, i64>(0)).unwrap()));
+            }
             for r in rows {
                 msg.push_str(&format!("\n     {r}"));
             }
@@ -1289,6 +1296,18 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
                 check_round(&r, &all, seed, i, &c.name);
             }
         }
+        // D890 (§28): an opening place never stands beside another place head.
+        {
+            let mut all: Vec<&Device> = p.ds.iter().collect();
+            if let Some(c) = &joined {
+                all.push(c);
+            }
+            for d in all {
+                let db = d.db();
+                let bad: Vec<(String, String)> = db.prepare("SELECT a.resource_id, (SELECT group_concat(ts, ',') FROM field_heads x WHERE x.resource_id = a.resource_id AND x.field = 'place') FROM field_heads a WHERE a.field = 'place' AND a.ts = '0' AND EXISTS (SELECT 1 FROM field_heads b WHERE b.resource_id = a.resource_id AND b.field = 'place' AND b.ts <> '0')").unwrap().query_map([], |x| Ok((x.get(0)?, x.get(1)?))).unwrap().map(Result::unwrap).collect();
+                assert!(bad.is_empty(), "seed {seed} step {i}: an opening place beside another on {}: {bad:?}", d.name);
+            }
+        }
         if joined.is_none() && i == steps / 2 {
             let c = p.new_device("late").await;
             if c.kernel().sync_adopt(&*bx).await.unwrap() {
@@ -1372,6 +1391,27 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
         assert!(read == 0 || k > 0, "seed {seed}");
     }
     if std::env::var("ONEDESK_SYNC_DEBUG").is_ok() {
+        for d in &all {
+            let meta: Vec<(String, String)> = d.db().prepare("SELECT key, substr(value, 1, 80) FROM meta WHERE key LIKE 'sync.%' AND key NOT IN ('sync.tipsAt', 'sync.awayDays')").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            eprintln!("seed {seed}: meta on {}: {meta:?}", d.name);
+        }
+        // An entry waiting for a resource never seen here ("missing"): what it is, and where every copy has that resource.
+        for d in &all {
+            let rows: Vec<(String, String, i64, Vec<u8>, bool)> = d.db().prepare("SELECT unit, writer, seq, data, packed FROM journal_waiting WHERE reason = 'missing'").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().map(Result::unwrap).collect();
+            for (unit, writer, seq, data, packed) in rows {
+                let e: Value = serde_json::from_str(&onedesk_formats::journal::unpack(&data, packed).unwrap()).unwrap();
+                let rid = e["rid"].as_str().or(e["id"].as_str()).unwrap_or_default().to_string();
+                eprintln!("seed {seed}: on {} waiting {unit} {writer} {seq}: ts {} op {} rid {rid} body {}", d.name, e["ts"], e["op"], e["body"].to_string().chars().take(300).collect::<String>());
+                for o in &all {
+                    let db = o.db();
+                    let row: Option<String> = db.query_row("SELECT json_array(unit, parent_id, deleted_at, kind) FROM resources WHERE id = ?1", [&rid], |r| r.get(0)).ok();
+                    let purged: Vec<String> = db.prepare("SELECT ts FROM purged WHERE id = ?1").unwrap().query_map([&rid], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+                    let journal: Vec<String> = db.prepare("SELECT ts || ' ' || unit || ' ' || op || ' ' || writer || ' ' || seq FROM journal WHERE rid = ?1 ORDER BY ts").unwrap().query_map([&rid], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+                    let units: Vec<(String, String)> = db.prepare("SELECT unit, COALESCE(snapshot, '') FROM unit_sync").unwrap().query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().map(Result::unwrap).filter(|(u, _)| *u == unit).map(|(u, s)| (u, s.chars().take(200).collect())).collect();
+                    eprintln!("   [{}] row {row:?} purged {purged:?} unit_sync {units:?}\n     journal {journal:?}", o.name);
+                }
+            }
+        }
         for d in &all[1..] {
             for (u, h) in all[0].digests() {
                 if d.digests().get(&u) != Some(&h) {
@@ -2316,4 +2356,244 @@ async fn an_old_computer_holds_the_box_back_until_the_old_lock_is_stopped() {
     assert_eq!(s["encryption"]["oldFiles"].as_f64(), Some(1.0), "{s}");
     let blob = bx.bytes().into_iter().find(|(n, _)| n.contains("/blob/")).unwrap();
     assert_eq!(onedesk_formats::boxfile::epoch_of(&blob.1).unwrap(), 1);
+}
+
+/// D888 (§28 cases 2 and 3): a copy that deleted a book for good loads a snapshot of the book's unit written by a copy
+/// that had not seen the deletion (a unit new to it, or built again): the book does not come back; a page made in it
+/// meanwhile on the other copy comes, at the unit's top, as it does when its entry arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_from_before_a_permanent_deletion_does_not_bring_it_back() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let book = make(&a.c, "book", "Book", None).await;
+    let page = make(&a.c, "page", "Page", Some(&book)).await;
+    settle(&[a, b], &bx).await;
+    let unit: String = b.db().query_row("SELECT unit FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    // The second, not having seen the deletion yet, makes a page in the book and writes the unit's snapshot.
+    let meanwhile = make(&b.c, "page", "Meanwhile", Some(&book)).await;
+    let snap = onedesk_kernel::sync::snapshot::take(&b.db(), &unit, &writer_of(b), "01a3000000000000-ffffffffffffffff").unwrap();
+    a.c.ok("resource.delete", json!({ "id": book })).await;
+    a.c.ok("resource.purge", json!({ "id": book })).await;
+    round(a, &bx).await;
+    let mut data = serde_json::to_value(&snap).unwrap();
+    data["joining"] = json!(false);
+    a.kernel().execute_for_test(onedesk_kernel::pipeline::Actor::Sync, onedesk_kernel::pipeline::Command::LoadSnapshot(Box::new(data))).await.unwrap();
+    let back: i64 = a.db().query_row("SELECT count(*) FROM resources WHERE id IN (?1, ?2)", [&book, &page], |r| r.get(0)).unwrap();
+    assert_eq!(back, 0, "what was deleted for good came back from the snapshot");
+    let heads: i64 = a.db().query_row("SELECT count(*) FROM field_heads WHERE resource_id IN (?1, ?2)", [&book, &page], |r| r.get(0)).unwrap();
+    assert_eq!(heads, 0);
+    let parent: Option<Option<String>> = a.db().query_row("SELECT parent_id FROM resources WHERE id = ?1", [&meanwhile], |r| r.get(0)).ok();
+    assert!(matches!(parent, Some(ref x) if x.as_deref() != Some(book.as_str())), "the page made meanwhile stays, not under the book: {parent:?}");
+    // And it stands as on the copy that took the deletion's entry with the page already there.
+    settle(&[a, b], &bx).await;
+    assert_pair(a, b);
+}
+
+/// §28 case 1, as the long run's seed 108 had it: a page moved from one book into another while another copy renamed
+/// it in the first. The first book's snapshot holds the rename (its entry is not taken again after it) but no longer
+/// the page; the second book's snapshot is from before the rename; the first book's entries are cleaned away and the
+/// cloud drive does not list the second copy's snapshot of the second book yet. A third copy joins from those.
+/// Returns the box, the page, and the third copy (settled with the others).
+async fn moved_away_and_renamed_where_it_was(p: &mut Person, tmp: &Path, before_d887: bool) -> (Arc<FolderBox>, String, Device) {
+    for d in &p.ds {
+        d.kernel().sync_as_before_d887_for_test(before_d887);
+    }
+    let dir = tmp.join("box");
+    let bx = FolderBox::new(&dir);
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let first = make(&p.ds[0].c, "book", "First", None).await;
+    let second = make(&p.ds[0].c, "book", "Second", None).await;
+    let page = make(&p.ds[0].c, "page", "Page", Some(&first)).await;
+    {
+        let all: Vec<&Device> = p.ds.iter().collect();
+        settle(&all, &bx).await;
+    }
+    let unit_of = |d: &Device, id: &str| -> String { d.db().query_row("SELECT unit FROM resources WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+    let (u1, u2) = (unit_of(&p.ds[0], &first), unit_of(&p.ds[0], &second));
+    assert_ne!(u1, u2);
+    // The box as it is now, for the first copy to go on with (it does not see the rename).
+    let behind = tmp.join("behind");
+    copy_dir(&dir, &behind);
+    let old = FolderBox::new(&behind);
+    {
+        let (a, b) = (&p.ds[0], &p.ds[1]);
+        // At the same time: the first moves the page into the second book; the second renames it (in the first book).
+        a.c.ok("tree.move", json!({ "tree": "resources", "key": page, "target": second, "position": "inside" })).await;
+        b.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "Renamed" } })).await;
+        // The first sends the move into both boxes and writes the second book's snapshot without the rename.
+        round(a, &bx).await;
+        round(a, &old).await;
+        a.db().execute("UPDATE unit_sync SET snapshot = NULL WHERE unit = ?1", [&u2]).unwrap();
+        a.kernel().sync_maintain(&*old, 90).await.unwrap();
+        // The second takes the move, sends the rename and writes the first book's snapshot, with the rename.
+        round(b, &bx).await;
+        round(b, &bx).await;
+        b.db().execute("UPDATE unit_sync SET snapshot = NULL WHERE unit = ?1", [&u1]).unwrap();
+        b.kernel().sync_maintain(&*bx, 90).await.unwrap();
+        // The second book's snapshot from the first copy goes into the box.
+        let have: std::collections::BTreeSet<String> = bx.bytes().into_iter().map(|(n, _)| n).collect();
+        for (n, bytes) in old.bytes() {
+            if n.starts_with(&format!("{u2}/snap/")) && !have.contains(&n) {
+                let to = dir.join(&n);
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::write(to, bytes).unwrap();
+            }
+        }
+    }
+    // Both take everything; what every copy has is cleaned from the box (the snapshots stay as they are).
+    for _ in 0..3 {
+        for d in &p.ds {
+            round(d, &bx).await;
+            d.kernel().sync_maintain(&*bx, 90).await.unwrap();
+        }
+    }
+    assert!(!bx.bytes().iter().any(|(n, _)| n.starts_with(&format!("{u1}/log/")) && onedesk_formats::boxfile::is_ours(n)), "the first book's entries are cleaned away");
+    // The cloud drive does not list the second copy's snapshot of the second book yet (its set is partly there).
+    let hidden: Vec<(PathBuf, PathBuf)> = bx
+        .bytes()
+        .into_iter()
+        .filter(|(n, _)| n.starts_with(&format!("{u2}/snap/")) && n.ends_with(&writer_of(&p.ds[1])))
+        .map(|(n, _)| (dir.join(&n), tmp.join(n.replace('/', "_"))))
+        .collect();
+    assert_eq!(hidden.len(), 1);
+    for (from, to) in &hidden {
+        std::fs::rename(from, to).unwrap();
+    }
+    let c = p.new_device("late").await;
+    assert!(c.kernel().sync_adopt(&*bx).await.unwrap());
+    let c = reopen(c, &p.plugins.clone()).await;
+    round(&p.ds[0], &bx).await;
+    assert_eq!(c.kernel().sync_join(&*bx).await.unwrap()["joined"], true);
+    for (from, to) in &hidden {
+        std::fs::rename(to, from).unwrap();
+    }
+    c.kernel().sync_as_before_d887_for_test(before_d887);
+    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&c)).collect();
+    settle(&all, &bx).await;
+    (bx, page, c)
+}
+
+fn name_of(d: &Device, id: &str) -> String {
+    d.db().query_row("SELECT name FROM resources WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+}
+
+/// D887 (§28 case 1): the copy joining from those snapshots still has the rename.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_made_in_the_book_a_page_left_reaches_a_copy_joining_from_snapshots() {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (_bx, page, c) = moved_away_and_renamed_where_it_was(&mut p, tmp.path(), false).await;
+    assert_eq!(name_of(&p.ds[0], &page), "Renamed");
+    assert_eq!(name_of(&c, &page), "Renamed", "the joining copy lost the rename");
+    assert_pair(&p.ds[0], &c);
+}
+
+/// D887 (§28): the same with the snapshots of the version before. The joining copy lacks the rename, and nothing later
+/// brings it (no one writes that name again); after the update, the first maintenance of a copy writes a whole set
+/// anew, and the copy that joined from the old snapshots loads the units again from it, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_joined_from_snapshots_before_the_update_loads_again_from_the_first_after_it() {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (bx, page, c) = moved_away_and_renamed_where_it_was(&mut p, tmp.path(), true).await;
+    assert_eq!(name_of(&p.ds[0], &page), "Renamed");
+    assert_eq!(name_of(&c, &page), "Page", "as before the update, the joining copy lost the rename");
+    // It does not come by itself: more rounds and maintenance as the version before.
+    for _ in 0..2 {
+        for d in p.ds.iter().chain(std::iter::once(&c)) {
+            round(d, &bx).await;
+            d.kernel().sync_maintain(&*bx, 90).await.unwrap();
+        }
+    }
+    assert_eq!(name_of(&c, &page), "Page");
+    // The update: the others first, then the late copy.
+    for d in p.ds.iter().chain(std::iter::once(&c)) {
+        d.kernel().sync_as_before_d887_for_test(false);
+        // Copies of the version before have no mark of the whole set after the update.
+        d.db().execute("DELETE FROM meta WHERE key = 'sync.snapElsewhere'", []).unwrap();
+    }
+    for d in &p.ds {
+        d.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    }
+    c.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&c)).collect();
+    settle(&all, &bx).await;
+    assert_eq!(name_of(&c, &page), "Renamed", "loaded again from the set written after the update");
+    assert_pair(&p.ds[0], &c);
+    let left: Option<String> = c.db().query_row("SELECT value FROM meta WHERE key = 'sync.rejoinAfter'", [], |r| r.get(0)).ok();
+    assert_eq!(left, None, "once");
+}
+
+/// D889 (§28 case 4): the workspace unit built from a snapshot that holds where a book stands (its place entry is not
+/// taken again, and the place is kept for the book until it comes); then the book's own entries arrive, its parent
+/// page deleted for good here: no opening place beside the one kept for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_whose_place_came_first_gets_no_opening_place_beside_it() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let outer = make(&a.c, "page", "Outer", None).await;
+    settle(&[a, b], &bx).await;
+    // At the same time: the second deletes the page for good; the first makes a book under it (a unit of its own,
+    // whose place is the workspace unit's register).
+    b.c.ok("resource.delete", json!({ "id": outer })).await;
+    b.c.ok("resource.purge", json!({ "id": outer })).await;
+    round(b, &bx).await;
+    let inner = make(&a.c, "book", "Inner", Some(&outer)).await;
+    let ws: String = a.db().query_row("SELECT unit FROM resources WHERE id = ?1", [&outer], |r| r.get(0)).unwrap();
+    let own: String = a.db().query_row("SELECT unit FROM resources WHERE id = ?1", [&inner], |r| r.get(0)).unwrap();
+    assert_ne!(own, ws, "the book is a unit of its own");
+    round(a, &bx).await;
+    // The first's snapshot of the workspace unit, with the book's place in it (and the page, which it still has).
+    let snap = onedesk_kernel::sync::snapshot::take(&a.db(), &ws, &writer_of(a), "01a3000000000000-ffffffffffffffff").unwrap();
+    assert!(snap.places.iter().any(|pl| pl.0 == inner), "the snapshot says where the book stands");
+    let mut data = serde_json::to_value(&snap).unwrap();
+    data["joining"] = json!(false);
+    b.kernel().execute_for_test(onedesk_kernel::pipeline::Actor::Sync, onedesk_kernel::pipeline::Command::LoadSnapshot(Box::new(data))).await.unwrap();
+    let places = |d: &Device| -> Vec<String> { d.db().prepare("SELECT ts FROM field_heads WHERE resource_id = ?1 AND field = 'place' ORDER BY ts").unwrap().query_map([&inner], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
+    assert_eq!(places(b).len(), 1, "the place is kept for the book");
+    // The book's own entries.
+    round(b, &bx).await;
+    let early = places(b);
+    assert!(!(early.contains(&"0".to_string()) && early.len() > 1), "an opening place beside the kept one: {early:?}");
+    settle(&[a, b], &bx).await;
+    assert_eq!(places(b), places(a));
+    assert_pair(a, b);
+}
+
+/// D887 (§28): the snapshots in a box from before the update lack the rows of D887; the first maintenance after it
+/// writes a whole set anew, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_the_update_a_whole_set_of_snapshots_is_written_once() {
+    let p = person(1).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    let d = &p.ds[0];
+    d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    make(&d.c, "page", "Page", None).await;
+    round(d, &bx).await;
+    let snaps = || -> std::collections::BTreeSet<String> { bx.bytes().into_iter().map(|(n, _)| n).filter(|n| n.contains("/snap/") && onedesk_formats::boxfile::is_ours(n)).collect() };
+    d.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    let settled = snaps();
+    d.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    assert_eq!(snaps(), settled, "nothing due: no new set");
+    // As a copy of the version before: it has not renewed its snapshots.
+    d.db().execute("DELETE FROM meta WHERE key = 'sync.snapElsewhere'", []).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    d.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    assert!(!snaps().is_subset(&settled), "a whole set written anew after the update");
+    let again = snaps();
+    d.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    assert_eq!(snaps(), again, "only once");
 }

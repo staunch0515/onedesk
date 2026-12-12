@@ -25,6 +25,8 @@ pub struct SyncState {
     pub maintained: Mutex<i64>,
     /// What the last try to join said it waits for (`key`), while joining.
     pub join_waiting: Mutex<Option<String>>,
+    /// For the tests only (D887, §28): this copy writes snapshots as the version before did.
+    pub as_before_d887: std::sync::atomic::AtomicBool,
 }
 
 /// How often a round also writes due snapshots and cleans (stage 5 §9.2, §10).

@@ -503,6 +503,13 @@ impl Kernel {
         self.inner.execute(actor, cmd).await
     }
 
+    /// For the tests only (D887, §28): this copy writes its sync snapshots as the version before D887 did.
+    #[doc(hidden)]
+    #[cfg(feature = "sync")]
+    pub fn sync_as_before_d887_for_test(&self, on: bool) {
+        self.inner.sync_state.as_before_d887.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Stage 4.5 §11.1: the main process says which browser `client` is (the multi-person host).
     pub fn note_address(&self, client: &str, address: &str) {
         #[cfg(feature = "network")]

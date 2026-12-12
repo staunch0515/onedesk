@@ -731,7 +731,14 @@ fn create(cx: &Tx<'_>, unit: &str, id: &str, body: &Map<String, Value>, ts: &str
     if orphan && unit != id && crate::members::is_shared(c, unit).map_err(db_err)? && exists(c, unit).map_err(db_err)? {
         c.prepare_cached("UPDATE resources SET unit = ?2 WHERE id = ?1").map_err(db_err)?.execute(params![id, unit]).map_err(db_err)?;
     }
-    if orphan {
+    // D889 (§28): a place kept for it before it came (its parent unit's snapshot, `take_places`) says already where it
+    // wants to be; the opening place goes only where there is none — beside it, it would stay on this copy alone.
+    let kept_place = c
+        .prepare_cached("SELECT 1 FROM field_heads WHERE resource_id = ?1 AND field = 'place' LIMIT 1")
+        .map_err(db_err)?
+        .exists([id])
+        .map_err(db_err)?;
+    if orphan && !kept_place {
         c.prepare_cached("INSERT OR REPLACE INTO field_heads (resource_id, field, ts, value) VALUES (?1, 'place', '0', ?2)")
             .map_err(db_err)?
             .execute(params![id, json!({ "parent": place.get("parent"), "ord": row.ord }).to_string()])
