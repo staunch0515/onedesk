@@ -1188,12 +1188,95 @@ fn explain(all: &[&Device], a: &[String], b: &[String]) -> String {
 }
 
 /// Panics with what differs when a round's self-check found a difference.
+/// The test's own log of every place head put in or taken out on a copy (diagnostics, `ONEDESK_HEAD_TRACE`).
+fn head_log_install(d: &Device) {
+    // `ONEDESK_HEAD_TRACE=all`: every register, on every copy; otherwise places, on the late copy.
+    let all = std::env::var("ONEDESK_HEAD_TRACE").as_deref() == Ok("all");
+    let (wi, wd) = if all { ("1", "1") } else { ("NEW.field = 'place'", "OLD.field = 'place'") };
+    d.db().execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS zz_step (step INTEGER); INSERT INTO zz_step SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM zz_step);
+         CREATE TABLE IF NOT EXISTS zz_head_log (n INTEGER PRIMARY KEY, step INTEGER, op TEXT, rid TEXT, ts TEXT, value TEXT);
+         CREATE TRIGGER IF NOT EXISTS zz_hi AFTER INSERT ON field_heads WHEN {wi} BEGIN
+           INSERT INTO zz_head_log (step, op, rid, ts, value) VALUES ((SELECT step FROM zz_step), 'in ' || NEW.field, NEW.resource_id, NEW.ts, NEW.value); END;
+         CREATE TRIGGER IF NOT EXISTS zz_hd AFTER DELETE ON field_heads WHEN {wd} BEGIN
+           INSERT INTO zz_head_log (step, op, rid, ts, value) VALUES ((SELECT step FROM zz_step), 'out ' || OLD.field, OLD.resource_id, OLD.ts, OLD.value); END;
+         CREATE TRIGGER IF NOT EXISTS zz_ri AFTER INSERT ON field_replaced BEGIN
+           INSERT INTO zz_head_log (step, op, rid, ts, value) VALUES ((SELECT step FROM zz_step), 'replaced-in ' || NEW.field, NEW.resource_id, NEW.ts, NULL); END;
+         CREATE TRIGGER IF NOT EXISTS zz_rd AFTER DELETE ON field_replaced BEGIN
+           INSERT INTO zz_head_log (step, op, rid, ts, value) VALUES ((SELECT step FROM zz_step), 'replaced-out ' || OLD.field, OLD.resource_id, OLD.ts, NULL); END;"
+    ))
+    .unwrap();
+}
+
+/// `ONEDESK_HEAD_TRACE=all`: what every copy's log has for the resources two copies differ on.
+fn head_log_rows(all: &[&Device], ids: &std::collections::BTreeSet<String>) -> String {
+    let mut msg = String::new();
+    for id in ids {
+        msg.push_str(&format!("
+ head log of {id}"));
+        for d in all {
+            let db = d.db();
+            let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'zz_head_log')", [], |r| r.get(0)).unwrap();
+            if !has {
+                continue;
+            }
+            let log: Vec<String> = db
+                .prepare("SELECT step || ' ' || op || ' ' || ts || ' ' || substr(COALESCE(value, '-'), 1, 60) FROM zz_head_log WHERE rid = ?1 ORDER BY n")
+                .unwrap()
+                .query_map([id], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            msg.push_str(&format!("
+  [{}]", d.name));
+            for l in log {
+                msg.push_str(&format!("
+    {l}"));
+            }
+        }
+    }
+    msg
+}
+
+/// Every resource whose place heads differ between the first copy and the one with the log, and that log for it.
+fn head_log_diff(all: &[&Device]) -> String {
+    let mut msg = String::new();
+    let heads = |d: &Device| -> BTreeMap<String, String> {
+        d.db().prepare("SELECT resource_id, group_concat(ts, ',') FROM (SELECT resource_id, ts FROM field_heads WHERE field = 'place' ORDER BY ts) GROUP BY resource_id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+    };
+    let first = heads(all[0]);
+    for d in all {
+        let has_log: bool = d.db().query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'zz_head_log')", [], |r| r.get(0)).unwrap();
+        if !has_log {
+            continue;
+        }
+        let mine = heads(d);
+        let ids: std::collections::BTreeSet<&String> = first.keys().chain(mine.keys()).filter(|k| first.get(*k) != mine.get(*k)).collect();
+        for id in ids {
+            msg.push_str(&format!("\n place heads of {id}: first {:?} {} {:?}", first.get(id), d.name, mine.get(id)));
+            let log: Vec<String> = d.db().prepare("SELECT step || ' ' || op || ' ' || ts || ' ' || COALESCE(value, '-') FROM zz_head_log WHERE rid = ?1 ORDER BY n").unwrap().query_map([id], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+            for l in log {
+                msg.push_str(&format!("\n    {l}"));
+            }
+        }
+    }
+    msg
+}
+
 fn check_round(r: &Value, all: &[&Device], seed: u64, i: usize, who: &str) {
+    if std::env::var("ONEDESK_SYNC_DEBUG").is_ok() {
+        for n in r["notices"].as_array().into_iter().flatten() {
+            if matches!(n["code"].as_str(), Some("rekeyed" | "loadedAgain" | "restartedFromSnapshot")) {
+                eprintln!("seed {seed} step {i} {who}: {n}");
+            }
+        }
+    }
     if !r["mismatches"].as_array().unwrap().is_empty() {
                 let unit = r["mismatches"][0]["unit"].as_str().unwrap().to_string();
                 let parts: Vec<(String, Vec<String>, String)> = all.iter().map(|d| (d.name.clone(), onedesk_kernel::digest::parts(&d.db(), &unit).unwrap(), serde_json::to_string(&d.kernel().journal_progress().unwrap().into_iter().filter(|((u, _), _)| *u == unit).collect::<Vec<_>>()).unwrap())).collect();
                 // The copies that have as much of the unit as each other, and what differs between them.
                 let mut msg = String::new();
+                let mut differing = std::collections::BTreeSet::new();
                 let sorted = |v: &str| {
                     let mut x: Vec<Value> = serde_json::from_str(v).unwrap();
                     x.sort_by_key(|e| e.to_string());
@@ -1202,12 +1285,44 @@ fn check_round(r: &Value, all: &[&Device], seed: u64, i: usize, who: &str) {
                 for (i, (n1, a, v1)) in parts.iter().enumerate() {
                     for (n2, b, v2) in &parts[i + 1..] {
                         if sorted(v1) == sorted(v2) && a != b {
+                            for x in a.iter().filter(|x| !b.contains(x)).chain(b.iter().filter(|x| !a.contains(x))) {
+                                if let Some(id) = serde_json::from_str::<Value>(x).ok().and_then(|v| v["id"].as_str().map(String::from)) {
+                                    differing.insert(id);
+                                }
+                            }
                             msg.push_str(&format!("\n== {n1} vs {n2}\n vec {v1}\n only first: {:?}\n only other: {:?}", a.iter().filter(|x| !b.contains(x)).collect::<Vec<_>>(), b.iter().filter(|x| !a.contains(x)).collect::<Vec<_>>()));
                             if std::env::var("ONEDESK_SYNC_DEBUG").is_ok() {
                                 msg.push_str(&explain(all, a, b));
                             }
                         }
                     }
+                }
+                if std::env::var("ONEDESK_SYNC_DEBUG").is_ok() {
+                    // No two copies at the same progress: the one that found it against the first, and its orphans.
+                    if let (Some((_, a, v1)), Some((_, b, v2))) = (parts.iter().find(|(n, _, _)| n == who), parts.first()) {
+                        for x in a.iter().filter(|x| !b.contains(x)).chain(b.iter().filter(|x| !a.contains(x))) {
+                            if let Some(id) = serde_json::from_str::<Value>(x).ok().and_then(|v| v["id"].as_str().map(String::from)) {
+                                differing.insert(id);
+                            }
+                        }
+                        msg.push_str(&format!("\n== {who} vs first\n vec {v1}\n vec first {v2}\n only {who}: {:?}\n only first: {:?}", a.iter().filter(|x| !b.contains(x)).collect::<Vec<_>>(), b.iter().filter(|x| !a.contains(x)).collect::<Vec<_>>()));
+                    }
+                    for n in r["notices"].as_array().unwrap() {
+                        if n["code"] != "orphanPlaced" && n["code"] != "cycleFixed" {
+                            continue;
+                        }
+                        let id = n["params"]["id"].as_str().unwrap_or_default();
+                        msg.push_str(&format!("\n {} {id}", n["code"]));
+                        for d in all {
+                            let db = d.db();
+                            let row: Option<String> = db.query_row("SELECT json_array(r.unit, r.parent_id, (SELECT json_array(p.unit, p.deleted_at) FROM resources p WHERE p.id = r.parent_id), (SELECT group_concat(ts || '=' || COALESCE(value, ''), ' | ') FROM field_heads WHERE resource_id = r.id AND field = 'place')) FROM resources r WHERE r.id = ?1", [id], |x| x.get(0)).ok();
+                            msg.push_str(&format!("\n   [{}] {row:?}", d.name));
+                        }
+                    }
+                }
+                if std::env::var("ONEDESK_HEAD_TRACE").is_ok() {
+                    msg.push_str(&head_log_diff(all));
+                    msg.push_str(&head_log_rows(all, &differing));
                 }
                 panic!("seed {seed} step {i}, a round on {who}: {r}{msg}");
             }
@@ -1228,6 +1343,11 @@ fn hold_back(dir: &Path, d: &Device, hold: bool) {
 
 async fn through_the_box_at_random(seed: u64, steps: usize) {
     let mut p = person_partly_old(3).await;
+    if std::env::var("ONEDESK_HEAD_TRACE").as_deref() == Ok("all") {
+        for d in &p.ds {
+            head_log_install(d);
+        }
+    }
     let minutes: Option<u64> = std::env::var("ONEDESK_SOAK_MINUTES").ok().and_then(|m| m.parse().ok());
     let tmp = tempfile::tempdir().unwrap();
     let dir = std::env::var("ONEDESK_SOAK_DIR").map(|d| PathBuf::from(d).join(format!("onedesk-soak-{seed}"))).unwrap_or_else(|_| tmp.path().join("box"));
@@ -1254,6 +1374,11 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
         };
         if done {
             break;
+        }
+        if std::env::var("ONEDESK_HEAD_TRACE").is_ok() {
+            for d in p.ds.iter().chain(joined.iter()) {
+                let _ = d.db().execute("UPDATE zz_step SET step = ?1", [i as i64]);
+            }
         }
         let k = rng.below(p.ds.len());
         random_change(&p.ds[k], &mut rng, i).await;
@@ -1312,6 +1437,9 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
             let c = p.new_device("late").await;
             if c.kernel().sync_adopt(&*bx).await.unwrap() {
                 let c = reopen(c, &p.plugins.clone()).await;
+                if std::env::var("ONEDESK_HEAD_TRACE").is_ok() {
+                    head_log_install(&c);
+                }
                 // A cloud drive shows new files late: the join page asks again until the keys are there.
                 let mut r = json!(null);
                 for _ in 0..10 {
@@ -1322,6 +1450,11 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
                     }
                 }
                 assert_eq!(r["joined"], true, "seed {seed}: {r}");
+                if std::env::var("ONEDESK_CYCLE_TRACE").is_ok() {
+                    for d in p.ds.iter().chain(std::iter::once(&c)) {
+                        eprintln!("DB {} = {}", d.name, d.db().path().unwrap_or_default());
+                    }
+                }
                 joined = Some(c);
             }
         }
@@ -1378,6 +1511,18 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
             for d in &all {
                 let id = people(&d.env.tmp.path().join("identity"), &d.kernel().secrets_for_test()).device_file().unwrap().device;
                 why.push_str(&format!("\n  {} = {}", d.name, onedesk_formats::identity::compact(&id)));
+                if std::env::var("ONEDESK_SYNC_DEBUG").is_ok() {
+                    let db = d.db();
+                    let one = |q: &str| -> String { db.query_row(q, [u], |r| r.get::<_, Option<String>>(0)).ok().flatten().unwrap_or_default() };
+                    why.push_str(&format!(
+                        "\n    writer {} rejoinAfter {} keys {} seen {} journal {}",
+                        one("SELECT value FROM meta WHERE key = 'journal.writer' AND ?1 IS NOT NULL"),
+                        one("SELECT value FROM meta WHERE key = 'sync.rejoinAfter' AND ?1 IS NOT NULL"),
+                        one("SELECT group_concat(epoch, ',') FROM unit_keys WHERE unit = ?1"),
+                        one("SELECT group_concat(writer || ':' || upto, ',') FROM journal_seen WHERE unit = ?1"),
+                        one("SELECT group_concat(writer || '#' || seq || ' ' || op || ' ' || ts, ' | ') FROM journal WHERE unit = ?1"),
+                    ));
+                }
             }
             panic!("seed {seed}: unit {u} keeps key files of older epochs: {epochs:?}{why}");
         }
@@ -1421,6 +1566,9 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
                 }
             }
         }
+    }
+    if std::env::var("ONEDESK_HEAD_TRACE").is_ok() {
+        eprintln!("seed {seed}: place heads{}", head_log_diff(&all));
     }
     for d in &all[1..] {
         assert_pair(all[0], d);
@@ -2596,4 +2744,267 @@ async fn after_the_update_a_whole_set_of_snapshots_is_written_once() {
     let again = snaps();
     d.kernel().sync_maintain(&*bx, 90).await.unwrap();
     assert_eq!(snaps(), again, "only once");
+}
+
+/* ------------------------------------------------- D891: snapshots of two moments meeting in one copy */
+
+/// A snapshot of `unit` as copy `d` has it now (what its maintenance would write).
+fn snapshot_now(d: &Device, unit: &str) -> Value {
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let s = onedesk_kernel::sync::snapshot::take(&d.db(), unit, &writer_of(d), &format!("{ms:016x}")).unwrap();
+    serde_json::to_value(&s).unwrap()
+}
+
+/// Loads snapshots into a copy the way joining does: each (in this order), then the places of other units' roots
+/// each holds.
+async fn load_joining(d: &Device, snaps: &[&Value]) {
+    use onedesk_kernel::pipeline::{Actor, Command};
+    for s in snaps {
+        let mut data = (*s).clone();
+        data["joining"] = Value::Bool(true);
+        d.kernel().execute_for_test(Actor::Sync, Command::LoadSnapshot(Box::new(data))).await.unwrap();
+    }
+    for s in snaps {
+        if s["places"].as_array().is_none_or(|p| p.is_empty()) {
+            continue;
+        }
+        let mut data = (*s).clone();
+        for k in ["rows", "heads", "replaced", "purged", "aux", "elsewhere"] {
+            data[k] = json!([]);
+        }
+        data["cover"] = json!({});
+        data["joining"] = Value::Bool(true);
+        data["placesOnly"] = Value::Bool(true);
+        d.kernel().execute_for_test(Actor::Sync, Command::LoadSnapshot(Box::new(data))).await.unwrap();
+    }
+}
+
+fn unit_of_row(d: &Device, id: &str) -> String {
+    d.db().query_row("SELECT unit FROM resources WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+}
+
+fn heads_of(d: &Device, id: &str, field: &str) -> Vec<String> {
+    let c = d.db();
+    let mut q = c.prepare("SELECT ts FROM field_heads WHERE resource_id = ?1 AND field = ?2 ORDER BY ts").unwrap();
+    q.query_map([id, field], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+}
+
+fn waits_to_load_again(d: &Device) -> bool {
+    d.db().query_row("SELECT 1 FROM meta WHERE key = 'sync.rejoinAfter'", [], |_| Ok(())).is_ok()
+}
+
+/// Three copies of one person on a box; the third (`late`) settled with the others and then left out of the rounds.
+async fn three_on_a_box(p: &mut Person, tmp: &Path) -> (Arc<FolderBox>, Device) {
+    let bx = FolderBox::new(&tmp.join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let c = p.new_device("late").await;
+    assert!(c.kernel().sync_adopt(&*bx).await.unwrap());
+    let c = reopen(c, &p.plugins.clone()).await;
+    round(&p.ds[0], &bx).await;
+    assert_eq!(c.kernel().sync_join(&*bx).await.unwrap()["joined"], true);
+    (bx, c)
+}
+
+/// Until nobody waits to load again (at most `n` passes: every copy a round, the others their maintenance).
+async fn until_loaded_again(all: &[&Device], late: &Device, bx: &FolderBox, n: usize) -> usize {
+    for i in 0..n {
+        if !waits_to_load_again(late) {
+            return i;
+        }
+        round(late, bx).await;
+        for d in all.iter().filter(|d| d.name != late.name) {
+            round(d, bx).await;
+            d.kernel().sync_maintain(bx, 90).await.unwrap();
+        }
+        round(late, bx).await;
+    }
+    if waits_to_load_again(late) { n + 1 } else { n }
+}
+
+/// Run 17's order (D891, §28): book E stands in book P (its place is P's register). At the same time one copy moves E
+/// to the top (the workspace unit's register) and another moves it within P. The joining copy loads the workspace
+/// unit's and E's snapshots from the first (they have the first move only) and P's from the second (the second only). Each
+/// side has a place the other lacks and neither replaced: before D891 the newer one won and the other was gone for
+/// good (the snapshot said its entry was in). Now the copy keeps its own and loads the units again from a whole set
+/// written later.
+async fn a_root_moved_two_ways_at_once(p: &mut Person, tmp: &Path) -> (Arc<FolderBox>, Device, String) {
+    let (bx, late) = three_on_a_box(p, tmp).await;
+    let book_p = make(&p.ds[0].c, "book", "P", None).await;
+    let book_f = make(&p.ds[0].c, "book", "F", Some(&book_p)).await;
+    let book_e = make(&p.ds[0].c, "book", "E", Some(&book_p)).await;
+    {
+        let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
+        settle(&all, &bx).await;
+    }
+    let ws = onedesk_kernel::units::workspace_unit(&p.ds[0].db()).unwrap();
+    let unit_p = unit_of_row(&p.ds[0], &book_p);
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    a.c.ok("tree.move", json!({ "tree": "resources", "key": book_e, "target": null, "position": "inside" })).await;
+    b.c.ok("tree.move", json!({ "tree": "resources", "key": book_e, "target": book_f, "position": "before" })).await;
+    round(a, &bx).await;
+    let unit_e = unit_of_row(a, &book_e);
+    let (s_ws, s_e) = (snapshot_now(a, &ws), snapshot_now(a, &unit_e));
+    let s_p = snapshot_now(b, &unit_p);
+    let others: Vec<&Device> = p.ds.iter().collect();
+    settle(&others, &bx).await;
+    assert_eq!(heads_of(a, &book_e, "place").len(), 2, "the two moves stand side by side");
+    load_joining(&late, &[&s_ws, &s_e, &s_p]).await;
+    (bx, late, book_e)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_moved_two_ways_at_once_keeps_both_places_on_a_copy_joining_from_two_moments() {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (bx, late, e) = a_root_moved_two_ways_at_once(&mut p, tmp.path()).await;
+    // Neither side covers the other: the copy keeps its own and waits to load the units again.
+    assert!(waits_to_load_again(&late), "the copy should wait to load the units again");
+    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
+    // One round of the waiting copy (it asks), one of another copy with its maintenance (it writes a whole set), one
+    // of the waiting copy (it loads it).
+    assert_eq!(until_loaded_again(&all, &late, &bx, 3).await, 1, "loaded again within one pass");
+    settle(&all, &bx).await;
+    assert_eq!(heads_of(&late, &e, "place"), heads_of(&p.ds[0], &e, "place"));
+    assert_pair(&p.ds[0], &late);
+    assert_pair(&p.ds[1], &late);
+}
+
+/// D891 (§28): while it waits to load the units again, what a copy writes itself stays — once, and as it wrote it —
+/// after the units are loaded again.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_copy_writes_while_it_waits_to_load_again_stays_once() {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (bx, late, e) = a_root_moved_two_ways_at_once(&mut p, tmp.path()).await;
+    assert!(waits_to_load_again(&late));
+    let book_p: String = p.ds[0].db().query_row("SELECT id FROM resources WHERE name = 'P'", [], |r| r.get(0)).unwrap();
+    // In the unit loaded again (E's own), in the snapshot's unit (P) and in the workspace unit.
+    late.c.ok("page.save", json!({ "target": format!("resource:{e}"), "changes": { "name": "Named while waiting" } })).await;
+    make(&late.c, "page", "Made in P while waiting", Some(&book_p)).await;
+    make(&late.c, "page", "Made at the top while waiting", None).await;
+    make(&late.c, "page", "Made in E while waiting", Some(&e)).await;
+    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
+    assert_eq!(until_loaded_again(&all, &late, &bx, 3).await, 1);
+    settle(&all, &bx).await;
+    for d in &all {
+        assert_eq!(name_of(d, &e), "Named while waiting", "on {}", d.name);
+        for n in ["Made in P while waiting", "Made at the top while waiting", "Made in E while waiting"] {
+            let k: i64 = d.db().query_row("SELECT COUNT(*) FROM resources WHERE name = ?1 AND deleted_at IS NULL", [n], |r| r.get(0)).unwrap();
+            assert_eq!(k, 1, "{n} on {}", d.name);
+        }
+    }
+    assert_pair(&p.ds[0], &late);
+    assert_pair(&p.ds[1], &late);
+}
+
+/// D891 (§28): while it waits (and nobody writes anything meanwhile), the copy shows such a resource where its own side
+/// has it — one of the places someone put it, nothing else — every other resource as the others have it, and checks
+/// nothing (no self-check, so no mismatch either side).
+#[tokio::test(flavor = "multi_thread")]
+async fn while_a_copy_waits_to_load_again_it_shows_its_own_side_and_checks_nothing() {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (bx, late, e) = a_root_moved_two_ways_at_once(&mut p, tmp.path()).await;
+    assert!(waits_to_load_again(&late));
+    // Only late has a round: nobody writes a whole set yet.
+    let r = round(&late, &bx).await;
+    assert!(waits_to_load_again(&late));
+    assert_eq!(r["mismatches"].as_array().map_or(0, Vec::len), 0);
+    for d in &p.ds {
+        let r = round(d, &bx).await;
+        assert_eq!(r["mismatches"].as_array().map_or(0, Vec::len), 0, "on {}", d.name);
+    }
+    let parent = |d: &Device, id: &str| -> Option<String> { d.db().query_row("SELECT parent_id FROM resources WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+    let book_f: String = p.ds[0].db().query_row("SELECT id FROM resources WHERE name = 'F'", [], |r| r.get(0)).unwrap();
+    let book_p = parent(&p.ds[0], &book_f).unwrap();
+    let here = parent(&late, &e);
+    assert!(here.is_none() || here.as_deref() == Some(&book_p), "E stands where one of the moves put it: {here:?}");
+    for id in [&book_p, &book_f] {
+        assert_eq!(parent(&late, id), parent(&p.ds[0], id));
+        assert_eq!(name_of(&late, id), name_of(&p.ds[0], id));
+    }
+}
+
+/// Run 6's order (D891, §28): book R, made in book Q, is moved out of Q to the top; then it is deleted and brought
+/// back and moved again, which replaces the move's heads. The joining copy loads R's own unit from after that, and Q's
+/// from just after the move (it holds R as made there, with the move's heads). Before D891 heads the newer snapshot had
+/// replaced came back beside the newer ones; now the copy keeps the side that had every entry the other had.
+#[tokio::test(flavor = "multi_thread")]
+async fn heads_replaced_after_a_move_out_of_a_book_do_not_come_back_on_a_copy_joining_from_two_moments() {
+    heads_replaced_after_a_move_out_of_a_book(false).await;
+}
+
+/// The same, with the newer snapshot of the book's unit loaded first (run 6's other order).
+#[tokio::test(flavor = "multi_thread")]
+async fn heads_replaced_after_a_move_out_of_a_book_do_not_come_back_whichever_snapshot_comes_first() {
+    heads_replaced_after_a_move_out_of_a_book(true).await;
+}
+
+async fn heads_replaced_after_a_move_out_of_a_book(newer_first: bool) {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (bx, late) = three_on_a_box(&mut p, tmp.path()).await;
+    let qb = make(&p.ds[0].c, "book", "Q", None).await;
+    let other = make(&p.ds[0].c, "book", "Other", None).await;
+    let rb = make(&p.ds[0].c, "book", "R", Some(&qb)).await;
+    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
+    settle(&all, &bx).await;
+    let uq = unit_of_row(&p.ds[0], &qb);
+    let ws = onedesk_kernel::units::workspace_unit(&p.ds[0].db()).unwrap();
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    a.c.ok("tree.move", json!({ "tree": "resources", "key": rb, "target": null, "position": "inside" })).await;
+    round(a, &bx).await;
+    let s_q = snapshot_now(a, &uq);
+    round(b, &bx).await;
+    b.c.ok("resource.delete", json!({ "id": rb })).await;
+    b.c.ok("resource.undelete", json!({ "id": rb })).await;
+    let others: Vec<&Device> = p.ds.iter().collect();
+    settle(&others, &bx).await;
+    a.c.ok("tree.move", json!({ "tree": "resources", "key": rb, "target": other, "position": "before" })).await;
+    settle(&others, &bx).await;
+    // Q's snapshot from now: R made there, standing elsewhere (`elsewhere`).
+    let (s_r, s_ws) = (snapshot_now(b, &uq), snapshot_now(b, &ws));
+    let want = (heads_of(a, &rb, "place"), heads_of(a, &rb, "deleted"));
+    if newer_first {
+        load_joining(&late, &[&s_q, &s_ws, &s_r]).await;
+    } else {
+        load_joining(&late, &[&s_ws, &s_r, &s_q]).await;
+    }
+    until_loaded_again(&all, &late, &bx, 3).await;
+    settle(&all, &bx).await;
+    assert_eq!((heads_of(&late, &rb, "place"), heads_of(&late, &rb, "deleted")), want, "replaced heads came back");
+    assert_pair(&p.ds[0], &late);
+    assert_pair(&p.ds[1], &late);
+}
+
+/// Run 18's order (D891, §28.1): the copy waits to load again; another writes the whole set it asked for; right after,
+/// a book is moved out of the book it stood in (it becomes a unit of its own, which the set lacks). The waiting copy
+/// takes the move and then loads the set: the book stays where the move put it — the set knew less of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn loading_again_keeps_what_a_unit_made_after_the_set_changed() {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (bx, late, _e) = a_root_moved_two_ways_at_once(&mut p, tmp.path()).await;
+    assert!(waits_to_load_again(&late));
+    let book_f: String = p.ds[0].db().query_row("SELECT id FROM resources WHERE name = 'F'", [], |r| r.get(0)).unwrap();
+    // It asks; the first writes the set.
+    round(&late, &bx).await;
+    round(&p.ds[0], &bx).await;
+    p.ds[0].kernel().sync_maintain(&*bx, 90).await.unwrap();
+    // Then F leaves P for the top (a unit of its own from now) and is renamed there.
+    p.ds[1].c.ok("tree.move", json!({ "tree": "resources", "key": book_f, "target": null, "position": "inside" })).await;
+    p.ds[1].c.ok("page.save", json!({ "target": format!("resource:{book_f}"), "changes": { "name": "F at the top" } })).await;
+    round(&p.ds[1], &bx).await;
+    round(&late, &bx).await;
+    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
+    until_loaded_again(&all, &late, &bx, 4).await;
+    settle(&all, &bx).await;
+    for d in &all {
+        assert_eq!(name_of(d, &book_f), "F at the top", "on {}", d.name);
+    }
+    assert_pair(&p.ds[0], &late);
+    assert_pair(&p.ds[1], &late);
 }

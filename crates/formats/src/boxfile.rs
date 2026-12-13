@@ -335,6 +335,10 @@ pub struct Seen {
     /// The newest snapshot of the unit this writer knows of, and how far it goes (copies clean by it, stage 5 §10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snap: Option<SnapRef>,
+    /// D891 (stage 5 §28): this writer waits for a whole set of snapshots written after this point (`<ts>-<writer>`
+    /// or `<ts>-~`, compared as text with a set's name); another copy writes one at its next maintenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub want: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

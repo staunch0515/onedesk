@@ -111,8 +111,22 @@ impl Inner {
         // from them could miss such a change. Once after the update, this copy writes a whole set anew.
         let renewed = self.sync_state.as_before_d887.load(std::sync::atomic::Ordering::SeqCst) || self.read(|c| c.query_row("SELECT 1 FROM meta WHERE key = 'sync.snapElsewhere'", [], |_| Ok(())).optional())?.is_some();
         due = due || (!renewed && !units.is_empty());
-        if due {
-            snaps = self.write_snapshot_set(store).await?;
+        // D891 (§28): another copy waits for a whole set written after a point it named; written once for it.
+        let wanted: Option<String> = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.setWanted'", [], |r| r.get(0)).optional())?;
+        let served: Option<String> = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.setServed'", [], |r| r.get(0)).optional())?;
+        let wanted = wanted.filter(|w| served.as_ref().is_none_or(|s| w > s));
+        due = due || (wanted.is_some() && !units.is_empty());
+        // Waiting to load the units again itself: what it holds is not settled, and is no set for others to join from.
+        let unsettled = self.read(|c| c.query_row("SELECT 1 FROM meta WHERE key = 'sync.rejoinAfter'", [], |_| Ok(())).optional())?.is_some();
+        if due && !unsettled {
+            snaps = self.write_snapshot_set_after(store, wanted.as_deref()).await?;
+            if let (Some(w), true) = (&wanted, snaps > 0) {
+                self.sync_local(vec![(
+                    "INSERT INTO meta (key, value) VALUES ('sync.setServed', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value".into(),
+                    vec![V::Text(w.clone())],
+                )])
+                .await?;
+            }
             if !renewed && snaps > 0 {
                 self.sync_local(vec![("INSERT INTO meta (key, value) VALUES ('sync.snapElsewhere', '1') ON CONFLICT(key) DO NOTHING".into(), vec![])]).await?;
             }

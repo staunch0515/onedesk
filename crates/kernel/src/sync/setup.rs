@@ -281,6 +281,9 @@ impl Inner {
         }
         snaps.sort_by(|a, b| a.ts.cmp(&b.ts));
         let places: Vec<Snapshot> = snaps.iter().filter(|s| !s.places.is_empty()).map(|s| Snapshot { rows: vec![], heads: vec![], replaced: vec![], purged: vec![], aux: vec![], elsewhere: vec![], cover: Default::default(), ..s.clone() }).collect();
+        // Loading again (D887, D891) goes the same way: a row each side holds is the set's where the set knew all this
+        // copy did, this copy's where it knew all the set did (a unit the set lacks changed it since), and asked for
+        // again from a later set where neither (§28.1).
         for s in snaps {
             // This copy's own entries (made when it opened) are put on again.
             self.restart_unit_as(s, true).await?;
@@ -295,8 +298,9 @@ impl Inner {
         Ok(SetLoad::Loaded { key: set, renewed, notices })
     }
 
-    /// D887 (§28): a copy that joined from snapshots written before the update loads the units again, once, from the
-    /// first whole set written after it (what such a snapshot lacked it would otherwise never get).
+    /// D887, D891 (§28): a copy that joined from snapshots written before the update, or that met a resource two
+    /// snapshots of different moments held and could not tell which side had what (`Side::Unsure`), loads the units
+    /// again, once, from the first whole set written after that point.
     pub(crate) async fn rejoin_if_due(&self, store: &dyn BoxStore) -> KResult<bool> {
         let Some(after) = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.rejoinAfter'", [], |r| r.get::<_, String>(0)).optional())? else {
             return Ok(false);
@@ -304,7 +308,12 @@ impl Inner {
         let ws = self.workspace_unit_id()?;
         match self.load_newest_set(store, &ws, Some(&after)).await? {
             SetLoad::Loaded { .. } => {
-                self.sync_local(vec![("DELETE FROM meta WHERE key = 'sync.rejoinAfter'".into(), vec![])]).await?;
+                // Asked again while loading (a row still neither side's, D891): that mark stays.
+                self.sync_local(vec![
+                    ("DELETE FROM meta WHERE key = 'sync.rejoinAfter' AND value = ?1".into(), vec![V::Text(after.clone())]),
+                    ("DELETE FROM meta WHERE key LIKE 'sync.unsure:%' AND value <= ?1".into(), vec![V::Text(after.clone())]),
+                ])
+                .await?;
                 Ok(true)
             }
             SetLoad::Waiting | SetLoad::None => Ok(false),

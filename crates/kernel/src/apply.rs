@@ -591,7 +591,9 @@ fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult
                 }
             }
             let place = body.get("place").cloned().unwrap_or(Value::Null);
-            set_place(cx, id, &e.ts, &list(body.get("r")), &place, t)?;
+            if !place_known(c, id, e).map_err(db_err)? {
+                set_place(cx, id, &e.ts, &list(body.get("r")), &place, t)?;
+            }
         }
         "set" => {
             let Some(mut row) = store::get_any(c, id).map_err(db_err)? else { return Ok(()) };
@@ -665,7 +667,7 @@ fn take(cx: &Tx<'_>, e: &Incoming, t: &mut Touched, rep: &mut Report) -> KResult
 fn covered(c: &Connection, id: &str, e: &Incoming) -> rusqlite::Result<bool> {
     let (all, had): (i64, i64) = c.prepare_cached(
         "SELECT COUNT(*), COALESCE(SUM(s.unit != ?2 AND EXISTS (SELECT 1 FROM snapshot_cover v WHERE v.unit = s.unit AND v.other = ?2 AND v.writer = ?3 AND v.upto >= ?4)), 0)
-         FROM snapshot_rows s WHERE s.resource_id = ?1",
+         FROM snapshot_rows s WHERE s.resource_id = ?1 AND s.unit NOT LIKE 'place:%'",
     )?
     .query_row(params![id, e.unit, e.writer, e.seq], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(all > 0 && had == all)
@@ -677,8 +679,22 @@ pub(crate) fn forget_cover(c: &Connection) -> rusqlite::Result<()> {
         "DELETE FROM snapshot_cover WHERE upto <= COALESCE((SELECT j.upto FROM journal_seen j WHERE j.unit = snapshot_cover.other AND j.writer = snapshot_cover.writer), 0)",
         [],
     )?;
-    c.execute("DELETE FROM snapshot_rows WHERE resource_id NOT IN (SELECT s.resource_id FROM snapshot_rows s JOIN snapshot_cover v ON v.unit = s.unit)", [])?;
+    c.execute(
+        "DELETE FROM snapshot_rows WHERE resource_id NOT IN (SELECT s.resource_id FROM snapshot_rows s JOIN snapshot_cover v ON v.unit = s.unit OR 'place:' || v.unit = s.unit)",
+        [],
+    )?;
     Ok(())
+}
+
+/// D892 (stage 5 §28.1): a unit root's place here was taken from its parent unit's snapshot (`take_places` notes it as
+/// `place:<unit>` in `snapshot_rows`), and that snapshot had entry `e` already: what `e` did to the place is in those
+/// heads, or was replaced since — the copies that took `e` itself before the replacing move have no such head.
+fn place_known(c: &Connection, id: &str, e: &Incoming) -> rusqlite::Result<bool> {
+    c.prepare_cached(
+        "SELECT 1 FROM snapshot_rows s JOIN snapshot_cover v ON 'place:' || v.unit = s.unit
+         WHERE s.resource_id = ?1 AND v.other = ?2 AND v.writer = ?3 AND v.upto >= ?4",
+    )?
+    .exists(params![id, e.unit, e.writer, e.seq])
 }
 
 fn list(v: Option<&Value>) -> Vec<String> {

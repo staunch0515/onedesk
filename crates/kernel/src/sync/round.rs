@@ -205,6 +205,14 @@ impl Inner {
             ));
         }
         self.sync_local(st).await?;
+        // D887, D891 (§28): waiting to load the units again: the others are asked (the workspace unit's `seen`), and it
+        // is done as soon as a whole set written after that point is in the box.
+        if self.read(|c| c.query_row("SELECT 1 FROM meta WHERE key = 'sync.rejoinAfter'", [], |_| Ok(())).optional())?.is_some() {
+            moved.insert(ws.clone());
+            if self.rejoin_if_due(store).await? {
+                r.notice("loadedAgain", json!({}));
+            }
+        }
         for unit in &moved {
             self.sync_blobs(store, unit, &mut r).await?;
             self.write_seen(store, &me, unit, &mut r).await?;
@@ -600,10 +608,13 @@ impl Inner {
             c.prepare("SELECT unit || '/' || writer, upto FROM journal_seen")?.query_map([], |x| Ok((x.get(0)?, x.get(1)?)))?.collect()
         })?;
         let vhash = boxfile::vector_hash(&everything);
-        let digest = if waiting == 0 { Some(self.read(|c| crate::digest::unit(c, unit))?) } else { None };
+        // D887, D891 (§28): waiting to load the units again — what it holds now is not settled; no self-check, and the
+        // others are asked for a whole set written after that point.
+        let want: Option<String> = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.rejoinAfter'", [], |x| x.get(0)).optional())?;
+        let digest = if waiting == 0 && want.is_none() { Some(self.read(|c| crate::digest::unit(c, unit))?) } else { None };
         let snap = self.read(|c| c.query_row("SELECT snapshot FROM unit_sync WHERE unit = ?1", [unit], |x| x.get::<_, Option<String>>(0)).optional())?.flatten();
         let snap = snap.and_then(|s| serde_json::from_str::<boxfile::SnapRef>(&s).ok());
-        let seen = Seen { f: 1, w: me.into(), at: now_ms().to_string(), seen: vector.clone(), check: digest.clone().map(|d| Check { vector: vhash.clone(), digest: d }), snap };
+        let seen = Seen { f: 1, w: me.into(), at: now_ms().to_string(), seen: vector.clone(), check: digest.clone().map(|d| Check { vector: vhash.clone(), digest: d }), snap, want };
         let path = seen_path(unit, me);
         let bytes = self.seal_box_file(&key, &path, &serde_json::to_vec(&seen).map_err(internal)?)?;
         store.replace(&path, bytes).await?;
@@ -620,6 +631,13 @@ impl Inner {
             }
             if let Some(s) = &other.snap {
                 self.note_snapshot(unit, &s.name, &s.vector).await?;
+            }
+            // D891: another copy waits for a whole set written after a point; this one writes it at its maintenance.
+            if let Some(k) = &other.want {
+                st.push((
+                    "INSERT INTO meta (key, value) VALUES ('sync.setWanted', ?1) ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)".into(),
+                    vec![V::Text(k.clone())],
+                ));
             }
             for (of, upto) in &other.seen {
                 st.push((

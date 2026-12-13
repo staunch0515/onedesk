@@ -39,7 +39,11 @@ impl Inner {
         let _one = self.sync_state.busy.lock().await;
         let store = self.plugin_store(&box_id)?;
         let mut res = self.sync_round(&store).await;
-        let due = now_ms() - *self.sync_state.maintained.lock().unwrap() >= MAINTAIN_EVERY_MS;
+        // D891 (stage 5 §28.1): another copy waits for a whole set of snapshots — written at once, not in ten minutes.
+        let wanted = self
+            .read(|c| c.query_row("SELECT 1 FROM meta w WHERE w.key = 'sync.setWanted' AND w.value > COALESCE((SELECT value FROM meta WHERE key = 'sync.setServed'), '')", [], |_| Ok(())).optional())?
+            .is_some();
+        let due = wanted || now_ms() - *self.sync_state.maintained.lock().unwrap() >= MAINTAIN_EVERY_MS;
         if due && res.is_ok() {
             *self.sync_state.maintained.lock().unwrap() = now_ms();
             let away = self.read(|c| crate::store::get(c, &box_id))?.and_then(|r| r.body.get("awayDays").and_then(Value::as_i64)).filter(|d| *d > 0).unwrap_or(super::clean::DEFAULT_AWAY_DAYS);

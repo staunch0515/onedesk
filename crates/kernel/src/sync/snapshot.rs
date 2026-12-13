@@ -246,6 +246,12 @@ impl Inner {
     /// for, taken at one moment, each with its unit's current key; their names share the time and the writer.
     /// Returns how many were written.
     pub(crate) async fn write_snapshot_set(&self, store: &dyn BoxStore) -> KResult<usize> {
+        self.write_snapshot_set_after(store, None).await
+    }
+
+    /// [`Self::write_snapshot_set`]; `after`: a set another copy waits for (D891) — named after that point even when
+    /// this copy's clock is behind.
+    pub(crate) async fn write_snapshot_set_after(&self, store: &dyn BoxStore, after: Option<&str>) -> KResult<usize> {
         let me = self.my_writer()?;
         // Stage 7 (D727): a shared unit's snapshots are its keeper's, in its own box.
         let units: Vec<String> = self.read(|c| {
@@ -260,7 +266,8 @@ impl Inner {
         if keyed.is_empty() {
             return Ok(0);
         }
-        let ts = format!("{:016x}", now_ms());
+        let wanted = after.and_then(|a| a.split('-').next()).and_then(|t| i64::from_str_radix(t, 16).ok()).map_or(0, |t| t + 1);
+        let ts = format!("{:016x}", now_ms().max(wanted));
         let names: Vec<String> = keyed.iter().map(|(u, _)| u.clone()).collect();
         let old = self.sync_state.as_before_d887.load(std::sync::atomic::Ordering::SeqCst);
         let set = self.read(|c| take_set_as(c, &names, &me, &ts, old))?;
@@ -400,8 +407,11 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
             snap.places.retain(|p| !gone.contains(&p.0));
         }
     }
+    // D891 (§28): a resource both this copy and the snapshot hold is taken whole from the side that has every entry
+    // about it the other has; when neither does, this copy keeps its own and loads the units again later.
+    let judge = Judge::new(c, &snap, data.get("placesOnly").and_then(Value::as_bool) == Some(true)).map_err(db)?;
     if data.get("placesOnly").and_then(Value::as_bool) == Some(true) {
-        let moved = take_places(c, &snap.places)?;
+        let moved = take_places(c, &snap.places, &judge)?;
         let mut notices = Vec::new();
         crate::apply::settle(c, &moved, &mut notices).map_err(db)?;
         for id in &moved {
@@ -441,9 +451,13 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
                 .map_err(db)?
                 .collect::<Result<_, _>>()
                 .map_err(db)?;
-            let here = kept.iter().map(|h| h.2.clone()).max();
-            let theirs = snap.heads.iter().filter(|h| h.0 == unit && h.1 == "place").map(|h| h.2.clone()).max();
-            if here.unwrap_or_else(|| "0".into()) > theirs.unwrap_or_else(|| "0".into()) {
+            let theirs_place: Vec<&String> = snap.heads.iter().filter(|h| h.0 == unit && h.1 == "place").map(|h| &h.2).collect();
+            let differs = kept.iter().map(|h| &h.2).collect::<Vec<_>>() != theirs_place;
+            let side = if kept.is_empty() { Side::Theirs } else { judge.side(c, &unit, differs, false).map_err(db)? };
+            if side == Side::Unsure {
+                judge.mark(c, &unit).map_err(db)?;
+            }
+            if side != Side::Theirs {
                 match &local {
                     Some(l) => {
                         row.parent_id = l.parent_id.clone();
@@ -478,12 +492,31 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
         }
     }
     {
-        // Joining, a resource another snapshot held already (moved between units): register by register, the copy
-        // whose newest head is newer stays. A snapshot written by a copy that had not seen a later write yet holds
-        // the heads that write replaced; which ones it replaced is not in any snapshot, but a write made later was
-        // made, nearly always, with the earlier one in view (§25.12).
+        // Joining, a resource another snapshot held already, or one moved between units: D891 — the side that has
+        // every entry about it the other has, whole (a register by register mix of two copies' moments is neither:
+        // it keeps heads one side replaced, or drops ones neither replaced).
         for row in snap.rows.iter_mut().filter(|r| joining || other_unit.contains(&r.id)) {
             let Some(local) = store::get_any(c, &row.id).map_err(db)? else { continue };
+            let differs = {
+                let mut a: Vec<(String, String)> = c
+                    .prepare_cached("SELECT field, ts FROM field_heads WHERE resource_id = ?1")
+                    .map_err(db)?
+                    .query_map([&row.id], |x| Ok((x.get(0)?, x.get(1)?)))
+                    .map_err(db)?
+                    .collect::<Result<_, _>>()
+                    .map_err(db)?;
+                let mut b: Vec<(String, String)> = snap.heads.iter().filter(|h| h.0 == row.id).map(|h| (h.1.clone(), h.2.clone())).collect();
+                a.sort();
+                b.sort();
+                a != b || local.deleted_at != row.deleted_at || local.parent_id != row.parent_id
+            };
+            let side = judge.side(c, &row.id, differs, false).map_err(db)?;
+            if side == Side::Theirs {
+                continue;
+            }
+            if side == Side::Unsure {
+                judge.mark(c, &row.id).map_err(db)?;
+            }
             let here: Vec<(String, String, String, Option<String>)> = c
                 .prepare_cached("SELECT resource_id, field, ts, value FROM field_heads WHERE resource_id = ?1")
                 .map_err(db)?
@@ -491,36 +524,14 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
                 .map_err(db)?
                 .collect::<Result<_, _>>()
                 .map_err(db)?;
-            let theirs: Vec<(String, String, String, Option<String>)> = snap.heads.iter().filter(|h| h.0 == row.id).cloned().collect();
-            let mine = crate::journal::registers(&local);
-            let mut fields: std::collections::BTreeSet<String> = here.iter().chain(theirs.iter()).map(|h| h.1.clone()).collect();
-            fields.extend(mine.keys().cloned());
-            fields.extend(crate::journal::registers(row).into_keys());
-            let newest = |hs: &[(String, String, String, Option<String>)], f: &str| hs.iter().filter(|h| h.1 == f).map(|h| h.2.clone()).max().unwrap_or_else(|| "0".into());
-            let mut heads = Vec::new();
-            for f in &fields {
-                if newest(&here, f) > newest(&theirs, f) {
-                    match f.as_str() {
-                        "place" => {
-                            row.parent_id = local.parent_id.clone();
-                            row.ord = local.ord.clone();
-                        }
-                        "deleted" => {}
-                        _ => crate::apply::put(row, f, mine.get(f).unwrap_or(&Value::Null)),
-                    }
-                    heads.extend(here.iter().filter(|h| &h.1 == f).cloned());
-                    mixed.insert(row.id.clone());
-                } else {
-                    heads.extend(theirs.iter().filter(|h| &h.1 == f).cloned());
-                    // As new on both: each may hold a head made at the same time that the other had not seen yet.
-                    if newest(&here, f) == newest(&theirs, f) {
-                        let known: Vec<String> = theirs.iter().filter(|h| &h.1 == f).map(|h| h.2.clone()).collect();
-                        heads.extend(here.iter().filter(|h| &h.1 == f && h.2 != "0" && !known.contains(&h.2)).cloned());
-                    }
-                }
+            row.parent_id = local.parent_id.clone();
+            row.ord = local.ord.clone();
+            for (f, v) in crate::journal::registers(&local) {
+                crate::apply::put(row, &f, &v);
             }
+            mixed.insert(row.id.clone());
             snap.heads.retain(|h| h.0 != row.id);
-            snap.heads.extend(heads);
+            snap.heads.extend(here);
         }
     }
     let mut old: Vec<String> = snap.rows.iter().map(|r| r.id.clone()).collect();
@@ -575,7 +586,7 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
         c.execute("INSERT INTO purged (id, ts, unit) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET ts = excluded.ts WHERE excluded.ts < purged.ts", params![id, ts, snap.unit])
             .map_err(db)?;
     }
-    let moved = take_places(c, &snap.places)?;
+    let moved = take_places(c, &snap.places, &judge)?;
     // §25.12: these rows hold what the other units' entries did to them as far as the snapshot's copy had them; the
     // ones this copy has not taken yet are not put on them again when they come.
     c.execute("DELETE FROM snapshot_cover WHERE unit = ?1", [&snap.unit]).map_err(db)?;
@@ -633,20 +644,140 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
     Ok(())
 }
 
+/// How far a side has taken each writer of each unit: `(unit, writer) → entry`.
+type Knows = BTreeMap<(String, String), i64>;
+
+/// D891 (stage 5 §28): which side of a resource both this copy and a snapshot hold is taken.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Side {
+    /// The snapshot's copy had every entry of it this copy has: its side, whole.
+    Theirs,
+    /// This copy has every entry of it the snapshot's copy had (what it lacks it still takes from the box): its own.
+    Mine,
+    /// Each has entries the other lacks, and this copy will not take the snapshot's again: its own for now, and the
+    /// units are loaded again from a whole set written later (`sync.rejoinAfter`).
+    Unsure,
+}
+
+/// What decides [`Side`] for one snapshot being loaded.
+pub(crate) struct Judge {
+    /// How far the snapshot's copy had taken every unit: its `vector` and its `cover`.
+    knows: Knows,
+    pub(crate) unit: String,
+    ts: String,
+    writer: String,
+    me: String,
+    /// Its roots' places only, the unit itself in already.
+    pub(crate) loaded: bool,
+}
+
+impl Judge {
+    pub(crate) fn new(c: &rusqlite::Connection, snap: &Snapshot, loaded: bool) -> rusqlite::Result<Self> {
+        let mut knows = Knows::new();
+        for (w, n) in &snap.vector {
+            knows.insert((snap.unit.clone(), w.clone()), *n);
+        }
+        for (u, ws) in &snap.cover {
+            for (w, n) in ws {
+                knows.insert((u.clone(), w.clone()), *n);
+            }
+        }
+        let me: String = c.query_row("SELECT value FROM meta WHERE key = 'journal.writer'", [], |r| r.get(0)).optional()?.unwrap_or_default();
+        Ok(Judge { knows, unit: snap.unit.clone(), ts: snap.ts.clone(), writer: snap.writer.clone(), me, loaded })
+    }
+
+    fn theirs(&self, k: &(String, String)) -> i64 {
+        self.knows.get(k).copied().unwrap_or(0)
+    }
+
+    /// The side of resource `id` (this copy has it, or kept heads for it). `differs`: the two sides' heads for it are
+    /// not the same (when they are, either is the same). `loaded`: the snapshot's own unit is in already (its roots'
+    /// places, taken after every unit of a set): what that unit's entries did, this copy holds now only as it is here.
+    pub(crate) fn side(&self, c: &rusqlite::Connection, id: &str, differs: bool, loaded: bool) -> rusqlite::Result<Side> {
+        if !differs {
+            return Ok(Side::Theirs);
+        }
+        // Kept as neither side's before, and this snapshot was written after that: it is taken for it.
+        let unsure: Option<String> = c.prepare_cached("SELECT value FROM meta WHERE key = 'sync.unsure:' || ?1")?.query_row([id], |r| r.get(0)).optional()?;
+        if unsure.is_some_and(|u| format!("{}-{}", self.ts, self.writer) > u) {
+            return Ok(Side::Theirs);
+        }
+        // What this copy has taken: every other writer's entries of every unit (from the box or with the snapshots it
+        // loaded); and, of its own, the entries about this resource — they stay in its journal.
+        let mut mine = Knows::new();
+        let mut put = |u: String, w: String, n: i64| {
+            let e = mine.entry((u, w)).or_insert(0);
+            *e = (*e).max(n);
+        };
+        let rows: Vec<(String, String, i64)> = c
+            .prepare_cached(
+                "SELECT unit, writer, upto FROM journal_seen WHERE writer != ?2
+                 UNION ALL SELECT other, writer, upto FROM snapshot_cover WHERE writer != ?2 AND unit IN (SELECT unit FROM snapshot_rows WHERE resource_id = ?1)
+                 UNION ALL SELECT unit, writer, MAX(seq) FROM journal WHERE rid = ?1 GROUP BY unit, writer",
+            )?
+            .query_map(rusqlite::params![id, self.me], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        for (u, w, n) in rows {
+            put(u, w, n);
+        }
+        // This copy's own entries of the snapshot's unit are put on it again after it is loaded.
+        let ahead_here = mine.iter().any(|(k, n)| !(k.0 == self.unit && k.1 == self.me) && *n > self.theirs(k));
+        if !ahead_here {
+            return Ok(Side::Theirs);
+        }
+        // Each has what the other lacks. Its own unit's entries the snapshot had and this copy lacks are not taken again
+        // once it is loaded (the copy goes on from its vector): kept as it is here, they would be lost. Its unit in
+        // already, the snapshot's heads are not this copy's: what made the difference cannot be told.
+        if loaded {
+            return Ok(Side::Unsure);
+        }
+        let lost = self.knows.iter().any(|(k, n)| k.0 == self.unit && k.1 != self.me && *n > mine.get(k).copied().unwrap_or(0));
+        // Anything else the snapshot had and this copy lacks it still takes from the box.
+        Ok(if lost { Side::Unsure } else { Side::Mine })
+    }
+
+    /// Notes that this copy is to load the units again from a whole set written after this snapshot (D891), and that
+    /// resource `id` here is neither side's: what this copy counts as taken overstates what that row holds, so a
+    /// snapshot written after this point is taken for it whole (`side`).
+    pub(crate) fn mark(&self, c: &rusqlite::Connection, id: &str) -> rusqlite::Result<()> {
+        // `-~` sorts after every writer's name: only a set written later than this snapshot qualifies.
+        let after = format!("{}-~", self.ts);
+        c.execute(
+            "INSERT INTO meta (key, value) VALUES ('sync.rejoinAfter', ?1) ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)",
+            [&after],
+        )?;
+        c.execute(
+            "INSERT INTO meta (key, value) VALUES ('sync.unsure:' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)",
+            [id, &after],
+        )?;
+        Ok(())
+    }
+}
+
 /// The places a snapshot holds for the roots of other units placed in its unit: each one replaces the root's place
 /// here when its newest head is newer than the newest here (the root's own snapshot may know an older place).
 /// Returns the roots whose place changed.
-fn take_places(c: &rusqlite::Connection, places: &[RootPlace]) -> KResult<std::collections::BTreeSet<String>> {
+fn take_places(c: &rusqlite::Connection, places: &[RootPlace], judge: &Judge) -> KResult<std::collections::BTreeSet<String>> {
     use rusqlite::params;
     let db = crate::pipeline::db_err;
     let mut moved = std::collections::BTreeSet::new();
     for (id, parent, ord, heads) in places {
         let here_row = c.query_row("SELECT 1 FROM resources WHERE id = ?1", [id], |_| Ok(())).optional().map_err(db)?.is_some();
         let here: Option<String> = c.query_row("SELECT MAX(ts) FROM field_heads WHERE resource_id = ?1 AND field = 'place'", [id], |r| r.get(0)).map_err(db)?;
-        let theirs = heads.iter().map(|h| h.0.clone()).max();
-        if theirs.unwrap_or_else(|| "0".into()) <= here.unwrap_or_else(|| "0".into()) {
+        // D891: the place the side with every entry about the root has (none here yet: the snapshot's).
+        let mine: Vec<String> = c.prepare_cached("SELECT ts FROM field_heads WHERE resource_id = ?1 AND field = 'place' ORDER BY ts").map_err(db)?.query_map([id], |r| r.get(0)).map_err(db)?.collect::<Result<_, _>>().map_err(db)?;
+        let mut theirs_ts: Vec<String> = heads.iter().map(|h| h.0.clone()).collect();
+        theirs_ts.sort();
+        let side = if here.is_none() && !here_row { Side::Theirs } else { judge.side(c, id, mine != theirs_ts, judge.loaded).map_err(db)? };
+        if side == Side::Unsure {
+            judge.mark(c, id).map_err(db)?;
+        }
+        if side != Side::Theirs {
             continue;
         }
+        // D892: the place as this snapshot knew it — an `in` of the root's own unit it had already does not put its
+        // place beside it again (`apply::place_known`).
+        c.execute("INSERT OR IGNORE INTO snapshot_rows (resource_id, unit) VALUES (?1, 'place:' || ?2)", params![id, judge.unit]).map_err(db)?;
         c.execute("DELETE FROM field_heads WHERE resource_id = ?1 AND field = 'place'", [id]).map_err(db)?;
         // Not here yet (its unit comes later, from its entries): the place waits for it — the heads are kept, and
         // where it is put once made follows its newest place (`settle`).
