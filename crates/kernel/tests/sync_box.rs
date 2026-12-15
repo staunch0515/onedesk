@@ -1195,15 +1195,15 @@ fn head_log_install(d: &Device) {
     let (wi, wd) = if all { ("1", "1") } else { ("NEW.field = 'place'", "OLD.field = 'place'") };
     d.db().execute_batch(&format!(
         "CREATE TABLE IF NOT EXISTS zz_step (step INTEGER); INSERT INTO zz_step SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM zz_step);
-         CREATE TABLE IF NOT EXISTS zz_head_log (n INTEGER PRIMARY KEY, step INTEGER, op TEXT, rid TEXT, ts TEXT, value TEXT);
+         CREATE TABLE IF NOT EXISTS zz_head_log (n INTEGER PRIMARY KEY, step INTEGER, op TEXT, rid TEXT, ts TEXT, value TEXT, j INTEGER);
          CREATE TRIGGER IF NOT EXISTS zz_hi AFTER INSERT ON field_heads WHEN {wi} BEGIN
-           INSERT INTO zz_head_log (step, op, rid, ts, value) VALUES ((SELECT step FROM zz_step), 'in ' || NEW.field, NEW.resource_id, NEW.ts, NEW.value); END;
+           INSERT INTO zz_head_log (step, op, rid, ts, value, j) VALUES ((SELECT step FROM zz_step), 'in ' || NEW.field, NEW.resource_id, NEW.ts, NEW.value, (SELECT max(rowid) FROM journal)); END;
          CREATE TRIGGER IF NOT EXISTS zz_hd AFTER DELETE ON field_heads WHEN {wd} BEGIN
-           INSERT INTO zz_head_log (step, op, rid, ts, value) VALUES ((SELECT step FROM zz_step), 'out ' || OLD.field, OLD.resource_id, OLD.ts, OLD.value); END;
+           INSERT INTO zz_head_log (step, op, rid, ts, value, j) VALUES ((SELECT step FROM zz_step), 'out ' || OLD.field, OLD.resource_id, OLD.ts, OLD.value, (SELECT max(rowid) FROM journal)); END;
          CREATE TRIGGER IF NOT EXISTS zz_ri AFTER INSERT ON field_replaced BEGIN
-           INSERT INTO zz_head_log (step, op, rid, ts, value) VALUES ((SELECT step FROM zz_step), 'replaced-in ' || NEW.field, NEW.resource_id, NEW.ts, NULL); END;
+           INSERT INTO zz_head_log (step, op, rid, ts, value, j) VALUES ((SELECT step FROM zz_step), 'replaced-in ' || NEW.field, NEW.resource_id, NEW.ts, NULL, (SELECT max(rowid) FROM journal)); END;
          CREATE TRIGGER IF NOT EXISTS zz_rd AFTER DELETE ON field_replaced BEGIN
-           INSERT INTO zz_head_log (step, op, rid, ts, value) VALUES ((SELECT step FROM zz_step), 'replaced-out ' || OLD.field, OLD.resource_id, OLD.ts, NULL); END;"
+           INSERT INTO zz_head_log (step, op, rid, ts, value, j) VALUES ((SELECT step FROM zz_step), 'replaced-out ' || OLD.field, OLD.resource_id, OLD.ts, NULL, (SELECT max(rowid) FROM journal)); END;"
     ))
     .unwrap();
 }
@@ -1212,8 +1212,7 @@ fn head_log_install(d: &Device) {
 fn head_log_rows(all: &[&Device], ids: &std::collections::BTreeSet<String>) -> String {
     let mut msg = String::new();
     for id in ids {
-        msg.push_str(&format!("
- head log of {id}"));
+        msg.push_str(&format!("\n head log of {id}"));
         for d in all {
             let db = d.db();
             let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'zz_head_log')", [], |r| r.get(0)).unwrap();
@@ -1221,17 +1220,19 @@ fn head_log_rows(all: &[&Device], ids: &std::collections::BTreeSet<String>) -> S
                 continue;
             }
             let log: Vec<String> = db
-                .prepare("SELECT step || ' ' || op || ' ' || ts || ' ' || substr(COALESCE(value, '-'), 1, 60) FROM zz_head_log WHERE rid = ?1 ORDER BY n")
+                .prepare(
+                    "SELECT line FROM (SELECT j + 0.5 AS k, n, step || ' j' || j || ' ' || op || ' ' || ts || ' ' || substr(COALESCE(value, '-'), 1, 60) AS line FROM zz_head_log WHERE rid = ?1
+                     UNION ALL SELECT rowid, 0, '  journal j' || rowid || ' ' || unit || ' ' || writer || '#' || seq || ' ' || op || ' ' || ts || ' ' || substr(CASE WHEN packed = 0 THEN CAST(data AS TEXT) ELSE '(packed)' END, 1, 90) FROM journal WHERE rid = ?1)
+                     ORDER BY k, n",
+                )
                 .unwrap()
                 .query_map([id], |r| r.get(0))
                 .unwrap()
                 .map(Result::unwrap)
                 .collect();
-            msg.push_str(&format!("
-  [{}]", d.name));
+            msg.push_str(&format!("\n  [{}]", d.name));
             for l in log {
-                msg.push_str(&format!("
-    {l}"));
+                msg.push_str(&format!("\n    {l}"));
             }
         }
     }
@@ -1263,15 +1264,27 @@ fn head_log_diff(all: &[&Device]) -> String {
     msg
 }
 
+/// With `ONEDESK_SOAK_DIR`, a copy's database as it is now, next to the box (`<dir>/<name>-<when>.db`).
+fn keep_db(d: &Device, when: &str) {
+    if let Ok(dir) = std::env::var("ONEDESK_SOAK_DIR") {
+        let to = PathBuf::from(dir).join(format!("{}-{when}.db", d.name));
+        let _ = std::fs::remove_file(&to);
+        d.db().execute("VACUUM INTO ?1", [to.to_string_lossy()]).unwrap();
+    }
+}
+
 fn check_round(r: &Value, all: &[&Device], seed: u64, i: usize, who: &str) {
     if std::env::var("ONEDESK_SYNC_DEBUG").is_ok() {
         for n in r["notices"].as_array().into_iter().flatten() {
-            if matches!(n["code"].as_str(), Some("rekeyed" | "loadedAgain" | "restartedFromSnapshot")) {
+            if matches!(n["code"].as_str(), Some("rekeyed" | "loadedAgain" | "restartedFromSnapshot")) || (who == "late" && !matches!(n["code"].as_str(), Some("synced" | "nothingNew"))) {
                 eprintln!("seed {seed} step {i} {who}: {n}");
             }
         }
     }
     if !r["mismatches"].as_array().unwrap().is_empty() {
+                for d in all {
+                    keep_db(d, "fail");
+                }
                 let unit = r["mismatches"][0]["unit"].as_str().unwrap().to_string();
                 let parts: Vec<(String, Vec<String>, String)> = all.iter().map(|d| (d.name.clone(), onedesk_kernel::digest::parts(&d.db(), &unit).unwrap(), serde_json::to_string(&d.kernel().journal_progress().unwrap().into_iter().filter(|((u, _), _)| *u == unit).collect::<Vec<_>>()).unwrap())).collect();
                 // The copies that have as much of the unit as each other, and what differs between them.
@@ -1450,10 +1463,17 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
                     }
                 }
                 assert_eq!(r["joined"], true, "seed {seed}: {r}");
+                if std::env::var("ONEDESK_SYNC_DEBUG").is_ok() {
+                    let n = |d: &Device| -> i64 { d.db().query_row("SELECT count(*) FROM resources", [], |r| r.get(0)).unwrap() };
+                    eprintln!("seed {seed} step {i}: late joined {r} rows late {} d0 {}", n(&c), n(&p.ds[0]));
+                }
                 if std::env::var("ONEDESK_CYCLE_TRACE").is_ok() {
                     for d in p.ds.iter().chain(std::iter::once(&c)) {
                         eprintln!("DB {} = {}", d.name, d.db().path().unwrap_or_default());
                     }
+                }
+                for d in p.ds.iter().chain(std::iter::once(&c)) {
+                    keep_db(d, "join");
                 }
                 joined = Some(c);
             }
@@ -1503,7 +1523,8 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
                     continue;
                 }
                 if name.contains("/keys/") {
-                    why.push_str(&format!("\n  {name}"));
+                    let suites = onedesk_formats::envelope::header(&bytes).map(|(h, _)| h.to.iter().map(|t| h.suite_of(t).to_string()).collect::<Vec<_>>().join(",")).unwrap_or_default();
+                    why.push_str(&format!("\n  {name} {suites}"));
                 } else if let Ok(e) = onedesk_formats::boxfile::epoch_of(&bytes) {
                     why.push_str(&format!("\n  {name} epoch {e}"));
                 }
@@ -1569,6 +1590,9 @@ async fn through_the_box_at_random(seed: u64, steps: usize) {
     }
     if std::env::var("ONEDESK_HEAD_TRACE").is_ok() {
         eprintln!("seed {seed}: place heads{}", head_log_diff(&all));
+    }
+    for d in &all {
+        keep_db(d, "end");
     }
     for d in &all[1..] {
         assert_pair(all[0], d);
@@ -2340,6 +2364,82 @@ async fn one_new_one_old(old: bool) -> (Vec<Device>, People, People, Arc<FolderB
     (ds, ia, ib, bx, tmp)
 }
 
+/// D893 (8-0 §9.2), seed 130's order. The first computer stops the first generation early and moves a book's key to
+/// the new lock; nothing is written in the book from then on. A computer joining later knows neither the stop nor
+/// that the third has the new lock: it hands the new key on to the third in the old lock. Once the third has the new
+/// lock, the late one finds the old lock in that generation and moves the book on again. Every computer takes that
+/// generation, though nothing is written with it, and only it is left, in the new lock only.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_copy_ends_on_one_key_of_a_book_nobody_writes_in_any_more() {
+    use onedesk_formats::algorithms::Status;
+    use onedesk_formats::envelope::{SUITE, XWING};
+    let mut p = person_partly_old(3).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("box");
+    let bx = FolderBox::new(&dir);
+    p.ds[0].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    for d in &p.ds[1..] {
+        hold_back(&dir, d, true);
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let book = make(&p.ds[0].c, "book", "Z", None).await;
+    make(&p.ds[0].c, "page", "In Z", Some(&book)).await;
+    {
+        let ds: Vec<&Device> = p.ds.iter().collect();
+        rounds(&ds, &bx, 1).await;
+    }
+    let late = p.new_device("late").await;
+    assert!(late.kernel().sync_adopt(&*bx).await.unwrap());
+    let late = reopen(late, &p.plugins.clone()).await;
+    let (d0, d1, d2) = (&p.ds[0], &p.ds[1], &p.ds[2]);
+    // The second gets the new version; the first stops the first generation early and moves the keys on.
+    hold_back(&dir, d1, false);
+    rounds(&[d1, d0, d1], &bx, 1).await;
+    let id0 = people(&p.first.0, &p.first.1);
+    let mut st = id0.alg_state();
+    assert!(st.tighten(SUITE, Status::VerifyOnly, 1));
+    id0.save_alg_state(&st).unwrap();
+    rounds(&[d0, d1], &bx, 2).await;
+    // The late one joins: it hands the book's new key on to the third, still old to it, in the old lock.
+    round(d0, &bx).await;
+    assert_eq!(late.kernel().sync_join(&*bx).await.unwrap()["joined"], true);
+    let suites = |bx: &FolderBox| -> BTreeMap<u32, std::collections::BTreeSet<String>> {
+        let mut out: BTreeMap<u32, std::collections::BTreeSet<String>> = BTreeMap::new();
+        for (name, bytes) in bx.bytes().into_iter().filter(|(n, _)| n.starts_with(&format!("{book}/keys/"))) {
+            let Some((epoch, _, _)) = onedesk_kernel::sync::keys::key_name_parts(&name) else { continue };
+            let Ok((h, _)) = onedesk_formats::envelope::header(&bytes) else { continue };
+            out.entry(epoch).or_default().extend(h.to.iter().map(|t| h.suite_of(t).to_string()));
+        }
+        out
+    };
+    let top = |d: &Device| -> i64 { d.db().query_row("SELECT MAX(epoch) FROM unit_keys WHERE unit = ?1", [&book], |r| r.get(0)).unwrap() };
+    let w = |d: &Device| -> String { d.db().query_row("SELECT value FROM meta WHERE key = 'journal.writer'", [], |r| r.get(0)).unwrap() };
+    // It handed the book's key on to the third in the old lock, found the old lock in that generation, and moved the
+    // book on.
+    assert!(suites(&bx).get(&(top(d0) as u32)).is_some_and(|x| x.contains(SUITE)), "the old lock in that generation: {:?}", suites(&bx));
+    assert!(top(&late) > top(d0), "the late one moved the book on: {} {}", top(&late), top(d0));
+    // As the cleaning left it in the long run: the late one's snapshots of the book went with newer sets, and it never
+    // wrote the book's `seen` again. Nothing in the book is in the new key.
+    let lw = w(&late);
+    for (name, _) in bx.bytes() {
+        if name.starts_with(&format!("{book}/")) && (name.ends_with(&format!("-{lw}")) || name.ends_with(&format!("/seen/{lw}"))) {
+            std::fs::remove_file(dir.join(&name)).unwrap();
+        }
+    }
+    rounds(&[d0, d1], &bx, 2).await;
+    assert_eq!((top(d0), top(d1)), (top(&late), top(&late)), "the others take the generation the late one moved the book to");
+    // The third gets the new version.
+    hold_back(&dir, d2, false);
+    let all = [d2, d0, d1, &late];
+    rounds(&all, &bx, 4).await;
+    let t = top(&late);
+    assert_eq!((top(d0), top(d1), top(d2)), (t, t, t), "every computer on the same generation of the book's key");
+    let s = suites(&bx);
+    assert_eq!(s.len(), 1, "one generation of the book's key is left: {s:?}");
+    assert!(s.values().all(|x| x.iter().all(|y| y == XWING)), "{s:?}");
+    assert_pair(d0, &late);
+}
+
 /// The suites of every key file in the box, by epoch.
 fn key_suites(bx: &FolderBox) -> BTreeMap<u32, std::collections::BTreeSet<String>> {
     let mut out: BTreeMap<u32, std::collections::BTreeSet<String>> = BTreeMap::new();
@@ -2780,6 +2880,464 @@ async fn load_joining(d: &Device, snaps: &[&Value]) {
     }
 }
 
+
+
+
+/// D894 (§28.1, seed 108 case A): a page's text written in the workspace unit, then its parent moved into a book and
+/// the text written again there, replacing the first. A copy that has both starts the workspace unit again from a
+/// snapshot from before the first write: the page is in the book here, so it keeps its own row — and the first write,
+/// taken again after the snapshot, is still replaced: it does not come back beside the second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_replaced_in_another_unit_stays_replaced_after_a_restart_from_a_snapshot() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let book = make(&a.c, "book", "B", None).await;
+    let q = make(&a.c, "page", "Q", None).await;
+    let page = make(&a.c, "page", "P", Some(&q)).await;
+    settle(&[a, b], &bx).await;
+    let ws = unit_of_row(a, &page);
+    let before = snapshot_now(b, &ws);
+    let save = json!({ "target": format!("resource:{page}"), "changes": { "body.text": "first" } });
+    a.c.ok("page.save", save).await;
+    a.c.ok("tree.move", json!({ "tree": "resources", "key": q, "target": book, "position": "inside" })).await;
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "second" } })).await;
+    assert_eq!(unit_of_row(a, &page), book);
+    settle(&[a, b], &bx).await;
+    assert_eq!(heads_of(b, &page, "body.text").len(), 1);
+    // The second starts the workspace unit again from the snapshot from before (as after a gap in the box).
+    let mut data = before.clone();
+    data["joining"] = Value::Bool(false);
+    b.kernel().execute_for_test(onedesk_kernel::pipeline::Actor::Sync, onedesk_kernel::pipeline::Command::LoadSnapshot(Box::new(data))).await.unwrap();
+    settle(&[a, b], &bx).await;
+    assert_eq!(heads_of(b, &page, "body.text"), heads_of(a, &page, "body.text"), "the first write stays replaced");
+    assert_pair(a, b);
+}
+
+/// D903 (§28.1, seed 127 run Q3-15): as D894, but the page is made after the snapshot, so the snapshot does not hold
+/// it. The copy that wrote the second text starts the workspace unit again from that snapshot: the page is not one of
+/// its rows and stays as it is here — and the first write, taken again after the snapshot, came back beside the second
+/// as a head, on this copy alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_replaced_in_another_unit_stays_replaced_after_a_restart_from_a_snapshot_from_before_the_page() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let book = make(&a.c, "book", "B", None).await;
+    let q = make(&a.c, "page", "Q", None).await;
+    settle(&[a, b], &bx).await;
+    let ws = unit_of_row(a, &q);
+    let before = snapshot_now(b, &ws);
+    let page = make(&a.c, "page", "P", Some(&q)).await;
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "first" } })).await;
+    settle(&[a, b], &bx).await;
+    b.c.ok("tree.move", json!({ "tree": "resources", "key": q, "target": book, "position": "inside" })).await;
+    b.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "second" } })).await;
+    assert_eq!(unit_of_row(b, &page), book);
+    settle(&[a, b], &bx).await;
+    assert_eq!(heads_of(a, &page, "body.text").len(), 1);
+    let mut data = before.clone();
+    data["joining"] = Value::Bool(false);
+    b.kernel().execute_for_test(onedesk_kernel::pipeline::Actor::Sync, onedesk_kernel::pipeline::Command::LoadSnapshot(Box::new(data))).await.unwrap();
+    settle(&[a, b], &bx).await;
+    assert_eq!(heads_of(b, &page, "body.text"), heads_of(a, &page, "body.text"), "the first write stays replaced");
+    assert_pair(a, b);
+}
+
+/// D904 (§28.1, seed 108 run P3-28): page P stands in book N, N in book E, and E wants to be under P — a loop, broken
+/// where the newest place is: E's, so E stands at the top. Copy a puts P in the trash and restores it: the restore
+/// writes P's place again, now the newest, so P moves out and E goes back under it. The other copy did so; copy a
+/// settled the loop before its own new place was written, and kept E at the top, P in E's book — two units counted
+/// otherwise on a alone (the self-check of copies at one vector failed). The same for a move of P within N.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_breaks_a_loop_at_its_own_newest_place_as_the_others_do() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let e = make(&a.c, "book", "E", None).await;
+    let n = make(&a.c, "book", "N", None).await;
+    let pg = make(&a.c, "page", "P", None).await;
+    let k = make(&a.c, "page", "K", Some(&pg)).await;
+    let l = make(&a.c, "page", "L", Some(&n)).await;
+    settle(&[a, b], &bx).await;
+    a.c.ok("tree.move", json!({ "tree": "resources", "key": n, "target": e, "position": "inside" })).await;
+    settle(&[a, b], &bx).await;
+    // The loop, E's place the newest: E stands at the top.
+    a.c.ok("tree.move", json!({ "tree": "resources", "key": pg, "target": n, "position": "inside" })).await;
+    b.c.ok("tree.move", json!({ "tree": "resources", "key": e, "target": pg, "position": "inside" })).await;
+    settle(&[a, b], &bx).await;
+    let parent = |d: &Device, id: &str| -> Option<String> { d.db().query_row("SELECT parent_id FROM resources WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+    assert_eq!(parent(a, &e), None, "E stands at the top");
+    assert_pair(a, b);
+    a.c.ok("resource.delete", json!({ "id": pg })).await;
+    settle(&[a, b], &bx).await;
+    a.c.ok("resource.undelete", json!({ "id": pg })).await;
+    assert_eq!(parent(a, &e).as_deref(), Some(pg.as_str()), "P's place is the newest: E goes back under it");
+    assert_ne!(unit_of_row(a, &k), e, "P is out of E's book, and what is under it");
+    settle(&[a, b], &bx).await;
+    assert_pair(a, b);
+    // E's place the newest again (under K, below P), then a move of P within N on a.
+    b.c.ok("tree.move", json!({ "tree": "resources", "key": e, "target": k, "position": "inside" })).await;
+    settle(&[a, b], &bx).await;
+    assert_eq!(parent(a, &e), None);
+    a.c.ok("tree.move", json!({ "tree": "resources", "key": pg, "target": l, "position": "before" })).await;
+    assert_eq!(parent(a, &e).as_deref(), Some(k.as_str()), "P's place is the newest again");
+    settle(&[a, b], &bx).await;
+    assert_pair(a, b);
+}
+
+/// Run 37's order (D895): book B stands under page P. One copy permanently deletes B itself (the entry is in B's unit),
+/// another, not knowing that yet, the page P with B under it. Before D895 the second wrote one entry, in the workspace
+/// unit, and kept B's deletion on record there: its snapshot of B's unit said B's making was in and held neither B nor
+/// its deletion, while the first copy's workspace snapshot (B's deletion on record in B's unit there) did not have it
+/// either. A copy joining from those two waited for ever for B, with the first copy's entries of B behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_book_purged_with_its_page_stays_purged_on_a_copy_joining_from_two_moments() {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (bx, late) = three_on_a_box(&mut p, tmp.path()).await;
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let page = make(&a.c, "page", "P", None).await;
+    let book = make(&a.c, "book", "B", Some(&page)).await;
+    settle(&[a, b], &bx).await;
+    let ws = onedesk_kernel::units::workspace_unit(&a.db()).unwrap();
+    assert_eq!(unit_of_row(a, &book), book);
+    // Something in B's unit that needs B.
+    a.c.ok("page.save", json!({ "target": format!("resource:{book}"), "changes": { "body.text": "written" } })).await;
+    a.c.ok("resource.delete", json!({ "id": book })).await;
+    // In the box before the permanent deletion (as it was written then, not blanked).
+    round(a, &bx).await;
+    a.c.ok("resource.purge", json!({ "id": book })).await;
+    round(a, &bx).await;
+    b.c.ok("resource.delete", json!({ "id": page })).await;
+    b.c.ok("resource.purge", json!({ "id": page })).await;
+    let s_book = snapshot_now(b, &book);
+    settle(&[a, b], &bx).await;
+    let s_ws = snapshot_now(a, &ws);
+    load_joining(&late, &[&s_ws, &s_book]).await;
+    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
+    settle(&all, &bx).await;
+    let waiting: i64 = late.db().query_row("SELECT COUNT(*) FROM journal_waiting", [], |r| r.get(0)).unwrap();
+    assert_eq!(waiting, 0, "nothing waits on the joining copy");
+    assert_pair(a, &late);
+    assert_pair(b, &late);
+}
+
+/// Run R-10's order (D896): book A is made in book B on one copy while another, not knowing A, deletes B for good. A
+/// stays (made meanwhile) and stands at the top as a book of its own, though nothing in A's own unit made it: the entry
+/// that did is in B's. The first copy then writes a whole set before anyone wrote in A: before D896 the set held only
+/// the units this copy had exchanged entries of, so not A, while B's snapshot said A's making was in. A copy joining
+/// from those snapshots had A from nowhere, and everything written in A waited for it for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_book_left_standing_by_a_purge_is_in_the_set_a_copy_joins_from() {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (bx, late) = three_on_a_box(&mut p, tmp.path()).await;
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let outer = make(&a.c, "book", "B", None).await;
+    settle(&[a, b], &bx).await;
+    let inner = make(&a.c, "book", "A", Some(&outer)).await;
+    round(a, &bx).await;
+    b.c.ok("resource.delete", json!({ "id": outer })).await;
+    b.c.ok("resource.purge", json!({ "id": outer })).await;
+    settle(&[a, b], &bx).await;
+    assert_eq!(unit_of_row(a, &inner), inner, "A is a book of its own now");
+    let ws = onedesk_kernel::units::workspace_unit(&a.db()).unwrap();
+    // The units of a's whole set at this moment.
+    let units = set_units(a);
+    let snaps: Vec<Value> = units.iter().map(|u| snapshot_now(a, u)).collect();
+    assert!(units.contains(&ws) && units.contains(&outer) && units.contains(&inner), "A is in the set");
+    // Its maintenance writes A's snapshot too (with a key made for it: nobody wrote in A yet), here asked for a whole set
+    // as another copy asks (D891).
+    a.db().execute("INSERT INTO meta (key, value) VALUES ('sync.setWanted', '0') ON CONFLICT(key) DO UPDATE SET value = '0'", []).unwrap();
+    assert!(a.kernel().sync_maintain(&*bx, 90).await.unwrap()[0].as_u64().unwrap() > 0, "a set was written");
+    assert!(bx.bytes().iter().any(|(n, _)| n.starts_with(&format!("{inner}/snap/"))), "a snapshot of A is in the box");
+    let kid = make(&b.c, "page", "in A", Some(&inner)).await;
+    settle(&[a, b], &bx).await;
+    load_joining(&late, &snaps.iter().collect::<Vec<_>>()).await;
+    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
+    settle(&all, &bx).await;
+    let waiting: i64 = late.db().query_row("SELECT COUNT(*) FROM journal_waiting", [], |r| r.get(0)).unwrap();
+    assert_eq!(waiting, 0, "nothing waits on the joining copy");
+    assert_eq!(name_of(&late, &kid), "in A");
+    assert_pair(a, &late);
+    assert_pair(b, &late);
+}
+
+/// D899 (§28.1): copy a makes a book at the top (a unit of its own) and writes a whole set with it; copy b, which has
+/// not taken the book yet, writes a newer set without it. A copy joining afterwards takes b's set — the book was made
+/// after it as far as b goes (b's workspace snapshot covers nothing of it) — and the book from its entries. Before, b's
+/// set did not count as whole and the copy fell back to a's older one, whose later entries may be cleaned away already
+/// (in the long runs: entries left waiting for good; here the workspace is started over from a snapshot).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_written_before_a_new_book_reached_its_copy_still_counts_for_a_copy_joining() {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (fresh, w1) = {
+        let (a, b) = (&p.ds[0], &p.ds[1]);
+        make(&a.c, "page", "Before", None).await;
+        settle(&[a, b], &bx).await;
+        let want = |d: &Device| d.db().execute("INSERT INTO meta (key, value) VALUES ('sync.setWanted', '0') ON CONFLICT(key) DO UPDATE SET value = '0'", []).unwrap();
+        let fresh = make(&a.c, "book", "N", None).await;
+        make(&a.c, "page", "In N", Some(&fresh)).await;
+        round(a, &bx).await;
+        assert_eq!(unit_of_row(a, &fresh), fresh, "N is a unit of its own");
+        want(a);
+        assert!(a.kernel().sync_maintain(&*bx, 90).await.unwrap()[0].as_u64().unwrap() > 0, "a wrote a set");
+        // b writes in the workspace and a newer set, before it has taken N (its round comes after).
+        let w1 = make(&b.c, "page", "W1", None).await;
+        want(b);
+        assert!(b.kernel().sync_maintain(&*bx, 90).await.unwrap()[0].as_u64().unwrap() > 0, "b wrote a set");
+        // Both take everything: b's W1 is in every copy and in b's set, so the box may clean b's workspace segments
+        // away (done here by hand, as b's maintenance does once it is due).
+        round(b, &bx).await;
+        round(a, &bx).await;
+        let ws = onedesk_kernel::units::workspace_unit(&a.db()).unwrap();
+        let b_writer: String = b.db().query_row("SELECT value FROM meta WHERE key = 'journal.writer'", [], |r| r.get(0)).unwrap();
+        let prefix = format!("{ws}/log/{b_writer}/");
+        let segs: Vec<String> = bx.bytes().into_iter().map(|(n, _)| n).filter(|n| n.starts_with(&prefix)).collect();
+        assert!(!segs.is_empty());
+        for n in segs {
+            onedesk_kernel::sync::BoxStore::remove(&*bx, &n).await.unwrap();
+        }
+        (fresh, w1)
+    };
+    let late = p.new_device("late").await;
+    assert!(late.kernel().sync_adopt(&*bx).await.unwrap());
+    let late = reopen(late, &p.plugins.clone()).await;
+    round(&p.ds[0], &bx).await;
+    let j = late.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(j["joined"], true, "{j}");
+    // From a's older set it would lack b's workspace entries (cleaned away) and start the workspace over.
+    assert_eq!(j["round"]["notices"], json!([]), "joined from b's newer set, nothing started over: {j}");
+    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
+    settle(&all, &bx).await;
+    let waiting: i64 = late.db().query_row("SELECT COUNT(*) FROM journal_waiting", [], |r| r.get(0)).unwrap();
+    assert_eq!(waiting, 0, "nothing waits on the joining copy");
+    assert_eq!(name_of(&late, &fresh), "N");
+    assert_eq!(name_of(&late, &w1), "W1");
+    assert_pair(&p.ds[0], &late);
+    assert_pair(&p.ds[1], &late);
+}
+
+/// D900 (§28.1): copy b makes a page in book N; copy a takes it, moves it into book M and writes a whole set, whose
+/// snapshot of M holds the page. A slow cloud drive does not list b's entry or tips yet, nor the set's snapshot of N;
+/// copy c, which has not taken b's entry, writes a newer set, of which only the snapshot of N is listed yet. A copy
+/// joining takes a's set with N from c's snapshot: M's rows hold what b's entry did, and its vector of N has nothing of b — it holds more than its vector
+/// says. In the long runs (seed 108, three of four failures in 48) a copy at that same vector without b's entry was
+/// there, and the self-check reported a mismatch: the row had gone from one unit to another by the settling after a
+/// purge, which writes no entry carrying the row (here a move's entry carries it, so c has the page too). Now a unit
+/// holding rows ahead of what this copy has taken has no self-check until those entries come.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_holding_rows_ahead_of_its_vector_does_not_check_itself_against_one_at_that_vector() {
+    let mut p = person(3).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("box");
+    let bx = FolderBox::new(&dir);
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (n, m) = {
+        let all: Vec<&Device> = p.ds.iter().collect();
+        let a = &p.ds[0];
+        let n = make(&a.c, "book", "N", None).await;
+        let m = make(&a.c, "book", "M", None).await;
+        make(&a.c, "page", "Page", Some(&n)).await;
+        settle(&all, &bx).await;
+        (n, m)
+    };
+    let hide_where = |keep: &dyn Fn(&str) -> bool| -> Vec<(PathBuf, PathBuf)> {
+        let v: Vec<(PathBuf, PathBuf)> =
+            bx.bytes().into_iter().map(|(f, _)| f).filter(|f| keep(f)).map(|f| (dir.join(&f), tmp.path().join(f.replace('/', "_")))).collect();
+        for (from, to) in &v {
+            std::fs::rename(from, to).unwrap();
+        }
+        v
+    };
+    let (a, b, c) = (&p.ds[0], &p.ds[1], &p.ds[2]);
+    let q = make(&b.c, "page", "By b", Some(&n)).await;
+    round(b, &bx).await;
+    round(a, &bx).await;
+    assert_eq!(name_of(a, &q), "By b");
+    // The cloud drive does not list b's entry in N or its tips yet.
+    let bw = writer_of(b);
+    let mut hidden = hide_where(&|f: &str| f.starts_with(&format!("{n}/log/{bw}/")) || f == format!("tips/{bw}"));
+    assert_eq!(hidden.len(), 2, "b's entry in N and its tips");
+    a.c.ok("tree.move", json!({ "tree": "resources", "key": q, "target": m, "position": "inside" })).await;
+    round(a, &bx).await;
+    assert_eq!(unit_of_row(a, &q), m);
+    a.db().execute("INSERT INTO meta (key, value) VALUES ('sync.setWanted', '0') ON CONFLICT(key) DO UPDATE SET value = '0'", []).unwrap();
+    assert!(a.kernel().sync_maintain(&*bx, 90).await.unwrap()[0].as_u64().unwrap() > 0, "a wrote a set");
+    // Nor the set's snapshot of N.
+    hidden.extend(hide_where(&|f: &str| f.starts_with(&format!("{n}/snap/"))));
+    // c takes a's move and writes a newer set, without b's entry.
+    round(c, &bx).await;
+    c.db().execute("INSERT INTO meta (key, value) VALUES ('sync.setWanted', '1') ON CONFLICT(key) DO UPDATE SET value = '1'", []).unwrap();
+    assert!(c.kernel().sync_maintain(&*bx, 90).await.unwrap()[0].as_u64().unwrap() > 0, "c wrote a set");
+    // Of c's set only its snapshot of N is listed yet.
+    let cw = writer_of(c);
+    hidden.extend(hide_where(&|f: &str| f.contains("/snap/") && f.contains(&cw) && !f.starts_with(&format!("{n}/"))));
+    assert!(bx.bytes().iter().any(|(f, _)| f.starts_with(&format!("{n}/snap/")) && f.contains(&cw)), "c's snapshot of N");
+    let late = p.new_device("late").await;
+    assert!(late.kernel().sync_adopt(&*bx).await.unwrap());
+    let late = reopen(late, &p.plugins.clone()).await;
+    round(&p.ds[0], &bx).await;
+    let j = late.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(j["joined"], true, "{j}");
+    assert_eq!(name_of(&late, &q), "By b", "b's page came with M's snapshot");
+    let ahead = |d: &Device| -> i64 { d.db().query_row("SELECT COUNT(*) FROM snapshot_cover WHERE other = ?1 AND writer = ?2", [&n, &bw], |r| r.get(0)).unwrap() };
+    let seen_b: Option<i64> = late.db().query_row("SELECT upto FROM journal_seen WHERE unit = ?1 AND writer = ?2", [&n, &bw], |r| r.get(0)).ok();
+    assert_eq!(seen_b, None, "the joining copy has taken nothing of b in N");
+    assert!(ahead(&late) > 0, "M's rows hold b's entry");
+    let digest = |d: &Device| -> Option<String> { d.db().query_row("SELECT digest FROM unit_sync WHERE unit = ?1", [&m], |r| r.get(0)).ok().flatten() };
+    // The joining copy writes in M (a unit it checks itself in from then on).
+    make(&late.c, "page", "By late", Some(&m)).await;
+    for _ in 0..3 {
+        for d in [&p.ds[2], &late] {
+            let r = round(d, &bx).await;
+            assert_eq!(r["mismatches"], json!([]), "on {}: {r}", d.name);
+        }
+    }
+    assert!(late.db().query_row("SELECT 1 FROM unit_sync WHERE unit = ?1", [&m], |_| Ok(())).is_ok());
+    assert_eq!(digest(&late), None, "no self-check of M while it holds more than its vector says");
+    for (from, to) in &hidden {
+        std::fs::create_dir_all(from.parent().unwrap()).unwrap();
+        std::fs::rename(to, from).unwrap();
+    }
+    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
+    settle(&all, &bx).await;
+    for d in &all {
+        assert_eq!(unit_of_row(d, &q), m, "on {}", d.name);
+    }
+    assert_eq!(ahead(&late), 0, "b's entry came");
+    // Maintenance writes this copy's `seen` of every unit (a round, of those it took or sent in).
+    late.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    assert!(digest(&late).is_some(), "the self-check of M is back");
+    assert_pair(&p.ds[0], &late);
+    assert_pair(&p.ds[2], &late);
+}
+
+/// D901 (§28.1, 40×800 seed 127): copy a makes book B and moves a page into it; copy b, not knowing, moves the page
+/// into book D. Both moves replace the same place: the page keeps both. a takes b's move (the page now stands in D)
+/// and writes a whole set, whose snapshot of B no longer holds the page. b meets B for the first time while a slow
+/// cloud drive does not list B's entries yet: built from that snapshot, B's entry moving the page in is "taken" and
+/// its place on the page (now in D) is lost on b alone. A copy the others still count has every segment it lacks in
+/// the box (nothing is cleaned before its `seen` says it has it): it waits for B's entries instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_meeting_a_new_book_takes_its_entries_not_its_snapshot_while_it_is_counted() {
+    let p = person(3).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("box");
+    let bx = FolderBox::new(&dir);
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let all: Vec<&Device> = p.ds.iter().collect();
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let book_d = make(&a.c, "book", "D", None).await;
+    let page = make(&a.c, "page", "Page", None).await;
+    settle(&all, &bx).await;
+    let book_b = make(&a.c, "book", "B", None).await;
+    a.c.ok("tree.move", json!({ "tree": "resources", "key": page, "target": book_b, "position": "inside" })).await;
+    b.c.ok("tree.move", json!({ "tree": "resources", "key": page, "target": book_d, "position": "inside" })).await;
+    round(a, &bx).await;
+    // The cloud drive does not list B's entries yet.
+    let hidden: Vec<(PathBuf, PathBuf)> = bx
+        .bytes()
+        .into_iter()
+        .map(|(f, _)| f)
+        .filter(|f| f.starts_with(&format!("{book_b}/log/")))
+        .map(|f| (dir.join(&f), tmp.path().join(f.replace('/', "_"))))
+        .collect();
+    assert!(!hidden.is_empty());
+    for (from, to) in &hidden {
+        std::fs::rename(from, to).unwrap();
+    }
+    round(b, &bx).await;
+    round(a, &bx).await;
+    assert_eq!(heads_of(a, &page, "place").len(), 2, "a has both moves");
+    assert_eq!(unit_of_row(a, &page), book_d);
+    a.db().execute("INSERT INTO meta (key, value) VALUES ('sync.setWanted', '0') ON CONFLICT(key) DO UPDATE SET value = '0'", []).unwrap();
+    assert!(a.kernel().sync_maintain(&*bx, 90).await.unwrap()[0].as_u64().unwrap() > 0, "a wrote a set");
+    assert!(bx.bytes().iter().any(|(f, _)| f.starts_with(&format!("{book_b}/snap/"))), "a's snapshot of B");
+    round(b, &bx).await;
+    assert!(!b.db().query_row("SELECT 1 FROM resources WHERE id = ?1", [&book_b], |_| Ok(())).is_ok(), "b waits for B's entries");
+    for (from, to) in &hidden {
+        std::fs::create_dir_all(from.parent().unwrap()).unwrap();
+        std::fs::rename(to, from).unwrap();
+    }
+    settle(&all, &bx).await;
+    for d in &all {
+        assert_eq!(heads_of(d, &page, "place"), heads_of(a, &page, "place"), "on {}", d.name);
+    }
+    assert_pair(a, b);
+    assert_pair(a, &p.ds[2]);
+}
+
+/// D902 (§28.1, seed 127 with traces): copy b writes a whole set; then copy a makes a page in book U, deletes it for
+/// good (its entries in a's journal are blanked: the marker alone) and makes another, and sends them. a loads again
+/// from b's set: its own entries after the set are put on again — read as stored, the blanked ones were no entries and
+/// dropped, the chain here went back to the set's end, and a's next entry took a number already sent with other
+/// content: every other copy refused a's entries in U from then on ("brokenChain"). Now they go on as they went out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_loading_again_keeps_its_own_entries_blanked_by_a_permanent_deletion() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let book = make(&a.c, "book", "U", None).await;
+    make(&a.c, "page", "Kept", Some(&book)).await;
+    settle(&[a, b], &bx).await;
+    b.db().execute("INSERT INTO meta (key, value) VALUES ('sync.setWanted', '0') ON CONFLICT(key) DO UPDATE SET value = '0'", []).unwrap();
+    assert!(b.kernel().sync_maintain(&*bx, 90).await.unwrap()[0].as_u64().unwrap() > 0, "b wrote a set");
+    let gone = make(&a.c, "page", "Gone", Some(&book)).await;
+    a.c.ok("resource.delete", json!({ "id": gone })).await;
+    a.c.ok("resource.purge", json!({ "id": gone })).await;
+    make(&a.c, "page", "After", Some(&book)).await;
+    round(a, &bx).await;
+    let aw = writer_of(a);
+    let unit: String = a.db().query_row("SELECT unit FROM resources WHERE id = ?1", [&book], |r| r.get(0)).unwrap();
+    let end = |d: &Device| -> i64 { d.db().query_row("SELECT upto FROM journal_seen WHERE unit = ?1 AND writer = ?2", [&unit, &aw], |r| r.get(0)).unwrap() };
+    let before = end(a);
+    let blanked: i64 = a.db().query_row("SELECT count(*) FROM journal WHERE unit = ?1 AND writer = ?2 AND CAST(data AS TEXT) = '{\"purged\":true}'", [&unit, &aw], |r| r.get(0)).unwrap();
+    assert!(blanked > 0, "a's entries about the page deleted for good are blanked");
+    a.db().execute("INSERT INTO meta (key, value) VALUES ('sync.rejoinAfter', '0') ON CONFLICT(key) DO UPDATE SET value = '0'", []).unwrap();
+    round(a, &bx).await;
+    assert!(!waits_to_load_again(a), "a loaded again from b's set");
+    assert_eq!(end(a), before, "a's own chain in U goes on where it was");
+    make(&a.c, "page", "Later", Some(&book)).await;
+    round(a, &bx).await;
+    let r = round(b, &bx).await;
+    assert_eq!(r["refused"], 0, "{r}");
+    settle(&[a, b], &bx).await;
+    assert_eq!(end(b), end(a));
+    assert_pair(a, b);
+}
+
+/// The units a copy writes a whole set of (`write_snapshot_set_after`).
+fn set_units(d: &Device) -> Vec<String> {
+    onedesk_kernel::sync::snapshot::set_units(&d.db()).unwrap()
+}
+
 fn unit_of_row(d: &Device, id: &str) -> String {
     d.db().query_row("SELECT unit FROM resources WHERE id = ?1", [id], |r| r.get(0)).unwrap()
 }
@@ -2926,6 +3484,41 @@ async fn while_a_copy_waits_to_load_again_it_shows_its_own_side_and_checks_nothi
         assert_eq!(parent(&late, id), parent(&p.ds[0], id));
         assert_eq!(name_of(&late, id), name_of(&p.ds[0], id));
     }
+}
+
+/// 108 long run Y-8's order (D898, §28.1): while the copy waits to load again, copy b writes in a book and the copy takes
+/// it; copy a, which has not taken it yet, writes the whole set the copy then loads, in the same round. That row stays
+/// the copy's own (it had everything a had, and more), so until the entries after the set are taken again it holds more
+/// than its vector says: before D898 the round compared it with a's that way and saw a mismatch. Now the entries after
+/// the set are taken in the round that loads it, before the self-check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_loading_again_takes_the_entries_after_the_set_before_its_self_check() {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (bx, late, _e) = a_root_moved_two_ways_at_once(&mut p, tmp.path()).await;
+    assert!(waits_to_load_again(&late));
+    let book_f: String = p.ds[0].db().query_row("SELECT id FROM resources WHERE name = 'F'", [], |r| r.get(0)).unwrap();
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    // The copy asks; a writes a whole set at its maintenance (before b's write reaches it).
+    round(&late, &bx).await;
+    round(a, &bx).await;
+    a.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    assert!(waits_to_load_again(&late));
+    b.c.ok("page.save", json!({ "target": format!("resource:{book_f}"), "changes": { "name": "Named by b" } })).await;
+    round(b, &bx).await;
+    // One round of the copy: it takes b's write, then loads a's set.
+    let r = round(&late, &bx).await;
+    assert!(!waits_to_load_again(&late), "loaded again in that round");
+    assert_eq!(r["mismatches"].as_array().map_or(0, Vec::len), 0, "no mismatch: {r}");
+    assert_eq!(name_of(&late, &book_f), "Named by b");
+    for d in &p.ds {
+        let r = round(d, &bx).await;
+        assert_eq!(r["mismatches"].as_array().map_or(0, Vec::len), 0, "on {}: {r}", d.name);
+    }
+    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
+    settle(&all, &bx).await;
+    assert_pair(a, &late);
+    assert_pair(b, &late);
 }
 
 /// Run 6's order (D891, §28): book R, made in book Q, is moved out of Q to the top; then it is deleted and brought

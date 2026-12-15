@@ -211,6 +211,9 @@ impl Inner {
             moved.insert(ws.clone());
             if self.rejoin_if_due(store).await? {
                 r.notice("loadedAgain", json!({}));
+                // D898 (§28.1): a row kept as this copy's own may hold entries after the set (taken before it loaded);
+                // they are taken again now, so what it holds and its vector agree before the self-check below.
+                self.pull(store, &tips, may_restart, &mut r, &mut moved).await?;
             }
         }
         for unit in &moved {
@@ -437,7 +440,18 @@ impl Inner {
                         .filter_map(|n| n.split('/').nth(2).map(String::from))
                         .collect();
                     let whole = tips.iter().all(|(w2, (_, t2))| t2.wrote.get(unit).is_none_or(|n| *n == 0) || firsts.contains(w2));
-                    if !whole {
+                    // D899: nobody wrote an entry in it (a book left standing by a purge, its making in the purged
+                    // unit): its rows are in its snapshots only.
+                    let unwritten = tips.iter().all(|(_, (_, t2))| t2.wrote.get(unit).is_none_or(|n| *n == 0));
+                    // D901 (§28.1): a copy the others still count has every segment it lacks in the box (nothing is
+                    // cleaned before its `seen` says it has it): one not listed yet is the box showing it late. Built
+                    // from the snapshot meanwhile, a page moved into the unit and, at the same time, into another unit
+                    // on another copy would lose here the place the unit's entry gave it — the snapshot's copy had the
+                    // page in that other unit already. So it waits for the entries.
+                    if !whole && !unwritten && !may_restart {
+                        continue;
+                    }
+                    if !whole || unwritten {
                         match self.read_snapshot(store, unit).await? {
                             Some(s) => {
                                 self.load_snapshot(s).await?;
@@ -611,7 +625,18 @@ impl Inner {
         // D887, D891 (§28): waiting to load the units again — what it holds now is not settled; no self-check, and the
         // others are asked for a whole set written after that point.
         let want: Option<String> = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.rejoinAfter'", [], |x| x.get(0)).optional())?;
-        let digest = if waiting == 0 && want.is_none() { Some(self.read(|c| crate::digest::unit(c, unit))?) } else { None };
+        // D900 (§28.1): a row of this unit taken from a snapshot whose copy had entries this one has not taken yet (of
+        // another unit, say: it stood elsewhere then) holds more than this copy's vector says — not comparable with a
+        // copy at that vector until those entries come.
+        let ahead: bool = self.read(|c| {
+            c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM resources r JOIN snapshot_rows s ON s.resource_id = r.id
+                   JOIN snapshot_cover v ON v.unit = s.unit OR 'place:' || v.unit = s.unit WHERE r.unit = ?1)",
+                [unit],
+                |x| x.get(0),
+            )
+        })?;
+        let digest = if waiting == 0 && want.is_none() && !ahead { Some(self.read(|c| crate::digest::unit(c, unit))?) } else { None };
         let snap = self.read(|c| c.query_row("SELECT snapshot FROM unit_sync WHERE unit = ?1", [unit], |x| x.get::<_, Option<String>>(0)).optional())?.flatten();
         let snap = snap.and_then(|s| serde_json::from_str::<boxfile::SnapRef>(&s).ok());
         let seen = Seen { f: 1, w: me.into(), at: now_ms().to_string(), seen: vector.clone(), check: digest.clone().map(|d| Check { vector: vhash.clone(), digest: d }), snap, want };

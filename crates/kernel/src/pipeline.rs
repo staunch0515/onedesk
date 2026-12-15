@@ -2297,8 +2297,20 @@ impl Tx<'_> {
         }
         drop(st);
         // Stage 4 §13.2: the journal says which ids went (and blanks what it held about them, §13.3).
-        let unit = crate::units::unit_of(self.tx, id).map_err(db_err)?;
-        self.journal.borrow_mut().purged(unit, id, doomed.iter().map(|r| r.id.clone()).collect());
+        // D895: one entry per unit, each listing that unit's rows (a book under the purged page gets its own): what
+        // was permanently deleted is then on record in the unit the rows were in, so the unit's snapshot carries it.
+        let mut by_unit: Vec<(String, String, Vec<String>)> = Vec::new();
+        for r in &doomed {
+            let unit = crate::units::unit_of(self.tx, &r.id).map_err(db_err)?;
+            match by_unit.iter_mut().find(|(u, _, _)| *u == unit) {
+                Some((_, _, ids)) => ids.push(r.id.clone()),
+                // Parents come before their children: the first of a unit is its topmost.
+                None => by_unit.push((unit, r.id.clone(), vec![r.id.clone()])),
+            }
+        }
+        for (unit, root, ids) in by_unit {
+            self.journal.borrow_mut().purged(unit, &root, ids);
+        }
         for r in &doomed {
             // §10: its own references go; references to it stay, without a target ("missing").
             self.touch_ends(&r.id)?;

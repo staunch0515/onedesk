@@ -220,6 +220,12 @@ impl Inner {
         // fail to open whole, the snapshots are loaded oldest first and the newer one wins for a resource two hold.
         let mut units: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         units.insert(ws.clone());
+        // D899: the units someone wrote an entry in. One nobody wrote in yet (a book left standing by a purge, D896)
+        // is in a copy's tips as soon as that copy wrote a snapshot of it: it does not make a set the others wrote
+        // before they had it less whole — loaded from the set when the set has it, else from its own newest snapshot
+        // in the round (it has no entries a snapshot could lose).
+        let mut written: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        written.insert(ws.clone());
         let mut notices = Vec::new();
         for name in store.list("tips/").await? {
             if !boxfile::is_ours(&name) {
@@ -228,6 +234,7 @@ impl Inner {
             let Some(bytes) = store.read(&name).await? else { continue };
             if let Some((_, payload)) = self.open_box_file(store, &ws, &name, &bytes).await? {
                 if let Ok(t) = serde_json::from_slice::<boxfile::Tips>(&payload) {
+                    written.extend(t.wrote.iter().filter(|(_, n)| **n > 0).map(|(u, _)| u.clone()));
                     units.extend(t.wrote.into_keys());
                 }
                 continue;
@@ -254,8 +261,32 @@ impl Inner {
         let mut all: Vec<&String> = keys.iter().flatten().collect();
         all.sort();
         all.dedup();
-        let set = all.into_iter().rev().filter(|k| after.is_none_or(|a| k.as_str() > a)).find(|k| keys.iter().all(|ks| ks.contains(*k) || ks.iter().all(|x| x > *k)))
-            .cloned()
+        // D899: a unit the set lacks while it has an older snapshot counts against the set only when the set's copy had
+        // taken anything of it (its workspace snapshot's `cover`): a book made by another copy that this one had not
+        // taken yet was made after the set as far as it goes, and comes in the round (from its entries, or its own
+        // newest snapshot) — otherwise a set written meanwhile is never whole and a joining copy falls back to an old
+        // one whose later entries may be cleaned away already.
+        let mut set: Option<String> = None;
+        for k in all.into_iter().rev().filter(|k| after.is_none_or(|a| k.as_str() > a)) {
+            let lacking: Vec<&String> = names
+                .iter()
+                .zip(&keys)
+                .filter(|((u, _), ks)| written.contains(u) && !(ks.contains(k) || ks.iter().all(|x| x > k)))
+                .map(|((u, _), _)| u)
+                .collect();
+            if lacking.is_empty() {
+                set = Some(k.clone());
+                break;
+            }
+            let ws_name = names.iter().find(|(u, _)| *u == ws).and_then(|(_, ns)| ns.iter().find(|n| super::snapshot::snap_key(n) == k.as_str()));
+            let Some(ws_name) = ws_name else { continue };
+            let Some(snap) = self.read_snapshot_named(store, &ws, ws_name).await? else { continue };
+            if lacking.iter().all(|u| snap.cover.get(*u).is_none_or(|m| m.values().all(|n| *n == 0))) {
+                set = Some(k.clone());
+                break;
+            }
+        }
+        let set = set
             // None whole any more (only the two newest of each unit stay): the newest, as before.
             .or_else(|| if after.is_some() { None } else { names.iter().filter_map(|(_, n)| n.first()).map(|n| super::snapshot::snap_key(n).to_string()).max() });
         if after.is_some() && set.is_none() {

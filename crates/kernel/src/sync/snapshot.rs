@@ -253,13 +253,16 @@ impl Inner {
     /// this copy's clock is behind.
     pub(crate) async fn write_snapshot_set_after(&self, store: &dyn BoxStore, after: Option<&str>) -> KResult<usize> {
         let me = self.my_writer()?;
-        // Stage 7 (D727): a shared unit's snapshots are its keeper's, in its own box.
-        let units: Vec<String> = self.read(|c| {
-            c.prepare("SELECT unit FROM unit_sync WHERE unit NOT IN (SELECT unit FROM unit_members) ORDER BY unit")?.query_map([], |r| r.get(0))?.collect()
-        })?;
+        let units: Vec<String> = self.read(set_units)?;
         let mut keyed = Vec::new();
         for u in units {
-            if let Some((_, key)) = self.current_key(&u)? {
+            let key = match self.current_key(&u)? {
+                Some((_, k)) => Some(k),
+                // D896: a unit this copy holds rows of and nobody wrote in yet gets its key here, as for writing in it.
+                None if self.has_unit(&u)? => self.key_for_writing(store, &u, &me).await?,
+                None => None,
+            };
+            if let Some(key) = key {
                 keyed.push((u, key));
             }
         }
@@ -347,13 +350,21 @@ impl Inner {
         let me = self.my_writer()?;
         let from = snap.vector.get(&me).copied().unwrap_or(0);
         let unit = snap.unit.clone();
-        let rows: Vec<(Vec<u8>, bool)> = self.read(|c| {
-            c.prepare("SELECT data, packed FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq")?
-                .query_map(rusqlite::params![unit, me, from], |r| Ok((r.get(0)?, r.get(1)?)))?
+        // D902 (§28.1): as they go out (`wire_row`): one blanked by a permanent deletion keeps its place in the chain.
+        // Read as stored, a blanked one is the marker alone, not an entry: it was dropped, the chain here went back
+        // to the snapshot's end, and the next entry written took a number already sent with other content.
+        type Stored = (String, i64, String, String, Option<String>, i64, Vec<u8>, bool, String, String);
+        let rows: Vec<Stored> = self.read(|c| {
+            c.prepare("SELECT writer, seq, ts, op, rid, f, data, packed, prev, hash FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq")?
+                .query_map(rusqlite::params![unit, me, from], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?))
+                })?
                 .collect()
         })?;
-        let read: Vec<Option<Value>> =
-            rows.into_iter().map(|(d, p)| onedesk_formats::journal::unpack(&d, p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object)).collect();
+        let read: Vec<Option<Value>> = rows
+            .into_iter()
+            .map(|(w, seq, ts, op, rid, f, data, packed, prev, hash)| crate::apply::wire_row(unit.clone(), w, seq, ts, op, rid, f, &data, packed, prev, hash))
+            .collect();
         if read.iter().any(Option::is_none) {
             return Err(invalid("unreadableEntries"));
         }
@@ -373,6 +384,20 @@ impl Inner {
                 .map(|x| x.is_some())
         })
     }
+}
+
+/// The units of a whole set this copy writes: every unit it holds, one copy at one moment (§25.12 item 15). D896: also
+/// one it has rows of and no entries yet — a book left standing at the top when the book it was in was deleted for
+/// good, whose making is in that other unit. Only such a book (D897: made in a unit since purged); any other unit
+/// with rows here has entries that come as usual. Stage 7 (D727): a shared unit's snapshots are its keeper's, in its own box.
+pub fn set_units(c: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
+    c.prepare(
+        "SELECT unit FROM unit_sync UNION SELECT DISTINCT r.unit FROM resources r WHERE r.unit IS NOT NULL AND r.tree IS NOT ?1 AND r.external_key IS NULL
+           AND EXISTS (SELECT 1 FROM journal j JOIN purged p ON p.id = j.unit WHERE j.rid = r.unit AND j.op = 'create')
+         EXCEPT SELECT unit FROM unit_members ORDER BY 1",
+    )?
+    .query_map([store::TREE_PLUGIN_STATE], |r| r.get(0))?
+    .collect()
 }
 
 /// Builds a unit from a snapshot in the pipeline's transaction (stage 5 §9.3): nothing is journaled, nothing goes
@@ -534,12 +559,76 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, data: &Value) -> KResult<()> {
             snap.heads.extend(here);
         }
     }
+    // D894 (§28.1): a row kept whole as this copy has it knows the unit's entries after the snapshot, which are taken
+    // again from the box: each write of them that is not one of its heads now was replaced here (maybe by a write in
+    // another unit, after the row moved), and stays replaced when it comes again — the copy had it, so nothing noted
+    // that. What it noted as replaced before it arrived stays noted too.
+    // D903 (§28.1): so does a row the snapshot does not hold at all (made after it, maybe moved on to another unit since):
+    // it stays here as it is, and the unit's entries about it after the snapshot come again too.
+    let mut kept_rows = mixed.clone();
+    {
+        let held: std::collections::BTreeSet<&str> = snap.rows.iter().map(|r| r.id.as_str()).chain(snap.purged.iter().map(|(id, _)| id.as_str())).collect();
+        let touched: Vec<String> = c
+            .prepare_cached("SELECT DISTINCT j.rid FROM journal j JOIN resources r ON r.id = j.rid WHERE j.unit = ?1")
+            .map_err(db)?
+            .query_map([&snap.unit], |x| x.get(0))
+            .map_err(db)?
+            .collect::<Result<_, _>>()
+            .map_err(db)?;
+        kept_rows.extend(touched.into_iter().filter(|id| !held.contains(id.as_str())));
+    }
+    let mut still_replaced: Vec<(String, String, String)> = Vec::new();
+    for id in &kept_rows {
+        let noted: Vec<(String, String, String)> = c
+            .prepare_cached("SELECT resource_id, field, ts FROM field_replaced WHERE resource_id = ?1")
+            .map_err(db)?
+            .query_map([id], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)))
+            .map_err(db)?
+            .collect::<Result<_, _>>()
+            .map_err(db)?;
+        still_replaced.extend(noted);
+        let again: Vec<(String, i64, String, String, Vec<u8>, bool)> = c
+            .prepare_cached("SELECT writer, seq, op, ts, data, packed FROM journal WHERE unit = ?1 AND rid = ?2")
+            .map_err(db)?
+            .query_map(params![snap.unit, id], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?, x.get(4)?, x.get(5)?)))
+            .map_err(db)?
+            .collect::<Result<_, _>>()
+            .map_err(db)?;
+        for (w, seq, op, ts, data, packed) in again {
+            if snap.vector.get(&w).is_some_and(|n| *n >= seq) {
+                continue;
+            }
+            let fields: Vec<String> = match op.as_str() {
+                "set" => onedesk_formats::journal::unpack(&data, packed)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .and_then(|b| b.get("fields").and_then(Value::as_object).map(|m| m.keys().cloned().collect()))
+                    .unwrap_or_default(),
+                "place" | "in" => vec!["place".into()],
+                "delete" | "undelete" => vec!["deleted".into()],
+                _ => vec![],
+            };
+            for f in fields {
+                let head = c
+                    .prepare_cached("SELECT 1 FROM field_heads WHERE resource_id = ?1 AND field = ?2 AND ts = ?3")
+                    .map_err(db)?
+                    .exists(params![id, f, ts])
+                    .map_err(db)?;
+                if !head {
+                    still_replaced.push((id.clone(), f, ts.clone()));
+                }
+            }
+        }
+    }
     let mut old: Vec<String> = snap.rows.iter().map(|r| r.id.clone()).collect();
     old.extend(snap.purged.iter().map(|(id, _)| id.clone()));
     for id in &old {
         for sql in ["DELETE FROM field_heads WHERE resource_id = ?1", "DELETE FROM field_replaced WHERE resource_id = ?1", "DELETE FROM search WHERE rowid = (SELECT rowid FROM resources WHERE id = ?1)", "DELETE FROM resources WHERE id = ?1"] {
             c.execute(sql, [id]).map_err(db)?;
         }
+    }
+    for (id, f, ts) in &still_replaced {
+        c.execute("INSERT OR IGNORE INTO field_replaced (resource_id, field, ts) VALUES (?1, ?2, ?3)", params![id, f, ts]).map_err(db)?;
     }
     c.execute("DELETE FROM aux_log WHERE unit = ?1", [&snap.unit]).map_err(db)?;
     // The entries after the snapshot are taken again (this copy's own are put on it again by `restart_unit`).

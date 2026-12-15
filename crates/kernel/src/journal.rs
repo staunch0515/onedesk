@@ -578,8 +578,15 @@ pub(crate) fn flush(cx: &Tx<'_>, st: &mut State) -> KResult<()> {
         out.insert(0, (ws.clone(), None, "aux", content(json!({ "what": "writer", "data": { "writer": st.writer, "device": device } }))));
     }
     let commit = crate::util::new_id();
+    let placed: Vec<String> = out.iter().filter(|p| matches!(p.2, "place" | "in")).filter_map(|p| p.1.clone()).collect();
     for (unit, rid, op, body) in out {
         append(c, st, &unit, rid.as_deref(), op, body, &by, &commit, cx.at)?;
+    }
+    // D904 (§28.1): a loop is broken where the newest place is (`settle`), and the place written here is that only now —
+    // the command's own `resettle` saw the heads from before. A page restored from the trash into a loop whose other
+    // member was put at the top: every other copy moves the page out and puts that member back; this one did not.
+    if !placed.is_empty() {
+        crate::apply::resettle(c, &placed).map_err(db_err)?;
     }
     st.save_clock(cx.at, false);
     Ok(())

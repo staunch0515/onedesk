@@ -129,6 +129,7 @@ impl Inner {
     /// generation get a new one, only in the new lock, once every computer of the owner has it (or the first generation
     /// is stopped early); a snapshot set follows at once. Then the old files (§9.3). Returns how many units changed key.
     pub(crate) async fn suite_round(&self, store: &dyn BoxStore, me: &str, r: &mut super::round::Round) -> KResult<usize> {
+        self.adopt_rekeys(store).await?;
         let (newest, waiting, left_out, ready) = self.suite_readiness(&self.own_lock_devices());
         let mut state = SuiteState { newest: newest.map(String::from), waiting, left_out, ..Default::default() };
         let Some(newest) = newest else {
@@ -167,6 +168,26 @@ impl Inner {
         state.old_bytes = bytes;
         self.save_suite_state(&state).await?;
         Ok(changed)
+    }
+
+    /// D893 (8-0 §9.2): a unit's key another copy moved on (its `aux rekey`) is taken here too, though nothing is written
+    /// in the unit with it — a unit nobody writes in any more would otherwise stay in the older key on every copy but
+    /// that one, which then never loses the older key files. Every copy ends on the same generation.
+    async fn adopt_rekeys(&self, store: &dyn BoxStore) -> KResult<()> {
+        let behind: Vec<String> = self.read(|c| {
+            c.prepare(
+                "SELECT a.unit FROM (SELECT json_extract(data, '$.unit') AS unit, MAX(CAST(json_extract(data, '$.epoch') AS INTEGER)) AS epoch
+                   FROM aux_log WHERE what = 'rekey' GROUP BY 1) a
+                 WHERE a.unit IS NOT NULL AND a.unit NOT IN (SELECT unit FROM unit_members)
+                   AND a.epoch > COALESCE((SELECT MAX(epoch) FROM unit_keys k WHERE k.unit = a.unit), a.epoch)",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect()
+        })?;
+        for unit in behind {
+            self.fetch_keys(store, &unit).await?;
+        }
+        Ok(())
     }
 
     /// 8-0 §9.3 (D869): the files of each unit not in its current key are encrypted again with it, in place (the same
