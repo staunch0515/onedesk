@@ -405,6 +405,13 @@ fn write_head(c: &Connection, id: &str, field: &str, ts: &str, text: bool, value
     let mut del = c.prepare_cached("DELETE FROM field_heads WHERE resource_id = ?1 AND field = ?2 AND ts = ?3")?;
     for t in &replaced {
         del.execute(params![id, field, t])?;
+        // A head known only from a moved page's content (§8.3) whose own entry has not come yet: when it comes, it is
+        // replaced already, as `apply::merge` notes for another copy's write (seed 127 run S127-4). One whose entry
+        // was cleaned from the journal is noted too (as there): a row nothing reads but that write.
+        let taken = c.prepare_cached("SELECT 1 FROM journal WHERE ts = ?1")?.query_row([t], |_| Ok(())).optional()?.is_some();
+        if t != "0" && !taken {
+            c.prepare_cached("INSERT OR IGNORE INTO field_replaced (resource_id, field, ts) VALUES (?1, ?2, ?3)")?.execute(params![id, field, t])?;
+        }
     }
     c.prepare_cached("INSERT INTO field_heads (resource_id, field, ts, value) VALUES (?1, ?2, ?3, ?4)")?
         .execute(params![id, field, ts, value.map(Value::to_string)])?;

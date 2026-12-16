@@ -3833,3 +3833,52 @@ async fn a_joining_copy_that_loaded_an_older_checkpoint_takes_a_newer_one_for_wh
     assert_eq!(meta_of(&c, "sync.catchingUp"), None);
     assert_pair(a, &c);
 }
+
+/// Seed 127 run S127-4: copy b makes a page in the workspace unit, writes its text, then moves it into a book. Copy a
+/// takes the book's entries first — the page comes whole with the move, b's text in it — while the cloud drive does
+/// not show b's new workspace-unit entries yet, and writes the text again, replacing b's, which it knows only from
+/// that content. When b's text arrives, it is replaced already: it does not come back beside a's as a head, on a alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_written_over_one_known_only_from_a_moved_page_stays_replaced_when_that_write_arrives() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("box");
+    let bx = FolderBox::new(&dir);
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let book = make(&a.c, "book", "B", None).await;
+    let q = make(&a.c, "page", "Q", None).await;
+    settle(&[a, b], &bx).await;
+    let ws = unit_of_row(a, &q);
+    let before: std::collections::BTreeSet<String> = segments_of(&bx, &ws, &writer_of(b)).into_iter().collect();
+    let page = make(&b.c, "page", "P", None).await;
+    b.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "first" } })).await;
+    round(b, &bx).await;
+    b.c.ok("tree.move", json!({ "tree": "resources", "key": page, "target": book, "position": "inside" })).await;
+    round(b, &bx).await;
+    assert_eq!(unit_of_row(b, &page), book);
+    // The cloud drive does not show b's new workspace-unit entries yet.
+    let hidden: Vec<(PathBuf, PathBuf)> = segments_of(&bx, &ws, &writer_of(b))
+        .into_iter()
+        .filter(|n| !before.contains(n))
+        .map(|n| (dir.join(&n), tmp.path().join(n.replace('/', "_"))))
+        .collect();
+    assert!(!hidden.is_empty());
+    for (from, to) in &hidden {
+        std::fs::rename(from, to).unwrap();
+    }
+    round(a, &bx).await;
+    assert_eq!(unit_of_row(a, &page), book, "the page came with the move");
+    assert_eq!(heads_of(a, &page, "body.text"), heads_of(b, &page, "body.text"), "with b's text");
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "body.text": "second" } })).await;
+    round(a, &bx).await;
+    for (from, to) in &hidden {
+        std::fs::rename(to, from).unwrap();
+    }
+    settle(&[a, b], &bx).await;
+    assert_eq!(heads_of(a, &page, "body.text").len(), 1, "the first write stays replaced");
+    assert_eq!(heads_of(a, &page, "body.text"), heads_of(b, &page, "body.text"));
+    assert_pair(a, b);
+}
