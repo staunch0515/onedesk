@@ -31,7 +31,13 @@ pub struct Round {
     pub refused: usize,
     pub notices: Vec<Value>,
     pub mismatches: Vec<Value>,
+    /// Some entry this copy lacks is not in the box as far as it can tell, and it waits for the box to show it (D907).
+    pub(crate) held: bool,
 }
+
+/// D907: how long a copy waits for entries the box may only show late before it loads the whole book again from a
+/// checkpoint instead (the others may count it as gone sooner than it thinks, with fewer "away" days set there).
+pub const HOLD_LIMIT_MS: i64 = 24 * 3600 * 1000;
 
 impl Round {
     pub fn json(&self) -> Value {
@@ -192,12 +198,27 @@ impl Inner {
         self.push(store, &me, &ws, &acks, &mut r, &mut moved).await?;
         self.push_old_writers(store, &me, &ws, &mut r, &mut moved).await?;
         self.pull(store, &tips, may_restart, &mut r, &mut moved, &mut reload).await?;
+        // D907: a wait for entries the box shows late has an end — after a day they count as gone.
+        let held_since: Option<i64> = self.meta_get("sync.heldSince")?.and_then(|v| v.parse().ok());
+        match (r.held, held_since) {
+            (true, None) => self.meta_set("sync.heldSince", &now_ms().to_string()).await?,
+            (true, Some(t)) if now_ms() - t >= HOLD_LIMIT_MS => reload = true,
+            (false, Some(_)) => self.sync_local(vec![("DELETE FROM meta WHERE key = 'sync.heldSince'".into(), vec![])]).await?,
+            _ => {}
+        }
         // D907: what this copy lacks is gone from the box: the whole book again from a newer checkpoint, then what came
         // after it, in this same round (D898). Waiting for one asks the others for it.
         if reload || self.meta_get(super::snapshot::WANT_KEY)?.is_some() {
             if self.reload(store, &mut r).await? {
+                self.sync_local(vec![("DELETE FROM meta WHERE key = 'sync.heldSince'".into(), vec![])]).await?;
                 let mut again = false;
                 self.pull(store, &tips, may_restart, &mut r, &mut moved, &mut again).await?;
+                // Entries after it are gone too (cleaned by a copy of the version before, §9): a newer one is asked for
+                // now — from the next round this copy writes its tips again and no longer counts as gone.
+                if again {
+                    self.want_checkpoint().await?;
+                    r.notice("waitingForCheckpoint", json!({}));
+                }
             }
             moved.insert(ws.clone());
         }
@@ -445,6 +466,8 @@ impl Inner {
                     if !whole {
                         if may_restart {
                             *reload = true;
+                        } else {
+                            r.held = true;
                         }
                         continue;
                     }
@@ -468,10 +491,12 @@ impl Inner {
                 segs.sort();
                 // What this copy lacks is not in any segment (cleaned away, or before the box): the whole book again from
                 // a checkpoint (D907); this unit waits for it.
-                if may_restart && (segs.first().is_some_and(|(a, _, _)| *a > from + 1) || (segs.is_empty() && *upto > from)) {
+                let gap = segs.first().is_some_and(|(a, _, _)| *a > from + 1) || (segs.is_empty() && *upto > from);
+                if gap && may_restart {
                     *reload = true;
                     continue;
                 }
+                r.held |= gap;
                 let mut next = from + 1;
                 for (a, b, name) in segs {
                     if b < next {

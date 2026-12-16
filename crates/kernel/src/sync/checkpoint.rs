@@ -245,7 +245,7 @@ pub(crate) fn load(cx: &crate::pipeline::Tx<'_>, st: &mut crate::journal::State,
         format!("DELETE FROM journal_waiting WHERE unit NOT IN {outside}"),
         "DELETE FROM snapshot_rows".to_string(),
         "DELETE FROM snapshot_cover".to_string(),
-        "DELETE FROM meta WHERE key IN ('sync.rejoinAfter', 'sync.wantCheckpoint') OR key LIKE 'sync.unsure:%'".to_string(),
+        "DELETE FROM meta WHERE key IN ('sync.rejoinAfter', 'sync.wantCheckpoint', 'sync.heldSince') OR key LIKE 'sync.unsure:%'".to_string(),
     ] {
         c.execute(&sql, []).map_err(db)?;
     }

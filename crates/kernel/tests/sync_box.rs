@@ -3599,3 +3599,189 @@ async fn cleaning_keeps_what_follows_every_kept_checkpoint() {
     assert!(one.iter().all(|n| !now.contains(n)), "the oldest of its own goes: {one:?} {now:?}");
     assert_eq!(now.len(), 2);
 }
+
+/// Asks a copy's next maintenance for a checkpoint written after now (as another copy's `want` does).
+fn ask_checkpoint(d: &Device) {
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    d.db().execute("INSERT INTO meta (key, value) VALUES ('sync.setWanted', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [format!("{ms:016x}-~")]).unwrap();
+}
+
+fn segments_of(bx: &FolderBox, unit: &str, writer: &str) -> Vec<String> {
+    bx.bytes().into_iter().map(|(n, _)| n).filter(|n| n.starts_with(&format!("{unit}/log/{writer}/")) && onedesk_formats::boxfile::is_ours(n)).collect()
+}
+
+/// §4.3 (D909): the newest checkpoint lists a file the box does not have (deleted halfway, or not shown yet): the
+/// joining copy takes the one before it, and ends the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkpoint_missing_a_file_is_passed_over_for_the_one_before() {
+    let mut p = person(1).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("box");
+    let bx = FolderBox::new(&dir);
+    p.ds[0].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    let page = make(&p.ds[0].c, "page", "Page", None).await;
+    round(&p.ds[0], &bx).await;
+    let first = ckpts(&bx);
+    assert_eq!(first.len(), 1);
+    p.ds[0].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "Later" } })).await;
+    round(&p.ds[0], &bx).await;
+    ask_checkpoint(&p.ds[0]);
+    p.ds[0].kernel().sync_maintain(&*bx, 90).await.unwrap();
+    let newest = ckpts(&bx).last().unwrap().clone();
+    assert_ne!(Some(&newest), first.last());
+    // One snapshot of that set is gone.
+    let id = newest.strip_prefix("ckpt/").unwrap().to_string();
+    let snap = bx.bytes().into_iter().map(|(n, _)| n).find(|n| n.contains("/snap/") && n.ends_with(&id)).unwrap();
+    let aside = tmp.path().join("aside");
+    std::fs::rename(dir.join(&snap), &aside).unwrap();
+    let c = joined_device(&mut p, &bx, "late").await;
+    assert_eq!(meta_of(&c, "sync.checkpoint").map(|n| format!("ckpt/{n}")), first.last().cloned(), "the older, whole one");
+    std::fs::rename(&aside, dir.join(&snap)).unwrap();
+    let a = &p.ds[0];
+    settle(&[a, &c], &bx).await;
+    assert_eq!(name_of(&c, &page), "Later");
+    assert_pair(a, &c);
+}
+
+/// §4.3 (D907, D909): after loading, the entries that follow the loaded checkpoint are gone from the box (a newer pair
+/// of checkpoints covers them): a copy counted as gone loads the newer one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gap_after_the_loaded_checkpoint_takes_a_newer_one() {
+    let mut p = person(1).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("box");
+    let bx = FolderBox::new(&dir);
+    p.ds[0].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    let page = make(&p.ds[0].c, "page", "Page", None).await;
+    round(&p.ds[0], &bx).await;
+    let c = joined_device(&mut p, &bx, "late").await;
+    let loaded = meta_of(&c, "sync.checkpoint").unwrap();
+    let a = &p.ds[0];
+    settle(&[a, &c], &bx).await;
+    // c is away; a goes on, writes a newer checkpoint, and what follows c's is gone.
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "While away" } })).await;
+    round(a, &bx).await;
+    ask_checkpoint(a);
+    a.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    let ws = unit_of_row(a, &page);
+    for n in segments_of(&bx, &ws, &writer_of(a)) {
+        std::fs::remove_file(dir.join(n)).unwrap();
+    }
+    c.db().execute("UPDATE meta SET value = '0' WHERE key = 'sync.tipsAt'", []).unwrap();
+    let r = round(&c, &bx).await;
+    assert!(has_notice(&r, "loadedCheckpoint"), "{r}");
+    assert_ne!(meta_of(&c, "sync.checkpoint").unwrap(), loaded, "a newer one");
+    assert_eq!(name_of(&c, &page), "While away");
+    settle(&[a, &c], &bx).await;
+    assert_pair(a, &c);
+}
+
+/// D914 (§10 item 3): a unit's key arrives late on a copy that is still counted: the unit is taken from its first
+/// entry, which the box still has — nothing is loaded from a checkpoint.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_arrives_later_takes_the_unit_from_its_first_entry() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("box");
+    let bx = FolderBox::new(&dir);
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    settle(&[a, b], &bx).await;
+    let book = make(&a.c, "book", "Book", None).await;
+    let page = make(&a.c, "page", "In the book", Some(&book)).await;
+    round(a, &bx).await;
+    let unit = unit_of_row(a, &book);
+    // b's key of the book does not show yet.
+    let keys: Vec<String> = bx.bytes().into_iter().map(|(n, _)| n).filter(|n| n.starts_with(&format!("{unit}/keys/"))).collect();
+    assert!(!keys.is_empty());
+    let hidden: Vec<(PathBuf, PathBuf)> = keys.iter().map(|n| (dir.join(n), tmp.path().join(n.replace('/', "_")))).collect();
+    for (from, to) in &hidden {
+        std::fs::rename(from, to).unwrap();
+    }
+    let r = round(b, &bx).await;
+    assert!(!has_notice(&r, "loadedCheckpoint"), "{r}");
+    for (from, to) in &hidden {
+        std::fs::rename(to, from).unwrap();
+    }
+    let r = round(b, &bx).await;
+    assert!(!has_notice(&r, "loadedCheckpoint"), "taken from the first entry, not loaded: {r}");
+    assert_eq!(name_of(b, &page), "In the book");
+    assert_eq!(meta_of(b, "sync.checkpoint"), None);
+    settle(&[a, b], &bx).await;
+    assert_pair(a, b);
+}
+
+/// §9 (D913): a computer of the version before cleans by its own rule, and segments after the newest checkpoint are
+/// gone. A copy counted as gone loads what checkpoint there is, still lacks entries, asks for a newer one, and loads
+/// that once another copy's maintenance writes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_computers_cleaning_makes_a_copy_ask_for_a_newer_checkpoint() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("box");
+    let bx = FolderBox::new(&dir);
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let page = make(&a.c, "page", "Page", None).await;
+    settle(&[a, b], &bx).await;
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "Cleaned by an old one" } })).await;
+    round(a, &bx).await;
+    let ws = unit_of_row(a, &page);
+    for n in segments_of(&bx, &ws, &writer_of(a)) {
+        std::fs::remove_file(dir.join(n)).unwrap();
+    }
+    b.db().execute("UPDATE meta SET value = '0' WHERE key = 'sync.tipsAt'", []).unwrap();
+    round(b, &bx).await;
+    let r = round(b, &bx).await;
+    assert!(waits_to_load_again(b), "asks for a newer checkpoint: {r}");
+    // a sees the ask in b's `seen` and writes one at its maintenance.
+    round(a, &bx).await;
+    a.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    let r = round(b, &bx).await;
+    assert!(has_notice(&r, "loadedCheckpoint"), "{r}");
+    assert!(!waits_to_load_again(b));
+    assert_eq!(name_of(b, &page), "Cleaned by an old one");
+    settle(&[a, b], &bx).await;
+    assert_pair(a, b);
+}
+
+/// D907: a copy still counted waits for a unit's first entries the box does not show — but not for ever: after a day
+/// they count as gone, and the whole book comes from a checkpoint that holds the unit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_for_entries_the_box_does_not_show_ends_in_a_reload() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("box");
+    let bx = FolderBox::new(&dir);
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    settle(&[a, b], &bx).await;
+    let book = make(&a.c, "book", "Book", None).await;
+    let page = make(&a.c, "page", "In the book", Some(&book)).await;
+    round(a, &bx).await;
+    let unit = unit_of_row(a, &book);
+    // Cleaned away (by a computer that counted b as gone sooner), after a checkpoint that holds the book.
+    ask_checkpoint(a);
+    a.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    for n in segments_of(&bx, &unit, &writer_of(a)) {
+        std::fs::remove_file(dir.join(n)).unwrap();
+    }
+    round(b, &bx).await;
+    assert!(meta_of(b, "sync.heldSince").is_some(), "b waits for the book's entries");
+    assert!(b.db().query_row("SELECT 1 FROM resources WHERE id = ?1", [&page], |_| Ok(())).is_err());
+    // A day later.
+    b.db().execute("UPDATE meta SET value = '0' WHERE key = 'sync.heldSince'", []).unwrap();
+    let r = round(b, &bx).await;
+    assert!(has_notice(&r, "loadedCheckpoint"), "{r}");
+    assert_eq!(meta_of(b, "sync.heldSince"), None);
+    assert_eq!(name_of(b, &page), "In the book");
+    settle(&[a, b], &bx).await;
+    assert_pair(a, b);
+}
