@@ -177,7 +177,11 @@ impl Inner {
         let last_tips: Option<i64> =
             self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.tipsAt'", [], |x| x.get::<_, String>(0)).optional())?.and_then(|v| v.parse().ok());
         let away_days: i64 = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.awayDays'", [], |x| x.get::<_, String>(0)).optional())?.and_then(|v| v.parse().ok()).unwrap_or(super::clean::DEFAULT_AWAY_DAYS);
-        let may_restart = last_tips.is_none_or(|t| now_ms() - t >= away_days * 24 * 3600 * 1000);
+        // D917: a copy that loaded a checkpoint and has not caught up yet may lack what came after it — cleaned away
+        // while nobody counted it (the checkpoint it could open was older than the ones kept): what it lacks is gone,
+        // and a newer checkpoint is what it needs (§4.3), whether or not it counts as away.
+        let catching_up = self.meta_get(super::checkpoint::CATCHING_UP_KEY)?.is_some();
+        let may_restart = catching_up || last_tips.is_none_or(|t| now_ms() - t >= away_days * 24 * 3600 * 1000);
         let (tips, unread) = self.read_tips(store, &ws, &me, &mut r).await?;
         let mut moved: BTreeSet<String> = BTreeSet::new();
         let mut reload = false;

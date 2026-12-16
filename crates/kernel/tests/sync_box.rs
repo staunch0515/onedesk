@@ -3785,3 +3785,51 @@ async fn a_wait_for_entries_the_box_does_not_show_ends_in_a_reload() {
     settle(&[a, b], &bx).await;
     assert_pair(a, b);
 }
+
+/// D917 (long run seed 136): a joining copy that wrote its tips already (an earlier try waited for a key) can open
+/// only an older checkpoint — the cloud drive does not show the newer one whole yet — and what follows that one is
+/// cleaned away (the newer ones cover it). It does not wait as for files shown late: it asks for a newer checkpoint
+/// and loads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joining_copy_that_loaded_an_older_checkpoint_takes_a_newer_one_for_what_was_cleaned() {
+    let mut p = person(1).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("box");
+    let bx = FolderBox::new(&dir);
+    p.ds[0].kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    let page = make(&p.ds[0].c, "page", "Page", None).await;
+    round(&p.ds[0], &bx).await;
+    let older = ckpts(&bx).last().unwrap().clone();
+    p.ds[0].c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "After the older one" } })).await;
+    round(&p.ds[0], &bx).await;
+    ask_checkpoint(&p.ds[0]);
+    p.ds[0].kernel().sync_maintain(&*bx, 90).await.unwrap();
+    let newer = ckpts(&bx).last().unwrap().clone();
+    assert_ne!(older, newer);
+    let ws = unit_of_row(&p.ds[0], &page);
+    for n in segments_of(&bx, &ws, &writer_of(&p.ds[0])) {
+        std::fs::remove_file(dir.join(n)).unwrap();
+    }
+    let aside = tmp.path().join("newer");
+    std::fs::rename(dir.join(&newer), &aside).unwrap();
+    let c = p.new_device("late").await;
+    assert!(c.kernel().sync_adopt(&*bx).await.unwrap());
+    let c = reopen(c, &p.plugins.clone()).await;
+    // Its tips went out in an earlier try.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis().to_string();
+    c.db().execute("INSERT INTO meta (key, value) VALUES ('sync.tipsAt', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [&now]).unwrap();
+    round(&p.ds[0], &bx).await;
+    let r = c.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(r["joined"], true, "{r}");
+    assert_eq!(meta_of(&c, "sync.checkpoint").map(|n| format!("ckpt/{n}")), Some(older));
+    assert!(waits_to_load_again(&c), "asks for a newer one: {r}");
+    std::fs::rename(&aside, dir.join(&newer)).unwrap();
+    let r = round(&c, &bx).await;
+    assert!(has_notice(&r, "loadedCheckpoint"), "{r}");
+    assert_eq!(meta_of(&c, "sync.checkpoint").map(|n| format!("ckpt/{n}")), Some(newer));
+    let a = &p.ds[0];
+    settle(&[a, &c], &bx).await;
+    assert_eq!(name_of(&c, &page), "After the older one");
+    assert_eq!(meta_of(&c, "sync.catchingUp"), None);
+    assert_pair(a, &c);
+}
