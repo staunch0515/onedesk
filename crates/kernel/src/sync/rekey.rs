@@ -369,12 +369,12 @@ impl Inner {
         Ok(self.meta_get("sync.suite")?.and_then(|v| serde_json::from_str(&v).ok()))
     }
 
-    fn meta_get(&self, key: &str) -> KResult<Option<String>> {
+    pub(crate) fn meta_get(&self, key: &str) -> KResult<Option<String>> {
         self.read(|c| c.query_row("SELECT value FROM meta WHERE key = ?1", [key], |x| x.get(0)).optional())
     }
 
     /// Keys are `sync.…` (the only ones the sync module may write in `meta`).
-    async fn meta_set(&self, key: &str, value: &str) -> KResult<()> {
+    pub(crate) async fn meta_set(&self, key: &str, value: &str) -> KResult<()> {
         let rest = key.strip_prefix("sync.").ok_or_else(|| internal("meta key"))?;
         self.sync_local(vec![("INSERT INTO meta (key, value) VALUES ('sync.' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value".into(), vec![V::Text(rest.into()), V::Text(value.into())])]).await
     }

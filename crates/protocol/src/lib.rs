@@ -4866,7 +4866,8 @@ pub struct SyncJoinParams {
 }
 
 /// `reopen`: the copy took the box's workspace id — open the workspace again (`app.reopenWorkspace`) and ask again;
-/// `waiting`: `"key"` while no other device has given this one its keys; `joined`.
+/// `waiting`: `"key"` while no other device has given this one its keys, `"checkpoint"` while the box has no
+/// checkpoint to load yet (stage 5 §5-1, D913: another device writes one at its next tidy-up); `joined`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, optional_fields)]
@@ -4921,7 +4922,7 @@ pub struct SyncStatus {
     pub box_id: Option<String>,
     pub joining: bool,
     /// Stage 5 §25.14 item 5 (D675): while joining, the kind of box the join under way goes through — it goes on by
-    /// itself once the workspace is open again — and what its last try waits for (`key`).
+    /// itself once the workspace is open again — and what its last try waits for (`key`, `checkpoint`).
     pub join_kind: Option<String>,
     pub join_waiting: Option<String>,
     /// When the last round ended, whether it went well, and the error code when not.

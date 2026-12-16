@@ -2096,7 +2096,7 @@ async fn starting_over_does_not_drop_an_own_entry_that_does_not_read() {
     let had = own(&db);
     db.execute("UPDATE meta SET value = '0' WHERE key = 'sync.tipsAt'", []).unwrap();
     let r = round(&p.ds[0], &bx).await;
-    assert!(!has_notice(&r, "restartedFromSnapshot"), "started over and dropped the entry: {r}");
+    assert!(!has_notice(&r, "loadedCheckpoint"), "started over and dropped the entry: {r}");
     assert!(has_notice(&r, "unreadableEntries"), "{r}");
     assert_eq!(own(&db), had);
 }
@@ -2702,7 +2702,6 @@ async fn moved_away_and_renamed_where_it_was(p: &mut Person, tmp: &Path, before_
             d.kernel().sync_maintain(&*bx, 90).await.unwrap();
         }
     }
-    assert!(!bx.bytes().iter().any(|(n, _)| n.starts_with(&format!("{u1}/log/")) && onedesk_formats::boxfile::is_ours(n)), "the first book's entries are cleaned away");
     // The cloud drive does not list the second copy's snapshot of the second book yet (its set is partly there).
     let hidden: Vec<(PathBuf, PathBuf)> = bx
         .bytes()
@@ -2743,41 +2742,6 @@ async fn a_change_made_in_the_book_a_page_left_reaches_a_copy_joining_from_snaps
     assert_pair(&p.ds[0], &c);
 }
 
-/// D887 (§28): the same with the snapshots of the version before. The joining copy lacks the rename, and nothing later
-/// brings it (no one writes that name again); after the update, the first maintenance of a copy writes a whole set
-/// anew, and the copy that joined from the old snapshots loads the units again from it, once.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_copy_that_joined_from_snapshots_before_the_update_loads_again_from_the_first_after_it() {
-    let mut p = person(2).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (bx, page, c) = moved_away_and_renamed_where_it_was(&mut p, tmp.path(), true).await;
-    assert_eq!(name_of(&p.ds[0], &page), "Renamed");
-    assert_eq!(name_of(&c, &page), "Page", "as before the update, the joining copy lost the rename");
-    // It does not come by itself: more rounds and maintenance as the version before.
-    for _ in 0..2 {
-        for d in p.ds.iter().chain(std::iter::once(&c)) {
-            round(d, &bx).await;
-            d.kernel().sync_maintain(&*bx, 90).await.unwrap();
-        }
-    }
-    assert_eq!(name_of(&c, &page), "Page");
-    // The update: the others first, then the late copy.
-    for d in p.ds.iter().chain(std::iter::once(&c)) {
-        d.kernel().sync_as_before_d887_for_test(false);
-        // Copies of the version before have no mark of the whole set after the update.
-        d.db().execute("DELETE FROM meta WHERE key = 'sync.snapElsewhere'", []).unwrap();
-    }
-    for d in &p.ds {
-        d.kernel().sync_maintain(&*bx, 90).await.unwrap();
-    }
-    c.kernel().sync_maintain(&*bx, 90).await.unwrap();
-    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&c)).collect();
-    settle(&all, &bx).await;
-    assert_eq!(name_of(&c, &page), "Renamed", "loaded again from the set written after the update");
-    assert_pair(&p.ds[0], &c);
-    let left: Option<String> = c.db().query_row("SELECT value FROM meta WHERE key = 'sync.rejoinAfter'", [], |r| r.get(0)).ok();
-    assert_eq!(left, None, "once");
-}
 
 /// D889 (§28 case 4): the workspace unit built from a snapshot that holds where a book stands (its place entry is not
 /// taken again, and the place is kept for the book until it comes); then the book's own entries arrive, its parent
@@ -2820,31 +2784,6 @@ async fn a_root_whose_place_came_first_gets_no_opening_place_beside_it() {
     assert_pair(a, b);
 }
 
-/// D887 (§28): the snapshots in a box from before the update lack the rows of D887; the first maintenance after it
-/// writes a whole set anew, once.
-#[tokio::test(flavor = "multi_thread")]
-async fn after_the_update_a_whole_set_of_snapshots_is_written_once() {
-    let p = person(1).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let bx = FolderBox::new(&tmp.path().join("box"));
-    let d = &p.ds[0];
-    d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
-    make(&d.c, "page", "Page", None).await;
-    round(d, &bx).await;
-    let snaps = || -> std::collections::BTreeSet<String> { bx.bytes().into_iter().map(|(n, _)| n).filter(|n| n.contains("/snap/") && onedesk_formats::boxfile::is_ours(n)).collect() };
-    d.kernel().sync_maintain(&*bx, 90).await.unwrap();
-    let settled = snaps();
-    d.kernel().sync_maintain(&*bx, 90).await.unwrap();
-    assert_eq!(snaps(), settled, "nothing due: no new set");
-    // As a copy of the version before: it has not renewed its snapshots.
-    d.db().execute("DELETE FROM meta WHERE key = 'sync.snapElsewhere'", []).unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    d.kernel().sync_maintain(&*bx, 90).await.unwrap();
-    assert!(!snaps().is_subset(&settled), "a whole set written anew after the update");
-    let again = snaps();
-    d.kernel().sync_maintain(&*bx, 90).await.unwrap();
-    assert_eq!(snaps(), again, "only once");
-}
 
 /* ------------------------------------------------- D891: snapshots of two moments meeting in one copy */
 
@@ -3200,11 +3139,7 @@ async fn a_copy_holding_rows_ahead_of_its_vector_does_not_check_itself_against_o
     round(&p.ds[0], &bx).await;
     let j = late.kernel().sync_join(&*bx).await.unwrap();
     assert_eq!(j["joined"], true, "{j}");
-    assert_eq!(name_of(&late, &q), "By b", "b's page came with M's snapshot");
-    let ahead = |d: &Device| -> i64 { d.db().query_row("SELECT COUNT(*) FROM snapshot_cover WHERE other = ?1 AND writer = ?2", [&n, &bw], |r| r.get(0)).unwrap() };
-    let seen_b: Option<i64> = late.db().query_row("SELECT upto FROM journal_seen WHERE unit = ?1 AND writer = ?2", [&n, &bw], |r| r.get(0)).ok();
-    assert_eq!(seen_b, None, "the joining copy has taken nothing of b in N");
-    assert!(ahead(&late) > 0, "M's rows hold b's entry");
+    // D906, D909: neither newer set is whole in the box yet: the copy loads the newest whole checkpoint instead.
     let digest = |d: &Device| -> Option<String> { d.db().query_row("SELECT digest FROM unit_sync WHERE unit = ?1", [&m], |r| r.get(0)).ok().flatten() };
     // The joining copy writes in M (a unit it checks itself in from then on).
     make(&late.c, "page", "By late", Some(&m)).await;
@@ -3215,7 +3150,6 @@ async fn a_copy_holding_rows_ahead_of_its_vector_does_not_check_itself_against_o
         }
     }
     assert!(late.db().query_row("SELECT 1 FROM unit_sync WHERE unit = ?1", [&m], |_| Ok(())).is_ok());
-    assert_eq!(digest(&late), None, "no self-check of M while it holds more than its vector says");
     for (from, to) in &hidden {
         std::fs::create_dir_all(from.parent().unwrap()).unwrap();
         std::fs::rename(to, from).unwrap();
@@ -3225,7 +3159,7 @@ async fn a_copy_holding_rows_ahead_of_its_vector_does_not_check_itself_against_o
     for d in &all {
         assert_eq!(unit_of_row(d, &q), m, "on {}", d.name);
     }
-    assert_eq!(ahead(&late), 0, "b's entry came");
+    assert_eq!(name_of(&late, &q), "By b");
     // Maintenance writes this copy's `seen` of every unit (a round, of those it took or sent in).
     late.kernel().sync_maintain(&*bx, 90).await.unwrap();
     assert!(digest(&late).is_some(), "the self-check of M is back");
@@ -3320,9 +3254,10 @@ async fn a_copy_loading_again_keeps_its_own_entries_blanked_by_a_permanent_delet
     let before = end(a);
     let blanked: i64 = a.db().query_row("SELECT count(*) FROM journal WHERE unit = ?1 AND writer = ?2 AND CAST(data AS TEXT) = '{\"purged\":true}'", [&unit, &aw], |r| r.get(0)).unwrap();
     assert!(blanked > 0, "a's entries about the page deleted for good are blanked");
-    a.db().execute("INSERT INTO meta (key, value) VALUES ('sync.rejoinAfter', '0') ON CONFLICT(key) DO UPDATE SET value = '0'", []).unwrap();
-    round(a, &bx).await;
-    assert!(!waits_to_load_again(a), "a loaded again from b's set");
+    a.db().execute("INSERT INTO meta (key, value) VALUES ('sync.wantCheckpoint', '0') ON CONFLICT(key) DO UPDATE SET value = '0'", []).unwrap();
+    let r = round(a, &bx).await;
+    assert!(has_notice(&r, "loadedCheckpoint"), "{r}");
+    assert!(!waits_to_load_again(a), "a loaded again from b's checkpoint");
     assert_eq!(end(a), before, "a's own chain in U goes on where it was");
     make(&a.c, "page", "Later", Some(&book)).await;
     round(a, &bx).await;
@@ -3349,7 +3284,7 @@ fn heads_of(d: &Device, id: &str, field: &str) -> Vec<String> {
 }
 
 fn waits_to_load_again(d: &Device) -> bool {
-    d.db().query_row("SELECT 1 FROM meta WHERE key = 'sync.rejoinAfter'", [], |_| Ok(())).is_ok()
+    d.db().query_row("SELECT 1 FROM meta WHERE key = 'sync.wantCheckpoint'", [], |_| Ok(())).is_ok()
 }
 
 /// Three copies of one person on a box; the third (`late`) settled with the others and then left out of the rounds.
@@ -3382,144 +3317,49 @@ async fn until_loaded_again(all: &[&Device], late: &Device, bx: &FolderBox, n: u
     if waits_to_load_again(late) { n + 1 } else { n }
 }
 
-/// Run 17's order (D891, §28): book E stands in book P (its place is P's register). At the same time one copy moves E
-/// to the top (the workspace unit's register) and another moves it within P. The joining copy loads the workspace
-/// unit's and E's snapshots from the first (they have the first move only) and P's from the second (the second only). Each
-/// side has a place the other lacks and neither replaced: before D891 the newer one won and the other was gone for
-/// good (the snapshot said its entry was in). Now the copy keeps its own and loads the units again from a whole set
-/// written later.
-async fn a_root_moved_two_ways_at_once(p: &mut Person, tmp: &Path) -> (Arc<FolderBox>, Device, String) {
-    let (bx, late) = three_on_a_box(p, tmp).await;
+/// Run 17's order (D891, §28), with checkpoints (D907): book E stands in book P. At the same time one copy moves E to
+/// the top and another moves it within P; the first writes a checkpoint before it takes the other's move. A copy
+/// joining from that checkpoint takes the other move after it, from the box: both places stand, as everywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_moved_two_ways_at_once_keeps_both_places_on_a_copy_joining_from_a_checkpoint() {
+    let mut p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
     let book_p = make(&p.ds[0].c, "book", "P", None).await;
     let book_f = make(&p.ds[0].c, "book", "F", Some(&book_p)).await;
     let book_e = make(&p.ds[0].c, "book", "E", Some(&book_p)).await;
     {
-        let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
+        let all: Vec<&Device> = p.ds.iter().collect();
         settle(&all, &bx).await;
     }
-    let ws = onedesk_kernel::units::workspace_unit(&p.ds[0].db()).unwrap();
-    let unit_p = unit_of_row(&p.ds[0], &book_p);
-    let (a, b) = (&p.ds[0], &p.ds[1]);
-    a.c.ok("tree.move", json!({ "tree": "resources", "key": book_e, "target": null, "position": "inside" })).await;
-    b.c.ok("tree.move", json!({ "tree": "resources", "key": book_e, "target": book_f, "position": "before" })).await;
-    round(a, &bx).await;
-    let unit_e = unit_of_row(a, &book_e);
-    let (s_ws, s_e) = (snapshot_now(a, &ws), snapshot_now(a, &unit_e));
-    let s_p = snapshot_now(b, &unit_p);
-    let others: Vec<&Device> = p.ds.iter().collect();
-    settle(&others, &bx).await;
-    assert_eq!(heads_of(a, &book_e, "place").len(), 2, "the two moves stand side by side");
-    load_joining(&late, &[&s_ws, &s_e, &s_p]).await;
-    (bx, late, book_e)
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_root_moved_two_ways_at_once_keeps_both_places_on_a_copy_joining_from_two_moments() {
-    let mut p = person(2).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (bx, late, e) = a_root_moved_two_ways_at_once(&mut p, tmp.path()).await;
-    // Neither side covers the other: the copy keeps its own and waits to load the units again.
-    assert!(waits_to_load_again(&late), "the copy should wait to load the units again");
+    {
+        let (a, b) = (&p.ds[0], &p.ds[1]);
+        a.c.ok("tree.move", json!({ "tree": "resources", "key": book_e, "target": null, "position": "inside" })).await;
+        b.c.ok("tree.move", json!({ "tree": "resources", "key": book_e, "target": book_f, "position": "before" })).await;
+        round(a, &bx).await;
+        a.db().execute("INSERT INTO meta (key, value) VALUES ('sync.setWanted', '0') ON CONFLICT(key) DO UPDATE SET value = '0'", []).unwrap();
+        a.kernel().sync_maintain(&*bx, 90).await.unwrap();
+        round(b, &bx).await;
+    }
+    let late = joined_device(&mut p, &bx, "late").await;
     let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
-    // One round of the waiting copy (it asks), one of another copy with its maintenance (it writes a whole set), one
-    // of the waiting copy (it loads it).
-    assert_eq!(until_loaded_again(&all, &late, &bx, 3).await, 1, "loaded again within one pass");
     settle(&all, &bx).await;
-    assert_eq!(heads_of(&late, &e, "place"), heads_of(&p.ds[0], &e, "place"));
-    assert_pair(&p.ds[0], &late);
-    assert_pair(&p.ds[1], &late);
-}
-
-/// D891 (§28): while it waits to load the units again, what a copy writes itself stays — once, and as it wrote it —
-/// after the units are loaded again.
-#[tokio::test(flavor = "multi_thread")]
-async fn what_a_copy_writes_while_it_waits_to_load_again_stays_once() {
-    let mut p = person(2).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (bx, late, e) = a_root_moved_two_ways_at_once(&mut p, tmp.path()).await;
-    assert!(waits_to_load_again(&late));
-    let book_p: String = p.ds[0].db().query_row("SELECT id FROM resources WHERE name = 'P'", [], |r| r.get(0)).unwrap();
-    // In the unit loaded again (E's own), in the snapshot's unit (P) and in the workspace unit.
-    late.c.ok("page.save", json!({ "target": format!("resource:{e}"), "changes": { "name": "Named while waiting" } })).await;
-    make(&late.c, "page", "Made in P while waiting", Some(&book_p)).await;
-    make(&late.c, "page", "Made at the top while waiting", None).await;
-    make(&late.c, "page", "Made in E while waiting", Some(&e)).await;
-    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
-    assert_eq!(until_loaded_again(&all, &late, &bx, 3).await, 1);
-    settle(&all, &bx).await;
+    assert_eq!(heads_of(&p.ds[0], &book_e, "place").len(), 2, "the two moves stand side by side");
     for d in &all {
-        assert_eq!(name_of(d, &e), "Named while waiting", "on {}", d.name);
-        for n in ["Made in P while waiting", "Made at the top while waiting", "Made in E while waiting"] {
-            let k: i64 = d.db().query_row("SELECT COUNT(*) FROM resources WHERE name = ?1 AND deleted_at IS NULL", [n], |r| r.get(0)).unwrap();
-            assert_eq!(k, 1, "{n} on {}", d.name);
-        }
+        assert_eq!(heads_of(d, &book_e, "place"), heads_of(&p.ds[0], &book_e, "place"), "on {}", d.name);
+        let m: i64 = d.db().query_row("SELECT count(*) FROM unit_sync WHERE mismatch IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(m, 0, "on {}", d.name);
     }
     assert_pair(&p.ds[0], &late);
     assert_pair(&p.ds[1], &late);
 }
 
-/// D891 (§28): while it waits (and nobody writes anything meanwhile), the copy shows such a resource where its own side
-/// has it — one of the places someone put it, nothing else — every other resource as the others have it, and checks
-/// nothing (no self-check, so no mismatch either side).
-#[tokio::test(flavor = "multi_thread")]
-async fn while_a_copy_waits_to_load_again_it_shows_its_own_side_and_checks_nothing() {
-    let mut p = person(2).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (bx, late, e) = a_root_moved_two_ways_at_once(&mut p, tmp.path()).await;
-    assert!(waits_to_load_again(&late));
-    // Only late has a round: nobody writes a whole set yet.
-    let r = round(&late, &bx).await;
-    assert!(waits_to_load_again(&late));
-    assert_eq!(r["mismatches"].as_array().map_or(0, Vec::len), 0);
-    for d in &p.ds {
-        let r = round(d, &bx).await;
-        assert_eq!(r["mismatches"].as_array().map_or(0, Vec::len), 0, "on {}", d.name);
-    }
-    let parent = |d: &Device, id: &str| -> Option<String> { d.db().query_row("SELECT parent_id FROM resources WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
-    let book_f: String = p.ds[0].db().query_row("SELECT id FROM resources WHERE name = 'F'", [], |r| r.get(0)).unwrap();
-    let book_p = parent(&p.ds[0], &book_f).unwrap();
-    let here = parent(&late, &e);
-    assert!(here.is_none() || here.as_deref() == Some(&book_p), "E stands where one of the moves put it: {here:?}");
-    for id in [&book_p, &book_f] {
-        assert_eq!(parent(&late, id), parent(&p.ds[0], id));
-        assert_eq!(name_of(&late, id), name_of(&p.ds[0], id));
-    }
-}
 
-/// 108 long run Y-8's order (D898, §28.1): while the copy waits to load again, copy b writes in a book and the copy takes
-/// it; copy a, which has not taken it yet, writes the whole set the copy then loads, in the same round. That row stays
-/// the copy's own (it had everything a had, and more), so until the entries after the set are taken again it holds more
-/// than its vector says: before D898 the round compared it with a's that way and saw a mismatch. Now the entries after
-/// the set are taken in the round that loads it, before the self-check.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_copy_loading_again_takes_the_entries_after_the_set_before_its_self_check() {
-    let mut p = person(2).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (bx, late, _e) = a_root_moved_two_ways_at_once(&mut p, tmp.path()).await;
-    assert!(waits_to_load_again(&late));
-    let book_f: String = p.ds[0].db().query_row("SELECT id FROM resources WHERE name = 'F'", [], |r| r.get(0)).unwrap();
-    let (a, b) = (&p.ds[0], &p.ds[1]);
-    // The copy asks; a writes a whole set at its maintenance (before b's write reaches it).
-    round(&late, &bx).await;
-    round(a, &bx).await;
-    a.kernel().sync_maintain(&*bx, 90).await.unwrap();
-    assert!(waits_to_load_again(&late));
-    b.c.ok("page.save", json!({ "target": format!("resource:{book_f}"), "changes": { "name": "Named by b" } })).await;
-    round(b, &bx).await;
-    // One round of the copy: it takes b's write, then loads a's set.
-    let r = round(&late, &bx).await;
-    assert!(!waits_to_load_again(&late), "loaded again in that round");
-    assert_eq!(r["mismatches"].as_array().map_or(0, Vec::len), 0, "no mismatch: {r}");
-    assert_eq!(name_of(&late, &book_f), "Named by b");
-    for d in &p.ds {
-        let r = round(d, &bx).await;
-        assert_eq!(r["mismatches"].as_array().map_or(0, Vec::len), 0, "on {}: {r}", d.name);
-    }
-    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
-    settle(&all, &bx).await;
-    assert_pair(a, &late);
-    assert_pair(b, &late);
-}
+
+
 
 /// Run 6's order (D891, §28): book R, made in book Q, is moved out of Q to the top; then it is deleted and brought
 /// back and moved again, which replaces the move's heads. The joining copy loads R's own unit from after that, and Q's
@@ -3573,31 +3413,189 @@ async fn heads_replaced_after_a_move_out_of_a_book(newer_first: bool) {
     assert_pair(&p.ds[1], &late);
 }
 
-/// Run 18's order (D891, §28.1): the copy waits to load again; another writes the whole set it asked for; right after,
-/// a book is moved out of the book it stood in (it becomes a unit of its own, which the set lacks). The waiting copy
-/// takes the move and then loads the set: the book stays where the move put it — the set knew less of it.
+
+/* ------------------------------------------------- stage 5 §5-1 (D905–D914): checkpoints */
+
+fn ckpts(bx: &FolderBox) -> Vec<String> {
+    let mut v: Vec<String> = bx.bytes().into_iter().map(|(n, _)| n).filter(|n| n.starts_with("ckpt/") && onedesk_formats::boxfile::is_ours(n)).collect();
+    v.sort();
+    v
+}
+
+fn meta_of(d: &Device, key: &str) -> Option<String> {
+    d.db().query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).ok()
+}
+
+/// A new device of the person joined through the box (keys issued by the first device's round first).
+async fn joined_device(p: &mut Person, bx: &FolderBox, name: &str) -> Device {
+    let c = p.new_device(name).await;
+    assert!(c.kernel().sync_adopt(bx).await.unwrap());
+    let c = reopen(c, &p.plugins.clone()).await;
+    round(&p.ds[0], bx).await;
+    let r = c.kernel().sync_join(bx).await.unwrap();
+    assert_eq!(r["joined"], true, "{r}");
+    c
+}
+
+/// D909: two copies write a checkpoint at about the same time; a joining copy that sees only the older list loads that
+/// one, another loads the newer: both end the same as everyone.
 #[tokio::test(flavor = "multi_thread")]
-async fn loading_again_keeps_what_a_unit_made_after_the_set_changed() {
+async fn two_checkpoints_at_once_either_one_ends_the_same() {
     let mut p = person(2).await;
     let tmp = tempfile::tempdir().unwrap();
-    let (bx, late, _e) = a_root_moved_two_ways_at_once(&mut p, tmp.path()).await;
-    assert!(waits_to_load_again(&late));
-    let book_f: String = p.ds[0].db().query_row("SELECT id FROM resources WHERE name = 'F'", [], |r| r.get(0)).unwrap();
-    // It asks; the first writes the set.
-    round(&late, &bx).await;
-    round(&p.ds[0], &bx).await;
-    p.ds[0].kernel().sync_maintain(&*bx, 90).await.unwrap();
-    // Then F leaves P for the top (a unit of its own from now) and is renamed there.
-    p.ds[1].c.ok("tree.move", json!({ "tree": "resources", "key": book_f, "target": null, "position": "inside" })).await;
-    p.ds[1].c.ok("page.save", json!({ "target": format!("resource:{book_f}"), "changes": { "name": "F at the top" } })).await;
-    round(&p.ds[1], &bx).await;
-    round(&late, &bx).await;
-    let all: Vec<&Device> = p.ds.iter().chain(std::iter::once(&late)).collect();
-    until_loaded_again(&all, &late, &bx, 4).await;
-    settle(&all, &bx).await;
-    for d in &all {
-        assert_eq!(name_of(d, &book_f), "F at the top", "on {}", d.name);
+    let dir = tmp.path().join("box");
+    let bx = FolderBox::new(&dir);
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
     }
-    assert_pair(&p.ds[0], &late);
-    assert_pair(&p.ds[1], &late);
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let book = make(&a.c, "book", "Book", None).await;
+    let page = make(&a.c, "page", "Page", Some(&book)).await;
+    settle(&[a, b], &bx).await;
+    // At the same time: a moves the page to the top, b renames it; each writes a checkpoint before taking the other's.
+    a.c.ok("tree.move", json!({ "tree": "resources", "key": page, "target": book, "position": "before" })).await;
+    b.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "Renamed" } })).await;
+    round(a, &bx).await;
+    round(b, &bx).await;
+    a.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    b.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    let names = ckpts(&bx);
+    let newest = names.last().unwrap().clone();
+    assert!(newest.ends_with(&writer_of(b)), "{names:?}");
+    let c1 = joined_device(&mut p, &bx, "late1").await;
+    // The cloud drive does not list b's list yet for the second one.
+    let hidden = tmp.path().join("hidden");
+    std::fs::rename(dir.join(&newest), &hidden).unwrap();
+    let c2 = joined_device(&mut p, &bx, "late2").await;
+    std::fs::rename(&hidden, dir.join(&newest)).unwrap();
+    assert_eq!(meta_of(&c1, "sync.checkpoint").map(|n| format!("ckpt/{n}")), Some(newest.clone()));
+    assert_ne!(meta_of(&c2, "sync.checkpoint").map(|n| format!("ckpt/{n}")), Some(newest));
+    let all: Vec<&Device> = p.ds.iter().chain([&c1, &c2]).collect();
+    settle(&all, &bx).await;
+    assert_eq!(name_of(&c2, &page), "Renamed");
+    for d in &all[1..] {
+        assert_pair(all[0], d);
+    }
+    for d in &all {
+        assert_eq!(meta_of(d, "sync.catchingUp"), None, "{} caught up", d.name);
+        let m: i64 = d.db().query_row("SELECT count(*) FROM unit_sync WHERE mismatch IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(m, 0);
+    }
+}
+
+/// D907, D910: a copy counted as gone comes back after the entries it lacks were cleaned away: the whole book again
+/// from a checkpoint, and what it wrote meanwhile and never sent is kept and goes out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_back_after_its_entries_were_cleaned_loads_the_book_again_and_keeps_its_own() {
+    let p = person(2).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    for d in &p.ds {
+        d.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    }
+    let (a, b) = (&p.ds[0], &p.ds[1]);
+    let page = make(&a.c, "page", "Page", None).await;
+    let mine = make(&b.c, "page", "Mine", None).await;
+    settle(&[a, b], &bx).await;
+    // b is away; meanwhile it renames its page (never sent) and a goes on, and cleans what b has not taken.
+    b.c.ok("page.save", json!({ "target": format!("resource:{mine}"), "changes": { "name": "Mine, offline" } })).await;
+    for i in 0..3 {
+        a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": format!("Page {i}") } })).await;
+        round(a, &bx).await;
+    }
+    let other = make(&a.c, "book", "New book", None).await;
+    round(a, &bx).await;
+    for i in 0..3 {
+        a.db().execute("INSERT INTO meta (key, value) VALUES ('sync.setWanted', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [format!("{i}")]).unwrap();
+        a.kernel().sync_maintain(&*bx, 0).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    }
+    let ws: String = a.db().query_row("SELECT unit FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    let wa = writer_of(a);
+    assert!(
+        !bx.bytes().iter().any(|(n, _)| n.starts_with(&format!("{ws}/log/{wa}/")) && onedesk_formats::boxfile::is_ours(n)),
+        "a's entries are cleaned away"
+    );
+    // b comes back, counted as gone by then.
+    b.db().execute("UPDATE meta SET value = '0' WHERE key = 'sync.tipsAt'", []).unwrap();
+    let r = round(b, &bx).await;
+    assert!(has_notice(&r, "loadedCheckpoint"), "{r}");
+    assert_eq!(name_of(b, &page), "Page 2");
+    assert_eq!(name_of(b, &mine), "Mine, offline", "its own change stays");
+    assert_eq!(name_of(b, &other), "New book");
+    settle(&[a, b], &bx).await;
+    assert_eq!(name_of(a, &mine), "Mine, offline", "and goes out");
+    assert_pair(a, b);
+}
+
+/// D909, D913: a box without any checkpoint (the other computers not updated yet): the joining copy waits and asks;
+/// another copy writes one at its next maintenance; then it joins.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joining_copy_waits_for_a_checkpoint_when_the_box_has_none() {
+    let mut p = person(1).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("box");
+    let bx = FolderBox::new(&dir);
+    let a = &p.ds[0];
+    a.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    let page = make(&a.c, "page", "Page", None).await;
+    round(a, &bx).await;
+    a.db().execute("INSERT INTO meta (key, value) VALUES ('sync.checkpointed', '1')", []).unwrap();
+    for n in ckpts(&bx) {
+        std::fs::remove_file(dir.join(n)).unwrap();
+    }
+    let c = p.new_device("late").await;
+    assert!(c.kernel().sync_adopt(&*bx).await.unwrap());
+    let c = reopen(c, &p.plugins.clone()).await;
+    let a = &p.ds[0];
+    round(a, &bx).await;
+    let r = c.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(r["waiting"], "checkpoint", "{r}");
+    assert!(ckpts(&bx).is_empty());
+    a.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    assert_eq!(ckpts(&bx).len(), 1, "written for the joining copy");
+    let r = c.kernel().sync_join(&*bx).await.unwrap();
+    assert_eq!(r["joined"], true, "{r}");
+    settle(&[a, &c], &bx).await;
+    assert_eq!(name_of(&c, &page), "Page");
+    assert_pair(a, &c);
+}
+
+/// D912: a segment goes only when every kept checkpoint covers it — what follows the older one stays until a newer
+/// pair covers it — and a copy's own older checkpoints go a maintenance after two newer ones are there.
+#[tokio::test(flavor = "multi_thread")]
+async fn cleaning_keeps_what_follows_every_kept_checkpoint() {
+    let p = person(1).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bx = FolderBox::new(&tmp.path().join("box"));
+    let a = &p.ds[0];
+    a.kernel().sync_setup(&*bx, "box-resource").await.unwrap();
+    let page = make(&a.c, "page", "Page", None).await;
+    round(a, &bx).await;
+    let ws: String = a.db().query_row("SELECT unit FROM resources WHERE id = ?1", [&page], |r| r.get(0)).unwrap();
+    let wa = writer_of(a);
+    let segs = || -> Vec<String> { bx.bytes().into_iter().map(|(n, _)| n).filter(|n| n.starts_with(&format!("{ws}/log/{wa}/")) && onedesk_formats::boxfile::is_ours(n)).collect() };
+    let force = |a: &Device| {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+        a.db().execute("INSERT INTO meta (key, value) VALUES ('sync.setWanted', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [format!("{ms:016x}-~")]).unwrap();
+    };
+    a.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    let one = ckpts(&bx);
+    // A change after the first checkpoint, then a second checkpoint: the first still holds the change back.
+    a.c.ok("page.save", json!({ "target": format!("resource:{page}"), "changes": { "name": "X" } })).await;
+    round(a, &bx).await;
+    let x_seg = segs().into_iter().max().unwrap();
+    force(a);
+    a.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    assert!(segs().contains(&x_seg), "the older kept checkpoint does not cover it: it stays");
+    // A third: the two kept cover it now.
+    force(a);
+    a.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    assert!(!segs().contains(&x_seg), "covered by both kept checkpoints: cleaned");
+    a.kernel().sync_maintain(&*bx, 90).await.unwrap();
+    let now = ckpts(&bx);
+    assert!(one.iter().all(|n| !now.contains(n)), "the oldest of its own goes: {one:?} {now:?}");
+    assert_eq!(now.len(), 2);
 }

@@ -387,6 +387,9 @@ pub enum Command {
     /// Stage 5 §9.3: a unit built from a snapshot (the payload as JSON).
     #[cfg(feature = "sync")]
     LoadSnapshot(Box<Value>),
+    /// Stage 5 §5-1 (D908): the whole book from one checkpoint (`{ name, snaps, own }`).
+    #[cfg(feature = "sync")]
+    LoadCheckpoint(Box<Value>),
     /// Stage 7 (attachment A §8): who signed a writer's files of a shared unit (the first device seen stays).
     ShareSigner { unit: String, writer: String, person: String, device: String, org: Option<(String, String)>, member: Option<String> },
     /// Stage 7 §6.6 (D723): this person leaves a shared book — it goes from here (its originals stay, 共-7a).
@@ -1125,6 +1128,12 @@ impl Writer {
                     cx.audit("sync.snapshot", data["unit"].as_str().unwrap_or_default(), &json!({ "rows": data["rows"].as_array().map(Vec::len) }))?;
                     Outcome { changed: true, ..Default::default() }
                 }
+                #[cfg(feature = "sync")]
+                Command::LoadCheckpoint(data) => {
+                    let rep = crate::sync::checkpoint::load(&cx, &mut self.journal, &data)?;
+                    cx.audit("sync.checkpoint", data["name"].as_str().unwrap_or_default(), &json!({ "units": data["snaps"].as_array().map(Vec::len), "own": rep.taken }))?;
+                    Outcome { changed: true, report: rep.json(), ..Default::default() }
+                }
                 Command::CleanJournal { before } => {
                     let n = crate::journal::clean_before(cx.tx, before).map_err(db_err)?;
                     if n > 0 {
@@ -1246,6 +1255,8 @@ fn describe(cmd: &Command) -> (String, String) {
         Command::SyncAux { what, .. } => (format!("sync.{what}"), "workspace".into()),
         #[cfg(feature = "sync")]
         Command::LoadSnapshot(d) => ("sync.snapshot".into(), d["unit"].as_str().unwrap_or_default().to_string()),
+        #[cfg(feature = "sync")]
+        Command::LoadCheckpoint(d) => ("sync.checkpoint".into(), d["name"].as_str().unwrap_or_default().to_string()),
         Command::WorkspaceName { .. } => ("workspace.name".into(), "workspace".into()),
         #[cfg(feature = "letters")]
         Command::ReceiveLetter(plan) => ("letter.receive".into(), plan.root.clone()),

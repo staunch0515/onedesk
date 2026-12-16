@@ -59,7 +59,7 @@ impl Inner {
         *self.sync_state.last.lock().unwrap() = Some(report);
         self.emit(onedesk_protocol::topic_s5::SYNC_STATUS, None, None);
         for n in res.as_ref().map(|r| r.notices.clone()).unwrap_or_default() {
-            if matches!(n["code"].as_str(), Some("selfCheckMismatch" | "waitingForKey" | "badBoxFile" | "restartedFromSnapshot" | "gapInBox" | "unreadableEntries" | "badCutoff")) {
+            if matches!(n["code"].as_str(), Some("selfCheckMismatch" | "waitingForKey" | "badBoxFile" | "loadedCheckpoint" | "waitingForCheckpoint" | "gapInBox" | "unreadableEntries" | "badCutoff")) {
                 self.emit(onedesk_protocol::topic_s4::JOURNAL_NOTICE, Some(n), None);
             }
         }

@@ -2,6 +2,7 @@
 
 /**
  * `reopen`: the copy took the box's workspace id — open the workspace again (`app.reopenWorkspace`) and ask again;
- * `waiting`: `"key"` while no other device has given this one its keys; `joined`.
+ * `waiting`: `"key"` while no other device has given this one its keys, `"checkpoint"` while the box has no
+ * checkpoint to load yet (stage 5 §5-1, D913: another device writes one at its next tidy-up); `joined`.
  */
 export type SyncJoinResult = { reopen?: boolean, waiting?: string, joined?: boolean, };

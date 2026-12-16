@@ -58,7 +58,7 @@ export function SyncSection() {
   const { toast } = useToast();
   const status = useSyncStatus();
   const [busy, setBusy] = useState(false);
-  const [waiting, setWaiting] = useState(false);
+  const [waiting, setWaiting] = useState<string | null>(null);
   // Stage 5 §27 (D560): a computer not logged in yet asks through the box, or uses the recovery card.
   const me = useQuery((c) => (c.identity ? c.identity.get() : Promise.resolve(null)), [], ["app.identityChanged"]);
   const [deviceName, setDeviceName] = useState("");
@@ -127,7 +127,7 @@ export function SyncSection() {
         r = await client.sync!.join!(kind);
       }
       if (r.waiting) {
-        setWaiting(true);
+        setWaiting(r.waiting);
         return;
       }
       if (r.joined) {
@@ -155,12 +155,14 @@ export function SyncSection() {
     const canAsk = !signedIn && !!client.sync.pairStart;
     // Logged in already: only the folder is left to choose (§25.14 item 5).
     const help = canAsk ? t("sync.pairHelp") : signedIn ? t("sync.joinHelpSignedIn") : t("sync.joinHelp");
-    const keyWait = waiting || s.joinWaiting === "key";
+    const ckptWait = waiting === "checkpoint" || s.joinWaiting === "checkpoint";
+    const keyWait = !ckptWait && (waiting !== null || s.joinWaiting === "key");
     return (
       <Section title={t("sync.joinTitle")} description={help}>
         <Pane gap="sm">
           {keyWait && <Banner tone="info">{t("sync.waitingForKey")}</Banner>}
-          {!keyWait && s.joinKind && <Banner tone="info">{t("sync.joinGoingOn")}</Banner>}
+          {ckptWait && <Banner tone="info">{t("sync.waitingForCheckpoint")}</Banner>}
+          {!keyWait && !ckptWait && s.joinKind && <Banner tone="info">{t("sync.joinGoingOn")}</Banner>}
           {s.lastOk === false && <Banner tone="warning">{t("sync.failed", { reason: s.lastError ?? "" })}</Banner>}
           {asking && <Banner tone="info">{t("sync.pairWaiting", { check: asking.check })}</Banner>}
           {s.boxKinds.length === 0 && <Text size="sm" tone="muted">{t("sync.noBoxKinds")}</Text>}

@@ -103,7 +103,7 @@ impl Inner {
 
     /// The other copies' tips (by writer), and the device each was signed by; and how many tips did not open here
     /// (of writers not cut off: a copy this one cannot see yet, which may still need what is in the box).
-    async fn read_tips(&self, store: &dyn BoxStore, ws: &str, me: &str, r: &mut Round) -> KResult<(BTreeMap<String, (String, Tips)>, usize)> {
+    pub(crate) async fn read_tips(&self, store: &dyn BoxStore, ws: &str, me: &str, r: &mut Round) -> KResult<(BTreeMap<String, (String, Tips)>, usize)> {
         let mut out = BTreeMap::new();
         let mut unread = 0;
         for name in store.list("tips/").await? {
@@ -174,11 +174,12 @@ impl Inner {
         let may_restart = last_tips.is_none_or(|t| now_ms() - t >= away_days * 24 * 3600 * 1000);
         let (tips, unread) = self.read_tips(store, &ws, &me, &mut r).await?;
         let mut moved: BTreeSet<String> = BTreeSet::new();
+        let mut reload = false;
         // A revocation this copy has no cutoff of yet: what the box has is taken first — another copy may have written
         // that cutoff already (a joining copy built from snapshots made before it, §25.14 item 2). Nothing of the
         // revoked device is taken meanwhile (no cutoff: none of it), and nothing goes out before the keys turn over.
         if self.revocation_unrecorded()? {
-            self.pull(store, &tips, may_restart, &mut r, &mut moved).await?;
+            self.pull(store, &tips, may_restart, &mut r, &mut moved, &mut reload).await?;
         }
         self.handle_revocations(store, &me, &mut r).await?;
         // Stage 5 §27: devices logging in through the box (their cards first, so their keys follow at once).
@@ -190,7 +191,17 @@ impl Inner {
         let acks = self.handle_inbox(store, &me, &acks_seen, &mut r).await?;
         self.push(store, &me, &ws, &acks, &mut r, &mut moved).await?;
         self.push_old_writers(store, &me, &ws, &mut r, &mut moved).await?;
-        self.pull(store, &tips, may_restart, &mut r, &mut moved).await?;
+        self.pull(store, &tips, may_restart, &mut r, &mut moved, &mut reload).await?;
+        // D907: what this copy lacks is gone from the box: the whole book again from a newer checkpoint, then what came
+        // after it, in this same round (D898). Waiting for one asks the others for it.
+        if reload || self.meta_get(super::snapshot::WANT_KEY)?.is_some() {
+            if self.reload(store, &mut r).await? {
+                let mut again = false;
+                self.pull(store, &tips, may_restart, &mut r, &mut moved, &mut again).await?;
+            }
+            moved.insert(ws.clone());
+        }
+        self.caught_up(&tips, &mut moved).await?;
         // The other copies seen this round.
         let now = now_ms();
         // Copies whose tips did not open here: cleaning waits until they do (§25.14 item 4, `maintain`).
@@ -205,17 +216,6 @@ impl Inner {
             ));
         }
         self.sync_local(st).await?;
-        // D887, D891 (§28): waiting to load the units again: the others are asked (the workspace unit's `seen`), and it
-        // is done as soon as a whole set written after that point is in the box.
-        if self.read(|c| c.query_row("SELECT 1 FROM meta WHERE key = 'sync.rejoinAfter'", [], |_| Ok(())).optional())?.is_some() {
-            moved.insert(ws.clone());
-            if self.rejoin_if_due(store).await? {
-                r.notice("loadedAgain", json!({}));
-                // D898 (§28.1): a row kept as this copy's own may hold entries after the set (taken before it loaded);
-                // they are taken again now, so what it holds and its vector agree before the self-check below.
-                self.pull(store, &tips, may_restart, &mut r, &mut moved).await?;
-            }
-        }
         for unit in &moved {
             self.sync_blobs(store, unit, &mut r).await?;
             self.write_seen(store, &me, unit, &mut r).await?;
@@ -417,21 +417,23 @@ impl Inner {
     }
 
     /// The segments others wrote that this copy lacks, taken in.
-    async fn pull(&self, store: &dyn BoxStore, tips: &BTreeMap<String, (String, Tips)>, may_restart: bool, r: &mut Round, moved: &mut BTreeSet<String>) -> KResult<()> {
+    async fn pull(&self, store: &dyn BoxStore, tips: &BTreeMap<String, (String, Tips)>, may_restart: bool, r: &mut Round, moved: &mut BTreeSet<String>, reload: &mut bool) -> KResult<()> {
         let mut incoming: Vec<Value> = Vec::new();
         for (w, (device, t)) in tips {
             for (unit, upto) in &t.wrote {
                 // A revoked device's: only up to its cutoff (stage 5 §10.2).
                 let limit = self.take_limit(w, unit, device)?;
                 let upto = &limit.map_or(*upto, |l| (*upto).min(l));
-                // A unit this copy has nothing of: built from its newest snapshot first (stage 5 §11.2, §10.3).
+                // A unit this copy has nothing of yet: taken from its first entry, like any (D901; D907). The box has
+                // them all while the others count this copy (nothing is cleaned before its `seen` says it has it), and
+                // a unit made after the checkpoint it loaded keeps them until a checkpoint holds it (D912): one not
+                // listed yet is the box showing it late. Otherwise (back after being counted as gone) the whole book
+                // comes again from a checkpoint.
                 if !self.has_unit(unit)? {
                     if !self.has_unit_key(unit)? && self.fetch_keys(store, unit).await? == 0 {
                         r.notice("waitingForKey", json!({ "unit": unit }));
                         continue;
                     }
-                    // While the box still has every writer's segments from the first, they are taken instead: a
-                    // snapshot holds the unit's rows, not what its entries did to rows that now stand in another unit.
                     let firsts: BTreeSet<String> = store
                         .list(&format!("{unit}/log/"))
                         .await?
@@ -440,35 +442,14 @@ impl Inner {
                         .filter_map(|n| n.split('/').nth(2).map(String::from))
                         .collect();
                     let whole = tips.iter().all(|(w2, (_, t2))| t2.wrote.get(unit).is_none_or(|n| *n == 0) || firsts.contains(w2));
-                    // D899: nobody wrote an entry in it (a book left standing by a purge, its making in the purged
-                    // unit): its rows are in its snapshots only.
-                    let unwritten = tips.iter().all(|(_, (_, t2))| t2.wrote.get(unit).is_none_or(|n| *n == 0));
-                    // D901 (§28.1): a copy the others still count has every segment it lacks in the box (nothing is
-                    // cleaned before its `seen` says it has it): one not listed yet is the box showing it late. Built
-                    // from the snapshot meanwhile, a page moved into the unit and, at the same time, into another unit
-                    // on another copy would lose here the place the unit's entry gave it — the snapshot's copy had the
-                    // page in that other unit already. So it waits for the entries.
-                    if !whole && !unwritten && !may_restart {
+                    if !whole {
+                        if may_restart {
+                            *reload = true;
+                        }
                         continue;
                     }
-                    if !whole || unwritten {
-                        match self.read_snapshot(store, unit).await? {
-                            Some(s) => {
-                                self.load_snapshot(s).await?;
-                                moved.insert(unit.clone());
-                            }
-                            // Snapshots there and none opens (a key of an older epoch not given here yet, §25.14
-                            // item 3): built from the later segments alone the unit would stay half (it is "had"
-                            // from then on and its snapshot never tried again) — wait for the key instead.
-                            None if !self.snapshots(store, unit).await?.is_empty() => {
-                                r.notice("waitingForKey", json!({ "unit": unit }));
-                                continue;
-                            }
-                            None => {}
-                        }
-                    }
                 }
-                let mut from = self.vector_of(unit)?.get(w).copied().unwrap_or(0);
+                let from = self.vector_of(unit)?.get(w).copied().unwrap_or(0);
                 if *upto <= from {
                     continue;
                 }
@@ -485,26 +466,11 @@ impl Inner {
                     .filter(|(_, b, _)| *b > from)
                     .collect();
                 segs.sort();
-                // What this copy lacks is not in any segment (cleaned away, or before the box): from the newest
-                // snapshot that covers it (stage 5 §10.3), then the segments after it.
+                // What this copy lacks is not in any segment (cleaned away, or before the box): the whole book again from
+                // a checkpoint (D907); this unit waits for it.
                 if may_restart && (segs.first().is_some_and(|(a, _, _)| *a > from + 1) || (segs.is_empty() && *upto > from)) {
-                    if let Some(s) = self.read_snapshot(store, unit).await?.filter(|s| s.vector.get(w).copied().unwrap_or(0) > from) {
-                        // Taken so far this round, of this unit: taken again after the snapshot.
-                        match self.restart_unit(s).await {
-                            Ok(()) => {
-                                incoming.retain(|e| e["unit"].as_str() != Some(unit.as_str()));
-                                r.notice("restartedFromSnapshot", json!({ "unit": unit }));
-                                from = self.vector_of(unit)?.get(w).copied().unwrap_or(0);
-                                segs.retain(|(_, b, _)| *b > from);
-                            }
-                            // This copy's own entries after the snapshot would not all go on it again: not started
-                            // over (nothing of them is dropped), and said so (§25.14 item 4).
-                            Err(e) if e.params.get("reason").map(String::as_str) == Some("unreadableEntries") => {
-                                r.notice("unreadableEntries", json!({ "unit": unit }));
-                            }
-                            Err(e) => return Err(e),
-                        }
-                    }
+                    *reload = true;
+                    continue;
                 }
                 let mut next = from + 1;
                 for (a, b, name) in segs {
@@ -605,6 +571,35 @@ impl Inner {
         Ok(())
     }
 
+    /// D911: a copy that loaded a checkpoint checks itself against the others only once it has caught up — nothing
+    /// waits, and it has every entry the box's tips name of every unit it has a key of. Then every unit is checked.
+    async fn caught_up(&self, tips: &BTreeMap<String, (String, Tips)>, moved: &mut BTreeSet<String>) -> KResult<()> {
+        if self.meta_get(super::checkpoint::CATCHING_UP_KEY)?.is_none() || self.meta_get(super::snapshot::WANT_KEY)?.is_some() {
+            return Ok(());
+        }
+        let waiting: i64 = self.read(|c| c.query_row("SELECT count(*) FROM journal_waiting", [], |x| x.get(0)))?;
+        if waiting > 0 {
+            return Ok(());
+        }
+        for (w, (device, t)) in tips {
+            for (unit, upto) in &t.wrote {
+                let gone: bool = self.read(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM purged WHERE id = ?1)", [unit], |x| x.get(0)))?;
+                if gone || !self.has_unit_key(unit)? {
+                    continue;
+                }
+                let limit = self.take_limit(w, unit, device)?;
+                let upto = limit.map_or(*upto, |l| (*upto).min(l));
+                if self.vector_of(unit)?.get(w).copied().unwrap_or(0) < upto {
+                    return Ok(());
+                }
+            }
+        }
+        self.sync_local(vec![("DELETE FROM meta WHERE key = 'sync.catchingUp'".into(), vec![])]).await?;
+        let units: Vec<String> = self.read(|c| c.prepare("SELECT unit FROM unit_sync")?.query_map([], |x| x.get(0))?.collect())?;
+        moved.extend(units);
+        Ok(())
+    }
+
     /// The progress vector of a unit here: every writer and how far this copy has it.
     pub(crate) fn vector_of(&self, unit: &str) -> KResult<BTreeMap<String, i64>> {
         self.read(|c| c.prepare("SELECT writer, upto FROM journal_seen WHERE unit = ?1")?.query_map([unit], |x| Ok((x.get(0)?, x.get(1)?)))?.collect())
@@ -622,21 +617,11 @@ impl Inner {
             c.prepare("SELECT unit || '/' || writer, upto FROM journal_seen")?.query_map([], |x| Ok((x.get(0)?, x.get(1)?)))?.collect()
         })?;
         let vhash = boxfile::vector_hash(&everything);
-        // D887, D891 (§28): waiting to load the units again — what it holds now is not settled; no self-check, and the
-        // others are asked for a whole set written after that point.
-        let want: Option<String> = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.rejoinAfter'", [], |x| x.get(0)).optional())?;
-        // D900 (§28.1): a row of this unit taken from a snapshot whose copy had entries this one has not taken yet (of
-        // another unit, say: it stood elsewhere then) holds more than this copy's vector says — not comparable with a
-        // copy at that vector until those entries come.
-        let ahead: bool = self.read(|c| {
-            c.query_row(
-                "SELECT EXISTS (SELECT 1 FROM resources r JOIN snapshot_rows s ON s.resource_id = r.id
-                   JOIN snapshot_cover v ON v.unit = s.unit OR 'place:' || v.unit = s.unit WHERE r.unit = ?1)",
-                [unit],
-                |x| x.get(0),
-            )
-        })?;
-        let digest = if waiting == 0 && want.is_none() && !ahead { Some(self.read(|c| crate::digest::unit(c, unit))?) } else { None };
+        // D909: waiting for a checkpoint to load — what it holds now is no moment of anything: no self-check, and the
+        // others are asked for one. D911: loaded one and not caught up yet — no self-check either.
+        let want: Option<String> = self.meta_get(super::snapshot::WANT_KEY)?;
+        let catching_up = self.meta_get(super::checkpoint::CATCHING_UP_KEY)?.is_some();
+        let digest = if waiting == 0 && want.is_none() && !catching_up { Some(self.read(|c| crate::digest::unit(c, unit))?) } else { None };
         let snap = self.read(|c| c.query_row("SELECT snapshot FROM unit_sync WHERE unit = ?1", [unit], |x| x.get::<_, Option<String>>(0)).optional())?.flatten();
         let snap = snap.and_then(|s| serde_json::from_str::<boxfile::SnapRef>(&s).ok());
         let seen = Seen { f: 1, w: me.into(), at: now_ms().to_string(), seen: vector.clone(), check: digest.clone().map(|d| Check { vector: vhash.clone(), digest: d }), snap, want };

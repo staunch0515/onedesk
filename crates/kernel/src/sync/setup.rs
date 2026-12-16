@@ -6,18 +6,8 @@ use rusqlite::types::Value as V;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
-use super::snapshot::Snapshot;
 use super::{BoxStore, BOX_INFO};
 
-/// What loading the newest whole set of snapshots came to.
-pub(crate) enum SetLoad {
-    /// A snapshot of it is written with a key this device has not been given yet.
-    Waiting,
-    /// No set (to load again: none newer, whole and written after the update).
-    None,
-    /// Loaded: the set's name key, whether every snapshot of it is written after the update of D887.
-    Loaded { key: Option<String>, renewed: bool, notices: Vec<Value> },
-}
 use crate::kernel::Inner;
 use crate::util::*;
 
@@ -107,19 +97,10 @@ impl Inner {
     }
 
     async fn use_box(&self, box_id: &str) -> KResult<()> {
-        // D887 (§28): a copy that starts on a box with this version writes no snapshot without the rows of D887, so it
-        // needs no whole set anew after the update (written at once after joining, it would be one of a copy that has
-        // not caught up yet).
-        self.sync_local(vec![
-            (
-                "INSERT INTO meta (key, value) SELECT 'sync.snapElsewhere', '1' WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = 'sync.box') ON CONFLICT(key) DO NOTHING".into(),
-                vec![],
-            ),
-            (
-                "INSERT INTO meta (key, value) VALUES ('sync.box', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value".into(),
-                vec![V::Text(box_id.into())],
-            ),
-        ])
+        self.sync_local(vec![(
+            "INSERT INTO meta (key, value) VALUES ('sync.box', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value".into(),
+            vec![V::Text(box_id.into())],
+        )])
         .await
     }
 
@@ -191,164 +172,21 @@ impl Inner {
         if loaded {
             return self.finish_join(store, vec![]).await;
         }
-        let notices = match self.load_newest_set(store, &ws, None).await? {
-            SetLoad::Waiting => return Ok(json!({ "waiting": "key" })),
-            SetLoad::Loaded { key, renewed, notices } => {
-                // D887 (§28): joined from snapshots written before the update — once a whole set written after it is in
-                // the box, this copy loads it again (`rejoin_if_due`).
-                if !renewed {
-                    self.sync_local(vec![(
-                        "INSERT INTO meta (key, value) VALUES ('sync.rejoinAfter', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value".into(),
-                        vec![V::Text(key.unwrap_or_default())],
-                    )])
-                    .await?;
-                }
-                notices
+        // D907–D909: the whole book from the newest checkpoint that opens here, then what came after it.
+        match self.load_checkpoint(store, None).await? {
+            super::checkpoint::Pick::Waiting => return Ok(json!({ "waiting": "key" })),
+            super::checkpoint::Pick::Loaded(_) => {}
+            // None in the box yet (the other computers not updated, or none whole): asked for, and waited for.
+            super::checkpoint::Pick::None => {
+                self.want_checkpoint().await?;
+                let mut r = super::round::Round::default();
+                self.write_seen(store, &self.my_writer()?, &ws, &mut r).await?;
+                return Ok(json!({ "waiting": "checkpoint" }));
             }
-            SetLoad::None => vec![],
-        };
+        }
+        let notices = vec![];
         self.sync_local(vec![("INSERT INTO meta (key, value) VALUES ('sync.joinLoaded', '1') ON CONFLICT(key) DO NOTHING".into(), vec![])]).await?;
         self.finish_join(store, notices).await
-    }
-
-    /// Every unit from the newest whole set of snapshots (the join, §11.2; D886). `after`: only a set newer than that
-    /// one, every snapshot of it written after the update of D887 (loading again, §28).
-    pub(crate) async fn load_newest_set(&self, store: &dyn BoxStore, ws: &str, after: Option<&str>) -> KResult<SetLoad> {
-        let ws = ws.to_string();
-        // Every unit from the newest whole set of snapshots (§11.2, §25.12 item 15): one copy at one moment. A unit the
-        // set lacks (made after it) comes from its entries, or its own newest snapshot, in the round. Should a set
-        // fail to open whole, the snapshots are loaded oldest first and the newer one wins for a resource two hold.
-        let mut units: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        units.insert(ws.clone());
-        // D899: the units someone wrote an entry in. One nobody wrote in yet (a book left standing by a purge, D896)
-        // is in a copy's tips as soon as that copy wrote a snapshot of it: it does not make a set the others wrote
-        // before they had it less whole — loaded from the set when the set has it, else from its own newest snapshot
-        // in the round (it has no entries a snapshot could lose).
-        let mut written: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        written.insert(ws.clone());
-        let mut notices = Vec::new();
-        for name in store.list("tips/").await? {
-            if !boxfile::is_ours(&name) {
-                continue;
-            }
-            let Some(bytes) = store.read(&name).await? else { continue };
-            if let Some((_, payload)) = self.open_box_file(store, &ws, &name, &bytes).await? {
-                if let Ok(t) = serde_json::from_slice::<boxfile::Tips>(&payload) {
-                    written.extend(t.wrote.iter().filter(|(_, n)| **n > 0).map(|(u, _)| u.clone()));
-                    units.extend(t.wrote.into_keys());
-                }
-                continue;
-            }
-            // Written with a key this device has not been given yet: the units of that copy would be left out of the
-            // join — wait for the key (§25.14 item 4). Anything else wrong with it is said, and left alone.
-            let epoch = boxfile::epoch_of(&bytes).ok();
-            if epoch.is_some_and(|e| self.keys_of_epoch(&ws, e).map(|k| k.is_empty()).unwrap_or(true)) {
-                return Ok(SetLoad::Waiting);
-            }
-            notices.push(json!({ "code": "badBoxFile", "params": { "file": name } }));
-        }
-        let mut names: Vec<(String, Vec<String>)> = Vec::new();
-        for unit in &units {
-            if !self.has_unit_key(unit)? {
-                self.fetch_keys(store, unit).await?;
-            }
-            names.push((unit.clone(), self.snapshots(store, unit).await?));
-        }
-        // The newest set every unit that existed then is in (D886): a cloud drive may list only part of a set just
-        // written, and a unit loaded from another copy's older snapshot next to a newer set can lose what one says the
-        // other holds (an edit made in one unit to a resource since moved to another).
-        let keys: Vec<std::collections::BTreeSet<String>> = names.iter().map(|(_, ns)| ns.iter().map(|n| super::snapshot::snap_key(n).to_string()).collect()).collect();
-        let mut all: Vec<&String> = keys.iter().flatten().collect();
-        all.sort();
-        all.dedup();
-        // D899: a unit the set lacks while it has an older snapshot counts against the set only when the set's copy had
-        // taken anything of it (its workspace snapshot's `cover`): a book made by another copy that this one had not
-        // taken yet was made after the set as far as it goes, and comes in the round (from its entries, or its own
-        // newest snapshot) — otherwise a set written meanwhile is never whole and a joining copy falls back to an old
-        // one whose later entries may be cleaned away already.
-        let mut set: Option<String> = None;
-        for k in all.into_iter().rev().filter(|k| after.is_none_or(|a| k.as_str() > a)) {
-            let lacking: Vec<&String> = names
-                .iter()
-                .zip(&keys)
-                .filter(|((u, _), ks)| written.contains(u) && !(ks.contains(k) || ks.iter().all(|x| x > k)))
-                .map(|((u, _), _)| u)
-                .collect();
-            if lacking.is_empty() {
-                set = Some(k.clone());
-                break;
-            }
-            let ws_name = names.iter().find(|(u, _)| *u == ws).and_then(|(_, ns)| ns.iter().find(|n| super::snapshot::snap_key(n) == k.as_str()));
-            let Some(ws_name) = ws_name else { continue };
-            let Some(snap) = self.read_snapshot_named(store, &ws, ws_name).await? else { continue };
-            if lacking.iter().all(|u| snap.cover.get(*u).is_none_or(|m| m.values().all(|n| *n == 0))) {
-                set = Some(k.clone());
-                break;
-            }
-        }
-        let set = set
-            // None whole any more (only the two newest of each unit stay): the newest, as before.
-            .or_else(|| if after.is_some() { None } else { names.iter().filter_map(|(_, n)| n.first()).map(|n| super::snapshot::snap_key(n).to_string()).max() });
-        if after.is_some() && set.is_none() {
-            return Ok(SetLoad::None);
-        }
-        let mut snaps = Vec::new();
-        for (unit, ns) in &names {
-            let Some(name) = ns.iter().find(|n| Some(super::snapshot::snap_key(n)) == set.as_deref()) else { continue };
-            match self.read_snapshot_named(store, unit, name).await? {
-                Some(s) => snaps.push(s),
-                None => match self.read_snapshot(store, unit).await? {
-                    Some(s) => snaps.push(s),
-                    // The box has snapshots of the unit and none opens here: written with a key this device has not
-                    // been given yet (§25.14 item 3). Joined without them, the copy would be empty — wait instead.
-                    None => return Ok(SetLoad::Waiting),
-                },
-            }
-        }
-        let renewed = snaps.iter().all(|s| s.renewed);
-        // Loading again (D887): only a set written after the update, whole.
-        if after.is_some() && (!renewed || snaps.is_empty()) {
-            return Ok(SetLoad::None);
-        }
-        snaps.sort_by(|a, b| a.ts.cmp(&b.ts));
-        let places: Vec<Snapshot> = snaps.iter().filter(|s| !s.places.is_empty()).map(|s| Snapshot { rows: vec![], heads: vec![], replaced: vec![], purged: vec![], aux: vec![], elsewhere: vec![], cover: Default::default(), ..s.clone() }).collect();
-        // Loading again (D887, D891) goes the same way: a row each side holds is the set's where the set knew all this
-        // copy did, this copy's where it knew all the set did (a unit the set lacks changed it since), and asked for
-        // again from a later set where neither (§28.1).
-        for s in snaps {
-            // This copy's own entries (made when it opened) are put on again.
-            self.restart_unit_as(s, true).await?;
-        }
-        // A unit root's place is its parent unit's (同-7): once every unit is in, the parents' snapshots say again
-        // where the roots stand when they know a newer place than the root's own snapshot did.
-        for s in places {
-            let mut data = serde_json::to_value(&s).map_err(internal)?;
-            data["placesOnly"] = Value::Bool(true);
-            self.execute(crate::pipeline::Actor::Sync, crate::pipeline::Command::LoadSnapshot(Box::new(data))).await?;
-        }
-        Ok(SetLoad::Loaded { key: set, renewed, notices })
-    }
-
-    /// D887, D891 (§28): a copy that joined from snapshots written before the update, or that met a resource two
-    /// snapshots of different moments held and could not tell which side had what (`Side::Unsure`), loads the units
-    /// again, once, from the first whole set written after that point.
-    pub(crate) async fn rejoin_if_due(&self, store: &dyn BoxStore) -> KResult<bool> {
-        let Some(after) = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.rejoinAfter'", [], |r| r.get::<_, String>(0)).optional())? else {
-            return Ok(false);
-        };
-        let ws = self.workspace_unit_id()?;
-        match self.load_newest_set(store, &ws, Some(&after)).await? {
-            SetLoad::Loaded { .. } => {
-                // Asked again while loading (a row still neither side's, D891): that mark stays.
-                self.sync_local(vec![
-                    ("DELETE FROM meta WHERE key = 'sync.rejoinAfter' AND value = ?1".into(), vec![V::Text(after.clone())]),
-                    ("DELETE FROM meta WHERE key LIKE 'sync.unsure:%' AND value <= ?1".into(), vec![V::Text(after.clone())]),
-                ])
-                .await?;
-                Ok(true)
-            }
-            SetLoad::Waiting | SetLoad::None => Ok(false),
-        }
     }
 
     /// The joining round. A unit still waiting for its key (made after the snapshots, its key not given to this device

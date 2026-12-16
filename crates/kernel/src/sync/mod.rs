@@ -12,6 +12,7 @@
 //! <unit>/log/<writer>/<from>-<to>  a segment of entries, never changed
 //! <unit>/snap/<ts>-<writer>        a snapshot
 //! <unit>/seen/<writer>             how far that writer has taken every writer of the unit, and its self-check
+//! ckpt/<ts>-<writer>               a checkpoint: the list of one whole set of snapshots (stage 5 §5-1, D906)
 //! ```
 //!
 //! A round ([`Inner::sync_round`]): read the tips; write this copy's new entries as segments and its tips; take the
@@ -19,6 +20,7 @@
 //! with the other copies' (同-43).
 
 pub mod auto;
+pub mod checkpoint;
 pub mod clean;
 pub mod handoff;
 pub mod keys;

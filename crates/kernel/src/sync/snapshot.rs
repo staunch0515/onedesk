@@ -20,6 +20,8 @@ use crate::store::{self, Row};
 use crate::util::*;
 
 pub const SNAPSHOT_FORMAT: u64 = 1;
+/// `meta`: this copy waits to load a checkpoint written after this point (D907–D909); it is asked for in `seen`.
+pub(crate) const WANT_KEY: &str = "sync.wantCheckpoint";
 /// Snapshots of a unit kept in the box (stage 5 §9.2).
 pub const KEEP: usize = 2;
 
@@ -255,6 +257,9 @@ impl Inner {
         let me = self.my_writer()?;
         let units: Vec<String> = self.read(set_units)?;
         let mut keyed = Vec::new();
+        // D905: a checkpoint is the whole book at one moment — only a copy that holds the current key of every unit it
+        // knows of writes one, and not while it waits to load one itself (what it holds then is no moment of anything).
+        let mut whole = self.meta_get(WANT_KEY)?.is_none();
         for u in units {
             let key = match self.current_key(&u)? {
                 Some((_, k)) => Some(k),
@@ -262,8 +267,9 @@ impl Inner {
                 None if self.has_unit(&u)? => self.key_for_writing(store, &u, &me).await?,
                 None => None,
             };
-            if let Some(key) = key {
-                keyed.push((u, key));
+            match key {
+                Some(key) => keyed.push((u, key)),
+                None => whole = false,
             }
         }
         if keyed.is_empty() {
@@ -273,12 +279,36 @@ impl Inner {
         let ts = format!("{:016x}", now_ms().max(wanted));
         let names: Vec<String> = keyed.iter().map(|(u, _)| u.clone()).collect();
         let old = self.sync_state.as_before_d887.load(std::sync::atomic::Ordering::SeqCst);
-        let set = self.read(|c| take_set_as(c, &names, &me, &ts, old))?;
+        let (set, empty) = self.read(|c| {
+            let set = take_set_as(c, &names, &me, &ts, old)?;
+            // Units with rows here and no file (nothing written in them yet): their rows are in the file of the unit
+            // above them (`strays`).
+            let empty: Vec<String> = c
+                .prepare("SELECT DISTINCT unit FROM resources WHERE unit IS NOT NULL AND tree IS NOT ?1 AND external_key IS NULL AND unit NOT IN (SELECT unit FROM unit_members)")?
+                .query_map([store::TREE_PLUGIN_STATE], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok((set, empty))
+        })?;
+        let mut ckpt = boxfile::Checkpoint { f: 1, id: format!("{ts}-{me}"), w: me.clone(), at: now_ms().to_string(), ..Default::default() };
         for ((unit, key), snap) in keyed.iter().zip(set) {
             let path = snap_path(unit, &ts, &me);
             let bytes = self.seal_box_file(key, &path, &serde_json::to_vec(&snap).map_err(internal)?)?;
+            let epoch = boxfile::epoch_of(&bytes).map_err(|e| internal(format!("{e:?}")))?;
+            ckpt.units.insert(unit.clone(), boxfile::CheckpointUnit { epoch, hash: sha256_hex(&bytes), vector: snap.vector.clone() });
             store.write(&path, bytes).await?;
             self.note_snapshot(unit, &path, &snap.vector).await?;
+        }
+        for u in empty.into_iter().filter(|u| !ckpt.units.contains_key(u)) {
+            ckpt.absent.insert(u, "empty".into());
+        }
+        // D906: the list goes last — once it is in the box, every file it names is.
+        if whole {
+            let ws = self.workspace_unit_id()?;
+            if let Some((_, key)) = self.current_key(&ws)? {
+                let path = boxfile::checkpoint_path(&ts, &me);
+                let bytes = self.seal_box_file(&key, &path, &serde_json::to_vec(&ckpt).map_err(internal)?)?;
+                store.write(&path, bytes).await?;
+            }
         }
         Ok(keyed.len())
     }
@@ -306,73 +336,10 @@ impl Inner {
         Ok(v)
     }
 
-    /// The newest snapshot of `unit` that opens, read.
-    pub(crate) async fn read_snapshot(&self, store: &dyn BoxStore, unit: &str) -> KResult<Option<Snapshot>> {
-        for name in self.snapshots(store, unit).await? {
-            if let Some(s) = self.read_snapshot_named(store, unit, &name).await? {
-                return Ok(Some(s));
-            }
-        }
-        Ok(None)
-    }
-
-    /// The snapshot `name` of `unit`, when it is there and opens.
-    pub(crate) async fn read_snapshot_named(&self, store: &dyn BoxStore, unit: &str, name: &str) -> KResult<Option<Snapshot>> {
-        let Some(bytes) = store.read(name).await? else { return Ok(None) };
-        let Some((_, payload)) = self.open_box_file(store, unit, name, &bytes).await? else { return Ok(None) };
-        Ok(serde_json::from_slice::<Snapshot>(&payload).ok().filter(|s| s.unit == unit && s.f <= SNAPSHOT_FORMAT))
-    }
-
-    /// Builds `unit` from a snapshot (its content here is replaced).
+    /// Builds `unit` from a snapshot (a shared book's, from its own box: one unit, D727).
     pub(crate) async fn load_snapshot(&self, snap: Snapshot) -> KResult<()> {
-        self.load_snapshot_as(snap, false).await
-    }
-
-    /// [`Self::load_snapshot`]; `joining`: every unit is being loaded, the newer snapshot wins for a resource two hold.
-    pub(crate) async fn load_snapshot_as(&self, snap: Snapshot, joining: bool) -> KResult<()> {
-        let mut data = serde_json::to_value(&snap).map_err(internal)?;
-        data["joining"] = Value::Bool(joining);
+        let data = serde_json::to_value(&snap).map_err(internal)?;
         self.execute(crate::pipeline::Actor::Sync, crate::pipeline::Command::LoadSnapshot(Box::new(data))).await?;
-        Ok(())
-    }
-
-    /// Stage 5 §10.3: builds `unit` again from a snapshot when this copy is behind what the box still has (the
-    /// entries it lacks were cleaned away, or were never in a segment). This copy's own entries after the snapshot
-    /// are put on it again (they are still sent as before); the other copies' after it are taken again from the box.
-    pub(crate) async fn restart_unit(&self, snap: Snapshot) -> KResult<()> {
-        self.restart_unit_as(snap, false).await
-    }
-
-    /// [`Self::restart_unit`]; `joining`: every unit is being loaded (the newer snapshot wins). When one of this
-    /// copy's own entries to put on again does not read, nothing is done: `invalid("unreadableEntries")` — started
-    /// over without it, the copy would lose it, and every own entry after it would wait for it (§25.14 item 4).
-    pub(crate) async fn restart_unit_as(&self, snap: Snapshot, joining: bool) -> KResult<()> {
-        let me = self.my_writer()?;
-        let from = snap.vector.get(&me).copied().unwrap_or(0);
-        let unit = snap.unit.clone();
-        // D902 (§28.1): as they go out (`wire_row`): one blanked by a permanent deletion keeps its place in the chain.
-        // Read as stored, a blanked one is the marker alone, not an entry: it was dropped, the chain here went back
-        // to the snapshot's end, and the next entry written took a number already sent with other content.
-        type Stored = (String, i64, String, String, Option<String>, i64, Vec<u8>, bool, String, String);
-        let rows: Vec<Stored> = self.read(|c| {
-            c.prepare("SELECT writer, seq, ts, op, rid, f, data, packed, prev, hash FROM journal WHERE unit = ?1 AND writer = ?2 AND seq > ?3 ORDER BY seq")?
-                .query_map(rusqlite::params![unit, me, from], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?))
-                })?
-                .collect()
-        })?;
-        let read: Vec<Option<Value>> = rows
-            .into_iter()
-            .map(|(w, seq, ts, op, rid, f, data, packed, prev, hash)| crate::apply::wire_row(unit.clone(), w, seq, ts, op, rid, f, &data, packed, prev, hash))
-            .collect();
-        if read.iter().any(Option::is_none) {
-            return Err(invalid("unreadableEntries"));
-        }
-        let own: Vec<Value> = read.into_iter().flatten().collect();
-        self.load_snapshot_as(snap, joining).await?;
-        if !own.is_empty() {
-            self.apply_entries(own).await?;
-        }
         Ok(())
     }
 

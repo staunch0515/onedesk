@@ -17,6 +17,8 @@ use rusqlite::types::Value as V;
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 
+use std::collections::BTreeSet;
+
 use super::snapshot::KEEP;
 use super::BoxStore;
 use crate::kernel::Inner;
@@ -27,6 +29,10 @@ const SNAP_BYTES: i64 = 2 * 1024 * 1024;
 const SNAP_DAYS_MS: i64 = 30 * 24 * 3600 * 1000;
 const DAY_MS: i64 = 24 * 3600 * 1000;
 pub const DEFAULT_AWAY_DAYS: i64 = 90;
+/// `meta`: this copy wrote a checkpoint since the update (D913).
+const CHECKPOINTED_KEY: &str = "sync.checkpointed";
+/// `meta`: the checkpoints kept at the last maintenance (D912).
+const KEPT_KEY: &str = "sync.ckptKept";
 
 impl Inner {
     /// Marks the copies not seen for `away_days` as away (and those seen again as back).
@@ -85,8 +91,6 @@ impl Inner {
     /// are due, removes what every copy has and the snapshots beyond the newest two. Returns `(snapshots written,
     /// files removed, journal entries cleaned)`.
     pub(crate) async fn maintain(&self, store: &dyn BoxStore, me: &str, away_days: i64) -> KResult<(usize, usize, usize)> {
-        // D887 (§28): joined from snapshots written before the update: loaded again once a whole set after it is there.
-        self.rejoin_if_due(store).await?;
         self.mark_away(away_days).await?;
         // A round uses it to know whether this copy may have been counted as gone.
         self.sync_local(vec![(
@@ -107,17 +111,17 @@ impl Inner {
             let covered = self.snapshot_vector(store, unit).await?;
             due = due || self.snapshot_due(unit, me, covered.as_ref())?;
         }
-        // D887 (§28): snapshots written before it lack the rows their unit's entries changed elsewhere; a copy joining
-        // from them could miss such a change. Once after the update, this copy writes a whole set anew.
-        let renewed = self.sync_state.as_before_d887.load(std::sync::atomic::Ordering::SeqCst) || self.read(|c| c.query_row("SELECT 1 FROM meta WHERE key = 'sync.snapElsewhere'", [], |_| Ok(())).optional())?.is_some();
-        due = due || (!renewed && !units.is_empty());
-        // D891 (§28): another copy waits for a whole set written after a point it named; written once for it.
+        // D913: once after the update (or on a box this version started), a checkpoint at once, so a copy joining or
+        // starting over has one to load.
+        let checkpointed = self.meta_get(CHECKPOINTED_KEY)?.is_some();
+        due = due || (!checkpointed && !units.is_empty());
+        // Another copy waits for a checkpoint written after a point it named; written once for it.
         let wanted: Option<String> = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.setWanted'", [], |r| r.get(0)).optional())?;
         let served: Option<String> = self.read(|c| c.query_row("SELECT value FROM meta WHERE key = 'sync.setServed'", [], |r| r.get(0)).optional())?;
         let wanted = wanted.filter(|w| served.as_ref().is_none_or(|s| w > s));
         due = due || (wanted.is_some() && !units.is_empty());
-        // Waiting to load the units again itself: what it holds is not settled, and is no set for others to join from.
-        let unsettled = self.read(|c| c.query_row("SELECT 1 FROM meta WHERE key = 'sync.rejoinAfter'", [], |_| Ok(())).optional())?.is_some();
+        // Waiting to load one itself: what it holds is no moment for others to load (D905).
+        let unsettled = self.meta_get(super::snapshot::WANT_KEY)?.is_some();
         if due && !unsettled {
             snaps = self.write_snapshot_set_after(store, wanted.as_deref()).await?;
             if let (Some(w), true) = (&wanted, snaps > 0) {
@@ -127,8 +131,8 @@ impl Inner {
                 )])
                 .await?;
             }
-            if !renewed && snaps > 0 {
-                self.sync_local(vec![("INSERT INTO meta (key, value) VALUES ('sync.snapElsewhere', '1') ON CONFLICT(key) DO NOTHING".into(), vec![])]).await?;
+            if snaps > 0 {
+                self.meta_set(CHECKPOINTED_KEY, "1").await?;
             }
             for unit in &units {
                 let mut r = super::round::Round::default();
@@ -141,10 +145,24 @@ impl Inner {
         if unread > 0 {
             return Ok((snaps, removed, cleaned));
         }
+        // D912: what the checkpoints kept cover. A segment goes when every one of them has it (a unit one lacks: none)
+        // and every known copy has taken it — so whatever a copy may load, the entries after it are still there.
+        let kept = self.kept_checkpoints(store).await?;
         for unit in units {
-            let Some((_, vector)) = self.snapshot_vector(store, &unit).await? else { continue };
+            let mut vector: BTreeMap<String, i64> = BTreeMap::new();
+            for (i, ck) in kept.iter().enumerate() {
+                let v = ck.units.get(&unit).map(|u| u.vector.clone()).unwrap_or_default();
+                if i == 0 {
+                    vector = v;
+                } else {
+                    vector.retain(|w, n| {
+                        *n = (*n).min(v.get(w).copied().unwrap_or(0));
+                        true
+                    });
+                }
+            }
             let everyone = self.everyone_has(&unit, me, unseen)?;
-            // Segments every known copy has taken and a snapshot covers.
+            // Segments every known copy has taken and the checkpoints cover.
             let away: Vec<String> = self.read(|c| c.prepare("SELECT writer FROM peers WHERE away = 1 OR cutoff IS NOT NULL")?.query_map([], |r| r.get(0))?.collect())?;
             for name in store.list(&format!("{unit}/log/")).await? {
                 let Some((_, to)) = boxfile::segment_range(&name) else { continue };
@@ -172,15 +190,40 @@ impl Inner {
                 let after: i64 = self.read(|c| c.query_row("SELECT count(*) FROM journal WHERE unit = ?1", [&unit], |r| r.get(0)))?;
                 cleaned += (before - after).max(0) as usize;
             }
-            // Only the newest snapshots stay; each copy removes its own older ones.
+            // This copy's own snapshots no kept checkpoint names, older than every kept one (or, before the box has any
+            // checkpoint, beyond the newest two of the unit, as before).
             let all = self.snapshots(store, &unit).await?;
-            for name in all.iter().skip(KEEP) {
-                if name.ends_with(&format!("-{me}")) {
+            let named: BTreeSet<String> = kept.iter().filter(|c| c.units.contains_key(&unit)).map(|c| super::snapshot::snap_path(&unit, c.id.split_once('-').map(|x| x.0).unwrap_or_default(), &c.w)).collect();
+            let oldest = kept.last().map(|c| c.id.clone());
+            for (i, name) in all.iter().enumerate() {
+                if !name.ends_with(&format!("-{me}")) || named.contains(name) {
+                    continue;
+                }
+                let older = match (&oldest, kept.len() >= KEEP) {
+                    (Some(o), true) => super::snapshot::snap_key(name) < o.as_str(),
+                    _ => kept.is_empty() && i >= KEEP,
+                };
+                if older {
                     store.remove(name).await?;
                     removed += 1;
                 }
             }
         }
+        // D912: this copy's own checkpoints older than the two newest whole ones, once those were there at the last
+        // maintenance too (a cloud drive shows a new file late and a removal at once, D884): the list first.
+        let names: Vec<String> = kept.iter().map(|c| format!("ckpt/{}", c.id)).collect();
+        let before: Option<String> = self.meta_get(KEPT_KEY)?;
+        if kept.len() >= KEEP && before.as_deref() == Some(names.join(",").as_str()) {
+            let oldest = kept.last().map(|c| c.id.clone()).unwrap_or_default();
+            for name in self.checkpoint_names(store).await? {
+                let id = name.strip_prefix("ckpt/").unwrap_or_default();
+                if id < oldest.as_str() && id.ends_with(&format!("-{me}")) {
+                    store.remove(&name).await?;
+                    removed += 1;
+                }
+            }
+        }
+        self.meta_set(KEPT_KEY, &names.join(",")).await?;
         // 8-0 §9.3: the key files of an epoch nothing uses any more.
         self.drop_unused_epochs(store).await?;
         Ok((snaps, removed, cleaned))
@@ -188,6 +231,22 @@ impl Inner {
 }
 
 impl Inner {
+    /// D912: the two newest whole checkpoints in the box (newest first) — whole: the list opens here and every file it
+    /// names is there as written.
+    pub(crate) async fn kept_checkpoints(&self, store: &dyn BoxStore) -> KResult<Vec<boxfile::Checkpoint>> {
+        let mut out = Vec::new();
+        for name in self.checkpoint_names(store).await? {
+            let Ok(Some(ck)) = self.read_checkpoint(store, &name).await? else { continue };
+            if self.checkpoint_whole(store, &ck).await? {
+                out.push(ck);
+                if out.len() == KEEP {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// The newest snapshot of `unit` this copy knows of (its own, or another copy's as its `seen` said): (name,
     /// vector). Only while it is still in the box.
     pub(crate) async fn snapshot_vector(&self, store: &dyn BoxStore, unit: &str) -> KResult<Option<(String, BTreeMap<String, i64>)>> {

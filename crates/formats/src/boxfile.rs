@@ -363,6 +363,37 @@ pub fn vector_hash(v: &std::collections::BTreeMap<String, i64>) -> String {
     hex(&h.finalize())
 }
 
+/// `ckpt/<time>-<writer>` (stage 5 §5-1, D906): a checkpoint — the whole set of snapshots one copy wrote at one
+/// moment (`<unit>/snap/<time>-<writer>`, the same name), written after them. A copy joining or starting over loads
+/// one checkpoint whole, never snapshots of different moments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Checkpoint {
+    pub f: u64,
+    /// `<time>-<writer>`, the same as the name.
+    pub id: String,
+    pub w: String,
+    pub at: String,
+    /// Every unit of the set: the key epoch its file is sealed with, the SHA-256 of the file as written (hex), and how
+    /// far it has every writer of the unit.
+    pub units: std::collections::BTreeMap<String, CheckpointUnit>,
+    /// Units the writer knew of and wrote no file for, and why: `purged` (deleted for good), `empty` (nothing written
+    /// in it yet; its rows, if any, are in the file of the unit above it).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub absent: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CheckpointUnit {
+    pub epoch: u32,
+    pub hash: String,
+    pub vector: std::collections::BTreeMap<String, i64>,
+}
+
+/// The name of a checkpoint (D906).
+pub fn checkpoint_path(ts: &str, writer: &str) -> String {
+    format!("ckpt/{ts}-{writer}")
+}
+
 /// The name of a segment file: `<unit>/log/<writer>/<from>-<to>`, numbers ten digits wide so names sort by number.
 pub fn segment_path(unit: &str, writer: &str, from: i64, to: i64) -> String {
     format!("{unit}/log/{writer}/{from:010}-{to:010}")
