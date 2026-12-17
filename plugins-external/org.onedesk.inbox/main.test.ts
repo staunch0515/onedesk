@@ -440,6 +440,33 @@ describe("through a mailbox (stage 6 §6.3)", () => {
   });
 });
 
+describe("old and new locks (8-0 §8.3, D867)", () => {
+  const boxes = [{ id: "m1", name: "和王老师" }];
+  const told = { weak: [{ person: "R", personName: "王五", device: "D1", deviceName: "旧笔记本" }], skipped: [{ person: "R", personName: "王五", device: "D2", deviceName: "旧台式机" }] };
+  const one = (key: string, device: string) => ZH[key].split("{devices}").join(ZH["sealed.device"].split("{person}").join("王五").split("{device}").join(device));
+  it("after sending, says which computers got the old lock and which were left out; nothing when all got the new one", async () => {
+    const { actions } = registry(plugin);
+    const w = world([["s", k("sent"), "作业一", null, { subject: "第一次作业", to: [{ who: "c1" }], pages: [{ page: "p1" }] }]], {}, roles, boxes);
+    w.ctx("s").host.letters.write = async (root: string, o: any) => {
+      w.written.push({ root, ...o });
+      return { path: `post:${o.route.post}`, letter: "L1", ...told };
+    };
+    const r = await actions.send(w.ctx("s"), {});
+    expect(r.output.text).toBe([ZH["sent.posted"].replace("{name}", "和王老师"), one("sealed.weak", "旧笔记本"), one("sealed.skipped", "旧台式机")].join("\n"));
+    const plain = world([["s", k("sent"), "作业一", null, { subject: "第一次作业", to: [{ who: "c1" }], pages: [{ page: "p1" }] }]], {}, roles, boxes);
+    expect((await actions.send(plain.ctx("s"), {})).output.text).toBe(ZH["sent.posted"].replace("{name}", "和王老师"));
+  });
+  it("a reply says it too", async () => {
+    const { actions } = registry(plugin);
+    const info = { l: { dir: "in", subject: "第一次作业", at: NOW, from: { name: "张老师", fingerprint: "F", known: "checked" }, tasks: [{ page: "p1", task: "answer", label: "作答" }] } };
+    const wl = world([["l", k("letter"), "第一次作业", "in", {}]], info, roles, boxes);
+    wl.ctx("l").host.letters.write = async () => ({ path: "post:m1", letter: "L2", weak: told.weak });
+    const r = await actions.reply(wl.ctx("l"), {});
+    expect(r.output.text).toContain(one("sealed.weak", "旧笔记本"));
+    expect(r.output.text).not.toContain(one("sealed.skipped", "旧台式机"));
+  });
+});
+
 describe("the registers", () => {
   it("received: date, from, subject, due, state", async () => {
     const info = { a: { dir: "in", at: NOW, from: { name: "张老师", known: "unchecked" }, subject: "作业", due: "" }, b: { dir: "in", at: NOW, from: { name: "科室", known: "checked" }, subject: "审签", due: "2000-01-01" } };

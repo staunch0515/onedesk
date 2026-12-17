@@ -340,5 +340,8 @@
   "via.listingGrant": "The inbox cannot write to the release place's folder {folder} yet: choose it in the window that opens (once), then send again.",
   "sent.hintListing": "Sending puts it in the release place “{name}” and makes its list again; each subscriber's strategy decides whether they take it.",
   "sent.listed": "Put in the release place “{name}”; release list no. {serial}.",
-  "sent.listedNotMade": "The file is in the release place “{name}” ({path}), but its list could not be made again ({reason}): open the listing and make the release list."
+  "sent.listedNotMade": "The file is in the release place “{name}” ({path}), but its list could not be made again ({reason}): open the listing and make the release list.",
+  "sealed.device": "“{device}” of {person}",
+  "sealed.weak": "Not updated yet, so their copy used the old encryption method: {devices}.",
+  "sealed.skipped": "Must update OneDesk to receive this: {devices}."
 }

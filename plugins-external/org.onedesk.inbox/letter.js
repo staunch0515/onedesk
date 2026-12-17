@@ -2,7 +2,7 @@
 // pages attached (read only) and what is asked of each, with whether it is done (each page's role says); a general
 // response (read, agree or not, a comment); "Reply…" writes the signed reply file with what each page's role gives back.
 
-import { bodyNow, day, failed, folderOf, freePath, mailboxesOf, mailboxFor, overdue, replyOf, safeName, say, str, todoOf, viaField, whoText } from "./common.js";
+import { bodyNow, day, failed, folderOf, freePath, mailboxesOf, mailboxFor, overdue, replyOf, safeName, say, sealedNotes, str, todoOf, viaField, whoText } from "./common.js";
 import { KEEP, keptByPage, keptView, onlyKeep, PLACES, reversals } from "./keep.js";
 import { sourceText, withFiled } from "./voucher.js";
 import { numberOf } from "./numbers.js";
@@ -169,6 +169,7 @@ export async function replyAction(ctx) {
   await ctx.host.resources.update(res.id, { "body.repliedAt": Date.now(), ...(anonymous ? { "body.repliedAs": "anonymous" } : {}) });
   const lines = [box ? say(ctx, anonymous ? "letter.postedAnonymous" : "letter.posted", { name: str(box.name) }) : say(ctx, "letter.wrote", { path: w.path })];
   if (missing.length) lines.push(say(ctx, "letter.notDone", { what: missing.join(say(ctx, "list.sep")) }));
+  lines.push(...sealedNotes(ctx, w));
   return { output: { type: "text", text: lines.join("\n") }, summary: { message: say(ctx, "letter.replied") } };
 }
 

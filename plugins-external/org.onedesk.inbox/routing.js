@@ -4,7 +4,7 @@
 // it as their people signed them. Someone disagreeing stops it (or not: the slip says). Nobody passes it to anybody
 // else directly: every step comes back to the sender, as a secretary's does.
 
-import { bodyNow, day, failed, folderOf, freePath, full, mailboxesOf, mailboxFor, NONE, safeName, say, str, tasksOf } from "./common.js";
+import { bodyNow, day, failed, folderOf, freePath, full, mailboxesOf, mailboxFor, NONE, safeName, say, sealedNotes, str, tasksOf } from "./common.js";
 import { KEEP, keepOf } from "./keep.js";
 
 export const ROUTING = full("routing");
@@ -112,7 +112,7 @@ export async function sendStep(ctx, sent, slip, row, route, others) {
     chain: { order },
     route,
   });
-  return { path: w.path };
+  return { path: w.path, weak: w.weak, skipped: w.skipped };
 }
 
 /** The slip's rows as they stand, written onto it, so the copy going to the next person shows them too. */
@@ -165,7 +165,7 @@ export async function sendNextAction(ctx) {
   const r = await sendStep(ctx, sent, slip, next, route, others);
   if (r.error) return failed(ctx, r.error);
   const text = box ? say(ctx, "routing.passedOn", { name: next.name, via: str(box.name) }) : say(ctx, "routing.wroteFor", { name: next.name, path: r.path });
-  return { output: { type: "text", text }, summary: { message: say(ctx, "routing.sentNext", { name: next.name }) } };
+  return { output: { type: "text", text: [text, ...sealedNotes(ctx, r)].join("\n") }, summary: { message: say(ctx, "routing.sentNext", { name: next.name }) } };
 }
 
 const stateText = (ctx, s) => {

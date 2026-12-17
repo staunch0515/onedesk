@@ -340,5 +340,8 @@
   "via.listingGrant": "收发文还不能写发行处的文件夹 {folder}：在弹出的窗口里选它（只要选一次），再点寄出。",
   "sent.hintListing": "寄出时放进发行处《{name}》，并重新生成发行清单；订阅的人检查时，按各自的策略决定收不收。",
   "sent.listed": "已放进发行处《{name}》，发行清单第 {serial} 号。",
-  "sent.listedNotMade": "文件已写进发行处《{name}》（{path}），但发行清单没能重新生成（{reason}）：到发行目录页点“生成发行清单”。"
+  "sent.listedNotMade": "文件已写进发行处《{name}》（{path}），但发行清单没能重新生成（{reason}）：到发行目录页点“生成发行清单”。",
+  "sealed.device": "{person}的“{device}”",
+  "sealed.weak": "还没更新 OneDesk，给它的那一份用的是旧的加密方式：{devices}。",
+  "sealed.skipped": "要更新 OneDesk 才能收这一份：{devices}。"
 }

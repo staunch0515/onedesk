@@ -340,5 +340,8 @@
   "via.listingGrant": "収受簿はまだ発行所のフォルダ {folder} に書けません。開いた画面でそれを選んで（一度だけ）、もう一度送ってください。",
   "sent.hintListing": "送ると発行所「{name}」に置き、発行リストを作り直します。購読者それぞれの方針で受け取るかが決まります。",
   "sent.listed": "発行所「{name}」に置きました。発行リスト第 {serial} 号。",
-  "sent.listedNotMade": "ファイルは発行所「{name}」（{path}）に書きましたが、発行リストを作り直せませんでした（{reason}）。発行目録で発行リストを作成してください。"
+  "sent.listedNotMade": "ファイルは発行所「{name}」（{path}）に書きましたが、発行リストを作り直せませんでした（{reason}）。発行目録で発行リストを作成してください。",
+  "sealed.device": "{person}の「{device}」",
+  "sealed.weak": "まだ更新されていないため、古い暗号化方式で送りました：{devices}。",
+  "sealed.skipped": "受け取るには OneDesk の更新が必要です：{devices}。"
 }

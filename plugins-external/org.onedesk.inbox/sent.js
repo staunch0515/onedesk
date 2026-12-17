@@ -2,7 +2,7 @@
 // pages and what is asked of each (each page's role says what it can be asked); "Send…" writes the signed letter file;
 // once sent it is fixed, and shows who has answered and what came back.
 
-import { bodyNow, day, failed, folderOf, freePath, full, IFACE, listingFor, listingsOf, mailboxesOf, mailboxFor, NONE, RELEASE, safeName, say, str, tasksOf, viaField, whoText } from "./common.js";
+import { bodyNow, day, failed, folderOf, freePath, full, IFACE, listingFor, listingsOf, mailboxesOf, mailboxFor, NONE, RELEASE, safeName, say, sealedNotes, str, tasksOf, viaField, whoText } from "./common.js";
 import { KEEP, keepOf } from "./keep.js";
 import { numberOf } from "./numbers.js";
 import { routeStatus, sendStep, slipOf, standing, statusTable } from "./routing.js";
@@ -219,10 +219,10 @@ export async function sendAction(ctx) {
     // The same click has the release list made again (the release plugin's `refresh`), so readers see it.
     const made = await refresh(ctx, place);
     const text = made.error ? say(ctx, "sent.listedNotMade", { name: str(place.name), path: w.path, reason: made.error }) : say(ctx, "sent.listed", { name: str(place.name), serial: made.serial });
-    return { output: { type: "text", text }, summary: { message: say(ctx, "sent.done") } };
+    return { output: { type: "text", text: [text, ...sealedNotes(ctx, w)].join("\n") }, summary: { message: say(ctx, "sent.done") } };
   }
   const text = box ? say(ctx, "sent.posted", { name: str(box.name) }) : say(ctx, "sent.wrote", { path: w.path });
-  return { output: { type: "text", text }, summary: { message: say(ctx, "sent.done") } };
+  return { output: { type: "text", text: [text, ...sealedNotes(ctx, w)].join("\n") }, summary: { message: say(ctx, "sent.done") } };
 }
 
 /**
@@ -303,7 +303,7 @@ async function sendRouted(ctx, res, { slip, others }) {
   await ctx.host.resources.update(res.id, { "body.sentAt": Date.now(), "body.file": where });
   await ctx.host.resources.stamp(res.id, { label: say(ctx, "stamp.sent"), signer: "" });
   const text = box ? say(ctx, "routing.firstPosted", { name: first.name, via: str(box.name) }) : say(ctx, "routing.wroteFor", { name: first.name, path: r.path });
-  return { output: { type: "text", text }, summary: { message: say(ctx, "sent.done") } };
+  return { output: { type: "text", text: [text, ...sealedNotes(ctx, r)].join("\n") }, summary: { message: say(ctx, "sent.done") } };
 }
 
 export const SENT = full("sent");

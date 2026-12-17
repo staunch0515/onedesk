@@ -14,6 +14,18 @@ export function say(ctx, key, vars) {
   return text;
 }
 
+/**
+ * 8-0 §8.3 (D867, D880): after sending, which computers got the old lock (`weak`) and which were left out (`skipped`),
+ * from the result of `letters.write`; empty when every copy went in the new one.
+ */
+export function sealedNotes(ctx, w) {
+  const list = (ds) => (Array.isArray(ds) ? ds : []).map((d) => say(ctx, "sealed.device", { device: str(d && d.deviceName), person: str(d && d.personName) })).join(say(ctx, "list.sep"));
+  const out = [];
+  if (w && Array.isArray(w.weak) && w.weak.length) out.push(say(ctx, "sealed.weak", { devices: list(w.weak) }));
+  if (w && Array.isArray(w.skipped) && w.skipped.length) out.push(say(ctx, "sealed.skipped", { devices: list(w.skipped) }));
+  return out;
+}
+
 /** The body as the person sees it now: what is typed and not saved over what is saved. */
 export function bodyNow(ctx) {
   const b = Object.assign({}, (ctx.resource && ctx.resource.body) || {});
