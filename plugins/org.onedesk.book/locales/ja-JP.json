@@ -346,5 +346,8 @@
   "members.col.org": "組織",
   "members.col.title": "役職",
   "members.field.custodianOrg": "組織が保管",
-  "members.field.custodianOrg.hint": "空欄なら自分で保管します。組織を選ぶと「適用」には組織の帳簿を管理できるメンバー証が必要です。"
+  "members.field.custodianOrg.hint": "空欄なら自分で保管します。組織を選ぶと「適用」には組織の帳簿を管理できるメンバー証が必要です。",
+  "sealed.device": "{person}の「{device}」",
+  "sealed.weak": "まだ更新されていないため、古い暗号化方式で送りました：{devices}。",
+  "sealed.skipped": "受け取るには OneDesk の更新が必要です：{devices}。"
 }

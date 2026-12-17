@@ -113,6 +113,18 @@ describe("the members page (stage 7 §6.2, D720)", () => {
     expect(calls.find((c) => c[0] === "update" && c[2]["body.invited"])[2]["body.invited"]).toEqual(["c-bo"]);
   });
 
+  it("invite says which computers got the old lock and which were left out (8-0 §8.3, D867)", async () => {
+    const { host, rows } = fakeHost();
+    const editor = defaultDuties(ctxOf(host))[0].duty;
+    const m = { ...rows.get("m1"), body: { duties: defaultDuties(ctxOf(host)), people: [{ person: "c-bo", duty: editor }], place: "pl1" } };
+    host.units.members.get = async () => ({ v: 1, keeperHere: true }) as any;
+    host.letters.write = (async () => ({ path: "post:mb", weak: [{ person: "R", personName: "Bo", device: "D1", deviceName: "Old Mac" }], skipped: [] })) as any;
+    const r = await membersEvent(ctxOf(host, m), "invite");
+    expect(r.message).toContain("members.invite.sent");
+    expect(r.message).toContain("sealed.weak");
+    expect(r.message).not.toContain("sealed.skipped");
+  });
+
   it("a received copy with an invitation offers join with a place", async () => {
     const { host, calls } = fakeHost();
     host.letters.info = async () => ({ invite: { title: "Handbook", duty: "Editor", box: { label: "坚果云" }, joined: false } }) as any;

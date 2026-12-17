@@ -346,5 +346,8 @@
   "members.col.org": "Organisation",
   "members.col.title": "Title",
   "members.field.custodianOrg": "Kept by an organisation",
-  "members.field.custodianOrg.hint": "Leave empty to keep it yourself. With an organisation, “Apply” needs a membership of it that keeps its books."
+  "members.field.custodianOrg.hint": "Leave empty to keep it yourself. With an organisation, “Apply” needs a membership of it that keeps its books.",
+  "sealed.device": "“{device}” of {person}",
+  "sealed.weak": "Not updated yet, so their copy used the old encryption method: {devices}.",
+  "sealed.skipped": "Must update OneDesk to receive this: {devices}."
 }

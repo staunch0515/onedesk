@@ -317,9 +317,11 @@ export async function membersEvent(ctx, event) {
     const invited = Array.isArray(b.invited) ? [...b.invited] : [];
     const day = today();
     let sent = 0;
+    const weak = [];
+    const skipped = [];
     for (const p of rowsOf(b.people)) {
       if (!inForce(p, day) || !p.person || invited.includes(p.person)) continue;
-      await ctx.host.letters.write(e.id, {
+      const w = await ctx.host.letters.write(e.id, {
         pages: [e.id],
         to: [p.person],
         subject: say(ctx, "members.invite.subject", { title: book.name }),
@@ -329,9 +331,15 @@ export async function membersEvent(ctx, event) {
       });
       invited.push(p.person);
       sent += 1;
+      // 8-0 §8.3 (D867): which computers got the old lock, which were left out; each named once.
+      for (const [from, to] of [[w && w.weak, weak], [w && w.skipped, skipped]]) {
+        for (const d of Array.isArray(from) ? from : []) if (d && !to.some((x) => x.device === d.device)) to.push(d);
+      }
     }
     await ctx.host.resources.update(e.id, { "body.invited": invited }).catch(() => null);
-    return { message: say(ctx, "members.invite.sent", { n: sent }) };
+    const list = (ds) => ds.map((d) => say(ctx, "sealed.device", { device: String(d.deviceName || ""), person: String(d.personName || "") })).join(say(ctx, "list.sep"));
+    const notes = [weak.length ? say(ctx, "sealed.weak", { devices: list(weak) }) : "", skipped.length ? say(ctx, "sealed.skipped", { devices: list(skipped) }) : ""].filter(Boolean);
+    return { message: [say(ctx, "members.invite.sent", { n: sent }), ...notes].join(" ") };
   }
   if (event === "leave") {
     await ctx.host.units.leave(book.id);

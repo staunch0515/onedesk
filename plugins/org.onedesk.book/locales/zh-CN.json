@@ -346,5 +346,8 @@
   "members.col.org": "单位",
   "members.col.title": "职务",
   "members.field.custodianOrg": "由单位保管",
-  "members.field.custodianOrg.hint": "空着就是你自己保管。选了单位，“生效”要持有能经管单位的书的成员证。"
+  "members.field.custodianOrg.hint": "空着就是你自己保管。选了单位，“生效”要持有能经管单位的书的成员证。",
+  "sealed.device": "{person}的“{device}”",
+  "sealed.weak": "还没更新 OneDesk，给它的那一份用的是旧的加密方式：{devices}。",
+  "sealed.skipped": "要更新 OneDesk 才能收这一份：{devices}。"
 }
