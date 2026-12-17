@@ -62,7 +62,7 @@ impl Inner {
         let seen: std::collections::BTreeSet<String> = seen.iter().map(|d| compact(d)).collect();
         let cut = now_ms() - away_days * DAY_MS;
         Ok(p.devices.values().any(|(d, _)| {
-            p.revoked_at("device", &d.device).is_none() && compact(&d.device) != compact(&me) && !seen.contains(&compact(&d.device)) && d.issued.max(d.since) >= cut
+            p.revoked_at("device", &d.device).is_none() && d.receives() && compact(&d.device) != compact(&me) && !seen.contains(&compact(&d.device)) && d.issued.max(d.since) >= cut
         }))
     }
 

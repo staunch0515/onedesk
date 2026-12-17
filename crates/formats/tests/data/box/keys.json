@@ -1,0 +1,13 @@
+{
+  "devices": {
+    "FE4F 720B 8993 C332 FB8A 2E5F 8379 CDC7": {
+      "keys": {
+        "x25519-hkdf-sha256-chacha20poly1305": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+        "xwing-hkdf-sha256-chacha20poly1305": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80"
+      },
+      "name": "Mac"
+    }
+  },
+  "note": "Public sample receiving keys of the sample sync box (spec §21), written once on 2026-12-17. Only for this sample: anyone can read them, nothing else opens with them. Each is the private key as spec §32.1 says (32 bytes, hex; for X-Wing the seed). The same shape as hy-keys.json.",
+  "person": "921C 09C4 880D DEAA 740E 846B 9B59 B681"
+}

@@ -104,9 +104,10 @@ impl Browser {
         (r.status().as_u16(), r.bytes().await.unwrap().to_vec())
     }
 
-    /// First time: the login request goes to the registry; the computer agrees with the check code.
+    /// First time: the login request goes to the registry; the computer agrees with the check code. Like the real
+    /// browser, it says it opens nothing (D920).
     async fn ask_to_log_in(&self, number: &str, computer: &Host) {
-        let req = PairRequest { number: number.into(), name: "Chrome".into(), sign_key: self.public_key(), box_key: "07".repeat(32), at: server::now_ms(), box_keys: vec![] };
+        let req = PairRequest { number: number.into(), name: "Chrome".into(), sign_key: self.public_key(), box_key: "07".repeat(32), at: server::now_ms(), box_keys: vec![], receives: Some(false) };
         let doc = Doc::make(&req, PAIR, self).unwrap();
         let (status, v, _) = self.post("/api/login/pair", json!({ "request": doc })).await;
         assert_eq!(status, 200, "{v}");
@@ -219,7 +220,7 @@ async fn two_people_use_one_host_without_seeing_each_other_and_a_revoked_browser
     assert_eq!(a.get(&format!("/oauth/callback/c1?state={}&code=x", "ab".repeat(16))).await.0, 404);
     // Bob is not let in yet: his browser cannot even ask.
     let mut b = Browser::new(22, &base);
-    let req = PairRequest { number: bob.clone(), name: "Chrome".into(), sign_key: b.public_key(), box_key: "07".repeat(32), at: server::now_ms(), box_keys: vec![] };
+    let req = PairRequest { number: bob.clone(), name: "Chrome".into(), sign_key: b.public_key(), box_key: "07".repeat(32), at: server::now_ms(), box_keys: vec![], receives: Some(false) };
     let (s, v, _) = b.post("/api/login/pair", json!({ "request": Doc::make(&req, PAIR, &b).unwrap() })).await;
     assert_eq!((s, v["error"].as_str()), (403, Some("notAdmitted")));
     admin(&["add", &bob, "Bob"]);
@@ -281,6 +282,23 @@ async fn two_people_use_one_host_without_seeing_each_other_and_a_revoked_browser
     let mut wa = a.ws().await;
     assert!(wa.call("secrets.list", json!({})).await.unwrap().to_string().contains("api-token"));
     assert!(wa.group_names().await.contains(&"Ann-only-folder".to_string()));
+
+    // The host as one of Ann's devices (4.5 §8.4): her computer approves it like a new computer. It gets the X-Wing
+    // receiving key like any computer (8-0 §7.2 item 5) and counts as a recipient; her browser opens nothing (D920).
+    let start = wa.call("app.loginStart", json!({ "number": ann, "deviceName": "Host: test" })).await.unwrap();
+    let check = start["check"].as_str().unwrap().to_string();
+    let list = ok(&ann_mac, "app.loginRequests", json!({})).await;
+    let host_dev = list.as_array().unwrap().iter().find(|r| r["check"] == json!(check)).expect("the computer sees the host's request")["device"].as_str().unwrap().to_string();
+    ok(&ann_mac, "app.loginApprove", json!({ "device": host_dev, "check": check })).await;
+    let card = ok(&ann_mac, "app.identityCard", json!({})).await;
+    let person = onedesk_formats::card2::Person::open(&serde_json::from_str(card["card"].as_str().unwrap()).unwrap()).unwrap();
+    let cert_of = |d: &str| person.devices.values().find(|(c, _)| onedesk_formats::identity::same(&c.device, d)).map(|(c, _)| c.clone()).unwrap();
+    let host_cert = cert_of(&host_dev);
+    assert!(host_cert.receives(), "the host device opens and signs for the web version");
+    assert!(host_cert.box_keys().unwrap().iter().any(|k| onedesk_formats::envelope::suite_of_key(k) == Some(onedesk_formats::envelope::XWING)), "the host device has the X-Wing lock");
+    assert!(!cert_of(&a.device()).receives(), "the browser opens nothing");
+    let picked: Vec<String> = onedesk_kernel::locks::devices_of(&person, &Default::default()).into_iter().map(|d| d.device).collect();
+    assert!(picked.iter().any(|d| onedesk_formats::identity::same(d, &host_dev)) && !picked.iter().any(|d| onedesk_formats::identity::same(d, &a.device())), "{picked:?}");
 
     // A second browser of Ann's, while she is logged in: it gets its own wrap of the same key file.
     let mut a2 = Browser::new(12, &base);

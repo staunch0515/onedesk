@@ -376,8 +376,8 @@ pub struct Checkpoint {
     /// Every unit of the set: the key epoch its file is sealed with, the SHA-256 of the file as written (hex), and how
     /// far it has every writer of the unit.
     pub units: std::collections::BTreeMap<String, CheckpointUnit>,
-    /// Units the writer knew of and wrote no file for, and why: `purged` (deleted for good), `empty` (nothing written
-    /// in it yet; its rows, if any, are in the file of the unit above it).
+    /// Units the writer knew of and wrote no file for, and why: only `empty` (nothing written in it yet; its rows, if
+    /// any, are in the file of the unit above it; spec §21.12).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub absent: std::collections::BTreeMap<String, String>,
 }

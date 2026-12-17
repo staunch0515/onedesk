@@ -5,6 +5,9 @@
 规范写得够，别人照着就能核对 OneDesk 的签名。
 
 只用 Python 3 的标准库，什么都不用装；Ed25519 照 RFC 8032 的参考算法自己写在文件里（慢，但二十年后还能跑，原-36）。
+拆信封用的也都照原文自己写：X25519（RFC 7748）、ChaCha20-Poly1305（RFC 8439）、XChaCha20-Poly1305（HChaCha20，
+draft-irtf-cfrg-xchacha-03）、HPKE 基本模式（RFC 9180）、ML-KEM-768（FIPS 203，用 hashlib 的 SHA3/SHAKE）和 X-Wing
+（draft-connolly-cfrg-xwing-kem-10，§32.1 钉住的那一版）；只用来拆公开的样本钥匙，不管常数时间。
 
 ## 怎么用
 
@@ -25,6 +28,18 @@ python3 -I tools/odcheck/odcheck.py --drill --algorithms 某份algorithms.json -
 ```
 
 ```bash
+python3 -I tools/odcheck/odcheck.py --card hy-card.odid --open hy-keys.json hy-mixed.odenv hy-letter.odletter hy-later-box.json
+```
+
+```bash
+python3 -I tools/odcheck/odcheck.py --before-8-0 --open hy-keys.json hy-mixed.odenv
+```
+
+```bash
+python3 -I -B tools/odcheck/odcheck.py --box crates/formats/tests/data/box/sample --open crates/formats/tests/data/box/keys.json --card crates/formats/tests/data/box/card.odid
+```
+
+```bash
 python3 -I -B tools/odcheck/odcheck.py --samples
 ```
 
@@ -32,9 +47,15 @@ python3 -I -B tools/odcheck/odcheck.py --samples
 python3 -I -B tools/odcheck/test_odcheck.py
 ```
 
-第一条每个文件给一行结果；第二条查一份证明记录，并且核对原件是它的一片叶子；第三条查一封来件，带上读者存着的卡（作废单从这里来）和它的证明记录（§26.6 的 V7 例外）；新加的一条（§28）认演习锁读，带上一份算法现状表和证明记录（锁退役以后要有更早的证明，§28.5）；第四条拿全部样本对 [verify-expected.json](../../crates/formats/tests/data/verify-expected.json)（放在样本旁边，以后 Rust 那边的测试读同一份，D642），有一个对不上就以非零退出；第五条是测试（RFC 8032 的测试向量、
+第一条每个文件给一行结果；第二条查一份证明记录，并且核对原件是它的一片叶子；第三条查一封来件，带上读者存着的卡（作废单从这里来）和它的证明记录（§26.6 的 V7 例外）；新加的一条（§28）认演习锁读，带上一份算法现状表和证明记录（锁退役以后要有更早的证明，§28.5）；带 `--open` 的一条（§32）用样本的收信私钥（`hy-keys.json` 的写法）把信封当钥匙文件里的每台设备（或只 `--device` 给的那台）真的拆开，
+再照常查里面的东西（来件验签名、同步箱的钥匙文件验发放者的签名、别的给出长度和文字）；`--before-8-0` 像 8-0 以前的程序那样读（只认第一代套件，
+`hy-expected.json` 的 `before80`）；`--box` 照 §21.10 读一个同步箱（要 `--open` 和 `--card`），列出每个单元的书钥、流水条数、`seen`、`want`，
+`tips`，每张盘点单完整不完整、为什么、该装哪张，和不看的名字；有问题的文件逐个点名（哪个文件、为什么），有就以非零退出。
+第四条拿全部样本对 [verify-expected.json](../../crates/formats/tests/data/verify-expected.json)（放在样本旁边，以后 Rust 那边的测试读同一份，D642），有一个对不上就以非零退出；第五条是测试（RFC 8032 的测试向量、
 每个签了名的样本改一个字节都必须“不过”、不认识的格式和算法说 `tooNew`）。`pnpm check` 经 `pnpm check:odcheck`（[check.sh](check.sh)）
-跑后两条；没有 `python3` 时跳过并说一句。
+跑后两条；没有 `python3` 时跳过并说一句。`--samples` 也读样本同步箱 `box/`，逐项对 `box/expected.json`（它是单独的一组，不在
+`verify-expected.json` 里）；测试另外对 `hy-expected.json` 的两种读法、RFC 7748、RFC 8439、RFC 9180 A.2.1、X-Wing 草案 10 和 §32.1 的向量，
+再自己写一个小同步箱，一次改一样看查不查得出来。
 
 ## 核对什么
 
@@ -44,11 +65,13 @@ python3 -I -B tools/odcheck/test_odcheck.py
 | `.odplugin` 插件包 | 同样的 zip 检查（允许压缩和数据描述符）；§15.4 的原文；签名块第 1、2 版 |
 | `.odid` 身份卡 | 第 1 版（§12.3）、第 2 版（§12.6：外层签名、每张设备证、作废单、换钥声明连成链） |
 | 单独的单据（`.json`） | §12.5，按 `signed` 的键认是哪一种（如登录请求）；新钥匙请求 `onedesk-later-key/1`（§28.1，D794）要用 `--card` 给那个人的卡，对照卡里那台设备的设备证查，卡里没有这台设备说 `unknownDevice` |
-| 加密信封（加密的 `.odletter`；`.odenv` 只是样本用的扩展名） | 只看外面：格式、套件、收件设备；`to` 为空说 `notForYou`。没有收信钥匙打不开，所以里面的来件这里不验（§12.11） |
+| 加密信封（加密的 `.odletter`；`.odenv` 只是样本用的扩展名） | 外面（§12.11、§32.2）：格式；每一项的套件（自己的 `suite`，没有就是外层的），结果列出 `suite`（外层）和 `suites`；第一代的 `enc`、`key` 是十六进制，X-Wing 的是不带 `=` 的 base64url，长度对；同一台设备两项 `schema`；没有一项是认识的套件说 `tooNew`；`to` 为空说 `notForYou`。给了 `--open`：按设备编号找那一项，用那种套件的私钥拆（DHKEM(X25519) 或 X-Wing，HPKE 基本模式），拆不开、没有那种钥匙、没有那一项都说 `notForYou`，那一项的套件不认识说 `tooNew`；拆开了是 `opened`，里面的来件照常验（无效就说那个无效），钥匙文件验签名 |
+| 收信钥匙（§32.3） | 设备证、登录请求的 `boxKeys`：认识的套件长度对；只列 `boxKeys` 的设备证不要求 `also`（D876）；`onedesk-later-box/1` 请求要 `--card`，对照卡里那台设备的设备证查，结果的 `signer` 是那台设备；`receives` 只能是 `false`（D920），别的说 `schema`；卡的结果列出什么也不拆的设备 `opensNothing` |
+| 同步箱（`--box`，§21） | `box.json`；这台设备的钥匙文件（信封里的签名块和 JSON，§21.3）；每个内容文件的包法（`ODBX` 头、每 64 KiB 一块的 XChaCha20-Poly1305、附加数据里有完整名字、签名块盖 §21.2 的原文、raw deflate），签的必须是卡里这个人的设备，同一个写入者一直是同一台；`tips`；`seen`（`want` 只查是文字，D891）；流水段逐条验 `hash`、`prev`、号（§21.6、§20.3），从装的那份结账的 `tails` 接着验；盘点单 `ckpt/`（§21.12，D906）：打得开、`id` 和名字相同、`f` 认得、列的结账都在、包起来的 SHA-256 对、结账打得开验得过、书钥号和进度和单子上的一样，最新的完整的一张就是该装的；§21.1 说不看的名字列出来不看（`._` 文件不列）。不把结账和流水合成内容（§21.10 第 5 步） |
 | `algorithms.json` 算法现状表（§28.4） | 签名块第 2 版、用途 `publish`、盖 `onedesk-algorithms/1\n<signed 的 SHA-256>`；表的每一项（名字、种类、现状、日子；最大 256 KiB、200 项，超过说 `tooBig`，D793）；结果写出是谁签的和四项，认不认由读的人定 |
 | `.odproof` 证明记录 | §26：整卷、单件（`path`）、续证（`earlier`，从外往里一层层查）；指纹树照 RFC 6962；证明人 `sig` 按 §12.7 V1–V6 查（事 `attest`，签的文字 `onedesk-proof/1`）；结果给“不晚于什么时候”（最里一层认的证明人里最早的）和是谁证明的。`postmark`、`rfc3161` 等别的证明人列出“这个版本查不了”，不算时间 |
 
-结果只有七种：`valid`（签名有效，给出是谁签的）、`unsigned`（没签名的资源包）、`invalid`（带原因）、`tooNew`（格式或算法太新：请更新，
+结果有八种（`opened` 是 8-0 加的，只在 `--open` 时出现：拆开了，里面的也查过了）：`valid`（签名有效，给出是谁签的）、`unsigned`（没签名的资源包）、`invalid`（带原因）、`tooNew`（格式或算法太新：请更新，
 **不说签名不对**）、`sealed`（加密信封）、`tooBig`（超过 §9.1 上限表的上限，不算“不对”，D642）、`unproven`（签名没错，但签它的锁全都退役了，
 又没有退役以前的证明，§28.5）。
 
@@ -67,6 +90,10 @@ python3 -I -B tools/odcheck/test_odcheck.py
 | `--trust <指纹>` | 只认这些证明人 |
 | `--algorithms <文件>` | 读者带来的算法现状表（§28.4）：当作用户自己加严的一份，只会更严；签名过了才用 |
 | `--drill` | 认演习锁 `test-dup` 和演习摘要 `test-sha256`（§28.3、§28.5） |
+| `--open <keys.json>` | 收信私钥（`hy-keys.json` 的写法）：信封当里面的每台设备拆开；`--box` 用它拆钥匙文件 |
+| `--device <设备编号>` | 只当这一台设备拆（`--open`、`--box`）；`--box` 不给时用钥匙文件里的第一台 |
+| `--before-8-0` | 像 8-0 以前的程序那样读：只认第一代套件，项里的 `suite` 不认识（R3），一台设备两项不拒绝（打开第一项），`receives` 不认识 |
+| `--box <目录>` | 照 §21.10 读一个同步箱，要 `--open` 和 `--card`（这个人的卡） |
 
 ## 写的时候发现的规范缺口（D641）
 
@@ -137,3 +164,30 @@ python3 -I -B tools/odcheck/test_odcheck.py
 | 46 | §26.2、§26.3 | 整树续 | 一卷的 `hash` 管整棵树；续的叶子写成 `hash(earlier ‖ 0 ‖ 原件)`，以前那种 `hash(earlier)` 照认；结果多 `covers`（每层是否连原件一起盖，外层在前）；演习样本 `rot-proof-renewed.odproof`（D803） |
 | 47 | §26.1、§26.6 | 作废单写的日子可以往后填 | 作废单签的文字也是原件（`revocation`）；带上它的证明时，作废从“写的 `at`”和“证明时间”中较早的算起，例外只会更严；样本 `proof-ahead-*`（D804） |
 | 48 | §28.2、§28.5 | 单位的新锁 | 单位的卡有认识的新根钥匙时，那天及以后签发的成员证要带完整 `also`；以前的不带照认，结果多 `memberAlgs`，退役时和签名块的锁分开判断；`alsoUnknown` 也算单位的卡和成员证的；样本 `rot-org-*`（D805） |
+
+## 写 §32（混合加密）和 §21（同步箱）时发现的缺口（D920 以前的规范，2026-12-17）
+
+都没有改规范，按“当时怎么假设”写了；等主会话定。
+
+| # | 节 | 缺什么 / 哪里不对 | 当时怎么假设 |
+|---|---|---|---|
+| 49 | §32.3、§28.1、§12.5 | `onedesk-later-box/1` 和 `onedesk-later-key/1` 的 `signed` 键一样（`device`、`key`、`at`），单独一个文件时“按键认”认不出是哪一种 | 依次用两个域名字符串验设备的签名，验得过的那个就是；都验不过时：`key` 是认识的签名算法或收信套件说 `badSignature`，否则（8-0 以前读到新请求）说 `schema` |
+| 50 | §21.1 | “设备编号写在名字里时去掉横线、小写”，可设备编号里是空格（`FE4F 720B …`），没有横线；样本的名字去掉了空格 | 去掉空格和横线，小写 |
+| 51 | §32.6、`hy-expected.json` | `hy-later-box.json` 8-0 以前：规范说 `schema`，`hy-expected.json` 写的是 `notAKnownNote`（格式库自己的原因名，规范里没有） | 照规范说 `schema`；测试里把 `notAKnownNote` 当成 `schema` 对 |
+| 52 | §32.2、§12.11 | 8-0 以前的程序读新旧并存的信封，外面怎么查：项里的 `enc`、`key` 不是十六进制时说不说 `badPackage`？`hy-expected.json` 的 `before80` 说 `sealed`（以前的 odcheck 会说 `badPackage`） | `--before-8-0` 不认项里的 `suite`，`enc`、`key` 拆的时候才查（不对就是 `notForYou`）；8-0 以后外面就查认识的套件的项 |
+| 53 | §32.2 | 认识的套件的项 `enc`、`key` 写法或长度不对，说什么 | `badPackage`（和以前收件设备写得不对一样） |
+| 54 | §32.2 | 没有私钥只看外面：几种不认识的套件时 `tooNew` 的 `name` 写哪个；有认识的也有不认识的怎么说 | 按 `to` 的顺序第一个不认识的；有认识的项就是 `sealed`，`suites` 列全部，备注不认识的 |
+| 55 | §12.11、§32.1 | `aad` = “设备编号”：带不带空格 | 照那一项写的原样（带空格）；`hy-vector.json` 的 `aad` 也带空格 |
+| 56 | §32.3 | later-box 请求核对过了，结果写谁签的：设备还是人（later-key 写的是人） | 照 `verify-expected.json`：`signer` 是设备，另写 `root` |
+| 57 | §32.2、§12.11 | 结果的叫法：`hy-expected.json` 把 `notForYou` 当一种结果、拆开了叫 `opened` | `notForYou` 仍是 `invalid` 加原因（D642 的写法），测试里对上；`opened` 是第八种结果 |
+| 58 | §21.3 | 钥匙文件的签名只说“用途 `sync`”，没说签的必须是谁 | 同 §21.2 第 4 条：这个人卡里的设备 |
+| 59 | §21.5、§21.2 | “同一个写入者的文件必须一直由同一台设备签”写在 `tips` 下面，别的文件管不管 | 这个写入者的 `tips`、`seen`、流水段、结账、盘点单都要是同一台，`tips` 的 `device` 也要是签它的那台 |
+| 60 | §20.3 | “数字照 JSON 的通常写法”：`1.0` 写成 `1.0` 还是 `1`（样本的 `ord` 是 `1.0`） | 照文件里原来的文字（同 §9.7.2 第 7 条）；样本的链验得过 |
+| 61 | §20.3 | 永久删除后的流水长什么样（`{"purged":true}` 还留不留 `n`、`prev`、`hash`） | 留着 `n`、`prev`、`hash`，带 `purged: true` 的不算摘要，链照样接 |
+| 62 | §21.12 | “完整”没说结账的 `vector` 要和单子上的一样、书钥号要和头里的一样、结账本身要打得开验得过 | 都要；不完整的原因写 `open`、`id`、`format`、`schema`、`missing`、`hash`、`snap`、`epoch`、`vector`（`missing`、`hash` 和 `box/expected.json` 一样） |
+| 63 | §21.10、§21.5 | 一个单元有几份 `seen` 时“这个单元的 `seen`”是什么 | 每个写入者取各份里最大的；`want` 取最晚的一个（`box/expected.json` 里只有一份） |
+| 64 | §21.1 | `._` 文件也是“以 `.` 开头、不看的”，`box/expected.json` 的 `ignored` 没列它们 | 不看，也不列（它们是 exFAT 盘上 macOS 写的，不是样本的一部分）；别的不看的名字都列 |
+| 65 | §12.5、§32.3（D920） | 8-0 以前的程序读到 `receives` | 不认识的键（R3），`--before-8-0` 不查；卡的结果多 `opensNothing`，`verify-expected.json` 没写这个键（格式库那边的比较这里看不到，D640） |
+
+第 49、50、58、62 条主会话那边定了（D921），补进了规范 §32.3、§21.1、§21.3、§21.12，和这里的假设一样；第 65 条：格式库的样本比较也写 `opensNothing`，`verify-expected.json` 的 `hy-browser-card.odid` 写上了。其余是这个程序自己的读法，规范不改。
+

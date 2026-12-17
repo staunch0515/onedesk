@@ -135,6 +135,20 @@ impl DeviceCert {
         }
         out
     }
+    /// D920 (spec §12.5, §32.3): `false` when the device opens nothing (a browser of the web version, whose host
+    /// device opens and signs for it): nothing is sealed to it, it gets no book keys, and it counts neither for `weak`
+    /// nor for rekeying. Absent: it receives. The only value written is `false`.
+    pub fn receives(&self) -> bool {
+        self.rest.get("receives") != Some(&serde_json::Value::Bool(false))
+    }
+    /// D920: marks the device as opening nothing (`receives: false`), or takes the mark away.
+    pub fn set_receives(&mut self, receives: bool) {
+        if receives {
+            self.rest.remove("receives");
+        } else {
+            self.rest.insert("receives".into(), serde_json::Value::Bool(false));
+        }
+    }
     pub fn set_sign_keys(&mut self, keys: &[String]) {
         let items: Vec<KeyItem> = keys.iter().map(|k| KeyItem { key: k.clone() }).collect();
         self.rest.insert("signKeys".into(), serde_json::to_value(items).unwrap_or_default());
@@ -151,6 +165,10 @@ impl DeviceCert {
 
     fn check(self) -> Result<Self, FormatError> {
         self.sign_keys()?;
+        // D920: `receives`, when there, is `false`.
+        if self.rest.get("receives").is_some_and(|v| v != &serde_json::Value::Bool(false)) {
+            return Err(schema("device"));
+        }
         // 8-0 §7.1 (D864): a receiving key of a suite known here must be one of it.
         if self.box_keys()?.iter().any(|k| envelope::suite_of_key(k).is_some_and(envelope::is_known_suite) && !envelope::is_box_key_known(k)) {
             return Err(schema("device"));
@@ -308,6 +326,10 @@ pub struct PairRequest {
     /// 8-0 §7.2 item 5 (D865): the new device's receiving keys of later suites, written as a certificate's `boxKeys`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub box_keys: Vec<KeyItem>,
+    /// D920: `Some(false)` from a device that opens nothing (a browser of the web version); the custodian writes it
+    /// into the certificate ([`DeviceCert::receives`]). The only value written is `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receives: Option<bool>,
 }
 
 impl PairRequest {
@@ -320,7 +342,7 @@ impl PairRequest {
 /// A login request, checked against the new device's own key (it proves the key is in its hands).
 pub fn open_pair(d: &Doc) -> Result<PairRequest, FormatError> {
     let p: PairRequest = d.body()?;
-    if !keys::is_public_key(&p.sign_key) || !is_box_key(&p.box_key) || !name_ok(&p.name) || p.number.is_empty() {
+    if !keys::is_public_key(&p.sign_key) || !is_box_key(&p.box_key) || !name_ok(&p.name) || p.number.is_empty() || p.receives == Some(true) {
         return Err(schema("pair"));
     }
     let later = p.box_keys.iter().map(|k| k.key.as_str());
@@ -437,7 +459,7 @@ mod tests {
         assert!(open_rotation(&Doc::make(&rot, ROTATE, &root).unwrap()).is_ok());
         assert_eq!(open_rotation(&Doc::make(&rot, ROTATE, &other).unwrap()).unwrap_err().reason, Reason::BadSignature);
 
-        let p = PairRequest { number: "K7Q2M4XH".into(), name: "New".into(), sign_key: dev.public_key(), box_key: "22".repeat(32), at: 1, box_keys: vec![] };
+        let p = PairRequest { number: "K7Q2M4XH".into(), name: "New".into(), sign_key: dev.public_key(), box_key: "22".repeat(32), at: 1, box_keys: vec![], receives: None };
         assert!(open_pair(&Doc::make(&p, PAIR, &dev).unwrap()).is_ok());
         assert!(open_pair(&Doc::make(&p, PAIR, &other).unwrap()).is_err());
         let code = check_code(&p.device());
@@ -514,12 +536,33 @@ mod tests {
         c.set_box_keys(&[]);
         assert!(!c.rest.contains_key("boxKeys"));
         // A login request may carry them.
-        let mut p = PairRequest { number: "K".into(), name: "New".into(), sign_key: dev.public_key(), box_key: "22".repeat(32), at: 1, box_keys: vec![KeyItem { key: xwing(3) }] };
+        let mut p = PairRequest { number: "K".into(), name: "New".into(), sign_key: dev.public_key(), box_key: "22".repeat(32), at: 1, box_keys: vec![KeyItem { key: xwing(3) }], receives: None };
         assert_eq!(open_pair(&Doc::make(&p, PAIR, &dev).unwrap()).unwrap().box_keys[0].key, xwing(3));
         p.box_keys.push(KeyItem { key: xwing(4) });
         assert!(open_pair(&Doc::make(&p, PAIR, &dev).unwrap()).is_err(), "two of one suite");
         p.box_keys = vec![KeyItem { key: "22".repeat(32) }];
         assert!(open_pair(&Doc::make(&p, PAIR, &dev).unwrap()).is_err(), "the first generation is boxKey");
+    }
+
+    /// D920: `receives` is `false` or absent, on a certificate and on a login request.
+    #[test]
+    fn a_device_that_opens_nothing_says_so_with_false_only() {
+        let (root, dev) = (TestSigner::new(1), TestSigner::new(2));
+        let mut c: DeviceCert = cert(&root, &dev, 5).body().unwrap();
+        assert!(c.receives());
+        c.set_receives(false);
+        let o = open_device(&Doc::make(&c, DEVICE, &root).unwrap()).unwrap();
+        assert!(!o.receives());
+        for bad in [serde_json::json!(true), serde_json::json!("no"), serde_json::json!(0)] {
+            c.rest.insert("receives".into(), bad.clone());
+            assert_eq!(open_device(&Doc::make(&c, DEVICE, &root).unwrap()).unwrap_err().reason, Reason::Schema("device"), "{bad}");
+        }
+        c.set_receives(true);
+        assert!(!c.rest.contains_key("receives"));
+        let mut p = PairRequest { number: "K".into(), name: "New".into(), sign_key: dev.public_key(), box_key: "22".repeat(32), at: 1, box_keys: vec![], receives: Some(false) };
+        assert_eq!(open_pair(&Doc::make(&p, PAIR, &dev).unwrap()).unwrap().receives, Some(false));
+        p.receives = Some(true);
+        assert!(open_pair(&Doc::make(&p, PAIR, &dev).unwrap()).is_err());
     }
 
     #[test]

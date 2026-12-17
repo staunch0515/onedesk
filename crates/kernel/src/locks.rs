@@ -98,11 +98,13 @@ impl Picked {
 
 /// The live devices of `p` (not revoked), each with its receiving keys of suites known here: its certificate's, and
 /// for a suite the certificate does not list (any more) the one pinned for it (D864: a lock seen is never lost).
+/// D920: a device that opens nothing (`receives: false`, a browser of the web version) is not one of them: nothing is
+/// sealed to it, it gets no book key, and it is neither `weak` nor `skipped` nor waited for when rekeying.
 pub fn devices_of(p: &Person, pins: &Pins) -> Vec<Device> {
     let mut out: Vec<Device> = p
         .devices
         .values()
-        .filter(|(d, _)| p.revoked_at("device", &d.device).is_none())
+        .filter(|(d, _)| p.revoked_at("device", &d.device).is_none() && d.receives())
         .map(|(c, _)| {
             let mut keys = c.receiving_keys();
             if let Some(pinned) = pins.get(&compact(&c.device)) {

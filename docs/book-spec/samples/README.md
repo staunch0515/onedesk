@@ -66,3 +66,8 @@
 | `hy-bad-enc.odenv`、`hy-bad-swap.odenv`、`hy-bad-twice.odenv`、`hy-bad-suite.odenv` | 改过的：New Mac 那项 `enc` 改一个字节；两项的设备对调；两项都写成 Old Mac；那项的 `suite` 写成 `test-kem`。打开分别是“不是给你的”“不是给你的”、`schema`、`tooNew` |
 | `hy-expected.json` | 每份用样本钥匙打开的结果（`after80`）和 8-0 以前的读者的结果（`before80`） |
 | `hy-vector.json` | §32.1 的测试向量（固定种子、固定封装随机数、固定内容钥匙） |
+| `hy-browser-card.odid` | 另一个人：一台电脑 “Mac”（带 X-Wing）和一个网页版的浏览器 “Chrome · macOS”，浏览器的设备证写 `receives: false`（D920，§32.3）：不给它加密、不算 `weak`。2026-12-17 写一次 |
+
+## 同步箱（§21，盘点单 §21.12）
+
+`box/`，只写一次（2026-12-17）。一个人、一台设备的一个同步箱 `box/sample/`；`box/card.odid` 是这个人的卡，`box/keys.json` 是这台设备公开的样本收信私钥，`box/expected.json` 是照 §21.10 读出来该是什么。三张盘点单里只有最旧的完整（中间那张缺书的结账，最新那张书的结账哈希不对），所以该装最旧的。工作区单元的 `seen` 带 `want`（§21.5）。`ckpt/` 里名字带 ` (1)` 的是网盘的冲突副本，不看（§21.1）。

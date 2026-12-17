@@ -114,12 +114,19 @@ fn what_the_browser_makes_is_what_the_host_and_registry_accept() {
     let pair: Doc = serde_json::from_value(ts["pair"].clone()).unwrap();
     let p = identity::open_pair(&pair).unwrap();
     assert_eq!((p.number.as_str(), p.name.as_str(), p.box_key.as_str()), (NUMBER, "Chrome", s(&browser["boxKey"]).as_str()));
+    // D920: a browser opens nothing; it says so, and the computer approving it writes that into its certificate.
+    assert_eq!(p.receives, Some(false));
     // The card the browser made with the recovery card: same person, every old note kept, the browser on it.
     let now = browser["now"].as_i64().unwrap();
     let current = login::read_card(&s(&rust["card"])).unwrap();
     let recovered: Person = login::check_recovered(Some(&current), &s(&ts["recoveredCard"]), &device, now).unwrap();
     assert_eq!(recovered.serial, current.serial + 1);
     assert_eq!(recovered.devices.len(), 2);
+    // D920: the certificate the browser signed for itself with the recovery card says it opens nothing too, and so it
+    // is never a recipient.
+    let (cert, _) = recovered.devices.values().find(|(c, _)| identity::same(&c.device, &device)).unwrap();
+    assert!(!cert.receives());
+    assert!(recovered.devices.values().filter(|(c, _)| !identity::same(&c.device, &device)).all(|(c, _)| c.receives()));
     // Its login answer is good on that card.
     login::check_answer(&recovered, &s(&browser["origin"]), &device, &s(&browser["challenge"]), &s(&ts["answer"]), now).unwrap();
     // And the registry takes the card on the browser's signature.

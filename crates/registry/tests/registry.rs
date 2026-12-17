@@ -94,7 +94,7 @@ async fn register_look_up_log_in_and_revoke() {
     assert_eq!(http(&base, "GET", "/v1/card/ZZZZZZZZ", "", None).await.0, 404);
 
     // A new device asks; a device of the person lists, the root signs it in, the card goes up.
-    let req = PairRequest { number: number.clone(), name: "New".into(), sign_key: b.public_key(), box_key: "22".repeat(32), at: onedesk_registry::now_ms(), box_keys: vec![] };
+    let req = PairRequest { number: number.clone(), name: "New".into(), sign_key: b.public_key(), box_key: "22".repeat(32), at: onedesk_registry::now_ms(), box_keys: vec![], receives: None };
     let doc = Doc::make(&req, notes::PAIR, &b).unwrap();
     assert_eq!(http(&base, "POST", &format!("/v1/pair/{number}"), &serde_json::to_string(&doc).unwrap(), None).await.0, 201);
     // A request signed by another key than the one it names: refused.

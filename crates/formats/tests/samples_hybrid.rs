@@ -202,6 +202,45 @@ fn write_hybrid_samples() {
     std::fs::write(dir().join("hy-expected.json"), serde_json::to_vec_pretty(&exp).unwrap()).unwrap();
 }
 
+/// D920 (spec §32.3): a person with a computer and a browser of the web version, whose certificate says it opens
+/// nothing (`receives: false`). Written once on 2026-12-17 by `write_browser_sample` (`cargo test -p onedesk-formats
+/// --test samples_hybrid -- --ignored write_browser_sample`), then never again (rule R7).
+#[test]
+#[ignore = "writes tests/data/hy-browser-card.odid once; never run again (rule R7)"]
+fn write_browser_sample() {
+    let (root, mac, browser) = (Ed::random(), Ed::random(), Ed::random());
+    let mac_box = envelope::box_public_of(SUITE, &core::array::from_fn(|i| 0xa0 + i as u8)).unwrap();
+    let mac_xw = envelope::box_public_of(XWING, &core::array::from_fn(|i| 0xc0 + i as u8)).unwrap();
+    let browser_box = envelope::box_public_of(SUITE, &core::array::from_fn(|i| 0xe0 + i as u8)).unwrap();
+    let cert = |d: &Ed, name: &str, box_key: &str, later: &[String], receives: bool| {
+        let mut c = DeviceCert { root: root.fp(), root_key: root.public_key(), device: d.fp(), name: name.into(), sign_key: d.public_key(), box_key: box_key.into(), since: AT, issued: AT, former_ids: vec![], ..Default::default() };
+        c.set_box_keys(later);
+        c.set_receives(receives);
+        Doc::make(&c, notes::DEVICE, &root).unwrap()
+    };
+    let body = CardBody {
+        kind: "person".into(),
+        name: "样本".into(),
+        serial: 3,
+        updated_at: AT,
+        devices: vec![cert(&mac, "Mac", &mac_box, std::slice::from_ref(&mac_xw), true), cert(&browser, "Chrome · macOS", &browser_box, &[], false)],
+        ..Default::default()
+    };
+    std::fs::write(dir().join("hy-browser-card.odid"), card2::to_bytes(&card2::make(&root, &body).unwrap())).unwrap();
+}
+
+/// D920: the browser's certificate says it opens nothing; the computer's does not.
+#[test]
+fn a_browser_on_the_card_opens_nothing() {
+    let p = match card2::read_any(&data("hy-browser-card.odid")).unwrap() {
+        AnyCard::V2(p) => p,
+        AnyCard::V1(_) => panic!("format 2"),
+    };
+    let mut by_name: Vec<(String, bool)> = p.devices.values().map(|(c, _)| (c.name.clone(), c.receives())).collect();
+    by_name.sort();
+    assert_eq!(by_name, vec![("Chrome · macOS".to_string(), false), ("Mac".to_string(), true)]);
+}
+
 /* ------------------------------------------------------------------ reading */
 
 struct Opener(String, Vec<(String, [u8; 32])>);

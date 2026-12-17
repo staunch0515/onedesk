@@ -596,8 +596,13 @@ impl Inner {
         }
         let mut groups = Vec::new();
         for (fp, name) in people {
-            let devices = self.known_person(fp).map(|p| self.lock_devices(&p)).unwrap_or_default();
+            let person = self.known_person(fp);
+            let devices = person.as_ref().map(|p| self.lock_devices(p)).unwrap_or_default();
             if devices.is_empty() {
+                // D920: live devices, but every one opens nothing (browsers of the web version).
+                if person.is_some_and(|p| p.devices.values().any(|(c, _)| p.revoked_at("device", &c.device).is_none())) {
+                    return Err(crate::locks::no_modern(name));
+                }
                 return Err(no_card(name));
             }
             groups.push((name.clone(), devices));
@@ -1515,11 +1520,12 @@ pub fn write_reply(c: &Connection, letter: &str, from_key: &str, from_name: &str
     Ok(())
 }
 
-/// The devices of a person that are not revoked: (device id, root, receiving key).
+/// The devices of a person that are not revoked and receive (D920: not a browser of the web version): (device id,
+/// root, receiving key).
 pub(crate) fn live_devices(p: &onedesk_formats::card2::Person) -> Vec<(String, String, String)> {
     p.devices
         .values()
-        .filter(|(d, _)| p.revoked_at("device", &d.device).is_none())
+        .filter(|(d, _)| p.revoked_at("device", &d.device).is_none() && d.receives())
         .map(|(d, _)| (d.device.clone(), d.root.clone(), d.box_key.clone()))
         .collect()
 }

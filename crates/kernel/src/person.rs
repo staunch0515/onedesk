@@ -877,7 +877,7 @@ impl Store {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn cert_for(&self, root: &SeedSigner, root_fp: &str, root_keys: &[RootKey], name: &str, sign_key: &str, box_key: &str, box_keys: &[String], since: i64) -> IdResult<Doc> {
+    fn cert_for(&self, root: &SeedSigner, root_fp: &str, root_keys: &[RootKey], name: &str, sign_key: &str, box_key: &str, box_keys: &[String], receives: bool, since: i64) -> IdResult<Doc> {
         let mut c = DeviceCert {
             root: root_fp.to_string(),
             root_key: keys::Signer::public_key(root),
@@ -897,6 +897,8 @@ impl Store {
             }
         }
         c.set_box_keys(&later);
+        // D920: a device that opens nothing (a browser of the web version) is marked so.
+        c.set_receives(receives);
         self.sign_cert(root, root_keys, &c)
     }
 
@@ -934,7 +936,7 @@ impl Store {
             previous.push(Doc::make(&r, notes::ROTATE, &o)?);
         }
         let mut d = self.device_or_new(device_name)?;
-        let cert = self.cert_for(&root, &fp, &[], &d.name, &d.sign_key, &d.box_key, &self.own_box_keys()?, now())?;
+        let cert = self.cert_for(&root, &fp, &[], &d.name, &d.sign_key, &d.box_key, &self.own_box_keys()?, true, now())?;
         self.set_seed(ROOT_ACCOUNT, &seed)?;
         let body = CardBody { kind: "person".into(), name, org, root_key: String::new(), fingerprint: String::new(), serial: 1, updated_at: now(), devices: vec![cert], revoked: vec![], previous, member_of: vec![], ..Default::default() };
         let p = Person::open(&card2::make(&root, &body)?)?;
@@ -978,7 +980,7 @@ impl Store {
         let seed = self.seed(SIGN_ACCOUNT)?.ok_or(IdError::NotJoined)?;
         // 8-0 §7.2 item 5 (D865): its receiving keys of later suites go with the request.
         let box_keys = self.own_box_keys()?.into_iter().map(|key| notes::KeyItem { key }).collect();
-        let req = PairRequest { number: number.to_string(), name: d.name.clone(), sign_key: d.sign_key.clone(), box_key: d.box_key.clone(), at: now(), box_keys };
+        let req = PairRequest { number: number.to_string(), name: d.name.clone(), sign_key: d.sign_key.clone(), box_key: d.box_key.clone(), at: now(), box_keys, receives: None };
         let doc = Doc::make(&req, notes::PAIR, &SeedSigner::new(seed, d.name.clone()))?;
         Ok((doc, notes::check_code(&d.device)))
     }
@@ -992,7 +994,7 @@ impl Store {
         let root = self.root()?;
         let mut p = self.me().ok_or(IdError::NoPerson)?;
         let later: Vec<String> = req.box_keys.iter().map(|k| k.key.clone()).collect();
-        let cert = self.cert_for(&root, &p.root, &p.root_keys, &req.name, &req.sign_key, &req.box_key, &later, now())?;
+        let cert = self.cert_for(&root, &p.root, &p.root_keys, &req.name, &req.sign_key, &req.box_key, &later, req.receives != Some(false), now())?;
         let c = notes::open_device(&cert)?;
         p.devices.insert(c.device.clone(), (c, cert));
         self.resign(&root, &p)
@@ -1090,7 +1092,7 @@ impl Store {
         let root = SeedSigner::new(seed, base.name.clone());
         let mut d = self.device_or_new(device_name)?;
         if !base.devices.contains_key(&d.device) {
-            let cert = self.cert_for(&root, &fp, &base.root_keys, &d.name, &d.sign_key, &d.box_key, &self.own_box_keys()?, now())?;
+            let cert = self.cert_for(&root, &fp, &base.root_keys, &d.name, &d.sign_key, &d.box_key, &self.own_box_keys()?, true, now())?;
             let c = notes::open_device(&cert)?;
             base.devices.insert(c.device.clone(), (c, cert));
         }
@@ -1813,6 +1815,33 @@ mod tests {
         let d = b.device_file().unwrap();
         let signer = SeedSigner::new(b.seed(SIGN_ACCOUNT).unwrap().unwrap(), d.name.clone());
         (Doc::make(&r, notes::PAIR, &signer).unwrap(), check)
+    }
+
+    /// D920: a browser of the web version asks with `receives: false`; its certificate says so, and no lock is picked
+    /// for it — no letters, no book keys, not `weak`, not waited for. A person with only such devices is
+    /// `noModernDevice`'s case (`devices_of` is empty while a live device is on the card).
+    #[test]
+    fn a_browser_that_opens_nothing_is_marked_and_never_sealed_to() {
+        let (_t, a) = store();
+        let p = a.create("Zhang", "", "Mac A", None, &[]).unwrap();
+        let (_t2, b) = store();
+        let (req, check) = b.pair_request("K7Q2M4XH", "Chrome").unwrap();
+        let mut r: PairRequest = req.body().unwrap();
+        r.receives = Some(false);
+        let d = b.device_file().unwrap();
+        let signer = SeedSigner::new(b.seed(SIGN_ACCOUNT).unwrap().unwrap(), d.name.clone());
+        let after = a.admit(&Doc::make(&r, notes::PAIR, &signer).unwrap(), &check).unwrap();
+        let (cert, doc) = after.devices.get(&d.device).unwrap();
+        assert!(!cert.receives());
+        assert!(doc.signed.contains("\"receives\":false"), "written into the certificate");
+        assert!(after.devices.get(&a.device_file().unwrap().device).unwrap().0.receives(), "the computer receives");
+        let picked: Vec<String> = crate::locks::devices_of(&after, &Default::default()).into_iter().map(|x| x.device).collect();
+        assert_eq!(picked, crate::locks::devices_of(&p, &Default::default()).into_iter().map(|x| x.device).collect::<Vec<_>>(), "only the computer, as before");
+        #[cfg(feature = "letters")]
+        assert!(crate::letters::live_devices(&after).iter().all(|(x, _, _)| x != &d.device));
+        // `receives: true` is not a value anyone writes.
+        r.receives = Some(true);
+        assert!(notes::open_pair(&Doc::make(&r, notes::PAIR, &signer).unwrap()).is_err());
     }
 
     /// 8-0 §7.7: the custodian lists its own receiving key of the new lock at once; a new device's request brings its

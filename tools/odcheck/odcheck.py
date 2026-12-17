@@ -14,6 +14,12 @@
 #                       table in force stricter; signatures whose every lock it retires need an earlier proof (§28.5)
 #   --drill             know the drill algorithms test-dup and test-sha256 (§28.3, §28.5); without it this program reads
 #                       as today's release does, knowing only the first generation
+#   --open <keys.json>  receiving keys (the shape of hy-keys.json): envelopes are opened as each device there (or only
+#                       --device <id>) and what is inside is checked (§12.11, §32.2)
+#   --before-8-0        read as a program before 8-0: the first generation's envelope suite only (§32)
+#   --box <dir>         read a sync box (§21.10) with --open and --card: keys, tips, seen, log segments, checkpoints
+#
+# Sync boxes (--box, spec §21): see read_box.
 #
 # Written only from docs/book-spec/book-spec.md and the sample files in crates/formats/tests/data/, without reading any
 # OneDesk source code (stage 7-0 design §10.3, D640). Where the spec was unclear, the spec was fixed, not this program.
@@ -30,6 +36,7 @@
 #   sealed        an encrypted envelope: only its outside can be checked without a private key
 #   tooBig        over a limit a reader may enforce (spec §9.1 limits table, §26.3, D642): not "invalid"
 #   unproven      the signature is right, but every lock that signed is retired and no proof is earlier (§28.5)
+#   opened        (--open only) an envelope opened with a receiving key, and what was inside checked (§12.11, §32.2)
 #
 # Key rotation (§28): cards' `rootKeys`, device certificates' `signKeys`/`boxKeys` and the outer `also` of cards,
 # receipts and signature blocks (V4, V4a). Valid results name the locks that signed (`algs`) and whether a key or
@@ -40,6 +47,7 @@
 
 import datetime
 import hashlib
+import hmac
 import json
 import os
 import struct
@@ -169,7 +177,9 @@ def too_big(**params):
 # What the reader brings besides the file (command line options): cards it keeps, proofs, originals, trusted witnesses.
 # `proven` is set per file being checked: the proof time (§26.5) of that file, used by the V7 exception (§26.6).
 # `tables` are the items of the algorithm status tables the reader brings (§28.4); `now` the reading time (tests fix it).
-CONTEXT = {"cards": [], "proofs": [], "originals": [], "trust": None, "proven": None, "tables": [], "now": None}
+# `keys` the receiving keys given with --open (read_keys); `open_as` the device an envelope is opened as (§32.2).
+CONTEXT = {"cards": [], "proofs": [], "originals": [], "trust": None, "proven": None, "tables": [], "now": None,
+           "keys": {}, "open_as": None}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -389,6 +399,11 @@ class Obj(dict):
             self[k] = v
 
 
+def is_text(v):
+    """A JSON string (numbers are kept as text too, as Num)."""
+    return isinstance(v, str) and not isinstance(v, Num)
+
+
 def as_int(v):
     """A JSON number that is a whole number written as one (no fraction, no exponent)."""
     if isinstance(v, Num) and v.lstrip("-").isdigit():
@@ -569,6 +584,7 @@ ROTATE = "onedesk-rotate/1"
 MEMBER = "onedesk-member/1"
 PAIR = "onedesk-pair/1"
 LATER = "onedesk-later-key/1"
+LATER_BOX = "onedesk-later-box/1"  # §32.3 (8-0): a device asks for its later receiving key
 
 
 def receipt(obj, domain, what):
@@ -608,17 +624,45 @@ def device_cert(obj):
     check_name(s["name"], "badSignature", "device")
     # §28.1: later keys of this device; they are checked when used (V4, V4a), unknown ones skipped
     later_keys(s.get("signKeys"), "badSignature", "device signKeys")
-    later_keys(s.get("boxKeys"), "badSignature", "device boxKeys")
+    for k in later_keys(s.get("boxKeys"), "badSignature", "device boxKeys"):
+        box_key_bytes(k, "badSignature")
+    check_receives(s, "device certificate")
     return s
+
+
+def check_receives(s, what):
+    """§12.5, §32.3 (D920): `receives` may only be `false` (a device that opens nothing, e.g. a web browser); left
+    out, the device receives. Any other value: schema."""
+    if HYBRID["on"] and "receives" in s and s["receives"] is not False:
+        raise invalid("schema", detail="%s: receives is only ever false" % what)
+
+
+def box_key_bytes(text, reason):
+    """§32.1, §32.3: a later receiving key `<suite>:<base64url>` of a suite known, of the suite's length (X-Wing: 1216
+    bytes). None for a suite not known; `reason` for a key written wrong."""
+    name = alg_of(text)
+    if ":" not in text or name == "ed25519" or name == FIRST_SUITE:
+        raise invalid(reason, detail="a later receiving key is written <suite>:<base64url>")
+    if name not in box_suites():
+        return None
+    try:
+        raw = b64url(text.split(":", 1)[1], "receiving key")
+    except Result:
+        raise invalid(reason, detail="receiving key is not base64url")
+    if len(raw) != XWING_PK:
+        raise invalid(reason, detail="a %s key is %d bytes, not %d" % (name, len(raw), XWING_PK))
+    return raw
 
 
 def device_also(obj, s, root_keys, reason, required=False):
     """§28.2 device certificates (D792): an `also`, when there, must be whole: every later root key of the card this
-    program knows, none else. It is required when the certificate lists later keys (`signKeys`, `boxKeys`), or when
+    program knows, none else. It is required when the certificate lists later signing keys (`signKeys`; D876, §32.3:
+    `boxKeys` alone do not, a reader before 8-0 asked for it then too), or when
     the caller says so (`required`: a signature block's own certificate the card does not list, see block_v2).
     Returns (algorithms, anything unknown skipped)."""
-    has_later = bool(later_keys(s.get("signKeys"), reason, "device signKeys")
-                     or later_keys(s.get("boxKeys"), reason, "device boxKeys"))
+    has_later = bool(later_keys(s.get("signKeys"), reason, "device signKeys"))
+    if not HYBRID["on"]:
+        has_later = has_later or bool(later_keys(s.get("boxKeys"), reason, "device boxKeys"))
     also = obj.get("also") if isinstance(obj, dict) else None
     whole = has_later or required or bool(also)
     return check_also(obj, root_keys, root_keys if whole else [],
@@ -1124,6 +1168,8 @@ def check_package(data, kind):
                 blob_ids.append(bid)
     blob_ids.sort()
     info = {"variant": variant, "title": pkg["title"], "publisherName": pkg["publisherName"]}
+    if is_letter:
+        info["letter"] = pkg["letter"].get("id")  # §13.2: the letter's own id
 
     if fmt == 1:
         has_key, has_sig = "publisherKey" in pkg, "signature" in pkg
@@ -1259,7 +1305,11 @@ def check_card(data):
         s = c.signed
         r = Result("valid", None, format=2, signer=s["fingerprint"], name=s["name"], kind=s["kind"],
                    devices=len(c.devices), revoked=len(c.revoked), previous=len(s["previous"]), algs=c.algs,
-                   alsoUnknown=c.also_unknown)
+                   alsoUnknown=c.also_unknown,
+                   opensNothing=sorted(d for d, x in c.devices.items() if x.get("receives") is False) or None)
+        if r.params["opensNothing"]:
+            r.notes.append("devices that open nothing (receives: false, §32.3): nothing is encrypted for them: "
+                           + ", ".join(r.params["opensNothing"]))
         if c.skipped:
             r.notes.append("devices with keys of algorithms not known, skipped: " + ", ".join(sorted(set(c.skipped))))
         if c.also_unknown:
@@ -1330,7 +1380,11 @@ def check_receipt(obj):
     key = verify(s["signKey"], obj["signature"], (PAIR + "\n" + obj["signed"]).encode("utf-8"), "login request")
     key_fp(s["boxKey"], "boxKey", box=True)
     check_name(s["name"], "badSignature", "login request")
-    return Result("valid", None, receipt=domain, signer=key, name=s["name"])
+    for k in later_keys(s.get("boxKeys"), "badSignature", "login request boxKeys"):
+        box_key_bytes(k, "badSignature")
+    check_receives(s, "login request")
+    return Result("valid", None, receipt=domain, signer=key, name=s["name"],
+                  receives=False if s.get("receives") is False else None)
 
 
 def later_key_request(obj):
@@ -1343,8 +1397,24 @@ def later_key_request(obj):
         raise invalid("unknownDevice", detail="the request can be checked only against the device's certificate: "
                                               "give the person's card (--card)")
     card, dev = found[0]
+    # A later-box request (§32.3) has the same keys {device, key, at} (README gap 49): which one it is shows in the
+    # domain string its signature verifies with; when none does, the algorithm of `key` decides what to say
+    for domain in ([LATER, LATER_BOX] if HYBRID["on"] else [LATER]):
+        try:
+            verify(dev["signKey"], obj["signature"], (domain + "\n" + obj["signed"]).encode(), "request")
+            break
+        except Result as r:
+            if r.status == "tooNew":
+                raise
+    else:
+        name = alg_of(s["key"]) if isinstance(s["key"], str) else None
+        if name in sign_algs() or name in box_suites() or name == "ed25519":
+            raise invalid("badSignature", detail="the request's signature does not verify with the device's signKey")
+        # §32.6: a reader that does not know the later-box request cannot tell what this is: schema
+        raise invalid("schema", detail="not a request this program knows (key of %s)" % name)
+    if domain == LATER_BOX:
+        return later_box_request(obj, s, card, dev)
     message = (LATER + "\n" + obj["signed"]).encode()
-    verify(dev["signKey"], obj["signature"], message, "later-key request")
     key = s["key"]
     if not isinstance(key, str) or ":" not in key or alg_of(key) == "ed25519":
         raise invalid("schema", detail="the key asked for is not of a later algorithm")
@@ -1362,12 +1432,461 @@ def later_key_request(obj):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Receiving keys (spec §12.11, §32.1, --open): X25519 (RFC 7748), ChaCha20-Poly1305 (RFC 8439), XChaCha20-Poly1305
+# (HChaCha20, draft-irtf-cfrg-xchacha-03), HPKE base mode (RFC 9180), ML-KEM-768 (FIPS 203) and the X-Wing combiner
+# (draft-connolly-cfrg-xwing-kem-10). Written out plainly from those documents; slow, no constant-time care: this program
+# only opens samples with keys that are public.
+
+_M32 = 0xFFFFFFFF
+
+
+def x25519(k, u):
+    """RFC 7748 §5: the Montgomery ladder on curve25519."""
+    k = bytearray(k)
+    k[0] &= 248
+    k[31] &= 127
+    k[31] |= 64
+    k = int.from_bytes(k, "little")
+    x1 = int.from_bytes(u, "little") & ((1 << 255) - 1)
+    x2, z2, x3, z3, swap = 1, 0, x1, 1, 0
+    for t in range(254, -1, -1):
+        kt = (k >> t) & 1
+        if swap ^ kt:
+            x2, x3, z2, z3 = x3, x2, z3, z2
+        swap = kt
+        a, b, c, d = x2 + z2, x2 - z2, x3 + z3, x3 - z3
+        aa, bb = a * a % P, b * b % P
+        e = aa - bb
+        da, cb = d * a % P, c * b % P
+        x3, z3 = (da + cb) ** 2 % P, x1 * (da - cb) ** 2 % P
+        x2, z2 = aa * bb % P, e * (aa + 121665 * e) % P
+    if swap:
+        x2, z2 = x3, z3
+    return (x2 * pow(z2, P - 2, P) % P).to_bytes(32, "little")
+
+
+X25519_BASE = (9).to_bytes(32, "little")
+
+
+def _rotl(v, n):
+    return ((v << n) | (v >> (32 - n))) & _M32
+
+
+def _rounds(s):
+    def qr(a, b, c, d):
+        s[a] = (s[a] + s[b]) & _M32
+        s[d] = _rotl(s[d] ^ s[a], 16)
+        s[c] = (s[c] + s[d]) & _M32
+        s[b] = _rotl(s[b] ^ s[c], 12)
+        s[a] = (s[a] + s[b]) & _M32
+        s[d] = _rotl(s[d] ^ s[a], 8)
+        s[c] = (s[c] + s[d]) & _M32
+        s[b] = _rotl(s[b] ^ s[c], 7)
+    for _ in range(10):
+        qr(0, 4, 8, 12), qr(1, 5, 9, 13), qr(2, 6, 10, 14), qr(3, 7, 11, 15)
+        qr(0, 5, 10, 15), qr(1, 6, 11, 12), qr(2, 7, 8, 13), qr(3, 4, 9, 14)
+
+
+_SIGMA = list(struct.unpack("<4I", b"expand 32-byte k"))
+
+
+def chacha20_block(key, counter, nonce):
+    """RFC 8439 §2.3: one 64-byte block."""
+    init = _SIGMA + list(struct.unpack("<8I", key)) + [counter & _M32] + list(struct.unpack("<3I", nonce))
+    s = list(init)
+    _rounds(s)
+    return struct.pack("<16I", *((a + b) & _M32 for a, b in zip(s, init)))
+
+
+def chacha20(key, counter, nonce, data):
+    """RFC 8439 §2.4."""
+    out = bytearray()
+    for i in range(0, len(data), 64):
+        block = chacha20_block(key, counter + i // 64, nonce)
+        chunk = data[i:i + 64]
+        out += (int.from_bytes(chunk, "little") ^ int.from_bytes(block[:len(chunk)], "little")).to_bytes(
+            len(chunk), "little")
+    return bytes(out)
+
+
+def poly1305(key, msg):
+    """RFC 8439 §2.5."""
+    r = int.from_bytes(key[:16], "little") & 0x0FFFFFFC0FFFFFFC0FFFFFFC0FFFFFFF
+    s = int.from_bytes(key[16:32], "little")
+    p, acc = (1 << 130) - 5, 0
+    for i in range(0, len(msg), 16):
+        acc = (acc + int.from_bytes(msg[i:i + 16] + b"\x01", "little")) * r % p
+    return ((acc + s) & ((1 << 128) - 1)).to_bytes(16, "little")
+
+
+def _aead_tag(key, nonce, aad, ct):
+    otk = chacha20_block(key, 0, nonce)[:32]
+    pad = lambda b: b"\x00" * (-len(b) % 16)  # noqa: E731
+    return poly1305(otk, aad + pad(aad) + ct + pad(ct) + struct.pack("<QQ", len(aad), len(ct)))
+
+
+def aead_seal(key, nonce, aad, pt):
+    """RFC 8439 §2.8 AEAD_CHACHA20_POLY1305: ciphertext ‖ 16-byte tag."""
+    ct = chacha20(key, 1, nonce, pt)
+    return ct + _aead_tag(key, nonce, aad, ct)
+
+
+def aead_open(key, nonce, aad, data):
+    """RFC 8439 §2.8; None when the tag does not check."""
+    if len(data) < 16:
+        return None
+    ct, tag = data[:-16], data[-16:]
+    if not hmac.compare_digest(_aead_tag(key, nonce, aad, ct), tag):
+        return None
+    return chacha20(key, 1, nonce, ct)
+
+
+def hchacha20(key, nonce16):
+    """draft-irtf-cfrg-xchacha-03 §2.2: the first and last rows of the rounds, without the final addition."""
+    s = _SIGMA + list(struct.unpack("<8I", key)) + list(struct.unpack("<4I", nonce16))
+    _rounds(s)
+    return struct.pack("<8I", *(s[0:4] + s[12:16]))
+
+
+def xaead_open(key, nonce24, aad, data):
+    """XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03 §2.3): HChaCha20 subkey, then RFC 8439 with 4 zero bytes ‖ the
+    last 8 bytes of the nonce."""
+    return aead_open(hchacha20(key, nonce24[:16]), b"\x00" * 4 + nonce24[16:], aad, data)
+
+
+def xaead_seal(key, nonce24, aad, pt):
+    return aead_seal(hchacha20(key, nonce24[:16]), b"\x00" * 4 + nonce24[16:], aad, pt)
+
+
+def hkdf_extract(salt, ikm):
+    return hmac.new(salt or b"\x00" * 32, ikm, hashlib.sha256).digest()
+
+
+def hkdf_expand(prk, info, n):
+    out, t, i = b"", b"", 1
+    while len(out) < n:
+        t = hmac.new(prk, t + info + bytes([i]), hashlib.sha256).digest()
+        out += t
+        i += 1
+    return out[:n]
+
+
+def _labeled_extract(suite, salt, label, ikm):
+    """RFC 9180 §4."""
+    return hkdf_extract(salt, b"HPKE-v1" + suite + label + ikm)
+
+
+def _labeled_expand(suite, prk, label, info, n):
+    return hkdf_expand(prk, struct.pack(">H", n) + b"HPKE-v1" + suite + label + info, n)
+
+
+KEM_X25519 = 0x0020
+KEM_XWING = 0x647A
+
+
+def dhkem_x25519_derive(ikm):
+    """RFC 9180 §7.1.3 DeriveKeyPair for X25519: (private, public)."""
+    suite = b"KEM" + struct.pack(">H", KEM_X25519)
+    sk = _labeled_expand(suite, _labeled_extract(suite, b"", b"dkp_prk", ikm), b"sk", b"", 32)
+    return sk, x25519(sk, X25519_BASE)
+
+
+def _dhkem_shared(dh, enc, pk_r):
+    suite = b"KEM" + struct.pack(">H", KEM_X25519)
+    prk = _labeled_extract(suite, b"", b"eae_prk", dh)
+    return _labeled_expand(suite, prk, b"shared_secret", enc + pk_r, 32)
+
+
+def dhkem_x25519_encap(pk_r, sk_e):
+    """RFC 9180 §4.1 Encap with a given ephemeral key: (shared secret, enc)."""
+    dh = x25519(sk_e, pk_r)
+    if dh == b"\x00" * 32:
+        return None, None
+    enc = x25519(sk_e, X25519_BASE)
+    return _dhkem_shared(dh, enc, pk_r), enc
+
+
+def dhkem_x25519_decap(enc, sk_r):
+    if len(enc) != 32:
+        return None
+    dh = x25519(sk_r, enc)
+    if dh == b"\x00" * 32:
+        return None
+    return _dhkem_shared(dh, enc, x25519(sk_r, X25519_BASE))
+
+
+def hpke_schedule(kem_id, shared, info):
+    """RFC 9180 §5.1, base mode, KDF HKDF-SHA256 (0x0001), AEAD ChaCha20-Poly1305 (0x0003): (key, base nonce)."""
+    suite = b"HPKE" + struct.pack(">HHH", kem_id, 1, 3)
+    ctx = b"\x00" + _labeled_extract(suite, b"", b"psk_id_hash", b"") + _labeled_extract(suite, b"", b"info_hash", info)
+    secret = _labeled_extract(suite, shared, b"secret", b"")
+    return _labeled_expand(suite, secret, b"key", ctx, 32), _labeled_expand(suite, secret, b"base_nonce", ctx, 12)
+
+
+# ML-KEM-768, FIPS 203: k = 3, η1 = η2 = 2, du = 10, dv = 4.
+Q = 3329
+MLKEM_K, MLKEM_DU, MLKEM_DV = 3, 10, 4
+
+
+def _bitrev7(i):
+    return int("{:07b}".format(i)[::-1], 2)
+
+
+_ZETAS = [pow(17, _bitrev7(i), Q) for i in range(128)]
+_GAMMAS = [pow(17, 2 * _bitrev7(i) + 1, Q) for i in range(128)]
+
+
+def _ntt(f):
+    """FIPS 203 Algorithm 9."""
+    f, i, n = list(f), 1, 128
+    while n >= 2:
+        for start in range(0, 256, 2 * n):
+            z = _ZETAS[i]
+            i += 1
+            for j in range(start, start + n):
+                t = z * f[j + n] % Q
+                f[j + n] = (f[j] - t) % Q
+                f[j] = (f[j] + t) % Q
+        n //= 2
+    return f
+
+
+def _intt(f):
+    """FIPS 203 Algorithm 10."""
+    f, i, n = list(f), 127, 2
+    while n <= 128:
+        for start in range(0, 256, 2 * n):
+            z = _ZETAS[i]
+            i -= 1
+            for j in range(start, start + n):
+                t = f[j]
+                f[j] = (t + f[j + n]) % Q
+                f[j + n] = z * (f[j + n] - t) % Q
+        n *= 2
+    return [x * 3303 % Q for x in f]
+
+
+def _pmul(f, g):
+    """FIPS 203 Algorithms 11, 12."""
+    h = [0] * 256
+    for i in range(128):
+        a0, a1, b0, b1 = f[2 * i], f[2 * i + 1], g[2 * i], g[2 * i + 1]
+        h[2 * i] = (a0 * b0 + a1 * b1 * _GAMMAS[i]) % Q
+        h[2 * i + 1] = (a0 * b1 + a1 * b0) % Q
+    return h
+
+
+def _padd(*fs):
+    return [sum(c) % Q for c in zip(*fs)]
+
+
+def _sample_ntt(seed):
+    """FIPS 203 Algorithm 7 (SHAKE128 as the XOF)."""
+    n = 840
+    while True:
+        b, a, j = hashlib.shake_128(seed).digest(n), [], 0
+        while len(a) < 256 and j + 3 <= n:
+            d1 = b[j] + 256 * (b[j + 1] % 16)
+            d2 = b[j + 1] // 16 + 16 * b[j + 2]
+            j += 3
+            if d1 < Q:
+                a.append(d1)
+            if d2 < Q and len(a) < 256:
+                a.append(d2)
+        if len(a) == 256:
+            return a
+        n *= 2
+
+
+def _cbd(b, eta):
+    """FIPS 203 Algorithm 8."""
+    bits = int.from_bytes(b, "little")
+    out = []
+    for i in range(256):
+        x = sum((bits >> (2 * i * eta + j)) & 1 for j in range(eta))
+        y = sum((bits >> (2 * i * eta + eta + j)) & 1 for j in range(eta))
+        out.append((x - y) % Q)
+    return out
+
+
+def _prf(s, n, eta=2):
+    return _cbd(hashlib.shake_256(s + bytes([n])).digest(64 * eta), eta)
+
+
+def _encode(f, d):
+    """FIPS 203 Algorithm 5."""
+    return sum(c << (d * i) for i, c in enumerate(f)).to_bytes(32 * d, "little")
+
+
+def _decode(b, d):
+    """FIPS 203 Algorithm 6."""
+    x, m = int.from_bytes(b, "little"), (1 << d) - 1
+    return [((x >> (d * i)) & m) % (Q if d == 12 else 1 << d) for i in range(256)]
+
+
+def _compress(f, d):
+    return [((x << (d + 1)) + Q) // (2 * Q) % (1 << d) for x in f]
+
+
+def _decompress(f, d):
+    return [(y * Q + (1 << (d - 1))) >> d for y in f]
+
+
+def _matrix(rho):
+    return [[_sample_ntt(rho + bytes([j, i])) for j in range(MLKEM_K)] for i in range(MLKEM_K)]
+
+
+def mlkem_keygen(d, z):
+    """FIPS 203 Algorithms 13, 16 (ML-KEM.KeyGen_internal): (ek, dk)."""
+    g = hashlib.sha3_512(d + bytes([MLKEM_K])).digest()
+    rho, sigma = g[:32], g[32:]
+    a = _matrix(rho)
+    s = [_ntt(_prf(sigma, i)) for i in range(MLKEM_K)]
+    e = [_ntt(_prf(sigma, MLKEM_K + i)) for i in range(MLKEM_K)]
+    t = [_padd(e[i], *[_pmul(a[i][j], s[j]) for j in range(MLKEM_K)]) for i in range(MLKEM_K)]
+    ek = b"".join(_encode(x, 12) for x in t) + rho
+    dk = b"".join(_encode(x, 12) for x in s) + ek + hashlib.sha3_256(ek).digest() + z
+    return ek, dk
+
+
+def _pke_encrypt(ek, m, r):
+    """FIPS 203 Algorithm 14."""
+    k = MLKEM_K
+    t = [_decode(ek[384 * i:384 * (i + 1)], 12) for i in range(k)]
+    a = _matrix(ek[384 * k:])
+    y = [_ntt(_prf(r, i)) for i in range(k)]
+    e1 = [_prf(r, k + i) for i in range(k)]
+    e2 = _prf(r, 2 * k)
+    u = [_padd(_intt(_padd(*[_pmul(a[j][i], y[j]) for j in range(k)])), e1[i]) for i in range(k)]
+    mu = _decompress(_decode(m, 1), 1)
+    v = _padd(_intt(_padd(*[_pmul(t[i], y[i]) for i in range(k)])), e2, mu)
+    return b"".join(_encode(_compress(x, MLKEM_DU), MLKEM_DU) for x in u) + _encode(_compress(v, MLKEM_DV), MLKEM_DV)
+
+
+def _pke_decrypt(dk, c):
+    """FIPS 203 Algorithm 15."""
+    k, n = MLKEM_K, 32 * MLKEM_DU
+    u = [_decompress(_decode(c[n * i:n * (i + 1)], MLKEM_DU), MLKEM_DU) for i in range(k)]
+    v = _decompress(_decode(c[n * k:], MLKEM_DV), MLKEM_DV)
+    s = [_decode(dk[384 * i:384 * (i + 1)], 12) for i in range(k)]
+    w = [(a - b) % Q for a, b in zip(v, _intt(_padd(*[_pmul(s[i], _ntt(u[i])) for i in range(k)])))]
+    return _encode(_compress(w, 1), 1)
+
+
+def mlkem_encaps(ek, m):
+    """FIPS 203 Algorithm 17 (ML-KEM.Encaps_internal): (shared key, ciphertext)."""
+    g = hashlib.sha3_512(m + hashlib.sha3_256(ek).digest()).digest()
+    return g[:32], _pke_encrypt(ek, m, g[32:])
+
+
+def mlkem_decaps(dk, c):
+    """FIPS 203 Algorithm 18 (ML-KEM.Decaps_internal), with the implicit rejection."""
+    k = MLKEM_K
+    dk_pke, ek, h, z = dk[:384 * k], dk[384 * k:768 * k + 32], dk[768 * k + 32:768 * k + 64], dk[768 * k + 64:]
+    m = _pke_decrypt(dk_pke, c)
+    g = hashlib.sha3_512(m + h).digest()
+    if _pke_encrypt(ek, m, g[32:]) != c:
+        return hashlib.shake_256(z + c).digest(32)
+    return g[:32]
+
+
+# X-Wing, draft-connolly-cfrg-xwing-kem-10 (§32.1 pins this draft): ML-KEM-768 and X25519 from one 32-byte seed.
+XWING_LABEL = b"\\.//^\\"
+XWING_PK, XWING_CT = 1216, 1120
+
+
+def xwing_expand(seed):
+    """§5.2 expandDecapsulationKey: (ML-KEM dk, X25519 private, public key 1216 bytes)."""
+    x = hashlib.shake_256(seed).digest(96)
+    ek, dk = mlkem_keygen(x[:32], x[32:64])
+    sk_x = x[64:96]
+    return dk, sk_x, ek + x25519(sk_x, X25519_BASE)
+
+
+def _xwing_combine(ss_m, ss_x, ct_x, pk_x):
+    return hashlib.sha3_256(ss_m + ss_x + ct_x + pk_x + XWING_LABEL).digest()
+
+
+def xwing_encaps(pk, eseed):
+    """§5.4 with the 64 random bytes given (the vectors' `eseed`): (shared secret, ciphertext 1120 bytes)."""
+    pk_m, pk_x = pk[:1184], pk[1184:]
+    ek_x = eseed[32:64]
+    ct_x = x25519(ek_x, X25519_BASE)
+    ss_x = x25519(ek_x, pk_x)
+    ss_m, ct_m = mlkem_encaps(pk_m, eseed[:32])
+    return _xwing_combine(ss_m, ss_x, ct_x, pk_x), ct_m + ct_x
+
+
+def xwing_decaps(seed, ct):
+    """§5.5."""
+    if len(ct) != XWING_CT:
+        return None
+    dk, sk_x, pk = xwing_expand(seed)
+    ct_m, ct_x = ct[:1088], ct[1088:]
+    return _xwing_combine(mlkem_decaps(dk, ct_m), x25519(sk_x, ct_x), ct_x, pk[1184:])
+
+
+def later_box_request(obj, s, card, dev):
+    """§32.3: `onedesk-later-box/1`, signed by the device's first-generation key (checked by the caller), with every
+    later signing key of the device known in `also` (§28.2); `key` a later receiving suite known, of its length."""
+    message = (LATER_BOX + "\n" + obj["signed"]).encode()
+    others = later_keys(dev.get("signKeys"), "badSignature", "device signKeys")
+    check_also(obj, others, others, message, "badSignature", "later-box request")
+    key = s["key"]
+    if not isinstance(key, str):
+        raise invalid("schema", detail="key")
+    name = alg_of(key)
+    if ":" not in key or name in ("ed25519", FIRST_SUITE):
+        raise invalid("schema", detail="the key asked for is not of a later receiving suite")
+    if name not in box_suites():
+        raise too_new("alg", name=name)
+    raw = box_key_bytes(key, "schema")
+    for rv in card.revoked:
+        if rv["target"] == "device" and fp_eq(rv["id"], s["device"]):
+            raise invalid("revokedDevice", device=s["device"])
+    # the signer is the device that asks (verify-expected.json); `root` the person whose card lists it
+    return Result("valid", None, receipt=LATER_BOX, signer=dev["device"], root=card.signed["fingerprint"],
+                  suite=name, key=later_fingerprint(name, raw))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Encrypted envelopes: §12.11. Without a private key only the outside can be checked.
 
-SUITES = ("x25519-hkdf-sha256-chacha20poly1305",)
+FIRST_SUITE = "x25519-hkdf-sha256-chacha20poly1305"
+XWING_SUITE = "xwing-hkdf-sha256-chacha20poly1305"
+# 8-0 (§32): with HYBRID off this program reads as one before 8-0 does (--before-8-0): the first generation's suite only,
+# and an item's own `suite` is a key it does not know (R3), so every item is of the outer suite.
+HYBRID = {"on": True}
+ENVELOPE_INFO = b"onedesk-envelope/1"
+ENVELOPE_DATA_AAD = b"onedesk-envelope/1 data"
+# (enc bytes, key bytes) of each suite known (§12.11, §32.1)
+SUITE_SIZES = {FIRST_SUITE: (32, 48), XWING_SUITE: (XWING_CT, 48)}
 
 
-def check_envelope_entries(entries, size=0):
+def box_suites():
+    return (FIRST_SUITE, XWING_SUITE) if HYBRID["on"] else (FIRST_SUITE,)
+
+
+def item_suite(env, t):
+    """§32.2 step 2: an item's own `suite`, else the outer one."""
+    if HYBRID["on"] and "suite" in t:
+        return t["suite"]
+    return env.get("suite")
+
+
+def item_bytes(suite, text, n, what):
+    """§32.2: the first generation's `enc`, `key` in hex, later suites' in base64url without `=`. None if wrong."""
+    if suite == FIRST_SUITE:
+        return bytes.fromhex(text) if is_hex(text, 2 * n) else None
+    try:
+        raw = b64url(text, what)
+    except Result:
+        return None
+    return raw if len(raw) == n else None
+
+
+def envelope_outside(entries, size=0):
+    """§12.11, §32.2: the parts of an envelope that can be checked without a private key. Returns (env, Result)."""
     max_entries, max_bytes = LIMITS["envelope"]
     if len(entries) > max_entries or size > max_bytes:
         raise too_big(entries=len(entries), bytes=size)
@@ -1379,28 +1898,671 @@ def check_envelope_entries(entries, size=0):
         raise invalid("badPackage", detail="envelope format")
     if fmt > 1:
         raise too_new("envelope", format=fmt, known=1)
-    if env.get("suite") not in SUITES:
-        raise too_new("alg", name=env.get("suite"))
+    if not isinstance(env.get("suite"), str):
+        raise invalid("badPackage", detail="envelope suite")
+    if not HYBRID["on"] and env["suite"] not in box_suites():
+        # before 8-0 the outer suite is the only one (§32.2: "8-0 以前的程序")
+        raise too_new("alg", name=env["suite"])
     if "data" not in entries or not isinstance(env.get("to"), list):
         raise invalid("badPackage", detail="envelope without data or recipients")
     if not env["to"]:
         # §12.11 (D642): writers must not; a reader finds no entry for its device, the extreme case of notForYou
         raise invalid("notForYou", detail="the envelope is addressed to no device")
+    devices, suites, unknown = [], [], []
     for t in env["to"]:
-        if not isinstance(t, dict) or not is_hex(t.get("enc"), 64) or not is_hex(t.get("key"), 96):
+        if not isinstance(t, dict) or not isinstance(t.get("device"), str):
             raise invalid("badPackage", detail="envelope recipient")
+        suite = item_suite(env, t)
+        if not isinstance(suite, str):
+            raise invalid("badPackage", detail="envelope recipient suite")
+        if HYBRID["on"]:
+            # §32.2 reader step 6: one device, two items: refused (a reader before 8-0 opens the first, hy-expected.json)
+            if any(fp_eq(t["device"], d) for d in devices):
+                raise invalid("schema", detail="two items for device " + t["device"])
+            if suite in SUITE_SIZES:
+                enc_n, key_n = SUITE_SIZES[suite]
+                if (item_bytes(suite, t.get("enc"), enc_n, "enc") is None
+                        or item_bytes(suite, t.get("key"), key_n, "key") is None):
+                    raise invalid("badPackage", detail="envelope recipient %s: enc or key is not %s" % (
+                        t["device"], "hex" if suite == FIRST_SUITE else "base64url of the suite's length"))
+        devices.append(t["device"])
+        if suite not in suites:
+            suites.append(suite)
+        if suite not in box_suites() and suite not in unknown:
+            unknown.append(suite)
+    if len(unknown) == len(suites):
+        # no item of a suite known: nobody here could open it (§32.2 step 4, §12.11)
+        raise too_new("alg", name=unknown[0])
     # ChaCha20-Poly1305 adds a 16-byte tag; the content is at least that long
     if len(entries["data"]) < 16:
         raise invalid("badPackage", detail="envelope data shorter than its tag")
-    r = Result("sealed", None, recipients=len(env["to"]))
+    r = Result("sealed", None, recipients=len(env["to"]), suite=env["suite"], suites=suites)
     for t in env["to"]:
-        r.notes.append("for device %s of %s" % (t.get("device"), t.get("root")))
-    r.notes.append("the envelope itself is not signed; open it with a receiving key to check the letter inside")
-    return r
+        r.notes.append("for device %s of %s (%s)" % (t.get("device"), t.get("root"), item_suite(env, t)))
+    if unknown:
+        r.notes.append("items of suites this program does not know: " + ", ".join(unknown))
+    r.notes.append("the envelope itself is not signed; open it with a receiving key (--open) to check what is inside")
+    return env, r
+
+
+def open_item(entries, env, device, keys):
+    """§32.2 reader steps 1-5 for one device: returns (suite, the content) or raises notForYou / tooNew.
+    `keys` are the device's private keys, {suite: 32 bytes}."""
+    mine = [t for t in env["to"] if fp_eq(t["device"], device)]
+    if not mine:
+        raise invalid("notForYou", detail="no item for device " + device)
+    t = mine[0]  # two items are refused before this (§32.2 step 6); a reader before 8-0 takes the first
+    suite = item_suite(env, t)
+    if suite not in box_suites():
+        raise too_new("alg", name=suite)
+    sk = keys.get(suite)
+    nope = invalid("notForYou", detail="the item for %s does not open with its %s key" % (device, suite))
+    if sk is None:
+        raise invalid("notForYou", detail="device %s has no %s key" % (device, suite))
+    enc_n, key_n = SUITE_SIZES[suite]
+    enc = item_bytes(suite, t.get("enc"), enc_n, "enc") if isinstance(t.get("enc"), str) else None
+    sealed_key = item_bytes(suite, t.get("key"), key_n, "key") if isinstance(t.get("key"), str) else None
+    if enc is None or sealed_key is None:
+        raise nope
+    if suite == FIRST_SUITE:
+        shared, kem = dhkem_x25519_decap(enc, sk), KEM_X25519
+    else:
+        shared, kem = xwing_decaps(sk, enc), KEM_XWING
+    if shared is None:
+        raise nope
+    key, nonce = hpke_schedule(kem, shared, ENVELOPE_INFO)
+    # §12.11: aad = the device id, as written in the item
+    content_key = aead_open(key, nonce, t["device"].encode("utf-8"), sealed_key)
+    if content_key is None or len(content_key) != 32:
+        raise nope
+    content = aead_open(content_key, b"\x00" * 12, ENVELOPE_DATA_AAD, entries["data"])
+    if content is None:
+        raise nope
+    return suite, content
+
+
+def signed_doc(content):
+    """§21.3, §21.8 shapes: a signature block's length (4 bytes, big-endian), the block, then a document.
+    Returns (block, document bytes) or None when the content is not of that shape."""
+    if len(content) < 4:
+        return None
+    n = struct.unpack(">I", content[:4])[0]
+    if n == 0 or 4 + n > len(content) or content[4:5] != b"{":
+        return None
+    try:
+        block = parse_json(content[4:4 + n], "badSignature")
+    except Result:
+        return None
+    return (block, content[4 + n:]) if isinstance(block, dict) else None
+
+
+KEY_TEXT = "onedesk-box/1\nkey %s\nsha256 %s\n"
+
+
+def read_key_file(content, unit=None):
+    """§21.3: a book key file's content. Returns (the document, who signed). Raises on a bad signature."""
+    got = signed_doc(content)
+    if got is None:
+        raise invalid("schema", detail="a key file is a signature block's length, the block and a JSON document")
+    block, doc = got
+    k = parse_json(doc, "schema")
+    if not isinstance(k, dict) or as_int(k.get("format")) is None:
+        raise invalid("schema", detail="key file document")
+    if as_int(k["format"]) > 1:
+        raise too_new("keyFile", format=as_int(k["format"]), known=1)
+    if (as_int(k["format"]) != 1 or not is_text(k.get("unit")) or as_int(k.get("epoch")) is None
+            or not is_hex(k.get("key"), 64) or not is_hex(k.get("names"), 64)):
+        raise invalid("schema", detail="key file is not {format: 1, unit, epoch, key, names}")
+    if unit is not None and k["unit"] != unit:
+        raise invalid("schema", detail="key file of unit %s under %s" % (k["unit"], unit))
+    who = seal_block(block, KEY_TEXT % (k["unit"], sha256_hex(doc)), "sync")
+    return k, who
+
+
+def opened(suite, device, content):
+    """What came out of an envelope, checked as what it is: a letter or reply (a zip, §13.7), a book key file (§21.3),
+    or anything else (said as its length, and as text when it is UTF-8)."""
+    base = {"suite": suite, "device": device, "bytes": len(content)}
+    if content[:2] == b"PK":
+        inner = _check_bytes(content, ".odletter")
+        if inner.status != "valid":
+            inner.notes.append("opened with %s as device %s; the letter inside is not valid" % (suite, device))
+            return inner
+        r = Result("opened", None, signer=inner.params.get("signer"), signerName=inner.params.get("signerName"),
+                   letter=inner.params.get("letter"), variant=inner.params.get("variant"), **base)
+        r.notes.extend(inner.notes)
+        r.notes.append("the letter inside: " + inner.line())
+        return r
+    if signed_doc(content) is not None:
+        k, who = read_key_file(content)
+        r = Result("opened", None, unit=k["unit"], epoch=as_int(k["epoch"]), key=k["key"], signed=True,
+                   signer=who["signer"], issuer=who.get("device"), **base)
+        r.notes.extend(who.get("notes", []))
+        return r
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+    return Result("opened", None, text=text, **base)
+
+
+def check_envelope_entries(entries, size=0):
+    env, r = envelope_outside(entries, size)
+    device = CONTEXT["open_as"]
+    if device is None:
+        return r
+    suite, content = open_item(entries, env, device, CONTEXT["keys"].get(fp_norm(device), {}).get("keys", {}))
+    return opened(suite, device, content)
 
 
 def check_envelope(data):
     return check_envelope_entries(read_zip(data, limits=LIMITS["envelope"]), len(data))
+
+
+def read_keys(data):
+    """--open: receiving keys in the shape of hy-keys.json, {devices: {id: {name, keys: {suite: hex}}}}.
+    Returns {normalised id: {"id", "name", "keys": {suite: bytes}}}."""
+    obj = json.loads(data)
+    out = {}
+    for dev, v in obj["devices"].items():
+        out[fp_norm(dev)] = {"id": dev, "name": v.get("name", dev),
+                             "keys": {s: bytes.fromhex(k) for s, k in v["keys"].items()}}
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Sync boxes: spec §21 (with §20 for the log entries and §32.5). Read as §21.10 says, with the person's card (--card)
+# and one device's receiving keys (--open): every file is opened and its signature checked, the chains of the log
+# segments are checked, and the newest complete checkpoint (§21.12) is found. Rows are not merged into content
+# (§21.10 step 5): this program verifies and summarizes.
+
+BOX_MAGIC = b"ODBX"
+BOX_TEXT = "onedesk-box/1"
+BOX_CHUNK = 64 * 1024
+BOX_MAX = 1024 * MiB  # §21.2 item 5: a payload unpacks to at most 1 GiB
+TOP_NAMES = ("box.json", "tips", "ckpt", "inbox", "pair")
+
+
+def box_ignored(rel):
+    """§21.1: names OneDesk does not write are not looked at: a part empty, starting with `.`, with a space or `(`, or
+    ending in `.icloud`."""
+    return any(p == "" or p.startswith(".") or " " in p or "(" in p or p.endswith(".icloud") for p in rel.split("/"))
+
+
+def device_in_name(device):
+    """§21.1: a device id in a name, without separators and in lower case (README gap 50: the ids have spaces)."""
+    return "".join(c for c in device if c not in " -").lower()
+
+
+def unwrap(data, path, keys):
+    """§21.2: opens a content file. `keys` {epoch: [32-byte keys]} of its unit. Returns (epoch, signature block,
+    compressed payload). Raises a Result naming what is wrong."""
+    if len(data) < 25 or data[:4] != BOX_MAGIC:
+        raise invalid("schema", detail="no ODBX header")
+    if data[4] != 1:
+        raise too_new("boxFile", format=data[4], known=1)
+    header, epoch, prefix = data[:25], struct.unpack(">I", data[5:9])[0], data[9:25]
+    if epoch not in keys:
+        raise invalid("noKey", detail="no book key of epoch %d for this device" % epoch)
+    aad = BOX_TEXT.encode() + b"\x00" + header + path.encode("utf-8")
+    body = data[25:]
+    chunks = [body[i:i + BOX_CHUNK + 16] for i in range(0, len(body), BOX_CHUNK + 16)] or [b""]
+    for key in keys[epoch]:
+        out = bytearray()
+        for i, c in enumerate(chunks):
+            last = i == len(chunks) - 1
+            pt = xaead_open(key, prefix + i.to_bytes(7, "big") + (b"\x01" if last else b"\x00"), aad, c)
+            if pt is None:
+                break
+            if not last and len(pt) != BOX_CHUNK:
+                break
+            out += pt
+        else:
+            got = signed_doc(bytes(out))
+            if got is None:
+                raise invalid("schema", detail="inside is not a signature block's length, the block and the payload")
+            return epoch, got[0], got[1]
+    raise invalid("badBox", detail="does not open with the book key of epoch %d (changed, cut, renamed or moved)"
+                  % epoch)
+
+
+def inflate(raw):
+    try:
+        d = zlib.decompressobj(-15)
+        out = d.decompress(raw, BOX_MAX + 1)
+    except zlib.error as e:
+        raise invalid("schema", detail="payload is not raw deflate (%s)" % e)
+    if len(out) > BOX_MAX:
+        raise too_big(bytes=len(out), limit=BOX_MAX)
+    if not d.eof or d.unused_data:
+        raise invalid("schema", detail="payload is not one whole raw deflate stream")
+    return out
+
+
+def entry_hash(e):
+    """§20.3: the digest of one log entry; for format 2, each cell of `create` and `set` has `v` replaced by `h`.
+    Returns the hex digest, or raises when a cell's `v` and `h` disagree."""
+    e = dict(e)
+    e.pop("hash", None)
+    if (as_int(e.get("f")) or 1) >= 2 and e.get("op") in ("create", "set") and isinstance(e.get("fields"), dict):
+        fields = Obj([])
+        for cell, w in e["fields"].items():
+            if isinstance(w, dict) and "v" in w:
+                h = sha256_hex(canonical(w["v"]).encode("utf-8"))
+                if "h" in w and w["h"] != h:
+                    raise invalid("badChain", detail="cell %s: v and h disagree" % cell)
+                w = Obj([(k, v) for k, v in w.items() if k != "v"] + ([] if "h" in w else [("h", h)]))
+            fields[cell] = w
+        e["fields"] = fields
+    return sha256_hex(canonical(e).encode("utf-8"))
+
+
+class Box:
+    """What was read from one box: the summary §21.10 asks for, and the problems found (file, why)."""
+
+    def __init__(self, root, card, device, keys):
+        self.root, self.card, self.device, self.my_keys = root, card, device, keys
+        self.problems, self.ignored, self.notes = [], [], []
+        self.unit_keys = {}  # unit: {epoch: [keys]}
+        self.units = {}  # unit: summary
+        self.signers = {}  # writer: device that signed its files (§21.5)
+
+    def problem(self, rel, why):
+        self.problems.append((rel, why))
+
+    def read(self, rel):
+        with open(os.path.join(self.root, *rel.split("/")), "rb") as f:
+            return f.read()
+
+    def listing(self, rel=""):
+        """Names in a folder of the box that count; ignored ones are recorded (§21.1), `._` files skipped silently."""
+        path = os.path.join(self.root, *rel.split("/")) if rel else self.root
+        if not os.path.isdir(path):
+            return []
+        out = []
+        for n in sorted(os.listdir(path)):
+            if n.startswith("._"):
+                continue
+            full = rel + "/" + n if rel else n
+            if box_ignored(n):
+                self.ignored.append(full)
+                continue
+            out.append(n)
+        return out
+
+    def open(self, rel, unit):
+        """Opens and checks one content file (§21.2). Returns (epoch, the payload, who signed) or raises."""
+        epoch, block, raw = unwrap(self.read(rel), rel, self.unit_keys.get(unit, {}))
+        who = seal_block(block, "%s\npath %s\nsha256 %s\n" % (BOX_TEXT, rel, sha256_hex(raw)), "sync")
+        self.own_device(who, rel)
+        return epoch, inflate(raw), who
+
+    def own_device(self, who, rel):
+        """§21.2 item 4: signed by one of this person's own devices that the card lists (and V6 has not revoked)."""
+        if not fp_eq(who["signer"], self.card.signed["fingerprint"]) or who.get("member"):
+            raise invalid("badSignature", detail="signed by %s, not by this person" % who["signer"])
+        if not any(fp_eq(d, who["device"]) for d in self.card.devices):
+            raise invalid("badSignature", detail="signed by device %s, which the card does not list" % who["device"])
+
+    def json_payload(self, rel, unit):
+        epoch, payload, who = self.open(rel, unit)
+        doc = parse_json(payload, "schema")
+        if not isinstance(doc, dict):
+            raise invalid("schema", detail="payload is not a JSON object")
+        return epoch, doc, who
+
+    def writer_device(self, w, who, rel):
+        """§21.5: one writer's files are always signed by the same device."""
+        d = self.signers.setdefault(w, who["device"])
+        if not fp_eq(d, who["device"]):
+            self.problem(rel, "writer %s's files are signed by two devices (%s, %s)" % (w, d, who["device"]))
+
+
+def box_keys(b, unit):
+    """§21.3: this device's key files of a unit: {epoch: [keys]}, and what the newest gave."""
+    mine = device_in_name(b.device)
+    got, newest = {}, None
+    for n in b.listing(unit + "/keys"):
+        rel = unit + "/keys/" + n
+        parts = n.split("-")
+        if len(parts) != 3 or len(parts[0]) != 6 or not parts[0].isdigit():
+            b.problem(rel, "not a key file name <epoch>-<issuer>-<device>")
+            continue
+        if parts[2] != mine:
+            continue
+        try:
+            entries = read_zip(b.read(rel), limits=LIMITS["envelope"])
+            if "envelope.json" not in entries:
+                raise invalid("schema", detail="a key file is an envelope")
+            env, _r = envelope_outside(entries)
+            suite, content = open_item(entries, env, b.device, b.my_keys)
+            k, who = read_key_file(content, unit)
+            b.own_device(who, rel)
+        except Result as r:
+            b.problem(rel, r.line())
+            continue
+        epoch = as_int(k["epoch"])
+        if epoch != int(parts[0]):
+            b.problem(rel, "epoch %d inside, %s in the name" % (epoch, parts[0]))
+            continue
+        got.setdefault(epoch, []).append(bytes.fromhex(k["key"]))
+        # §21.3: two issuers of one epoch: the issuer with the larger writer number is the one written with
+        if newest is None or (epoch, parts[1]) > (newest["epoch"], newest["_issuer"]):
+            newest = {"epoch": epoch, "keySuite": suite, "key": k["key"], "names": k["names"], "_issuer": parts[1]}
+    return got, newest
+
+
+def check_tips(b, workspace):
+    out = {}
+    for w in b.listing("tips"):
+        rel = "tips/" + w
+        try:
+            _e, t, who = b.json_payload(rel, workspace)
+            if as_int(t.get("f")) is not None and as_int(t["f"]) > 1:
+                raise too_new("tips", format=as_int(t["f"]), known=1)
+            if t.get("w") != w:
+                raise invalid("schema", detail="w is %s, the name says %s" % (t.get("w"), w))
+            if not isinstance(t.get("wrote"), dict) or not is_text(t.get("device")):
+                raise invalid("schema", detail="tips without wrote or device")
+            if not fp_eq(t["device"], who["device"]):
+                raise invalid("badSignature", detail="tips say device %s, signed by %s" % (t["device"], who["device"]))
+        except Result as r:
+            b.problem(rel, r.line())
+            continue
+        b.writer_device(w, who, rel)
+        out[w] = {u: as_int(n) for u, n in t["wrote"].items()}
+    return out
+
+
+def check_seen(b, unit, summary):
+    seen, wants = {}, []
+    for w in b.listing(unit + "/seen"):
+        rel = unit + "/seen/" + w
+        try:
+            _e, s, who = b.json_payload(rel, unit)
+            if as_int(s.get("f")) is not None and as_int(s["f"]) > 1:
+                raise too_new("seen", format=as_int(s["f"]), known=1)
+            if s.get("w") != w or not isinstance(s.get("seen"), dict):
+                raise invalid("schema", detail="seen is not {f, w, at, seen}, or w is not the name's")
+            if any(as_int(v) is None for v in s["seen"].values()):
+                raise invalid("schema", detail="seen counts are whole numbers")
+            # §21.5 (D891): `want`, optional, a string; nothing else is checked of it
+            if "want" in s and not is_text(s["want"]):
+                raise invalid("schema", detail="want is not a string")
+        except Result as r:
+            b.problem(rel, r.line())
+            continue
+        b.writer_device(w, who, rel)
+        for k, v in s["seen"].items():
+            seen[k] = max(seen.get(k, 0), as_int(v))
+        if "want" in s:
+            wants.append(s["want"])
+    summary["seen"] = seen
+    if wants:
+        summary["want"] = max(wants)
+
+
+def check_logs(b, unit, summary, start):
+    """§21.6, §20.3: every segment of every writer, entry by entry: hash, prev, n. `start` {writer: (n, hash)} from the
+    loaded checkpoint's snapshot (`vector`, `tails`), where the chain can go on from."""
+    count = 0
+    for w in b.listing(unit + "/log"):
+        segs = []
+        for n in b.listing(unit + "/log/" + w):
+            rel = "%s/log/%s/%s" % (unit, w, n)
+            p = n.split("-")
+            if len(p) != 2 or not all(len(x) == 10 and x.isdigit() for x in p):
+                b.problem(rel, "not a segment name <from>-<to>")
+                continue
+            segs.append((int(p[0]), int(p[1]), rel))
+        segs.sort()
+        last_n, last_h = start.get(w, (0, ""))
+        if not segs or segs[0][0] > last_n + 1:
+            if segs:
+                b.problem(segs[0][2], "entries %d to %d of writer %s are neither in the box nor in the checkpoint"
+                          % (last_n + 1, segs[0][0] - 1, w))
+            continue
+        for fr, to, rel in segs:
+            try:
+                _e, seg, who = b.json_payload(rel, unit)
+                f = as_int(seg.get("f"))
+                if f is not None and f > 2:
+                    raise too_new("log", format=f, known=2)
+                if seg.get("unit") != unit or seg.get("w") != w or as_int(seg.get("from")) != fr \
+                        or as_int(seg.get("to")) != to:
+                    raise invalid("schema", detail="unit, w, from or to is not the name's")
+                es = seg.get("entries")
+                if not isinstance(es, list) or len(es) != to - fr + 1 or len(es) > 1000:
+                    raise invalid("schema", detail="entries are not from..to (at most 1000)")
+                b.writer_device(w, who, rel)
+                for i, e in enumerate(es):
+                    n = fr + i
+                    if not isinstance(e, dict) or as_int(e.get("n")) != n:
+                        raise invalid("badChain", detail="entry %d: n is not %d" % (n, n))
+                    if e.get("unit") != unit or e.get("w") != w:
+                        raise invalid("badChain", detail="entry %d: of another unit or writer" % n)
+                    ef = as_int(e.get("f"))
+                    if ef is not None and ef > 2:
+                        raise too_new("entry", format=ef, known=2)
+                    if e.get("purged") is True:
+                        h = e.get("hash")  # §20.3: purged, its content cannot be checked; the chain goes on
+                    else:
+                        h = entry_hash(e)
+                        if h != e.get("hash"):
+                            raise invalid("badChain", detail="entry %d: hash does not match its content" % n)
+                    if n == last_n + 1 and e.get("prev") != last_h:
+                        raise invalid("badChain", detail="entry %d: prev is not entry %d's hash" % (n, n - 1))
+                    if n == last_n and last_h and h != last_h:
+                        raise invalid("badChain", detail="entry %d: not the one the checkpoint's tails name" % n)
+                    if n > last_n:
+                        last_n, last_h = n, h
+                    count += 1
+            except Result as r:
+                # §21.6: a break: nothing of this writer in this unit from here on is taken
+                b.problem(rel, r.line())
+                break
+    summary["entries"] = count
+
+
+def check_snap(b, unit, name, rel):
+    """§21.7: a snapshot opens, is signed, and says the unit and the name it has. Returns (epoch, snapshot)."""
+    epoch, s, who = b.json_payload(rel, unit)
+    f = as_int(s.get("f"))
+    if f is not None and f > 1:
+        raise too_new("snap", format=f, known=1)
+    t, _, w = name.partition("-")
+    if f != 1 or s.get("unit") != unit or s.get("writer") != w or not isinstance(s.get("vector"), dict):
+        raise invalid("schema", detail="snap is not {f: 1, unit, writer, ts, vector, ...} of its name")
+    if not is_text(s.get("ts")) or s["ts"] != t:
+        raise invalid("schema", detail="ts %s is not the name's %s" % (s.get("ts"), t))
+    b.writer_device(w, who, rel)
+    return epoch, s
+
+
+def check_ckpts(b, workspace):
+    """§21.12: every checkpoint, newest first, complete or why not."""
+    out, load = [], None
+    for name in sorted(b.listing("ckpt"), reverse=True):
+        rel = "ckpt/" + name
+        c = {"id": name, "complete": False}
+        out.append(c)
+        try:
+            _e, k, who = b.json_payload(rel, workspace)
+        except Result as r:
+            c["why"], c["detail"] = "open", r.line()
+            continue
+        f = as_int(k.get("f"))
+        if k.get("id") != name:
+            c["why"] = "id"
+            continue
+        if f != 1:
+            c["why"] = "format"
+            continue
+        units = k.get("units")
+        if not isinstance(units, dict) or ("absent" in k and not isinstance(k["absent"], dict)):
+            c["why"] = "schema"
+            continue
+        b.writer_device(name.partition("-")[2], who, rel)
+        vectors, snaps = {}, {}
+        for u in sorted(units):
+            x = units[u]
+            srel = "%s/snap/%s" % (u, name)
+            why = None
+            if not isinstance(x, dict) or not is_digest(x.get("hash")) or not isinstance(x.get("vector"), dict):
+                why = "schema"
+            elif box_ignored(u) or not os.path.isfile(os.path.join(b.root, u, "snap", name)):
+                why = "missing"
+            elif sha256_hex(b.read(srel)) != x["hash"]:
+                why = "hash"
+            else:
+                try:
+                    epoch, s = check_snap(b, u, name, srel)
+                    if epoch != as_int(x.get("epoch")):
+                        why = "epoch"
+                    elif {k2: as_int(v) for k2, v in s["vector"].items()} != \
+                            {k2: as_int(v) for k2, v in x["vector"].items()}:
+                        why = "vector"
+                    snaps[u] = s
+                except Result as r:
+                    why, c["detail"] = "snap", "%s: %s" % (srel, r.line())
+            if why:
+                c["why"], c["unit"] = why, u
+                break
+            vectors[u] = {w: as_int(n) for w, n in x["vector"].items()}
+        if "why" in c:
+            continue
+        c["complete"], c["vectors"] = True, vectors
+        if k.get("absent"):
+            c["absent"] = dict(k["absent"])
+        if load is None:
+            load = (name, snaps)
+    return out, load
+
+
+def read_box(root, card, device, keys):
+    """§21.10 steps 1-4 and 6. Returns a Box; its `summary` is in the shape of box/expected.json."""
+    b = Box(root, card, device, keys)
+    try:
+        meta = parse_json(b.read("box.json"), "schema")
+    except OSError:
+        raise invalid("schema", detail="no box.json: not a sync box")
+    if not isinstance(meta, dict) or as_int(meta.get("format")) is None:
+        raise invalid("schema", detail="box.json")
+    if as_int(meta["format"]) > 1:
+        raise too_new("box", format=as_int(meta["format"]), known=1)
+    if not is_text(meta.get("workspace")) or box_ignored(meta["workspace"]):
+        raise invalid("schema", detail="box.json has no workspace")
+    workspace = meta["workspace"]
+    top = b.listing()
+    units = [n for n in top if n not in TOP_NAMES and os.path.isdir(os.path.join(root, n))]
+    for u in units:
+        got, newest = box_keys(b, u)
+        b.unit_keys[u] = got
+        s = {}
+        if newest:
+            s.update({k: v for k, v in newest.items() if not k.startswith("_")})
+        else:
+            b.notes.append("unit %s: no key file for device %s; its files cannot be opened here" % (u, device))
+        b.units[u] = s
+    if workspace not in b.units:
+        b.notes.append("no folder of the workspace unit %s" % workspace)
+    tips = check_tips(b, workspace)
+    ckpts, load = check_ckpts(b, workspace)
+    snaps = load[1] if load else {}
+    for u in units:
+        if not b.unit_keys.get(u):
+            continue
+        check_seen(b, u, b.units[u])
+        s = snaps.get(u)
+        start = {}
+        if s is not None:
+            tails = s.get("tails") if isinstance(s.get("tails"), dict) else {}
+            start = {w: (as_int(n), tails.get(w, "")) for w, n in s["vector"].items()}
+        check_logs(b, u, b.units[u], start)
+    b.summary = {"workspace": workspace, "device": device, "person": card.signed["fingerprint"], "units": b.units,
+                 "tips": tips, "checkpoints": ckpts, "load": load[0] if load else None, "ignored": sorted(b.ignored)}
+    return b
+
+
+BOX_FIELDS = ("workspace", "device", "person", "units", "tips", "checkpoints", "load", "ignored")
+
+
+def box_mismatches(summary, want):
+    """box/expected.json against what was read, field for field (a checkpoint's free-text `detail` aside)."""
+    got = dict(summary)
+    got["checkpoints"] = [{k: v for k, v in c.items() if k != "detail"} for c in summary["checkpoints"]]
+    got = json.loads(json.dumps(got))
+    return ["%s: got %s, expected %s" % (k, json.dumps(got.get(k), sort_keys=True, ensure_ascii=False),
+                                         json.dumps(want.get(k), sort_keys=True, ensure_ascii=False))
+            for k in BOX_FIELDS if got.get(k) != want.get(k)]
+
+
+def run_box_samples(verbose=True):
+    """The sample box (crates/formats/tests/data/box/, a group of its own, not in verify-expected.json)."""
+    here = os.path.join(SAMPLES, "box")
+    if not os.path.isfile(os.path.join(here, "expected.json")):
+        return 0
+    with open(os.path.join(here, "expected.json"), "rb") as f:
+        want = json.load(f)
+    problems = give({"open": ["keys.json"], "cards": ["card.odid"]}, here)
+    device = want["device"]
+    try:
+        b = read_box(os.path.join(here, want.get("box", "sample")), CONTEXT["cards"][0], device,
+                     CONTEXT["keys"][fp_norm(device)]["keys"])
+        bad = problems + box_mismatches(b.summary, want) + ["%s: %s" % p for p in b.problems]
+    except Result as r:
+        bad = problems + [r.line()]
+    finally:
+        give({})
+    if verbose or bad:
+        print("%s box/%s: %s" % ("ok      " if not bad else "MISMATCH", want.get("box", "sample"),
+                                 "as box/expected.json" if not bad else ""))
+        for m in bad:
+            print("         " + m)
+    return 1 if bad else 0
+
+
+def box_main(root, device):
+    """--box: prints what §21.10 reads from a box, and every problem; 1 when there is one."""
+    if not CONTEXT["cards"] or not CONTEXT["keys"]:
+        print("%s: --box needs the person's card (--card) and a device's receiving keys (--open)" % root)
+        return 2
+    if device is None:
+        device = next(iter(CONTEXT["keys"].values()))["id"]
+    keys = CONTEXT["keys"].get(fp_norm(device), {}).get("keys")
+    if keys is None:
+        print("%s: no receiving keys of device %s in the keys given" % (root, device))
+        return 2
+    card = CONTEXT["cards"][0]
+    try:
+        b = read_box(root, card, device, keys)
+    except Result as r:
+        show(root, r)
+        return 1
+    s = b.summary
+    print("%s: %s box of workspace %s, read as device %s of %s" % (
+        root, "a good" if not b.problems else "a damaged", s["workspace"], device, s["person"]))
+    for u in sorted(s["units"]):
+        x = s["units"][u]
+        print("    unit %s: %s" % (u, ", ".join("%s=%s" % (k, x[k]) for k in sorted(x))))
+    for w in sorted(s["tips"]):
+        print("    tips %s: %s" % (w, json.dumps(s["tips"][w], sort_keys=True)))
+    for c in s["checkpoints"]:
+        if c["complete"]:
+            print("    checkpoint %s: complete, vectors %s%s" % (c["id"], json.dumps(c["vectors"], sort_keys=True),
+                                                          ", absent %s" % c["absent"] if c.get("absent") else ""))
+        else:
+            print("    checkpoint %s: not complete (%s%s)%s" % (
+                c["id"], c["why"], ", unit " + c["unit"] if c.get("unit") else "",
+                ": " + c["detail"] if c.get("detail") else ""))
+    print("    load: %s" % (s["load"] or "no complete checkpoint: every unit from its first log entry"))
+    for n in s["ignored"]:
+        print("    ignored (§21.1): %s" % n)
+    for n in b.notes:
+        print("    " + n)
+    for rel, why in b.problems:
+        print("    PROBLEM %s: %s" % (rel, why))
+    return 1 if b.problems else 0
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1784,7 +2946,11 @@ def give(given, base=""):
     "algorithms": [...]}. Returns a list of problems (a card or table that does not check is not used).
     Whether the drill algorithms are known (DRILL) is set apart, before: it decides how the cards here read."""
     problems = []
-    CONTEXT.update(cards=[], proofs=[], originals=[], trust=None, proven=None, tables=[], now=None)
+    CONTEXT.update(cards=[], proofs=[], originals=[], trust=None, proven=None, tables=[], now=None, keys={},
+                   open_as=None)
+    for name in given.get("open", []):
+        with open(os.path.join(base, name), "rb") as f:
+            CONTEXT["keys"].update(read_keys(f.read()))
     for name in given.get("originals", []):
         with open(os.path.join(base, name), "rb") as f:
             CONTEXT["originals"].append((name, f.read()))
@@ -1898,6 +3064,7 @@ def run_samples(verbose=True):
     finally:
         DRILL["on"] = False
     give({})
+    bad += run_box_samples(verbose)
     return bad
 
 
@@ -1920,8 +3087,9 @@ def contents_match(path, want):
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__ if __doc__ else "usage: odcheck.py <file>... | --samples")
-        print("usage: python3 -I odcheck.py [--drill] [--original F] [--proof F] [--card F] [--trust FP] "
-              "[--algorithms F] <file>...")
+        print("usage: python3 -I odcheck.py [--drill] [--before-8-0] [--original F] [--proof F] [--card F] "
+              "[--trust FP] [--algorithms F] [--open KEYS [--device ID]] <file>...")
+        print("       python3 -I odcheck.py --box DIR --open KEYS --card CARD [--device ID]")
         print("       python3 -I odcheck.py --samples")
         return 2
     if argv[0] == "--samples":
@@ -1930,10 +3098,13 @@ def main(argv):
         return 1 if bad else 0
     given, files, i = {}, [], 0
     options = {"--original": "originals", "--proof": "proofs", "--card": "cards", "--trust": "trust",
-               "--algorithms": "algorithms"}
+               "--algorithms": "algorithms", "--open": "open", "--device": "device", "--box": "box"}
     while i < len(argv):
         if argv[i] == "--drill":
             DRILL["on"] = True
+            i += 1
+        elif argv[i] == "--before-8-0":
+            HYBRID["on"] = False
             i += 1
         elif argv[i] in options:
             if i + 1 >= len(argv):
@@ -1950,13 +3121,35 @@ def main(argv):
     except OSError as e:
         print("cannot read %s (%s)" % (e.filename, e.strerror))
         return 2
+    except (ValueError, KeyError, TypeError) as e:
+        print("cannot read the keys given with --open (%s)" % e)
+        return 2
     worst = 0
+    if given.get("box"):
+        for d in given["box"]:
+            worst = max(worst, box_main(d, given.get("device", [None])[0]))
     for path in files:
         try:
             r = check_file(path)
         except OSError as e:
             print("%s: cannot read (%s)" % (path, e.strerror))
             worst = 2
+            continue
+        # --open: an envelope is opened as each device of the keys given (or only --device)
+        devices = [CONTEXT["keys"][k]["id"] for k in CONTEXT["keys"]]
+        if given.get("device"):
+            devices = given["device"]
+        if r.status == "sealed" and devices:
+            for dev in devices:
+                CONTEXT["open_as"] = dev
+                try:
+                    r = check_file(path)
+                finally:
+                    CONTEXT["open_as"] = None
+                name = CONTEXT["keys"].get(fp_norm(dev), {}).get("name", dev)
+                show("%s [%s]" % (path, name), r)
+                if r.status in ("invalid", "unproven"):
+                    worst = max(worst, 1)
             continue
         show(path, r)
         if r.status in ("invalid", "unproven"):

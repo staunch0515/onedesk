@@ -7,6 +7,9 @@
 # 4. Formats and algorithms not known say tooNew, never invalid (spec §18.1 R2).
 # 5. Proof records (spec §26): a changed byte of what the tree or a witness covers, or of the original, fails.
 # 6. Key rotation (spec §28): `also`, `rootKeys`, `signKeys` (V4, V4a), the drill algorithms, status tables, unproven.
+# 7. Hybrid encryption (spec §32): X25519, ChaCha20-Poly1305, HPKE, X-Wing against their official vectors; every hy-*
+#    sample read after and before 8-0 as hy-expected.json says; sync boxes (spec §21), a tiny one written here and the
+#    sample box against box/expected.json.
 
 import hashlib
 import importlib.util
@@ -962,6 +965,526 @@ class Decisions791to794(unittest.TestCase):
                 self.assertEqual(od.check_bytes(data, "x.json").status, "tooNew")
                 od.DRILL["on"] = True
             od.CONTEXT["cards"] = []
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 7. Hybrid encryption (spec §32), the primitives under it, and sync boxes (spec §21).
+
+H = bytes.fromhex
+HY = os.path.join(SAMPLES, "hy")
+
+
+class Primitives(unittest.TestCase):
+    """Official vectors of the documents the receiving side is written from."""
+
+    def test_x25519_rfc7748(self):
+        # §5.2
+        self.assertEqual(od.x25519(H("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"),
+                                   H("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")).hex(),
+                         "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
+        self.assertEqual(od.x25519(H("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d"),
+                                   H("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493")).hex(),
+                         "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957")
+        # §5.2, the iterated test after 1 iteration
+        k = u = od.X25519_BASE
+        k, u = od.x25519(k, u), k
+        self.assertEqual(k.hex(), "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079")
+        # §6.1
+        a, b = (H("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"),
+                H("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"))
+        pa, pb = od.x25519(a, od.X25519_BASE), od.x25519(b, od.X25519_BASE)
+        self.assertEqual(pa.hex(), "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+        self.assertEqual(pb.hex(), "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+        self.assertEqual(od.x25519(a, pb), od.x25519(b, pa))
+        self.assertEqual(od.x25519(a, pb).hex(), "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")
+
+    def test_chacha20_poly1305_rfc8439(self):
+        # §2.8.2
+        key = H("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+        nonce, aad = H("070000004041424344454647"), H("50515253c0c1c2c3c4c5c6c7")
+        pt = (b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, "
+              b"sunscreen would be it.")
+        ct = ("d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a"
+              "9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de5"
+              "76d26586cec64b6116" + "1ae10b594f09e26a7e902ecbd0600691")
+        self.assertEqual(od.aead_seal(key, nonce, aad, pt).hex(), ct)
+        self.assertEqual(od.aead_open(key, nonce, aad, H(ct)), pt)
+        self.assertIsNone(od.aead_open(key, nonce, aad + b"x", H(ct)))
+        self.assertIsNone(od.aead_open(key, nonce, aad, flip_binary(H(ct))))
+
+    def test_hchacha20_xchacha_draft(self):
+        # draft-irtf-cfrg-xchacha-03 §2.2.1
+        self.assertEqual(od.hchacha20(bytes(range(32)), H("000000090000004a0000000031415927")).hex(),
+                         "82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc")
+        key, nonce = bytes(range(32)), bytes(range(24))
+        sealed = od.xaead_seal(key, nonce, b"ad", b"x" * 100)
+        self.assertEqual(od.xaead_open(key, nonce, b"ad", sealed), b"x" * 100)
+        self.assertIsNone(od.xaead_open(key, nonce[:23] + b"\x00", b"ad", sealed))
+
+    def test_hpke_rfc9180_a21(self):
+        # A.2.1: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305, base mode
+        sk_e, pk_e = od.dhkem_x25519_derive(H("909a9b35d3dc4713a5e72a4da274b55d3d3821a37e5d099e74a647db583a904b"))
+        sk_r, pk_r = od.dhkem_x25519_derive(H("1ac01f181fdf9f352797655161c58b75c656a6cc2716dcb66372da835542e1df"))
+        self.assertEqual(sk_e.hex(), "f4ec9b33b792c372c1d2c2063507b684ef925b8c75a42dbcbf57d63ccd381600")
+        self.assertEqual(pk_e.hex(), "1afa08d3dec047a643885163f1180476fa7ddb54c6a8029ea33f95796bf2ac4a")
+        self.assertEqual(sk_r.hex(), "8057991eef8f1f1af18f4a9491d16a1ce333f695d4db8e38da75975c4478e0fb")
+        self.assertEqual(pk_r.hex(), "4310ee97d88cc1f088a5576c77ab0cf5c3ac797f3d95139c6c84b5429c59662a")
+        shared, enc = od.dhkem_x25519_encap(pk_r, sk_e)
+        self.assertEqual(enc, pk_e)
+        self.assertEqual(shared.hex(), "0bbe78490412b4bbea4812666f7916932b828bba79942424abb65244930d69a7")
+        self.assertEqual(od.dhkem_x25519_decap(enc, sk_r), shared)
+        key, nonce = od.hpke_schedule(od.KEM_X25519, shared, H("4f6465206f6e2061204772656369616e2055726e"))
+        self.assertEqual(key.hex(), "ad2744de8e17f4ebba575b3f5f5a8fa1f69c2a07f6e7500bc60ca6e3e3ec1c91")
+        self.assertEqual(nonce.hex(), "5c4d98150661b848853b547f")
+        pt = H("4265617574792069732074727574682c20747275746820626561757479")
+        for seq, aad, ct in ((0, "436f756e742d30", "1c5250d8034ec2b784ba2cfd69dbdb8af406cfe3ff938e131f0def8c8b60b4db21"
+                                                   "993c62ce81883d2dd1b51a28"),
+                             (1, "436f756e742d31", "6b53c051e4199c518de79594e1c4ab18b96f081549d45ce015be002090bb119e85"
+                                                   "285337cc95ba5f59992dc98c")):
+            n = (int.from_bytes(nonce, "big") ^ seq).to_bytes(12, "big")
+            self.assertEqual(od.aead_seal(key, n, H(aad), pt).hex(), ct)
+
+    def test_xwing_draft10_vectors(self):
+        with open(os.path.join(HY, "xwing-draft10-vectors.json"), "rb") as f:
+            vectors = json.load(f)
+        self.assertEqual(len(vectors), 3)
+        for v in vectors:
+            _dk, _sk_x, pk = od.xwing_expand(H(v["seed"]))
+            self.assertEqual(pk.hex(), v["pk"])
+            ss, ct = od.xwing_encaps(pk, H(v["eseed"]))
+            self.assertEqual((ss.hex(), ct.hex()), (v["ss"], v["ct"]))
+            self.assertEqual(od.xwing_decaps(H(v["seed"]), ct), ss)
+        # ML-KEM's implicit rejection: a changed ciphertext gives another secret, not an error
+        self.assertNotEqual(od.xwing_decaps(H(v["seed"]), flip_binary(ct)), ss)
+
+    def test_hy_vector(self):
+        # spec §32.1
+        with open(os.path.join(HY, "hy-vector.json"), "rb") as f:
+            v = json.load(f)
+        _dk, _sk_x, pk = od.xwing_expand(H(v["seed"]))
+        self.assertEqual((len(pk), hashlib.sha256(pk).hexdigest()), (od.XWING_PK, v["pkSha256"]))
+        self.assertTrue(v["pk"].startswith(pk.hex()[:len(v["pk"])]) or pk.hex().startswith(v["pk"]))
+        ss, enc = od.xwing_encaps(pk, H(v["eseed"]))
+        self.assertEqual((len(enc), hashlib.sha256(enc).hexdigest()), (od.XWING_CT, v["encSha256"]))
+        key, nonce = od.hpke_schedule(od.KEM_XWING, ss, H(v["info"]))
+        self.assertEqual(H(v["info"]), od.ENVELOPE_INFO)
+        self.assertEqual(od.aead_seal(key, nonce, H(v["aad"]), H(v["pt"])).hex(), v["ct"])
+
+
+def hy_reading(name, device, hybrid=True):
+    """One hy-* sample opened as one device of hy-keys.json, with hy-card.odid kept."""
+    od.HYBRID["on"] = hybrid
+    try:
+        od.give({"open": ["hy-keys.json"], "cards": ["hy-card.odid"]}, SAMPLES)
+        r = od.check_file(os.path.join(SAMPLES, name))
+        if device is not None and r.status == "sealed":
+            od.CONTEXT["open_as"] = device
+            r = od.check_file(os.path.join(SAMPLES, name))
+        return r
+    finally:
+        od.HYBRID["on"] = True
+        od.give({})
+
+
+def as_expected(r):
+    """A result in the words of hy-expected.json: notForYou is a status there, a reason here (invalid, notForYou)."""
+    if r.status == "invalid" and r.reason == "notForYou":
+        return {"status": "notForYou"}
+    out = {"status": r.status}
+    if r.reason:
+        out["reason"] = r.reason
+    out.update({k: v for k, v in r.params.items() if v is not None})
+    return out
+
+
+def subset(got, want):
+    return {k: got.get(k) for k in want} == want
+
+
+# hy-expected.json's before80 is what OneDesk's own reader before 8-0 said; for the one sample it cannot read, its own
+# reason name. odcheck says what spec §32.6 says (schema): README gap 51.
+BEFORE80_REASONS = {"notAKnownNote": "schema"}
+
+
+class Hybrid(unittest.TestCase):
+    def setUp(self):
+        with open(os.path.join(SAMPLES, "hy-expected.json"), "rb") as f:
+            self.want = json.load(f)
+        with open(os.path.join(SAMPLES, "hy-keys.json"), "rb") as f:
+            self.names = {v["name"]: k for k, v in json.load(f)["devices"].items()}
+
+    def test_after_8_0(self):
+        for case in self.want["after80"]:
+            r = as_expected(hy_reading(case["file"], case["device"]))
+            self.assertTrue(subset(r, case["expect"]), "%s as %s: %s, expected %s" % (
+                case["file"], case["device"], r, case["expect"]))
+
+    def test_before_8_0(self):
+        for name, want in sorted(self.want["before80"].items()):
+            want = dict(want)
+            opened = want.pop("opened", None)
+            if want.get("reason") in BEFORE80_REASONS:
+                want["reason"] = BEFORE80_REASONS[want["reason"]]
+            r = as_expected(hy_reading(name, None, hybrid=False))
+            self.assertTrue(subset(r, want), "%s before 8-0: %s, expected %s" % (name, r, want))
+            for who, w in (opened or {}).items():
+                got = as_expected(hy_reading(name, self.names[who], hybrid=False))
+                self.assertTrue(subset(got, w), "%s before 8-0 as %s: %s, expected %s" % (name, who, got, w))
+
+    def test_every_hy_sample_is_in_both(self):
+        names = {n for n in os.listdir(SAMPLES) if n.startswith("hy-") and not n.startswith("._")}
+        names -= {"hy-expected.json", "hy-keys.json", "hy-browser-card.odid"}  # the last: D920, after hy-expected
+        self.assertEqual(names, set(self.want["before80"]))
+        self.assertEqual(names - {"hy-card.odid", "hy-later-box.json"}, {c["file"] for c in self.want["after80"]})
+
+    def envelope(self, change):
+        entries = entries_of("hy-mixed.odenv")
+        env = json.loads(entries["envelope.json"])
+        change(env)
+        entries["envelope.json"] = json.dumps(env).encode()
+        return od.check_bytes(zip_of(entries), "x.odenv")
+
+    def test_outside(self):
+        new = lambda e: e["to"][1]  # noqa: E731, the X-Wing item
+
+        def pad(e):
+            new(e)["key"] += "="
+        r = self.envelope(pad)
+        self.assertEqual((r.status, r.reason), ("invalid", "badPackage"), r.line())
+
+        def hexed(e):
+            new(e)["key"] = "00" * 48
+        self.assertEqual(self.envelope(hexed).reason, "badPackage")
+
+        def only_unknown(e):
+            for t in e["to"]:
+                t["suite"] = "test-kem"
+        r = self.envelope(only_unknown)
+        self.assertEqual((r.status, r.params.get("name")), ("tooNew", "test-kem"), r.line())
+
+        def one_unknown(e):
+            new(e)["suite"] = "test-kem"
+        r = self.envelope(one_unknown)
+        self.assertEqual((r.status, r.params["suites"]), ("sealed", [od.FIRST_SUITE, "test-kem"]), r.line())
+
+        def outer_unknown(e):
+            # §32.2 step 5: the outer suite not known, an item of a known one: opened as usual
+            e["suite"] = "test-kem"
+            e["to"][0]["suite"] = od.FIRST_SUITE
+        r = self.envelope(outer_unknown)
+        self.assertEqual(r.status, "sealed", r.line())
+
+    def test_changed_data_is_not_for_you(self):
+        entries = entries_of("hy-new.odenv")
+        entries["data"] = flip_binary(entries["data"])
+        od.give({"open": ["hy-keys.json"]}, SAMPLES)
+        try:
+            od.CONTEXT["open_as"] = "1F8C 42EF 57FB E86A F390 E50E BB0F 4100"
+            r = od.check_bytes(zip_of(entries), "x.odenv")
+        finally:
+            od.give({})
+        self.assertEqual((r.status, r.reason), ("invalid", "notForYou"), r.line())
+
+    def test_letter_inside_is_checked(self):
+        r = hy_reading("hy-letter.odletter", "1F8C 42EF 57FB E86A F390 E50E BB0F 4100")
+        self.assertEqual((r.status, r.params["variant"]), ("opened", "letter"), r.line())
+
+    def test_later_box(self):
+        # §32.3, checked against the device's certificate in the card
+        req = json.loads(read("hy-later-box.json"))
+        s = json.loads(req["signed"])
+        od.give({"cards": ["hy-card.odid"]}, SAMPLES)
+        try:
+            r = od.check_bytes(json.dumps(req).encode(), "x.json")
+            self.assertEqual((r.status, r.params["receipt"]), ("valid", od.LATER_BOX), r.line())
+            bad = dict(req, signature=next_hex(req["signature"], 3))
+            self.assertEqual(od.check_bytes(json.dumps(bad).encode(), "x.json").reason, "badSignature")
+            od.give({})
+            self.assertEqual(od.check_bytes(json.dumps(req).encode(), "x.json").reason, "unknownDevice")
+        finally:
+            od.give({})
+        # the key's suite and length are checked after the signature: a request re-signed is needed for those, and
+        # the sample's device key is not public; box_key_bytes is what decides
+        key = s["key"]
+        self.assertEqual(len(od.box_key_bytes(key, "schema")), od.XWING_PK)
+        for wrong in (key[:-4], od.FIRST_SUITE + ":" + key.split(":")[1], "00" * 32):
+            with self.assertRaises(od.Result) as e:
+                od.box_key_bytes(wrong, "schema")
+            self.assertEqual(e.exception.reason, "schema")
+        self.assertIsNone(od.box_key_bytes("test-kem:AAAA", "schema"))
+
+    def test_box_keys_alone_need_no_also_d876(self):
+        # a card with a later root key (drill) and a device listing only boxKeys, without `also`
+        od.DRILL["on"] = True
+        try:
+            _c, device, _v, _s, _d, _d2, _fp = rotated()
+            d = json.loads(device["signed"])
+            d["boxKeys"] = [{"key": json.loads(json.loads(read("hy-later-box.json"))["signed"])["key"]}]
+            root2_seed = bytes([22]) * 32
+            dev = signed("onedesk-device/1", bytes([21]) * 32, d)
+            card, *_ = rotated()
+            s = json.loads(card["signed"])
+            s["devices"] = [dev]
+            text = json.dumps(s, separators=(",", ":"))
+            message = ("onedesk-card/2\n" + text).encode()
+            card = {"format": 2, "signed": text, "signature": ed25519_sign(bytes([21]) * 32, message)[1].hex(),
+                    "also": [{"key": s["rootKeys"][0]["key"], "signature": drill_sign(root2_seed, message)[1]}]}
+            data = json.dumps(card).encode()
+            self.assertEqual(od.check_bytes(data, "x.odid").status, "valid")
+            od.HYBRID["on"] = False
+            self.assertEqual(od.check_bytes(data, "x.odid").reason, "badCard")
+        finally:
+            od.HYBRID["on"] = True
+            od.DRILL["on"] = False
+
+
+def card_with_device(extra):
+    """A card (§12.6) with one device certificate whose `signed` has `extra` keys."""
+    root_seed, dev_seed = bytes([51]) * 32, bytes([52]) * 32
+    root_key = ed25519_sign(root_seed, b"")[0].hex()
+    dev_key = ed25519_sign(dev_seed, b"")[0].hex()
+    root_fp, dev_fp = od.fingerprint(bytes.fromhex(root_key)), od.fingerprint(bytes.fromhex(dev_key))
+    device = signed("onedesk-device/1", root_seed, dict({
+        "root": root_fp, "rootKey": root_key, "device": dev_fp, "name": "Chrome · macOS", "signKey": dev_key,
+        "boxKey": "07" * 32, "since": 1, "issued": 1}, **extra))
+    card = dict(format=2, **signed("onedesk-card/2", root_seed, {
+        "kind": "person", "name": "test", "org": "", "rootKey": root_key, "fingerprint": root_fp, "serial": 2,
+        "updatedAt": 1, "devices": [device], "revoked": [], "previous": []}))
+    return json.dumps(card).encode(), device, dev_fp
+
+
+class Receives(unittest.TestCase):
+    """§12.5, §32.3 (D920): `receives` is only ever false; a card names the devices that open nothing."""
+
+    def test_device_certificate(self):
+        for value in (True, "no", 0, None):
+            data, device, _fp = card_with_device({"receives": value})
+            r = od.check_bytes(data, "x.odid")
+            self.assertEqual((r.status, r.reason), ("invalid", "schema"), r.line())
+            r = od.check_bytes(json.dumps(device).encode(), "x.json")
+            self.assertEqual((r.status, r.reason), ("invalid", "schema"), r.line())
+        data, device, fp = card_with_device({"receives": False})
+        r = od.check_bytes(data, "x.odid")
+        self.assertEqual((r.status, r.params["opensNothing"]), ("valid", [fp]), r.line())
+        self.assertEqual(od.check_bytes(json.dumps(device).encode(), "x.json").status, "valid")
+        data, _device, _fp = card_with_device({})
+        self.assertIsNone(od.check_bytes(data, "x.odid").params["opensNothing"])
+        r = od.check_bytes(read("hy-browser-card.odid"), "hy-browser-card.odid")
+        self.assertEqual((r.status, len(r.params["opensNothing"])), ("valid", 1), r.line())
+
+    def test_login_request(self):
+        seed = bytes([53]) * 32
+        key = ed25519_sign(seed, b"")[0].hex()
+        for value, want in ((True, ("invalid", "schema")), ("no", ("invalid", "schema")), (False, ("valid", None))):
+            req = signed("onedesk-pair/1", seed, {"number": "box:ws", "name": "Chrome · macOS", "signKey": key,
+                                                  "boxKey": "07" * 32, "at": 1, "receives": value})
+            r = od.check_bytes(json.dumps(req).encode(), "x.json")
+            self.assertEqual((r.status, r.reason), want, r.line())
+            if value is False:
+                self.assertIs(r.params["receives"], False)
+
+
+# A tiny sync box written here from the spec (§21) with keys of its own, to change one thing at a time.
+
+BOX_KEY = bytes(range(1, 33))
+BOX_NAMES = bytes(range(33, 65))
+BOX_DEVICE_SK = bytes([7]) * 32
+WS, WRITER = "ws-test", "00000000000000aa"
+
+
+def entry(n, prev, **kw):
+    e = dict({"f": 2, "unit": WS, "w": WRITER, "n": n, "prev": prev, "ts": "%016x-%s" % (n, WRITER),
+              "commit": "c%d" % n, "by": {"person": "", "device": "", "actor": "user"}}, **kw)
+    e["hash"] = od.entry_hash(od.parse_json(json.dumps(e), "x"))
+    return e
+
+
+class TinyBox:
+    def __init__(self, root):
+        self.root = root
+        self.seal = identity(n=40)
+        cert = self.seal(1, "")["device"]
+        self.device = json.loads(cert["signed"])["device"]
+        self.card = self.seal(1, "")["card"]
+
+    def put(self, rel, data):
+        path = os.path.join(self.root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+    def wrap(self, rel, payload, prefix=b"p" * 16):
+        """§21.2"""
+        c = zlib.compressobj(9, zlib.DEFLATED, -15)
+        raw = c.compress(payload) + c.flush()
+        block = json.dumps(self.seal(10, "onedesk-box/1\npath %s\nsha256 %s\n" % (rel, od.sha256_hex(raw)))).encode()
+        inner = struct.pack(">I", len(block)) + block + raw
+        header = b"ODBX\x01" + struct.pack(">I", 1) + prefix
+        aad = b"onedesk-box/1\x00" + header + rel.encode()
+        chunks = [inner[i:i + 65536] for i in range(0, len(inner), 65536)] or [b""]
+        body = b"".join(od.xaead_seal(BOX_KEY, prefix + i.to_bytes(7, "big") + bytes([i == len(chunks) - 1]), aad, c)
+                        for i, c in enumerate(chunks))
+        return header + body
+
+    def put_json(self, rel, obj):
+        data = self.wrap(rel, json.dumps(obj, ensure_ascii=False).encode())
+        self.put(rel, data)
+        return data
+
+    def key_file(self, unit):
+        """§21.3, an envelope (§12.11) of the first generation for the device."""
+        doc = json.dumps({"format": 1, "unit": unit, "epoch": 1, "key": BOX_KEY.hex(), "names": BOX_NAMES.hex()}).encode()
+        block = json.dumps(self.seal(10, od.KEY_TEXT % (unit, od.sha256_hex(doc)))).encode()
+        content = struct.pack(">I", len(block)) + block + doc
+        pk = od.x25519(BOX_DEVICE_SK, od.X25519_BASE)
+        shared, enc = od.dhkem_x25519_encap(pk, bytes([9]) * 32)
+        key, nonce = od.hpke_schedule(od.KEM_X25519, shared, od.ENVELOPE_INFO)
+        ck = bytes([5]) * 32
+        env = {"format": 1, "suite": od.FIRST_SUITE, "to": [{"device": self.device, "root": self.seal.root,
+                                                             "enc": enc.hex(),
+                                                             "key": od.aead_seal(key, nonce, self.device.encode(), ck).hex()}]}
+        data = zip_of({"envelope.json": json.dumps(env).encode(),
+                       "data": od.aead_seal(ck, b"\x00" * 12, od.ENVELOPE_DATA_AAD, content)})
+        self.put("%s/keys/000001-%s-%s" % (unit, WRITER, od.device_in_name(self.device)), data)
+
+    def build(self):
+        self.put("box.json", json.dumps({"format": 1, "workspace": WS, "box": "b", "created": "0" * 16}).encode())
+        self.key_file(WS)
+        e1 = entry(1, "", op="aux", what="name", data="x")
+        e2 = entry(2, e1["hash"], op="set", id="r", fields={"name": {"v": "名字 1.0", "r": []}})
+        self.entries = [e1, e2]
+        self.put_json("%s/log/%s/0000000001-0000000002" % (WS, WRITER),
+                      {"f": 2, "unit": WS, "w": WRITER, "from": 1, "to": 2, "entries": [e1, e2]})
+        self.put_json("tips/" + WRITER, {"f": 1, "w": WRITER, "device": self.device, "at": "1", "wrote": {WS: 2},
+                                         "acks": []})
+        self.put_json("%s/seen/%s" % (WS, WRITER), {"f": 1, "w": WRITER, "at": "1", "seen": {WRITER: 2},
+                                                    "want": "%016x-~" % 9})
+        name = "%016x-%s" % (5, WRITER)
+        snap = self.put_json("%s/snap/%s" % (WS, name), {
+            "f": 1, "unit": WS, "writer": WRITER, "ts": "%016x" % 5, "vector": {WRITER: 1},
+            "tails": {WRITER: e1["hash"]}, "rows": [], "heads": [], "replaced": [], "purged": [], "aux": []})
+        self.ckpt(name, {WS: {"epoch": 1, "hash": od.sha256_hex(snap), "vector": {WRITER: 1}}})
+        return self
+
+    def ckpt(self, name, units):
+        self.put_json("ckpt/" + name, {"f": 1, "id": name, "w": WRITER, "at": "1", "units": units})
+
+    def read(self):
+        return od.read_box(self.root, od.card_v2(self.card), self.device, {od.FIRST_SUITE: BOX_DEVICE_SK})
+
+
+class SyncBox(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.box = TinyBox(self.tmp.name).build()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def problems(self):
+        return self.box.read().problems
+
+    def test_reads(self):
+        b = self.box.read()
+        self.assertEqual(b.problems, [])
+        s = b.summary
+        self.assertEqual(s["load"], "%016x-%s" % (5, WRITER))
+        self.assertEqual(s["units"][WS], {"epoch": 1, "keySuite": od.FIRST_SUITE, "key": BOX_KEY.hex(),
+                                          "names": BOX_NAMES.hex(), "seen": {WRITER: 2}, "want": "%016x-~" % 9,
+                                          "entries": 2})
+        self.assertEqual(s["tips"], {WRITER: {WS: 2}})
+
+    def test_a_changed_entry_breaks_the_chain(self):
+        e1, e2 = self.box.entries
+        e2 = dict(e2, fields={"name": {"v": "名字 1", "r": []}})  # 1.0 → 1: the number is written as it was (§20.3)
+        self.box.put_json("%s/log/%s/0000000001-0000000002" % (WS, WRITER),
+                          {"f": 2, "unit": WS, "w": WRITER, "from": 1, "to": 2, "entries": [e1, e2]})
+        self.assertTrue(any("badChain" in why for _rel, why in self.problems()))
+
+    def test_want_must_be_a_string(self):
+        self.box.put_json("%s/seen/%s" % (WS, WRITER), {"f": 1, "w": WRITER, "at": "1", "seen": {}, "want": 5})
+        self.assertTrue(any("want is not a string" in why for _rel, why in self.problems()))
+        self.box.put_json("%s/seen/%s" % (WS, WRITER), {"f": 1, "w": WRITER, "at": "1", "seen": {}, "want": "x",
+                                                        "other": 1})
+        self.assertEqual(self.problems(), [])
+
+    def test_a_file_moved_does_not_open(self):
+        rel = "%s/log/%s/0000000001-0000000002" % (WS, WRITER)
+        with open(os.path.join(self.tmp.name, *rel.split("/")), "rb") as f:
+            data = f.read()
+        os.remove(os.path.join(self.tmp.name, *rel.split("/")))
+        self.box.put("%s/log/%s/0000000001-0000000003" % (WS, WRITER), data)
+        self.assertTrue(any("badBox" in why for _rel, why in self.problems()))
+
+    def test_chunks_cannot_be_swapped_or_cut(self):
+        rel = "%s/seen/%s" % (WS, WRITER)
+        big = os.urandom(150000).hex()  # three chunks
+        data = self.box.put_json(rel, {"f": 1, "w": WRITER, "at": "1", "seen": {}, "big": big})
+        self.assertGreater(len(data), 25 + 2 * (65536 + 16))
+        self.assertEqual(self.problems(), [])
+        c = 65536 + 16
+        for changed in (data[:25] + data[25 + c:25 + 2 * c] + data[25:25 + c] + data[25 + 2 * c:], data[:25 + 2 * c]):
+            self.box.put(rel, changed)
+            self.assertTrue(any(r == rel and "badBox" in why for r, why in self.problems()))
+
+    def test_checkpoints(self):
+        snap = "%s/snap/%016x-%s" % (WS, 5, WRITER)
+        with open(os.path.join(self.tmp.name, *snap.split("/")), "rb") as f:
+            good = f.read()
+        newer = "%016x-%s" % (6, WRITER)
+        self.box.ckpt(newer, {WS: {"epoch": 1, "hash": "0" * 64, "vector": {WRITER: 1}}})
+        self.box.put("ckpt/%s (1)" % newer, b"conflict copy")
+        s = self.box.read().summary
+        self.assertEqual([(c["id"], c["complete"], c.get("why")) for c in s["checkpoints"]],
+                         [(newer, False, "missing"), ("%016x-%s" % (5, WRITER), True, None)])
+        self.assertEqual(s["ignored"], ["ckpt/%s (1)" % newer])
+        self.box.put("%s/snap/%s" % (WS, newer), good)
+        self.assertEqual(self.box.read().summary["checkpoints"][0]["why"], "hash")
+        self.box.ckpt(newer, {WS: {"epoch": 1, "hash": od.sha256_hex(good), "vector": {WRITER: 1}}})
+        # the right hash, but the snapshot is another one's (its name inside the encryption is not this path)
+        self.assertEqual(self.box.read().summary["checkpoints"][0]["why"], "snap")
+        self.box.ckpt(newer, {WS: {"epoch": 1, "hash": od.sha256_hex(good), "vector": {WRITER: 2}}})
+        self.box.put_json("ckpt/" + newer, {"f": 1, "id": "other", "w": WRITER, "at": "1", "units": {}})
+        self.assertEqual(self.box.read().summary["checkpoints"][0]["why"], "id")
+
+    def test_a_missing_segment_after_the_checkpoint(self):
+        os.remove(os.path.join(self.tmp.name, WS, "snap", "%016x-%s" % (5, WRITER)))
+        self.box.put_json("%s/log/%s/0000000002-0000000002" % (WS, WRITER),
+                          {"f": 2, "unit": WS, "w": WRITER, "from": 2, "to": 2, "entries": [self.box.entries[1]]})
+        os.remove(os.path.join(self.tmp.name, WS, "log", WRITER, "0000000001-0000000002"))
+        self.assertTrue(any("neither in the box nor in the checkpoint" in why for _rel, why in self.problems()))
+
+
+class SampleBox(unittest.TestCase):
+    """crates/formats/tests/data/box/: the box written by the format library, as box/expected.json says."""
+
+    def test_as_expected(self):
+        if not os.path.isdir(os.path.join(SAMPLES, "box")):
+            self.skipTest("no sample box")
+        self.assertEqual(od.run_box_samples(verbose=False), 0)
+
+    def test_one_byte_of_a_log_segment(self):
+        import shutil
+        import tempfile
+        here = os.path.join(SAMPLES, "box")
+        if not os.path.isdir(here):
+            self.skipTest("no sample box")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "sample")
+            shutil.copytree(os.path.join(here, "sample"), root, ignore=shutil.ignore_patterns("._*"))
+            rel = os.path.join(root, "book-sample-0001", "log", "a1b2c3d4e5f60718", "0000000001-0000000002")
+            with open(rel, "rb") as f:
+                data = f.read()
+            with open(rel, "wb") as f:
+                f.write(flip_binary(data))
+            od.give({"open": ["keys.json"], "cards": ["card.odid"]}, here)
+            try:
+                dev = next(iter(od.CONTEXT["keys"].values()))
+                b = od.read_box(root, od.CONTEXT["cards"][0], dev["id"], dev["keys"])
+            finally:
+                od.give({})
+            self.assertEqual([r for r, _w in b.problems], ["book-sample-0001/log/a1b2c3d4e5f60718/0000000001-0000000002"])
 
 
 class Canonical(unittest.TestCase):

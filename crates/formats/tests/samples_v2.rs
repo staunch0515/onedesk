@@ -100,7 +100,7 @@ fn write_format_2_samples() {
     std::fs::write(dir().join("v2-org-card.odid"), card2::to_bytes(&org_card)).unwrap();
     let m = Membership { id: "a".repeat(32), org: org.fp(), org_key: org.public_key(), org_name: "OneDesk Sample".into(), member: root.fp(), member_key: root.public_key(), member_name: "Sample Person 样本".into(), title: String::new(), may: vec!["publish".into(), "stamp".into(), "letters".into()], since: 1_795_000_000_000, until: None, issued: 1_795_000_000_000 };
     let member = Doc::make(&m, notes::MEMBER, &org).unwrap();
-    let pair = PairRequest { number: "K7Q2M4XH".into(), name: "New Mac".into(), sign_key: laptop.public_key(), box_key: "33".repeat(32), at: 1_795_000_000_000, box_keys: vec![] };
+    let pair = PairRequest { number: "K7Q2M4XH".into(), name: "New Mac".into(), sign_key: laptop.public_key(), box_key: "33".repeat(32), at: 1_795_000_000_000, box_keys: vec![], receives: None };
     std::fs::write(dir().join("v2-pair.json"), serde_json::to_vec_pretty(&Doc::make(&pair, notes::PAIR, &laptop).unwrap()).unwrap()).unwrap();
     // Plugin packages.
     let files = |id: &str| vec![("manifest.json".to_string(), serde_json::to_vec(&json!({ "id": id, "version": "0.1.0" })).unwrap()), ("main.js".to_string(), b"export default {};\n".to_vec())];

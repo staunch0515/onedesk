@@ -163,7 +163,9 @@ export async function newDeviceKey(): Promise<SigningKey> {
   return { privateKey: pair.privateKey, publicKey: hex(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey))) };
 }
 
-/** A new X25519 key for letters to this browser (D518); only its public half is used during login. */
+/** A new X25519 key for letters to this browser (D518); only its public half is used during login. The certificate
+ * still carries it (`boxKey` is required), but says the browser opens nothing (D920, `receives: false`): the host
+ * device opens and signs for the web version, so nothing is ever sealed to this key. */
 export async function newBoxKey(): Promise<{ privateKey: CryptoKey; publicKey: string }> {
   const pair = (await crypto.subtle.generateKey({ name: "X25519" }, false, ["deriveBits"])) as CryptoKeyPair;
   return { privateKey: pair.privateKey, publicKey: hex(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey))) };
@@ -201,9 +203,10 @@ export const CARD = "onedesk-card/2";
 export const LOGIN = "onedesk-login/1";
 export const REGISTRY = "onedesk-registry/1";
 
-/** The login request a new browser sends (`identity::PairRequest`), signed by its own key. */
+/** The login request a new browser sends (`identity::PairRequest`), signed by its own key; `receives: false` (D920):
+ * the computer that approves it writes that into the certificate. */
 export async function pairRequest(number: string, name: string, device: SigningKey, boxKey: string, at: number): Promise<Doc> {
-  return makeDoc({ number, name, signKey: device.publicKey, boxKey, at }, PAIR, device.privateKey);
+  return makeDoc({ number, name, signKey: device.publicKey, boxKey, at, receives: false }, PAIR, device.privateKey);
 }
 
 /** The answer to a host's login challenge (`onedesk-login/1`, the host's address, the challenge). */
@@ -254,6 +257,8 @@ export async function recoverCard(
     boxKey: device.boxKey,
     since: now,
     issued: now,
+    // D920: this browser opens nothing; the host device does.
+    receives: false,
   };
   const devices = [...((body.devices as Doc[] | undefined) ?? []), await makeDoc(cert, DEVICE, root.privateKey)];
   const next = {

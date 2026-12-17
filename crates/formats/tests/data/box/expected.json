@@ -1,0 +1,70 @@
+{
+  "box": "sample",
+  "checkpoints": [
+    {
+      "complete": false,
+      "id": "000001a2894f5358-a1b2c3d4e5f60718",
+      "unit": "book-sample-0001",
+      "why": "hash"
+    },
+    {
+      "complete": false,
+      "id": "000001a2894f4b88-a1b2c3d4e5f60718",
+      "unit": "book-sample-0001",
+      "why": "missing"
+    },
+    {
+      "absent": {
+        "book-later-0001": "empty"
+      },
+      "complete": true,
+      "id": "000001a2894f43b8-a1b2c3d4e5f60718",
+      "vectors": {
+        "book-sample-0001": {
+          "a1b2c3d4e5f60718": 1
+        },
+        "ws-sample-0001": {
+          "a1b2c3d4e5f60718": 1
+        }
+      }
+    }
+  ],
+  "device": "FE4F 720B 8993 C332 FB8A 2E5F 8379 CDC7",
+  "ignored": [
+    "ckpt/000001a2894f5358-a1b2c3d4e5f60718 (1)"
+  ],
+  "load": "000001a2894f43b8-a1b2c3d4e5f60718",
+  "note": "What a reader of spec §21 must find in sample/ with card.odid and keys.json (opening as the device below). Checkpoints newest first; `complete` per §21.12, `why` names what is wrong. The newest complete one is `load`.",
+  "person": "921C 09C4 880D DEAA 740E 846B 9B59 B681",
+  "tips": {
+    "a1b2c3d4e5f60718": {
+      "book-sample-0001": 2,
+      "ws-sample-0001": 2
+    }
+  },
+  "units": {
+    "book-sample-0001": {
+      "entries": 2,
+      "epoch": 1,
+      "key": "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0",
+      "keySuite": "x25519-hkdf-sha256-chacha20poly1305",
+      "names": "c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+      "seen": {
+        "a1b2c3d4e5f60718": 2
+      }
+    },
+    "ws-sample-0001": {
+      "entries": 2,
+      "epoch": 1,
+      "key": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "keySuite": "xwing-hkdf-sha256-chacha20poly1305",
+      "names": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+      "seen": {
+        "a1b2c3d4e5f60718": 2
+      },
+      "want": "000001a2894f5358-~"
+    }
+  },
+  "workspace": "ws-sample-0001",
+  "writer": "a1b2c3d4e5f60718"
+}

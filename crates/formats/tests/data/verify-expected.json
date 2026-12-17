@@ -436,6 +436,17 @@
       "devices": 2,
       "alsoUnknown": false
     },
+    "hy-browser-card.odid": {
+      "status": "valid",
+      "format": 2,
+      "signer": "9679 DCE3 A26E F25F CABB E23C EB99 ECF1",
+      "kind": "person",
+      "devices": 2,
+      "alsoUnknown": false,
+      "opensNothing": [
+        "2E9F BB67 93C1 A18A FD0B DF76 C54E BAFF"
+      ]
+    },
     "hy-mixed.odenv": {
       "status": "sealed",
       "recipients": 2,
@@ -682,17 +693,6 @@
   },
   "flipped": "Every sample whose bytes are signed must fail (status invalid) when one byte of a signed part is changed; see test_odcheck.py. Not flipped: the envelopes (not signed: a changed byte shows only when opened with a receiving key), the alg-* samples (tooNew comes before any check), and the unsigned packages except their blobs (§9.4).",
   "waiting": {
-    "_note": "Samples the independent checker (tools/odcheck) is held to once it catches up with that part of the specification; until then it says them as waiting (D883). Whoever catches up takes them off.",
-    "§32": [
-      "hy-bad-enc.odenv",
-      "hy-bad-suite.odenv",
-      "hy-bad-swap.odenv",
-      "hy-bad-twice.odenv",
-      "hy-keyfile.odenv",
-      "hy-later-box.json",
-      "hy-letter.odletter",
-      "hy-mixed.odenv",
-      "hy-new.odenv"
-    ]
+    "_note": "Samples the independent checker (tools/odcheck) is held to once it catches up with that part of the specification; until then it says them as waiting (D883). Whoever catches up takes them off."
   }
 }
