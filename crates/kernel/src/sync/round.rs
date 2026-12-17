@@ -269,6 +269,12 @@ impl Inner {
             return Ok(());
         }
         let units: Vec<String> = self.read(|c| c.prepare("SELECT DISTINCT unit FROM unit_keys")?.query_map([], |x| x.get(0))?.collect())?;
+        // D919: first every key the box has for this device — another copy's key of an epoch this one never needed
+        // (it read nothing of that copy's in it) may be the one a new device needs for the newest checkpoint, and
+        // that copy may not come back soon. Taking it hands it on (D882).
+        for unit in &units {
+            self.fetch_keys(store, unit).await?;
+        }
         for unit in units {
             for (_, issuer, key) in self.unit_keys(&unit)? {
                 let issuer = if issuer.is_empty() { me.to_string() } else { issuer };
