@@ -3,6 +3,7 @@
  * real workspace looks. Everything here is fake. Nothing in src/workbench outside protocol/mock
  * may import this file.
  */
+import { s8Rows } from "./stage8";
 import type { AuditRow, Label, OutputCell, OutputColumn, PluginPermission, PluginSetting, PluginVersion } from "../types";
 
 export const MINUTE = 60_000;
@@ -423,6 +424,8 @@ WHERE  created_at >= :start_date`,
   const old2 = note("n-old-draft", "草稿：迁移方案", "g-scratch", { summary: "", owner: "ops", review_date: "", content: "TODO" });
   old2.deletedAt = now - 9 * DAY;
 
+  // Stage 8 prototype (stage8.ts).
+  s8Rows(add);
   return rows;
 }
 

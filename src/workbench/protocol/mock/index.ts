@@ -39,6 +39,10 @@ import type {
   ViewNode,
 } from "../types";
 import { type MockAuditRow, DAY, FILE_ROOTS, HOUR, KINDS, ME, MINUTE, OPERATIONS, SEED_FAVORITES, fmtDate, fmtDateTime, generateTable, prng, seedAudit, seedPlugins, seedRows, type FakeFile, type ParamValue, type PluginRow, type Row, type Sim } from "./data";
+import { S8_KINDS, S8_NEW_ITEMS, isS8Kind, s8Event, s8NewName, s8Page, s8Plugins } from "./stage8";
+
+// Stage 8 prototype (docs/blueprint/stages/8-server-v2.md): its page kinds join the demo's.
+Object.assign(KINDS, S8_KINDS);
 
 const DB_KEY = "onedesk.workbench.mock.v3";
 const WORKSPACES_KEY = "onedesk.workbench.mock.workspaces";
@@ -262,7 +266,7 @@ export function createMockClient(options: MockOptions = {}): ProtocolClient {
     const now = Date.now();
     const rows: Record<string, Row> = {};
     for (const r of seedRows(now)) rows[r.id] = r;
-    const fresh: Db = { rows, plugins: seedPlugins(now), runs: [], audit: seedAudit(now), history: {}, favorites: [...SEED_FAVORITES], seq: 1, runSeq: 1000 };
+    const fresh: Db = { rows, plugins: [...seedPlugins(now), ...s8Plugins(now)], runs: [], audit: seedAudit(now), history: {}, favorites: [...SEED_FAVORITES], seq: 1, runSeq: 1000 };
     seedRuns(fresh, now);
     seedHistory(fresh, now);
     return fresh;
@@ -724,6 +728,8 @@ export function createMockClient(options: MockOptions = {}): ProtocolClient {
 
   function kindPage(kind: string, body: Record<string, unknown>, ctx: PageContext, isNew: boolean): Pick<PageDescriptor, "view" | "actions" | "resultTabs" | "usesEnv" | "recompute" | "values" | "autosave"> {
     const draft = ctx.draft ?? {};
+    const stage8 = s8Page(kind, body, ctx, isNew);
+    if (stage8) return stage8;
     if (kind === "org.onedesk.sql:query") {
       const saved = String(body.sql ?? "");
       const sql = typeof draft["body.sql"] === "string" ? (draft["body.sql"] as string) : saved;
@@ -924,7 +930,7 @@ export function createMockClient(options: MockOptions = {}): ProtocolClient {
       if (!def) return missingPage(target, kind);
       const parentId = new URLSearchParams(query).get("parent");
       const parent = parentId ? db.rows[parentId] : undefined;
-      const title = kind.endsWith(":query") ? "Untitled query" : kind.endsWith(":note") ? "Untitled note" : "New data source";
+      const title = isS8Kind(kind) ? s8NewName(kind, ctx.locale) : kind.endsWith(":query") ? "Untitled query" : kind.endsWith(":note") ? "Untitled note" : "New data source";
       const page = kindPage(kind, {}, ctx, true);
       return {
         target,
@@ -1584,7 +1590,7 @@ export function createMockClient(options: MockOptions = {}): ProtocolClient {
     const def = KINDS[kind];
     if (!def) throw new Error("Unknown kind");
     const parentId = new URLSearchParams(query).get("parent");
-    const base = kind.endsWith(":query") ? "Untitled query" : kind.endsWith(":note") ? "Untitled note" : "New data source";
+    const base = isS8Kind(kind) ? s8NewName(kind) : kind.endsWith(":query") ? "Untitled query" : kind.endsWith(":note") ? "Untitled note" : "New data source";
     const row = createRow(kind, def.tree, parentId, uniqueName(def.tree, parentId, String(patch.name ?? base)), kind.endsWith(":query") ? { sql: "", sim: { dataset: "generic", rows: 25, ms: 900 } } : {});
     for (const [path, value] of Object.entries(patch)) setPath(row, path, value);
     persist();
@@ -2024,6 +2030,8 @@ export function createMockClient(options: MockOptions = {}): ProtocolClient {
       },
       async event(target, event, context) {
         await wait(60);
+        const stage8 = s8Event(event, context, target.startsWith("resource:") ? db.rows[target.slice(9)] : undefined);
+        if (stage8) return stage8;
         if (event === "format") {
           const sql = String(context.draft?.["body.sql"] ?? "");
           const next = formatSql(sql);
@@ -2224,6 +2232,7 @@ export function createMockClient(options: MockOptions = {}): ProtocolClient {
           { id: "new:org.onedesk.http:request", label: L("HTTP request (plugin not installed)", "HTTP 请求（插件未安装）"), icon: "send", disabled: true },
           { id: "import.folder", label: L("Import folder…", "导入文件夹…"), icon: "folder-input", separatorBefore: true },
           { id: "import.file", label: L("Import file…", "导入文件…"), icon: "file-input" },
+          ...S8_NEW_ITEMS,
         ];
       },
       async execute(id, context) {
