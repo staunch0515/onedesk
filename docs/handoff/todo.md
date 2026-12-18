@@ -186,4 +186,3 @@
 - [ ] 阶段 7 K9（D849）：书的信息面板“这本书里盖过的章”没做；成员证作废后在个人电脑上先问再截断没做（现在都自动）；成员表行“单位 + 职务”的人要从共用箱 `asks/` 才拿到书钥，邀请信还只寄给点名的人。
 - [ ] 阶段 7 正本制（D852，界面测试 s7-master-ledger 找到）：成员这边页上看不到“交上去还没入账的有几件、退回了几件”（内核有：`units.status` 的 `submits`、`share.list`）；主机 `host now` 只报自己同步箱那一轮的错，共用箱那几轮的错（`share_now_all` 的结果）看不到。
 - [ ] 共用箱仍用单份快照的合并式装法（`snapshot.rs` 的 `load`、`Judge`、`snapshot_rows`、`snapshot_cover`，D913）；共用箱以后有多个单元时改成盘点，再删这些。
-- [ ] 表格行按钮的事件回的 `params` 外壳不接（阶段 8 原型时看到，2026-12-18）：`view-page.tsx` 的 `rowEvent` 只套用 `changes`、`message`、`apply`，再按 D796 重取页面，没像操作栏事件那样走 `applyPageParams`。所以插件不能用行按钮打开“举报这一行”这类要带页面参数的表（阶段 8 的市场举报、收文簿举报都会碰到）。原型里绕开了：把“正在举报哪一项”放在 `src/workbench/protocol/mock/stage8.ts` 的内存里。改法是在 `rowEvent` 里也合并 `result.params`（同 `event` 那段）；属于外壳行为，阶段 8 第 13 步前由主会话定。

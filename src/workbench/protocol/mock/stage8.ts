@@ -133,8 +133,6 @@ interface Report {
 
 const S = {
   tick: 0,
-  /** Which market item / letter is being reported: row buttons of a table redraw the page but bring no params back (D796). */
-  reporting: { market: "", letter: "" },
   identity: { findable: false, domain: "", vouched: false, post: [] as string[] },
   contacts: [] as string[],
   folderBox: { moved: false, to: "", otherFollowed: false },
@@ -488,8 +486,8 @@ function marketPage(ctx: PageContext, _loc: string, t: (en: string, zh: string, 
   ];
   const typeName = (x: string) => ({ plugin: t("plugin", "插件", "プラグイン"), book: t("book", "书", "本"), starter: t("starter", "样本", "ひな形"), app: t("app", "应用", "アプリ") })[x] ?? x;
   const shown = items.filter((i) => (counter === "all" || i.type === counter) && (!q || i.name.toLowerCase().includes(q.toLowerCase())));
-  const sel = items.find((i) => i.key === (S.reporting.market || p["view.item"]));
-  const reporting = sel && S.reporting.market === sel.key;
+  const sel = items.find((i) => i.key === p["view.item"]);
+  const reporting = sel && p["view.report"] === sel.key;
   const view: ViewNode[] = [
     {
       type: "form",
@@ -544,8 +542,8 @@ function inboxPage(ctx: PageContext, _loc: string, t: (en: string, zh: string, j
   const p = ctx.params ?? {};
   const stateName = (s: Letter["state"]) => ({ new: t("new", "新到", "新着"), pending: t("waiting for you (stranger)", "待确认（陌生人）", "確認待ち（見知らぬ人）"), taken: t("received", "已收", "受領済み"), alert: t("server alert", "服务器提醒", "サーバー通知") })[s];
   const letters = S.letters;
-  const sel = letters.find((l) => l.id === (S.reporting.letter || p["view.letter"]));
-  const reporting = sel && S.reporting.letter === sel.id;
+  const sel = letters.find((l) => l.id === p["view.letter"]);
+  const reporting = sel && p["view.report"] === sel.id;
   const view: ViewNode[] = [
     table("letters", [t("Subject", "标题", "件名"), t("From", "寄件人", "差出人"), t("Via", "经由", "経由"), t("At", "时间", "日時"), t("State", "状态", "状態")], letters.map((l) => [l.subject, l.from, l.via, l.at, stateName(l.state)]), {
       rowKeys: letters.map((l) => l.id),
@@ -672,18 +670,15 @@ export function s8Event(event: string, ctx: PageContext, row: Row | undefined): 
     case "s8.market.fetch":
       return done(T(`Fetching “${r}”: it goes through the usual confirmation (install / import).`, `取来“${r}”：照常走确认（安装或导入）。`, `「${r}」を取得：いつもの確認（導入・取り込み）を経ます。`));
     case "s8.market.report":
-      S.reporting.market = r;
-      return { message: T("Fill in the report below.", "在下面填举报。", "下で通報を記入してください。") };
+      return { message: T("Fill in the report below.", "在下面填举报。", "下で通報を記入してください。"), params: { "view.item": r, "view.report": r } };
     case "s8.market.sendReport": {
       const attached = [p["view.attachId"] === "true" ? "出版者、文件名、版本" : "", p["view.attachShot"] === "true" ? "我看到的问题" : ""].filter(Boolean);
-      const item = S.reporting.market;
-      S.reporting.market = "";
+      const item = p["view.item"] ?? "";
       S.reports.unshift({ id: `r${S.reports.length + 1}`, what: "plugin", target: `插件 ${item}`, by: "你自己", at: nowText(), reason: p["view.reason"] || "other", attached });
       return { message: T("Report handed to the administrator of hub.example.org.", "举报已交给 hub.example.org 的管理员。", "hub.example.org の管理者に通報しました。"), params: { "view.report": "-", "view.tick": String(++S.tick) } };
     }
     case "s8.market.cancelReport":
     case "s8.inbox.cancelReport":
-      S.reporting = { market: "", letter: "" };
       return { params: { "view.report": "-", "view.tick": String(++S.tick) } };
     case "s8.inbox.take": {
       const l = S.letters.find((x) => x.id === r);
@@ -693,12 +688,10 @@ export function s8Event(event: string, ctx: PageContext, row: Row | undefined): 
     case "s8.inbox.report": {
       const l = S.letters.find((x) => x.id === r);
       if (!l || l.state === "alert") return { message: T("A server alert is not a letter; there is nothing to report.", "服务器提醒不是信，不用举报。", "サーバー通知は手紙ではないので通報できません。") };
-      S.reporting.letter = r;
-      return { message: T("Fill in the report below.", "在下面填举报。", "下で通報を記入してください。") };
+      return { message: T("Fill in the report below.", "在下面填举报。", "下で通報を記入してください。"), params: { "view.letter": r, "view.report": r } };
     }
     case "s8.inbox.sendReport": {
-      const l = S.letters.find((x) => x.id === S.reporting.letter);
-      S.reporting.letter = "";
+      const l = S.letters.find((x) => x.id === p["view.letter"]);
       const attached = [p["view.aCard"] === "true" ? "寄件人的身份卡" : "", p["view.aName"] === "true" ? "信在服务器上的名字、到达时间" : "", p["view.aSubject"] === "true" ? "标题" : "", p["view.aContent"] === "true" ? "信的内容" : ""].filter(Boolean);
       S.reports.unshift({ id: `r${S.reports.length + 1}`, what: "letter", target: `${l?.from ?? ""} 的来件`, by: "你自己", at: nowText(), reason: p["view.reason"] || "harass", attached });
       return { message: T("Report handed to the administrator of hub.example.org.", "举报已交给 hub.example.org 的管理员。", "hub.example.org の管理者に通報しました。"), params: { "view.report": "-", "view.tick": String(++S.tick) } };

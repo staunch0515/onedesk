@@ -42,6 +42,27 @@ describe("a table row button on a plugin page (D393)", () => {
   });
 });
 
+describe("a table row button's answer sets page parameters", () => {
+  it("takes the page's own parameter fields and view.* from the answer, nothing else", async () => {
+    const { fireEvent, screen, waitFor } = await import("@testing-library/react");
+    const { vi } = await import("vitest");
+    const event = vi.fn(async () => ({ params: { "view.report": "kb", q: "x", other: "dropped" } }));
+    const base = kernelLikeClient(createMockClient({ fresh: true, quiet: true }), {});
+    const client = { ...base, page: { ...base.page, event } };
+    const withTable = {
+      ...descriptor,
+      view: [
+        { type: "form", id: "f", layout: "strip", fields: [{ name: "q", label: "Q", kind: "text", param: true }] },
+        { type: "table", id: "items", columns: [{ key: "n", label: "N" }], rows: [["A"], ["B"]], rowKeys: ["ka", "kb"], rowActions: [{ id: "report", label: "Report", icon: "flag" }] },
+      ],
+    } as unknown as PageDescriptor;
+    const { store } = renderInShell(client, <ViewPage tab={tab} descriptor={withTable} />);
+    store.set({ tabs: [tab], activeTabId: "t1" });
+    fireEvent.click(screen.getAllByLabelText("Report")[1]!);
+    await waitFor(() => expect(store.get().tabs.find((x) => x.id === "t1")?.params).toEqual({ "view.report": "kb", q: "x" }));
+  });
+});
+
 describe("required parameter fields (D414)", () => {
   it("marks the label and stops a run while a required value is empty; runs once it is filled", async () => {
     const { fireEvent, screen, waitFor } = await import("@testing-library/react");

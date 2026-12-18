@@ -429,8 +429,7 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
       } else if (action.role === "event") {
         const result = await client.page.event(tab.target, action.id, context);
         for (const [bind, value] of Object.entries(result.changes ?? {})) actions.setDraft(tab.id, bind, value, now.descriptor.values[bind]);
-        const merged = applyPageParams(now.descriptor.view.flatMap((n) => (n.type === "form" || n.type === "flow" ? n.fields.filter((f) => f.param) : [])), store.get().tabs.find((x) => x.id === tab.id)?.params ?? now.tab.params, result.params);
-        if (merged) actions.updateTab(tab.id, { params: merged });
+        takeParams(now, result.params);
         if (result.message) toast({ tone: "neutral", title: tx(result.message) });
         if (result.apply) startApply(result.apply);
       } else if (action.role === "command") {
@@ -442,6 +441,12 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
       setBusy(null);
     }
   };
+  /** The page parameters an event's answer sets: only the page's own parameter fields and `view.*` (D419). */
+  const takeParams = (now: typeof latest.current, returned: Record<string, string> | undefined) => {
+    const fields = now.descriptor.view.flatMap((n) => (n.type === "form" || n.type === "flow" ? n.fields.filter((f) => f.param) : []));
+    const merged = applyPageParams(fields, store.get().tabs.find((x) => x.id === tab.id)?.params ?? now.tab.params, returned);
+    if (merged) actions.updateTab(tab.id, { params: merged });
+  };
   /** A row button of a table (round 12): the page event goes out with the row's index; the plugin's answer is applied like any page event, then, for a table's row button, the page is drawn again (D796). */
   const rowEvent = async (event: string, row: string, table = false) => {
     const now = latest.current;
@@ -449,6 +454,8 @@ export function ViewPage({ tab, descriptor: initial }: { tab: TabState; descript
     try {
       const result = await client.page.event(tab.target, event, context);
       for (const [bind, value] of Object.entries(result.changes ?? {})) actions.setDraft(tab.id, bind, value, now.descriptor.values[bind]);
+      // Its page parameters too, like an action's event: a row's "report" opens a form for that row (2026-12-18).
+      takeParams(now, result.params);
       if (result.message) toast({ tone: "neutral", title: tx(result.message) });
       if (result.apply) startApply(result.apply);
       // D796: after a table's row button the page is asked for again: what it changed may live outside this resource
