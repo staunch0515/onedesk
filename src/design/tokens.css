@@ -142,6 +142,9 @@
   --state-max-width: 420px;
   /* The web version's sign-in page (stage 4.5 §8.3): one centred column. */
   --sign-in-width: 472px;
+  /* The OneDesk logo with its name (D1000): the lockup's drawing is 586 × 160, so width = height × 3.66. */
+  --logo-lockup-height: 40px;
+  --logo-lockup-width: 147px;
   --swatch-size: 32px;
   --table-col-xs: 56px;
   --table-col-sm: 104px;
@@ -264,6 +267,9 @@
 [data-theme="light"] {
   color-scheme: light;
 
+  /* Logo with dark text for light backgrounds (D1000). */
+  --logo-lockup: url("./assets/logo/lockup-horizontal-color.svg");
+
   --bg-app: #f5f4ef;
   --bg-surface: #fbfaf7;
   --bg-subtle: #f1efe8;
@@ -352,6 +358,9 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
+  /* Logo with white text for dark backgrounds (D1000). */
+  --logo-lockup: url("./assets/logo/lockup-horizontal-white.svg");
+
   --bg-app: #1f1e1c;
   --bg-surface: #262624;
   --bg-subtle: #2c2b29;
@@ -438,6 +447,8 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
     color-scheme: dark;
+
+    --logo-lockup: url("./assets/logo/lockup-horizontal-white.svg");
 
     --bg-app: #1f1e1c;
     --bg-surface: #262624;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, EmptyState, ErrorState, Kbd, LoadingState, Pane, Text } from "../../design";
+import { Button, EmptyState, ErrorState, Kbd, LoadingState, Logo, Pane, Text } from "../../design";
 import { useI18n } from "../i18n";
 import { AuditPage } from "../pages/audit-page";
 import { DeletedPage } from "../pages/deleted-page";
@@ -163,14 +163,15 @@ function ResolvedPage({ tab }: { tab: TabState }) {
   }
 }
 
-/** Shown when no tab is open: one sentence about what to do next, no illustration (ui-spec §7). */
+/** Shown when no tab is open: the OneDesk logo (D1000) and one sentence about what to do next, no illustration (ui-spec §7). */
 export function NoTabs({ onNew, label }: { onNew: () => void; label?: string }) {
   const { store } = useWorkbench();
   const { t } = useI18n();
   return (
     <Pane grow align="center" justify="center">
+      <Logo />
       <EmptyState
-        icon="panels-top-left"
+        layout="inline"
         message={t("empty.message")}
         action={
           <Pane direction="row" gap="sm" align="center">
