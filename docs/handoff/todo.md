@@ -186,3 +186,5 @@
 - [ ] 阶段 7 K9（D849）：书的信息面板“这本书里盖过的章”没做；成员证作废后在个人电脑上先问再截断没做（现在都自动）；成员表行“单位 + 职务”的人要从共用箱 `asks/` 才拿到书钥，邀请信还只寄给点名的人。
 - [ ] 阶段 7 正本制（D852，界面测试 s7-master-ledger 找到）：成员这边页上看不到“交上去还没入账的有几件、退回了几件”（内核有：`units.status` 的 `submits`、`share.list`）；主机 `host now` 只报自己同步箱那一轮的错，共用箱那几轮的错（`share_now_all` 的结果）看不到。
 - [ ] 共用箱仍用单份快照的合并式装法（`snapshot.rs` 的 `load`、`Judge`、`snapshot_rows`、`snapshot_cover`，D913）；共用箱以后有多个单元时改成盘点，再删这些。
+- [ ] 合并阶段 8 后给 hub 的页面换图标（新 logo，D1000：网站图标照 `public/` 和 `workbench.html` 的 head；2026-12-22 看 `claude/stage-8-dev-a11324` 时 hub 还没有自己的网页）。
+- [ ] 界面测试 `e2e/round19.spec.ts:798`（AI 设置页的次数框填 0）在整套界面测试里偶尔等不到“Enter a whole number from 1 to 600.”（2026-12-22 新 logo 分支跑时一次，另一个会话的整套测试同时在跑）；单独重跑这个文件全过。

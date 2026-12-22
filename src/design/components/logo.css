@@ -1,0 +1,11 @@
+/* The OneDesk logo with its name (D1000). The picture comes from the theme: dark text on light, white text on dark. */
+.od-logo {
+  display: inline-block;
+  flex: none;
+  width: var(--logo-lockup-width);
+  height: var(--logo-lockup-height);
+  background-image: var(--logo-lockup);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: contain;
+}

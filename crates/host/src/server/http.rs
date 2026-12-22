@@ -225,6 +225,7 @@ pub fn content_type(path: &str) -> &'static str {
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "json" => "application/json; charset=utf-8",
+        "webmanifest" => "application/manifest+json; charset=utf-8",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -243,6 +244,13 @@ pub fn content_type(path: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_icons_get_their_types() {
+        assert_eq!(content_type("site.webmanifest"), "application/manifest+json; charset=utf-8");
+        assert_eq!(content_type("favicon.ico"), "image/x-icon");
+        assert_eq!(content_type("favicon.svg"), "image/svg+xml");
+    }
 
     #[tokio::test]
     async fn reads_a_request_with_query_cookies_and_body() {

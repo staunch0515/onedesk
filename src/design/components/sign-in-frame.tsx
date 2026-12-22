@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Logo } from "./logo";
 import "./sign-in-frame.css";
 
 export interface SignInFrameProps {
@@ -15,6 +16,7 @@ export function SignInFrame({ title, lead, foot, children }: SignInFrameProps) {
   return (
     <main className="od-sign-in">
       <div className="od-sign-in__column">
+        <Logo />
         <h1 className="od-sign-in__title">{title}</h1>
         {lead && <p className="od-sign-in__lead">{lead}</p>}
         {children}
